@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, win32 } from 'node:path';
 import { runOwnedChild, removeExitedProfile } from './owned-process.mjs';
@@ -462,6 +462,23 @@ test('incremental load, map and path updates retain one module and nullable mapp
   assert.equal(saved.findings[0].kind, 'module-load-failed-metadata-mapped');
 });
 
+function copyHelperProgress(source, destination) {
+  try { copyFileSync(source, destination); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+test('a helper that exits before its first record leaves progress unavailable', t => {
+  const root = mkdtempSync(join(tmpdir(), 'plur1bus-helper-progress-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'helper.jsonl'), destination = join(root, 'batch.jsonl');
+  copyHelperProgress(source, destination);
+  assert.deepEqual(readdirSync(root), []);
+  const record = '{"schema":1,"type":"phase","phase":"script-entry"}\n';
+  writeFileSync(source, record);
+  copyHelperProgress(source, destination);
+  assert.equal(readFileSync(destination, 'utf8'), record);
+});
+
 test('Windows helper executes real compile/load/name phases with isolated profile and preserves failure artifacts',
   { skip: process.platform !== 'win32' ? 'Windows runtime unavailable on this host' : false }, async t => {
     const root = mkdtempSync(join(process.env.PLUR1BUS_F2_STARTUP_ROOT ?? process.env.RUNNER_TEMP ?? tmpdir(), 'plur1bus-native-spike-run-helper-'));
@@ -471,7 +488,6 @@ test('Windows helper executes real compile/load/name phases with isolated profil
     const machine = process.arch === 'arm64' ? 0xaa64 : process.arch === 'ia32' ? 0x14c : 0x8664;
     const bytes = peFixture({ machine, wide: machine !== 0x14c, imports: [{ dll: 'kernel32.dll', symbols: [{ name: 'GetCurrentProcess' }] }] });
     writeFileSync(executable, bytes);
-    let helperResult;
     const env = { SystemRoot: process.env.SystemRoot ?? process.env.SYSTEMROOT,
       HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root,
       PSModuleAnalysisCachePath: join(root, 'module-cache'),
@@ -482,7 +498,7 @@ test('Windows helper executes real compile/load/name phases with isolated profil
     const progressPath = join(root, 'native-helper-progress.jsonl');
     writeFileSync(inputPath, JSON.stringify({ machine, executableDirectory: root,
       modules: [{ dll: 'kernel32.dll', symbols: [{ name: 'GetCurrentProcess' }] }] }));
-    helperResult = await runOwnedChild(win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    const helperResult = await runOwnedChild(win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-File', fileURLToPath(new URL('./windows-loader.ps1', import.meta.url)),
         '-ProgressPath', progressPath, '-InputPath', inputPath], { cwd: root, env }, 12000);
     const report = diagnoseWindowsStartup({ root, executable, cwd: root, env,
@@ -490,18 +506,16 @@ test('Windows helper executes real compile/load/name phases with isolated profil
       helperBatchTimeoutMs: process.env.PLUR1BUS_F2_STARTUP_PRODUCTION_CAP === "1" ? 12000 : 40000,
       spawnSync: (_command, args) => {
         const destination = args[args.indexOf('-ProgressPath') + 1];
-        writeFileSync(destination, readFileSync(progressPath));
+        copyHelperProgress(progressPath, destination);
         return helperResult;
       },
       readPeBytes: path => { if (path === executable) return bytes; throw Error('Optional static DLL read omitted in runtime test'); },
       readFileVersions: () => [],
     });
     const saved = JSON.parse(readFileSync(join(root, 'native-loader-exports.json'), 'utf8'));
-    const observedPhases = readFileSync(progressPath, 'utf8').trim().split('\n').flatMap(line => {
-      try { const record = JSON.parse(line); return typeof record.phase === 'string' && /^[a-z-]+$/.test(record.phase) ? [record.phase] : []; }
-      catch { return []; }
-    });
-    assert.equal(helperResult?.status, 0, `WINDOWS_HELPER_EXIT_FAILED status=${helperResult?.status} signal=${helperResult?.signal} timedOut=${helperResult?.timedOut} phase=${observedPhases.at(-1) ?? 'unavailable'}`);
+    const lastPhase = saved.batches[0]?.helperPhase ?? 'unavailable';
+    assert.ok(helperResult.status === 0 && !helperResult.timedOut,
+      `WINDOWS_HELPER_EXIT_FAILED status=${helperResult.status} signal=${helperResult.signal} timedOut=${helperResult.timedOut} phase=${lastPhase}`);
     assert.equal(saved.batches[0].progressStatus, 'validated');
     assert.equal(saved.batches[0].helperPhase, 'complete');
     assert.equal(saved.batches[0].architectureMatches, true);
