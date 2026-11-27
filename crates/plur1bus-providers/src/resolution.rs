@@ -100,6 +100,7 @@ mod tests {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let (entered, rx) = mpsc::channel();
         let (release, finish) = mpsc::channel();
+        let (observed, observation) = mpsc::channel();
         let finish = std::sync::Mutex::new(finish);
         let deadline = Instant::now() + Duration::from_secs(5);
         let stop = AtomicBool::new(false);
@@ -117,7 +118,7 @@ mod tests {
                     if let Ok(receiver) = finish.lock() {
                         let _ = receiver.recv_timeout(Duration::from_secs(3));
                     }
-                    assert!(signal.load(Ordering::Acquire));
+                    let _ = observed.send(signal.load(Ordering::Acquire));
                 }),
                 (),
                 deadline,
@@ -139,6 +140,7 @@ mod tests {
             Err(ResolutionError::Busy)
         );
         assert!(release.send(()).is_ok());
+        assert_eq!(observation.recv_timeout(Duration::from_secs(2)), Ok(true));
         while COUNT.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
             thread::yield_now();
         }
