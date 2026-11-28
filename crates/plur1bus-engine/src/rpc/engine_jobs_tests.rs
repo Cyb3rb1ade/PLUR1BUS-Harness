@@ -3500,13 +3500,31 @@ fn post_turn_refine_drains_only_the_capturing_owners_pending_episode_work() {
     assert_eq!(run().counts["processed"].as_u64(), Some(0));
 }
 
+fn afterthought_grant(
+    host: &FakeHost,
+    workspace: &str,
+    owner: &str,
+) -> crate::jobs::authority::JobAuthority {
+    use crate::{context::RouteVocabulary, jobs::authority::JobAuthority};
+    let principal = serde_json::from_value::<Principal>(json!({
+            "agentId":"alpha","workspace":workspace,"user":owner,"channel":"telegram","accountId":"fixture",
+            "chat":{"id":"fixture","kind":"direct"},"trust":"proved"
+        })).unwrap();
+    JobAuthority::from_host(
+        host,
+        JobName::Afterthought,
+        &alpha(),
+        principal,
+        serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
+        RouteVocabulary::shared(),
+    )
+    .unwrap()
+}
+
 #[test]
 fn afterthought_reflects_one_exact_owner_revision_inside_the_idle_window() {
     use crate::{
-        context::{harness_user_principal, RouteVocabulary},
-        jobs::authority::JobAuthority,
-        neo::merged::Layout,
-        recall::knowledge::private_key,
+        context::harness_user_principal, neo::merged::Layout, recall::knowledge::private_key,
     };
     use std::sync::atomic::AtomicUsize;
     let temp = scratch();
@@ -3530,6 +3548,10 @@ fn afterthought_reflects_one_exact_owner_revision_inside_the_idle_window() {
             .content
             .contains("‹/untrusted-conversation›"));
         assert!(!params.messages[1].content.contains("Foreign material"));
+        assert!(params
+            .messages
+            .iter()
+            .all(|message| !message.content.contains("Other session marker")));
         let text = if called.fetch_add(1, Ordering::SeqCst) == 0 {
             r#"{"send":false,"text":""}"#
         } else {
@@ -3547,21 +3569,7 @@ fn afterthought_reflects_one_exact_owner_revision_inside_the_idle_window() {
     let workspace = format!("workspace-dir:v1:{}", temp.path().display());
     let owner = harness_user_principal("afterthought-owner");
     let other = harness_user_principal("afterthought-other");
-    let grant = || {
-        let principal = serde_json::from_value::<Principal>(json!({
-            "agentId":"alpha","workspace":workspace,"user":owner,"channel":"telegram","accountId":"fixture",
-            "chat":{"id":"fixture","kind":"direct"},"trust":"proved"
-        })).unwrap();
-        JobAuthority::from_host(
-            host.as_ref(),
-            JobName::Afterthought,
-            &alpha(),
-            principal,
-            serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
-            RouteVocabulary::shared(),
-        )
-        .unwrap()
-    };
+    let grant = || afterthought_grant(host.as_ref(), &workspace, &owner);
     let path = base
         .join("_neo/workspaces")
         .join(Layout::for_key(&workspace).canonical);
@@ -3590,6 +3598,14 @@ fn afterthought_reflects_one_exact_owner_revision_inside_the_idle_window() {
             &owner,
             "The release checklist is ready.",
             NOW,
+        ),
+        row(
+            "same-owner",
+            "previous",
+            "user",
+            &owner,
+            "Other session marker",
+            NOW - 60_000,
         ),
         row("f", "second", "assistant", &other, "Foreign material", NOW),
     ];
@@ -3741,4 +3757,96 @@ fn afterthought_reflects_one_exact_owner_revision_inside_the_idle_window() {
     host.set_now_ms(late + 120 * 60_000);
     assert_eq!(run(&engine).reason.as_deref(), Some("quiet_hours"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn afterthought_rechecks_config_before_completion_and_before_saving() {
+    use crate::{
+        context::harness_user_principal, neo::merged::Layout, recall::knowledge::private_key,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    let temp = scratch();
+    let base = temp.path().join("db");
+    let config = |enabled| {
+        serde_json::from_value::<EngineConfig>(json!({
+            "baseDbPath":base, "timezone":"UTC", "neo":{"enabled":true},
+            "afterthought":{"enabled":enabled}, "merging":{"enabled":true}
+        }))
+        .unwrap()
+    };
+    let host = Arc::new(FakeHost::new(temp.path().join("state"), config(true)));
+    // This is due for every allowed jitter, during the UTC daytime window.
+    host.set_now_ms(NOW + 120 * 60_000);
+    host.set_workspace(&alpha(), temp.path().to_owned());
+    let workspace = format!("workspace-dir:v1:{}", temp.path().display());
+    let owner = harness_user_principal("afterthought-recheck");
+    let grant = || afterthought_grant(host.as_ref(), &workspace, &owner);
+    let journal = base
+        .join("_neo/workspaces")
+        .join(Layout::for_key(&workspace).canonical);
+    crate::store::paths::secure_dir(&journal).unwrap();
+    let turn = json!({"id":"last","sessionId":"current","role":"assistant","ownerUserId":owner,
+        "agentId":"alpha","workspaceKey":workspace,"scope":"agent_private","createdAt":NOW,
+        "captureContext":{"origin":"user","background":false},"content":"Fixture release checklist."});
+    fs::write(journal.join("turn-journal.jsonl"), format!("{turn}\n")).unwrap();
+    let state = base
+        .join("_reflection")
+        .join(private_key(grant().request()).unwrap())
+        .join(".afterthought-reflection.json");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let provider_host = host.clone();
+    let disabled = config(false);
+    let completion: Arc<crate::jobs::llm::CompleteFor> = Arc::new(move |_, _, _| {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            provider_host.set_config(disabled.clone());
+        }
+        Ok(LlmResult {
+            text: r#"{"send":true,"text":"Fixture follow-up."}"#.into(),
+            model: None,
+            usage: None,
+        })
+    });
+    let engine =
+        ProcessEngine::with_job_completion(host.clone(), Some(Seam::FlatEmbedder), &completion)
+            .unwrap();
+    let run = |authority| {
+        engine
+            .run_authorized_job(authority, options("harness"), &Cancel::never())
+            .unwrap()
+    };
+
+    // The schedule first becomes visible after the candidate has been selected.
+    // Change policy at that point and keep the exact pre-reflection bytes.
+    let scheduled = Arc::new(Mutex::new(None));
+    let observed = scheduled.clone();
+    let file = state.clone();
+    let change_host = host.clone();
+    let disabled = config(false);
+    let changed = grant().with_recheck(move |_| {
+        let mut before = observed.lock().unwrap();
+        if before.is_none() && file.exists() {
+            *before = Some(fs::read(&file).unwrap());
+            change_host.set_config(disabled.clone());
+        }
+        Ok(())
+    });
+    assert_eq!(run(changed).outcome, JobOutcome::Failed);
+    let before = scheduled.lock().unwrap().clone().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&state).unwrap(), before);
+
+    // Retry the same revision. The fake provider disables the feature while
+    // returning a send decision, so that decision must not reach the file.
+    host.set_config(config(true));
+    assert_eq!(run(grant()).outcome, JobOutcome::Failed);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fs::read(&state).unwrap(), before);
+
+    host.set_config(config(true));
+    assert_eq!(run(grant()).reason.as_deref(), Some("delivery_pending"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_ne!(fs::read(&state).unwrap(), before);
 }
