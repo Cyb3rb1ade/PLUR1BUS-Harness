@@ -1415,3 +1415,120 @@ fn recall_comparison_does_not_open_the_write_capable_pool() {
         "{\"schemaVersion\":\n"
     );
 }
+
+/// Each host callback completes synchronously inside this comparison. The fixture
+/// can therefore change a binding at a specific observation without timing a race.
+fn comparison_with_host_change(
+    workspace_reply: impl Fn(usize, &Path) -> PathBuf + Send + Sync + 'static,
+) -> (Value, usize) {
+    let _serial = rpc_process_support::process_test();
+    let home = rpc_process_support::home();
+    let root = home.path();
+    for dir in ["workspace", "replacement", "state/lancedb"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let home_path = root.to_owned();
+    let calls = AtomicUsize::new(0);
+    let core = FakeCore::start(root, CORE_TOKEN, move |method, _| match method {
+        "host.workspaceDir" => {
+            let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(json!({"path":workspace_reply(call, &home_path)}))
+        }
+        "host.event" => Ok(json!({})),
+        _ => Err("E_NOT_AVAILABLE"),
+    });
+    let engine = rpc_process_support::EngineProcess::start_with_seam(root, "flat-embedder");
+    let pid = root.join("run/core.pid");
+    std::fs::write(
+        &pid,
+        format!("{} {}\n", std::process::id(), uuid::Uuid::from_u128(1)),
+    )
+    .unwrap();
+    plur1bus_engine::store::paths::secure_file(&pid).unwrap();
+    let mut peer = rpc_process_support::RawConnection::connect(engine.address());
+    let auth = peer.call(
+        1,
+        "engine.auth",
+        json!({"token":engine.token(),"clientId":"compare-test"}),
+    );
+    assert!(auth["result"].is_object(), "{auth}");
+    let reply = peer.call(
+        2,
+        "engine.recall.compare",
+        json!({"query":{
+            "query":"synthetic project archive",
+            "principal":{"agentId":"a1","workspace":"workspace:v1:fixture","channel":"cli",
+                "accountId":"fixture","chat":{"id":"fixture","kind":"direct"},"trust":"inferred"},
+            "agent":{"origin":"user","background":false}
+        }}),
+    );
+    (reply, core.count("host.workspaceDir"))
+}
+
+// The three pools can make host calls of their own. Measure the final lookup
+// with an otherwise identical successful comparison rather than counting those calls here.
+fn final_comparison_workspace_lookup() -> usize {
+    let (reply, calls) = comparison_with_host_change(|_, root| root.join("workspace"));
+    assert_eq!(
+        reply["result"]["cases"][0]["difference"], "baseline",
+        "{reply}"
+    );
+    assert_eq!(reply["result"]["cases"].as_array().unwrap().len(), 3);
+    calls
+}
+
+#[test]
+fn recall_comparison_rejects_a_replaced_core_before_returning() {
+    let last = final_comparison_workspace_lookup();
+    let (reply, calls) = comparison_with_host_change(move |call, root| {
+        if call == last {
+            std::fs::write(
+                root.join("run/core.pid"),
+                format!("{} {}\n", std::process::id(), uuid::Uuid::from_u128(2)),
+            )
+            .unwrap();
+        }
+        root.join("workspace")
+    });
+    assert_eq!(calls, last);
+    assert_eq!(
+        reply["error"]["data"]["reason"], "core-link-required",
+        "{reply}"
+    );
+    assert!(reply.get("result").is_none());
+}
+
+#[test]
+fn recall_comparison_rechecks_the_workspace_before_the_first_pool() {
+    let (reply, calls) = comparison_with_host_change(|call, root| {
+        root.join(if call == 2 {
+            "replacement"
+        } else {
+            "workspace"
+        })
+    });
+    assert_eq!(calls, 2);
+    assert_eq!(
+        reply["error"]["data"]["reason"], "untrusted-path",
+        "{reply}"
+    );
+    assert!(reply.get("result").is_none());
+}
+
+#[test]
+fn recall_comparison_rechecks_the_workspace_after_the_last_pool() {
+    let last = final_comparison_workspace_lookup();
+    let (reply, calls) = comparison_with_host_change(move |call, root| {
+        root.join(if call == last {
+            "replacement"
+        } else {
+            "workspace"
+        })
+    });
+    assert_eq!(calls, last);
+    assert_eq!(
+        reply["error"]["data"]["reason"], "untrusted-path",
+        "{reply}"
+    );
+    assert!(reply.get("result").is_none());
+}
