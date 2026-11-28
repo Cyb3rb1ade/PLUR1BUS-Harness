@@ -1349,3 +1349,69 @@ fn recall_comparison_requires_a_live_core_link() {
     assert_eq!(cases[0]["difference"], "baseline");
     assert!(core.count("host.workspaceDir") > 0);
 }
+
+#[test]
+fn recall_comparison_does_not_open_the_write_capable_pool() {
+    use plur1bus_engine::{context::harness_user_principal, store::tombstone::TombstoneRegistry};
+
+    let _serial = rpc_process_support::process_test();
+    let home = rpc_process_support::home();
+    let root = home.path();
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let params = json!({"query":{
+        "query":"synthetic project archive",
+        "principal":{"agentId":"a1","workspace":format!("workspace-dir:v1:{}", workspace.display()),
+            "user":harness_user_principal("comparison-owner"),"channel":"telegram",
+            "accountId":"fixture","chat":{"id":"fixture","kind":"direct"},"trust":"proved"},
+        "agent":{"origin":"user","background":false}
+    }});
+    let _core = FakeCore::start(root, CORE_TOKEN, move |method, _| match method {
+        "host.workspaceDir" => Ok(json!({"path":workspace})),
+        "host.event" => Ok(json!({})),
+        _ => Err("E_NOT_AVAILABLE"),
+    });
+    let engine = rpc_process_support::EngineProcess::start_with_seam(root, "flat-embedder");
+    let pid = root.join("run/core.pid");
+    std::fs::write(
+        &pid,
+        format!("{} {}\n", std::process::id(), uuid::Uuid::from_u128(1)),
+    )
+    .unwrap();
+    plur1bus_engine::store::paths::secure_file(&pid).unwrap();
+    let mut peer = engine.connect();
+
+    // Opening the process writer pool runs recovery for every registry. A torn tail
+    // for a different agent makes that first open observable outside the engine.
+    let base = root.join("state/lancedb");
+    std::fs::create_dir_all(&base).unwrap();
+    let registry = TombstoneRegistry::new(&base, "other-agent").unwrap();
+    let path = registry.path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let tail = b"{\"schemaVersion\":";
+    std::fs::write(path, tail).unwrap();
+
+    let comparison = peer.call("engine.recall.compare", params.clone()).unwrap();
+    let cases = comparison["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 3);
+    assert!(
+        cases
+            .iter()
+            .all(|case| case["elapsedMs"].as_f64().is_some_and(|ms| ms > 0.0)),
+        "{comparison}"
+    );
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        tail,
+        "comparison triggered writer-pool recovery"
+    );
+
+    // Positive control on the same process, fixture and private principal.
+    let recall = peer.call("engine.recall", params).unwrap();
+    assert!(recall["blocks"].is_array(), "{recall}");
+    assert_eq!(std::fs::read(path).unwrap(), b"");
+    assert_eq!(
+        std::fs::read_to_string(path.with_extension("corrupt.log")).unwrap(),
+        "{\"schemaVersion\":\n"
+    );
+}
