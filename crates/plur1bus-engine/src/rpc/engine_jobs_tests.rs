@@ -3645,14 +3645,39 @@ fn afterthought_reflects_one_exact_owner_revision_inside_the_idle_window() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+fn daily_grant(
+    host: &FakeHost,
+    workspace: &str,
+    owner: &str,
+) -> crate::jobs::authority::JobAuthority {
+    crate::jobs::authority::JobAuthority::from_host(
+        host, JobName::ConsolidateDaily, &alpha(),
+        serde_json::from_value(json!({"agentId":"alpha","workspace":workspace,"user":owner,
+            "channel":"telegram","accountId":"fixture","chat":{"id":"fixture","kind":"direct"},"trust":"proved"})).unwrap(),
+        serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
+        crate::context::RouteVocabulary::shared(),
+    ).unwrap()
+}
+
+fn daily_row(workspace: &str, n: u8, text: &str, who: &str, ms: i64) -> MemoryRow {
+    let mut row = crate::capture::row_defaults::schema_defaults(vec![0.; 384]);
+    row.vector[usize::from(n)] = 1.0;
+    row.id = uuid::Uuid::from_u128(u128::from(n)).to_string();
+    row.agent_id = "alpha".into();
+    row.stored_by = "alpha".into();
+    row.scope = "agent-private".into();
+    row.workspace_id = workspace.into();
+    row.workspace_key = workspace.into();
+    row.owner_user_id = who.into();
+    row.created_at = ms.into();
+    row.text = text.into();
+    row
+}
+
 #[test]
 fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     use crate::{
-        capture::row_defaults::schema_defaults,
-        context::{harness_user_principal, RouteVocabulary},
-        jobs::authority::JobAuthority,
-        ops::write::MutationStores,
-        recall::knowledge::private_key,
+        context::harness_user_principal, ops::write::MutationStores, recall::knowledge::private_key,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     let temp = scratch();
@@ -3668,15 +3693,7 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     host.set_workspace(&alpha(), temp.path().to_owned());
     let workspace = format!("workspace-dir:v1:{}", temp.path().display());
     let owner = harness_user_principal("consolidation-owner");
-    let grant = || {
-        JobAuthority::from_host(
-        host.as_ref(), JobName::ConsolidateDaily,&alpha(),
-        serde_json::from_value(json!({"agentId":"alpha","workspace":workspace,"user":owner,
-            "channel":"telegram","accountId":"fixture","chat":{"id":"fixture","kind":"direct"},"trust":"proved"})).unwrap(),
-        serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
-        RouteVocabulary::shared()
-    ).unwrap()
-    };
+    let grant = || daily_grant(host.as_ref(), &workspace, &owner);
     let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
     let _opened = engine.open(&alpha()).unwrap();
     let store = engine
@@ -3684,20 +3701,7 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
         .existing_private(grant().request())
         .unwrap()
         .unwrap();
-    let row = |n: u8, text: &str, who: &str, ms: i64| {
-        let mut row = schema_defaults(vec![0.; 384]);
-        row.vector[usize::from(n)] = 1.0;
-        row.id = uuid::Uuid::from_u128(u128::from(n)).to_string();
-        row.agent_id = "alpha".into();
-        row.stored_by = "alpha".into();
-        row.scope = "agent-private".into();
-        row.workspace_id = workspace.clone();
-        row.workspace_key = workspace.clone();
-        row.owner_user_id = who.into();
-        row.created_at = ms.into();
-        row.text = text.into();
-        row
-    };
+    let row = |n, text: &str, who: &str, ms| daily_row(&workspace, n, text, who, ms);
     let earlier = NOW - 8 * 86_400_000;
     let a = row(1, "The shop opens at ten", &owner, earlier);
     let b = row(2, "The shop opens at nine", &owner, earlier + 1);
@@ -3898,4 +3902,106 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert!(!resolved.exists());
     assert_eq!(fs::read(&legacy_resolved).unwrap(), node_receipt);
+}
+
+#[test]
+fn daily_compaction_preserves_proposal_bytes_when_another_selected_source_changes() {
+    use crate::{
+        context::harness_user_principal, ops::write::MutationStores,
+        recall::knowledge::private_key, store::Store,
+    };
+    use std::sync::{atomic::AtomicUsize, OnceLock};
+
+    let temp = scratch();
+    let base = temp.path().join("db");
+    let host = Arc::new(FakeHost::new(
+        temp.path().join("state"),
+        serde_json::from_value(
+            json!({"baseDbPath":base,"neo":{"enabled":false},"merging":{"enabled":true}}),
+        )
+        .unwrap(),
+    ));
+    host.set_now_ms(NOW);
+    host.set_workspace(&alpha(), temp.path().to_owned());
+    let workspace = format!("workspace-dir:v1:{}", temp.path().display());
+    let owner = harness_user_principal("publication-owner");
+    let grant = || daily_grant(host.as_ref(), &workspace, &owner);
+    let row = |n, text: &str| daily_row(&workspace, n, text, &owner, NOW - i64::from(n));
+    let mut original = row(1, "Fixture packing list");
+    let mut duplicate = row(2, "Fixture packing list");
+    let short = row(3, "Fixture inspection at noon");
+    let mut long = row(4, "Fixture inspection at noon in the warehouse");
+    long.vector.clone_from(&short.vector);
+
+    // The model enriches the inspection pair. While it does so, a separate
+    // exact-duplicate proposal in the same pending batch loses its source.
+    let edited = {
+        let mut row = original.clone();
+        row.text = "Revised fixture packing list".into();
+        row
+    };
+    let opened_store = Arc::new(OnceLock::<Arc<Store>>::new());
+    let lookup = opened_store.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counter = calls.clone();
+    let completion: Arc<crate::jobs::llm::CompleteFor> = Arc::new(move |_, params, _| {
+        assert!(params.messages[0]
+            .content
+            .contains("Fixture inspection at noon"));
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            lookup
+                .get()
+                .unwrap()
+                .upsert(std::slice::from_ref(&edited))
+                .unwrap();
+        }
+        Ok(LlmResult {
+            text: r#"{"merge":false,"reason":"keep both"}"#.into(),
+            model: None,
+            usage: None,
+        })
+    });
+    let engine =
+        ProcessEngine::with_job_completion(host.clone(), Some(Seam::FlatEmbedder), &completion)
+            .unwrap();
+    let _opened = engine.open(&alpha()).unwrap();
+    let store = engine
+        .live_stores
+        .existing_private(grant().request())
+        .unwrap()
+        .unwrap();
+    assert!(opened_store.set(store.clone()).is_ok());
+    store
+        .upsert(&[original.clone(), duplicate.clone(), short, long])
+        .unwrap();
+
+    let sink = base
+        .join("_consolidation")
+        .join(private_key(grant().request()).unwrap())
+        .join(".adaptive-learning");
+    crate::store::paths::secure_dir(&sink).unwrap();
+    let path = sink.join("merge-proposals.jsonl");
+    let prior = b"{\"actions\":[],\"status\":\"pending\"}\n";
+    fs::write(&path, prior).unwrap();
+    let run = || {
+        engine
+            .run_authorized_job(grant(), options("harness"), &Cancel::never())
+            .unwrap()
+    };
+    let refused = run();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "{refused:?}");
+    assert_eq!(refused.outcome, JobOutcome::Failed, "{refused:?}");
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    original = store.get(&original.id).unwrap().unwrap();
+    assert_eq!(original.text, "Revised fixture packing list");
+
+    // With stable sources both proposals can be appended to the same old bytes.
+    duplicate.text = original.text;
+    store.upsert(&[duplicate]).unwrap();
+    let retry = run();
+    assert_eq!(retry.outcome, JobOutcome::Completed, "{retry:?}");
+    let bytes = fs::read(&path).unwrap();
+    let appended: Value =
+        serde_json::from_slice(bytes.strip_prefix(prior.as_slice()).unwrap()).unwrap();
+    assert_eq!(appended["actions"].as_array().unwrap().len(), 2);
 }
