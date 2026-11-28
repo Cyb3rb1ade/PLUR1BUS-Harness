@@ -847,13 +847,21 @@ impl embedding::Reranker for RecallRerankRecorder {
 
 #[test]
 fn the_acl_runs_on_the_fused_pool_before_the_reranker() {
+    use crate::context::RequestContext;
+    use crate::recall::{acl::DenialSink, stages::*};
+
+    struct Denials;
+    impl DenialSink for Denials {
+        fn denied(&self, _: &str, _: &'static str, _: &RequestContext) {}
+    }
+
     let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let root = temp.path();
     let host = host_with(
         root,
         &json!({"autoRecallMinScore":1.01,"recall":{"hybridEnabled":true,"dedup":false}}),
     );
-    let mut engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    let mut engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
     let (store, mut first) = seeded(root, &engine);
     first.text = "Fusioncheck: a turbine is commissioned.".into();
     let mut second = first.clone();
@@ -884,6 +892,59 @@ fn the_acl_runs_on_the_fused_pool_before_the_reranker() {
     );
     let mut input = params("Fusioncheck", "user");
     input["options"]["reranker"] = json!("on");
+    // A later ACL pass also precedes reranking. Observe the rejection at the
+    // first pass so that dropping the foreign row only at the second pass fails.
+    let query: RecallQuery = serde_json::from_value(input["query"].clone()).unwrap();
+    let context = RequestContext::build(&query.principal, &query.agent, host.as_ref()).unwrap();
+    let embedder = engine.embedding.pipeline_embedder();
+    let stages = run_through_stage_7(
+        &StageInput {
+            query: &query.query,
+            store: &store,
+            embedder: embedder.as_ref(),
+            context: &context,
+            workspace_dir: None,
+            edges: &[],
+            bound_graph: None,
+            tombstones: None,
+            limits: StageLimits {
+                top_n: 12,
+                candidate_top_k: 40,
+                candidate_hard_limit: 100,
+                recall_min_score: 1.01,
+                canonical_min_score: 0.3,
+                canonical_max_items: 5,
+            },
+            flags: StageFlags {
+                hybrid: true,
+                canonical: false,
+                associative: false,
+                defer_final_cap: true,
+                query_refiner: false,
+                persist_knowledge: false,
+            },
+            clocks: StageClocks {
+                now_ms: host.now_ms(),
+                temporal_now_ms: host.now_ms(),
+                valid_at: None,
+            },
+        },
+        &Denials,
+    )
+    .unwrap();
+    assert!(store
+        .lexical_ids(&query.query, 40)
+        .unwrap()
+        .contains(&foreign.id));
+    assert!(
+        stages
+            .rejections
+            .iter()
+            .any(|r| r.memory_id == foreign.id && r.stage == "initial-acl"),
+        "{:?}",
+        stages.rejections
+    );
+    assert!(!stages.candidate_ids.contains(&foreign.id));
     let result = recall(&engine, &input);
     assert_eq!(result["degraded"], Value::Null);
     let seen = seen.lock().unwrap();
