@@ -174,3 +174,46 @@ fn process_requires_absolute_paths_and_checks_the_size_returned_by_the_codec() {
         assert_eq!(host.0.get(), calls);
     }
 }
+
+#[test]
+fn oversized_remux_stdout_stops_before_the_poster() {
+    struct CodecHost(RefCell<Vec<Codec>>);
+    impl ProcessPort for CodecHost {
+        fn run(
+            &self,
+            codec: Codec,
+            _: &[OsString],
+            cap: usize,
+            _: Instant,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Vec<u8>, Error> {
+            self.0.borrow_mut().push(codec);
+            Ok(match codec {
+                Codec::Ffprobe => br#"{"streams":[{"codec_type":"video","width":16,"height":16,"avg_frame_rate":"1/1"}],"format":{"duration":"1"}}"#.to_vec(),
+                Codec::Ffmpeg => vec![b' '; cap + 1],
+            })
+        }
+    }
+    let host = CodecHost(RefCell::default());
+    let root = std::env::temp_dir();
+    let request = VideoRequest {
+        paths: VideoPaths {
+            input: &root.join("fixture.mp4"),
+            output: &root.join("remux.mp4"),
+            poster: &root.join("poster.jpg"),
+        },
+        format: "mp4".parse().unwrap(),
+        prompt: None,
+    };
+    assert_eq!(
+        video::process(
+            &host,
+            &request,
+            Instant::now() + Duration::from_secs(2),
+            &|| false
+        )
+        .err(),
+        Some(Error::InvalidResponse)
+    );
+    assert_eq!(*host.0.borrow(), [Codec::Ffprobe, Codec::Ffmpeg]);
+}

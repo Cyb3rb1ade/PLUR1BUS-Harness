@@ -28,6 +28,8 @@ struct Host {
     address: SocketAddr,
     waits: RefCell<Vec<u64>>,
     credentials: Cell<usize>,
+    credential_value: Option<&'static str>,
+    secondary: Option<SocketAddr>,
     pins: Cell<usize>,
     cancelled: Arc<AtomicBool>,
 }
@@ -38,6 +40,8 @@ impl Host {
             address,
             waits: RefCell::new(Vec::new()),
             credentials: Cell::new(0),
+            credential_value: None,
+            secondary: None,
             pins: Cell::new(0),
             cancelled: Arc::new(AtomicBool::new(false)),
         }
@@ -47,12 +51,15 @@ impl Host {
 impl Ports for Host {
     fn pin(&self, endpoint: &Url, _: Instant) -> Option<SocketAddr> {
         self.pins.set(self.pins.get() + 1);
-        (endpoint.port() == Some(self.address.port())).then_some(self.address)
+        [Some(self.address), self.secondary]
+            .into_iter()
+            .flatten()
+            .find(|addr| endpoint.port() == Some(addr.port()))
     }
 
     fn credential(&self, _: Auth, _: Instant) -> Result<Option<String>> {
         self.credentials.set(self.credentials.get() + 1);
-        Ok(None)
+        Ok(self.credential_value.map(str::to_owned))
     }
 
     fn random(&self) -> f64 {
@@ -347,4 +354,101 @@ fn image_checks_declared_lengths_before_reading_or_decoding() {
     server.join().unwrap();
     let over = "!".repeat((64 * 1024 * 1024_usize).div_ceil(3) * 4 + 1);
     assert_eq!(client.image(&over, deadline).err(), Some(Error::TooLarge));
+}
+
+#[test]
+fn media_redirect_never_contacts_the_second_origin_or_reads_its_credential() {
+    let sink = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let destination = format!("http://{}/output", sink.local_addr().unwrap());
+    let source = FakeServer::start(&json!({"transport":"http","exchanges":[{
+        "request":{"method":"GET","path":"/output"},
+        "response":{"status":302,"headers":{"location":destination}}
+    }]}));
+    let mut host = Host::local(source.addr);
+    host.credential_value = Some("fixture-only");
+    let base = format!("http://{}", source.addr);
+    let client = Client::new(
+        &host,
+        &base,
+        Options {
+            cleartext: Some(Cleartext::Loopback),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    // Media permits local downloads only without attaching provider credentials.
+    assert!(client
+        .stream(&format!("{base}/output"), true, deadline)
+        .is_err());
+    assert_eq!(source.received().len(), 1);
+    assert!(source.received()[0]["headers"]["authorization"].is_null());
+    let client = Client::new(
+        &host,
+        "https://provider.invalid",
+        Options {
+            auth: Auth::Bearer,
+            download_hosts: &["assets.invalid"],
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let pins = host.pins.get();
+    assert_eq!(
+        client
+            .stream("https://assets.invalid/output", true, deadline)
+            .err(),
+        Some(Error::BackendUnavailable)
+    );
+    assert_eq!(
+        client.stream(&destination, true, deadline).err(),
+        Some(Error::BackendUnavailable)
+    );
+    assert_eq!(host.pins.get(), pins);
+    assert_eq!(host.credentials.get(), 0);
+    assert_eq!(
+        sink.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+#[ignore = "run tests/fixtures/media_redirect_tls.py with the test binary in its isolated Linux network"]
+fn authenticated_https_redirect_leaves_the_second_origin_untouched() {
+    let ip = std::net::Ipv4Addr::new(192, 0, 2, 18);
+    let source_port: u16 = std::env::var("MEDIA_FIXTURE_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let source = SocketAddr::from((ip, source_port));
+    let target = std::net::TcpListener::bind((ip, 0)).unwrap();
+    target.set_nonblocking(true).unwrap();
+    let mut host = Host::local(source);
+    host.secondary = Some(target.local_addr().unwrap());
+    host.credential_value = Some("fixture-only");
+    let base = format!("https://{source}");
+    let client = Client::new(
+        &host,
+        &base,
+        Options {
+            auth: Auth::Bearer,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let url = format!("{base}/output/{}", target.local_addr().unwrap().port());
+    assert!(client
+        .stream(&url, true, Instant::now() + Duration::from_secs(3))
+        .is_err());
+    assert_eq!(host.credentials.get(), 1);
+    assert_eq!(
+        std::fs::read_to_string(std::env::var_os("MEDIA_FIXTURE_RECEIPT").unwrap()).unwrap(),
+        "bearer received"
+    );
+    assert_eq!(host.pins.get(), 1);
+    assert_eq!(
+        target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

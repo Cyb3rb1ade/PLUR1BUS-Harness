@@ -556,6 +556,12 @@ fn a_changed_signed_endpoint_and_an_off_origin_redirect_leave_post_unsent() {
         Error::Denied
     );
     assert_eq!(redirected.received().len(), 1);
+    let records = p.records.borrow();
+    assert!(records.contains(&Record::Released));
+    assert!(
+        !records.contains(&Record::Settled(0)),
+        "a denied redirect cannot settle a successful card hop"
+    );
 }
 
 #[test]
@@ -1136,4 +1142,87 @@ fn default_cleartext_policy_rejects_shared_and_overlay_ips_and_https_respects_lo
         assert!(!records.contains(&Record::CredentialRead));
         assert!(!records.contains(&Record::Attempted));
     }
+}
+
+#[test]
+fn a_signed_card_cannot_authorize_a_different_port() {
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    other.set_nonblocking(true).unwrap();
+    let server = FakeServer::start(&json!({"transport":"http","exchanges":[discovery(DISCOVERY,
+        json!({"status":200,"body":signed_card(other.local_addr().unwrap(),"/rpc")})
+    )]}));
+    let policy = PolicyFixture::new(server.addr);
+    let registration = peer(server.addr);
+    let client = Client::new(&policy, Limits::default()).unwrap();
+    assert_eq!(
+        client.confirm(call(&registration)).err(),
+        Some(Error::CardSignature)
+    );
+    assert_eq!(server.received().len(), 1);
+    assert_eq!(
+        other.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn declared_card_length_has_priority_over_a_missing_card_body() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        for line in BufReader::new(&socket).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 65\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let policy = PolicyFixture::new(address);
+    let registration = peer(address);
+    let client = Client::new(
+        &policy,
+        Limits {
+            card_bytes: 64,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        client.confirm(call(&registration)).err(),
+        Some(Error::TooLarge)
+    );
+    task.join().unwrap();
+}
+
+#[test]
+fn removing_only_a_reply_key_records_redaction() {
+    let mut result = success_task();
+    result[KEY] = json!("ordinary value");
+    let server = ready_fixture(rpc_response(result));
+    let policy = PolicyFixture::new(server.addr);
+    let registration = peer(server.addr);
+    let client = Client::new(&policy, Limits::default()).unwrap();
+    let Output::Json(reply) = client
+        .perform(
+            call(&registration),
+            Operation::Get {
+                task: "task-example",
+                history: None,
+            },
+            "rpc-fixture",
+        )
+        .unwrap()
+    else {
+        panic!("expected JSON");
+    };
+    assert!(reply.value.get(KEY).is_none());
+    assert_eq!(
+        reply.provenance.transformed_by,
+        [plur1bus_providers::provenance::Transformation::Redact]
+    );
 }

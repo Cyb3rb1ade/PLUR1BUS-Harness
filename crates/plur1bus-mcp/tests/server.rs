@@ -273,8 +273,41 @@ fn assert_stalled_stdio_write(count: usize) {
         }
     }
 
+    struct Pending {
+        entered: mpsc::SyncSender<()>,
+        ended: mpsc::SyncSender<bool>,
+    }
+    impl Host for Pending {
+        fn admit(&self, _: &Actor, _: &str) -> bool {
+            true
+        }
+        fn call(
+            &self,
+            _: &Actor,
+            _: &str,
+            _: Map<String, Value>,
+            _: Instant,
+            cancelled: &dyn Fn() -> bool,
+        ) -> Result<Value, Error> {
+            self.entered.send(()).unwrap();
+            let until = Instant::now() + Duration::from_secs(2);
+            while !cancelled() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.ended.send(cancelled()).unwrap();
+            Err(Error::Timeout)
+        }
+    }
+    let (entered, started) = mpsc::sync_channel(1);
+    let (ended, cancellation) = mpsc::sync_channel(1);
     let actor = Actor::new("fixture-agent", "fixture-person").unwrap();
-    let server = Server::new(actor, vec![echo_tool()], Arc::new(Echo::default()), 30_000).unwrap();
+    let server = Server::new(
+        actor,
+        vec![echo_tool()],
+        Arc::new(Pending { entered, ended }),
+        30_000,
+    )
+    .unwrap();
     let (client, peer) = tokio::io::duplex(4096);
     let (client_read, mut client_write) = tokio::io::split(client);
     let (peer_read, peer_write) = tokio::io::split(peer);
@@ -316,6 +349,8 @@ fn assert_stalled_stdio_write(count: usize) {
             .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
             .await
             .unwrap();
+        client_write.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"tools/call\",\"params\":{\"name\":\"alpha.echo\",\"arguments\":{\"msg\":\"pending\"}}}\n").await.unwrap();
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
         for id in 1..=count {
             let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/list"});
             client_write.write_all(format!("{request}\n").as_bytes()).await.unwrap();
@@ -325,6 +360,7 @@ fn assert_stalled_stdio_write(count: usize) {
     let outcome = result.recv_timeout(Duration::from_secs(2));
     let _ = stop.send(true);
     server_thread.join().unwrap();
+    assert_eq!(cancellation.recv_timeout(Duration::from_secs(1)), Ok(true));
     assert_eq!(outcome, Ok(Err(Error::Backpressure)));
 }
 

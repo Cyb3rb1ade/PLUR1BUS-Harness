@@ -237,14 +237,25 @@ fn a_fragmented_message_has_its_own_limit() {
 
 #[test]
 fn websocket_handshake_limits_the_retry_interval_to_one_hour() {
-    use std::io::{BufRead, BufReader, Write};
-    for (value, expected) in [
-        ("3601", Some(3_600_000)),
-        ("0.25", Some(250)),
-        (".5", None),
-        ("1.", None),
+    assert_handshake_retry(&[("3600", Some(3_600_000)), ("3600.001", Some(3_600_000))]);
+}
+
+#[test]
+fn websocket_handshake_converts_http_dates_relative_to_the_port_clock() {
+    assert_handshake_retry(&[
         ("Thu, 01 Jan 1970 00:00:07 GMT", Some(7000)),
-    ] {
+        ("Thu, 01 Jan 1970 01:00:01 GMT", Some(3_600_000)),
+    ]);
+}
+
+#[test]
+fn websocket_handshake_accepts_decimal_seconds_with_complete_digits() {
+    assert_handshake_retry(&[("0.25", Some(250)), (".5", None), ("1.", None)]);
+}
+
+fn assert_handshake_retry(cases: &[(&'static str, Option<u64>)]) {
+    use std::io::{BufRead, BufReader, Write};
+    for &(value, expected) in cases {
         let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = server.local_addr().unwrap();
         let thread = std::thread::spawn(move || {

@@ -258,7 +258,7 @@ fn tool_results_replay_the_recorded_provenance_and_content_budget() {
 
     let raw = json!({"content":[{"type":"fixture","_meta":{"label":"ordinary fixture"}}],
                       "structuredContent":{"unit":"m"}});
-    let invoke = |limit| {
+    let invoke = |raw: &Value, limit| {
         let registry = Registry::new(Arc::new(Replay(raw.clone())));
         let mut definition = def(Scope::Installation);
         definition.max_result_bytes = limit;
@@ -276,12 +276,20 @@ fn tool_results_replay_the_recorded_provenance_and_content_budget() {
             Instant::now() + Duration::from_secs(2),
         )
     };
-    let full = invoke(1024).unwrap();
+    let changed = invoke(
+        &json!({"content":[{"type":"text","text":"sample-marker"}]}),
+        1024,
+    )
+    .unwrap();
+    assert_eq!(changed["content"][0]["text"], "[REDACTED]");
+    assert_eq!(changed["provenance"]["transformedBy"], json!(["redact"]));
+    let full = invoke(&raw, 1024).unwrap();
+    assert_eq!(full["provenance"]["transformedBy"], json!([]));
     assert_eq!(full["content"], raw["content"]);
     assert_eq!(full["structuredContent"], raw["structuredContent"]);
     let bytes = serde_json::to_vec(&full).unwrap().len();
-    assert_eq!(invoke(bytes), Ok(full));
-    assert_eq!(invoke(bytes - 1), Err(RegistryError::ResultLimit));
+    assert_eq!(invoke(&raw, bytes), Ok(full));
+    assert_eq!(invoke(&raw, bytes - 1), Err(RegistryError::ResultLimit));
 
     let fixture: Value =
         serde_json::from_str(include_str!("../../../fixtures/parity/mcp/provenance.json")).unwrap();

@@ -384,3 +384,41 @@ fn cancellation_after_headers_also_closes_bodyless_responses_and_redirects() {
         assert_eq!(pin.seen.lock().unwrap().len(), total);
     }
 }
+
+#[test]
+fn oversized_declared_identity_body_is_refused_before_reading_it() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        for line in BufReader::new(&stream).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let pin = Pin {
+        address,
+        seen: Default::default(),
+    };
+    let headers = HeaderMap::new();
+    let mut options = Options::get(
+        &headers,
+        "fixture",
+        "*/*",
+        Instant::now() + Duration::from_secs(2),
+    );
+    options.max_bytes = 8;
+    assert_eq!(
+        http::request(&format!("http://{address}/"), &options, &pin, &|| false).err(),
+        Some(Failure::TooLarge)
+    );
+    peer.join().unwrap();
+}

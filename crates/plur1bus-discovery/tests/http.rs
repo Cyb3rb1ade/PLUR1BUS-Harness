@@ -518,3 +518,74 @@ fn cancelled_during_slow_admission() {
         assert_eq!(reason, "aborted");
     });
 }
+
+#[test]
+fn foreign_location_on_the_last_hop_preserves_the_origin_error() {
+    let exchanges: Vec<_> = [("/models","/two"),("/two","/three"),("/three","/four"),
+        ("/four","https://other.invalid/models")].into_iter().map(|(path, location)| json!({
+        "request":{"method":"GET","path":path}, "response":{"status":302,"headers":{"location":location}}
+    })).collect();
+    let server = FakeServer::start(&json!({"transport":"http","exchanges":exchanges}));
+    let host = WireHost {
+        address: server.addr,
+    };
+    let uri = format!("http://{}", server.addr).parse().unwrap();
+    let mut http = Http::new(&host, &uri, "fixture", None, true).unwrap();
+    let result = scanners::scan(
+        Scanner::OpenAi,
+        false,
+        &mut http,
+        Instant::now() + Duration::from_secs(3),
+        &|| false,
+    );
+    assert_eq!(result.err().unwrap().reason, "redirect_foreign_origin");
+    assert_eq!(server.received().len(), 4);
+}
+
+#[test]
+fn cancellation_of_an_incomplete_page_is_reported_to_the_scanner() {
+    let server = FakeServer::start(&json!({"transport":"http","exchanges":[{
+        "request":{"method":"GET","path":"/models"},"response":{"status":200,
+        "headers":{"content-type":"application/json"},"chunksBase64":["ew==","fQ=="],"chunkGapMs":400}
+    }]}));
+    let host = Fixture(server.addr);
+    let uri = format!("http://{}", server.addr).parse().unwrap();
+    let mut http = Http::new(&host, &uri, "fixture", None, true).unwrap();
+    let result = scanners::scan(
+        Scanner::OpenAi,
+        false,
+        &mut http,
+        Instant::now() + Duration::from_secs(2),
+        &|| server.first_http_chunk_at().is_some(),
+    );
+    assert_eq!(result.err(), Some(Error::network("aborted")));
+    assert_eq!(server.received().len(), 1);
+}
+
+#[test]
+fn discovery_binds_even_an_absolute_looking_page_path_to_its_base_origin() {
+    use plur1bus_discovery::scanners::{Page, Port};
+    let server = FakeServer::start(&json!({"transport":"http","exchanges":[{
+        "request":{"method":"GET","path":"//other.invalid/models"},
+        "response":{"status":200,"body":{"data":[]}}
+    }]}));
+    let host = WireHost {
+        address: server.addr,
+    };
+    let uri = format!("http://{}", server.addr).parse().unwrap();
+    let mut http = Http::new(&host, &uri, "fixture", None, true).unwrap();
+    let bytes = http
+        .get(Page {
+            path: "//other.invalid/models",
+            query: vec![],
+            headers: Default::default(),
+            deadline: Instant::now() + Duration::from_secs(2),
+            max_bytes: 128,
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({"data":[]})
+    );
+    assert_eq!(server.received().len(), 1);
+}

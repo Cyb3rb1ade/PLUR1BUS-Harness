@@ -342,3 +342,45 @@ fn native_render_keeps_a_linked_image_off_the_network() {
     );
     assert_eq!(std::fs::read_dir(work.path()).unwrap().count(), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_browser_process_does_not_inherit_an_unrelated_parent_variable() {
+    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    const MARKER: &str = "PLUR1BUS_REVIEW_FIXTURE_PARENT_ENV";
+    if std::env::var(MARKER).as_deref() != Ok("present") {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "the_browser_process_does_not_inherit_an_unrelated_parent_variable",
+            ])
+            .env(MARKER, "present")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let binary = work.path().join("renderer");
+    let root = work.path().join("private");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+printf '%s' "${PLUR1BUS_REVIEW_FIXTURE_PARENT_ENV-unset}" > "${0%/*}/observed"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = Chromium::new(&binary, &root).print_pdf(
+        "<p>Page</p>",
+        Control {
+            deadline: Instant::now() + Duration::from_secs(2),
+            cancelled: &|| false,
+        },
+    );
+    assert_eq!(
+        fs::read_to_string(work.path().join("observed")).unwrap(),
+        "unset"
+    );
+}

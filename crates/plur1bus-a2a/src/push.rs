@@ -440,6 +440,71 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_declared_diagnostic_releases_the_peer_before_the_read_timeout() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        // Measure at the receiver, after the POST is complete. A scheduler
+        // interruption can only enlarge a sample, so retain the fastest of three.
+        let mut fastest = Duration::MAX;
+        for _ in 0..3 {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let peer = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut length = None;
+                for field in reader.by_ref().lines() {
+                    let field = field.unwrap().to_ascii_lowercase();
+                    if field.is_empty() {
+                        break;
+                    }
+                    if let Some(value) = field.strip_prefix("content-length:") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+                reader.read_exact(&mut vec![0; length.unwrap()]).unwrap();
+                drop(reader);
+                let start = Instant::now();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    MAX_DIAGNOSTIC + 1
+                )
+                .unwrap();
+                assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+                start.elapsed()
+            });
+            let denied = json!([]);
+            let port = FixturePort {
+                resume: true,
+                denied: &denied,
+                admitted: Default::default(),
+                waits: Default::default(),
+            };
+            assert_eq!(
+                deliver(
+                    &port,
+                    &config(&format!("http://cb.invalid:{}/report", addr.port())),
+                    &json!({"id":"report"}),
+                    window(),
+                    Limits::default()
+                ),
+                Ok(Delivery::Delivered)
+            );
+            assert_eq!(port.admitted.borrow().len(), 1);
+            fastest = fastest.min(peer.join().unwrap());
+        }
+        assert!(
+            fastest < DIAGNOSTIC_TIME * 4 / 5,
+            "peer was held for {fastest:?}"
+        );
+    }
+
+    #[test]
     fn accepted_status_with_a_diagnostic_stalled_until_the_host_deadline() {
         use std::{
             io::{BufRead, BufReader, Read, Write},

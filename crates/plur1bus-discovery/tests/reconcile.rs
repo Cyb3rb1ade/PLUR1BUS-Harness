@@ -72,3 +72,28 @@ fn metadata_reload_changes_table_rows_and_preserves_overrides() {
         );
     }
 }
+
+#[test]
+fn an_available_manually_sourced_model_is_preserved_by_a_scan() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/parity/discovery/reconcile.json"
+    ))
+    .unwrap();
+    let mut input: Input = serde_json::from_value(fixture["cases"][0]["input"].clone()).unwrap();
+    let table = Metadata::load(include_str!(
+        "../../../packages/core/catalog/model-metadata.json"
+    ))
+    .unwrap();
+    let previous = reconcile::apply(&input, &table).unwrap();
+    input.catalog = previous.catalog;
+    let model = &mut input.catalog.models[0];
+    model.source = reconcile::Source::Manual;
+    let id = model.id.clone();
+    let before = serde_json::to_value(&*model).unwrap();
+    assert_eq!(before["status"], "available");
+    let output = reconcile::apply(&input, &table).unwrap();
+    assert!(output.shadowed.contains(&id));
+    assert!(!output.unavailable.contains(&id));
+    let after = output.catalog.models.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(serde_json::to_value(after).unwrap(), before);
+}

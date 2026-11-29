@@ -303,3 +303,108 @@ fn polly_stops_submitting_billable_sentences_when_the_audio_budget_is_spent() {
     assert_eq!(chunks, [vec![1, 0]]);
     assert_eq!(host.synthesis.borrow().len(), 1);
 }
+
+#[test]
+fn cancellation_during_a_signed_read_precedes_the_read_error() {
+    use std::{cell::Cell, io, rc::Rc};
+    struct Cancel(Rc<Cell<bool>>);
+    impl Read for Cancel {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            self.0.set(true);
+            Err(io::Error::other("fixture ended"))
+        }
+    }
+    impl Ports for Cancel {
+        fn wall_time(&self) -> std::time::SystemTime {
+            std::time::UNIX_EPOCH
+        }
+        fn pin(&self, _: &Url, _: Instant) -> Option<SocketAddr> {
+            None
+        }
+        fn cancelled(&self) -> bool {
+            self.0.get()
+        }
+    }
+    impl SignedRequests for Cancel {
+        fn synthesize(&self, _: &Request<'_>, _: Instant) -> Result<Box<dyn Read>, Error> {
+            Ok(Box::new(Self(self.0.clone())))
+        }
+        fn describe_voices(&self, _: Option<&str>, _: Instant) -> Result<Box<dyn Read>, Error> {
+            Err(Error::Unsupported)
+        }
+    }
+    let host = Cancel(Default::default());
+    let options = Options {
+        voice: "FixtureVoice",
+        ..Default::default()
+    };
+    assert_eq!(
+        synthesize(&host, "Weather", &options, Duration::from_secs(2)).err(),
+        Some(Error::Aborted)
+    );
+    assert!(host.cancelled());
+}
+
+#[test]
+fn blank_line_remains_part_of_unfinished_input_until_a_sentence_starts() {
+    let host = Fixture {
+        limit: 32,
+        pages: vec![],
+        audio: vec![1, 0],
+        synthesis: Default::default(),
+        lists: Default::default(),
+    };
+    let options = Options {
+        voice: "FixtureVoice",
+        ..Default::default()
+    };
+    let whitespace = " ".repeat(1024 * 1024);
+    assert_eq!(
+        plur1bus_voice_providers::polly::synthesize_stream(
+            &host,
+            ["\n", whitespace.as_str()],
+            &options,
+            None,
+            Duration::from_secs(2),
+            |_| Ok(())
+        ),
+        Err(Error::InvalidRequest)
+    );
+    assert!(host.synthesis.borrow().is_empty());
+}
+
+#[test]
+fn a_polly_sink_timeout_after_audio_is_non_retryable() {
+    let host = Fixture {
+        limit: 32,
+        pages: vec![],
+        audio: vec![1, 0],
+        synthesis: Default::default(),
+        lists: Default::default(),
+    };
+    let options = Options {
+        voice: "FixtureVoice",
+        ..Default::default()
+    };
+    let mut delivered = 0;
+    let result = plur1bus_voice_providers::polly::synthesize_stream(
+        &host,
+        ["First! Next!"],
+        &options,
+        None,
+        Duration::from_secs(2),
+        |audio| {
+            assert_eq!(audio.bytes, [1, 0]);
+            delivered += 1;
+            Err(Error::Timeout)
+        },
+    );
+    assert_eq!(
+        result,
+        Err(Error::AfterAudio(
+            plur1bus_voice_providers::http::AudioFailure::Timeout
+        ))
+    );
+    assert_eq!(delivered, 1);
+    assert_eq!(host.synthesis.borrow().len(), 1);
+}

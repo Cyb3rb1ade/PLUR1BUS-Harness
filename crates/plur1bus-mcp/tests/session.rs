@@ -386,7 +386,10 @@ fn a_legacy_event_stream_waits_before_reopening() {
     while gets() == 1 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
+    let first_chunk = fixture.first_http_chunk_at().unwrap();
     assert_eq!(gets(), 2);
+    // Allow polling jitter when observing the second request.
+    assert!(first_chunk.elapsed() >= Duration::from_millis(980));
     session.close().unwrap();
 }
 
@@ -687,5 +690,35 @@ fn http_peer_collects_a_ready_reply_while_another_callback_is_pending() {
     assert!(!received("file:///fixture/slow"));
     release.send(()).unwrap();
     until_received("file:///fixture/slow");
+    session.close().unwrap();
+}
+
+#[test]
+fn listing_rejects_repeated_wire_names_across_pages() {
+    let post = |id, result| {
+        json!({"request":{"method":"POST","path":"/mcp"},
+        "response":{"status":200,"body":{"jsonrpc":"2.0","id":id,"result":result}}})
+    };
+    let tool = json!({"name":"unit","inputSchema":{"type":"object"}});
+    let fixture = FakeServer::start(&json!({"transport":"http","exchanges":[
+        post(0,json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+            "serverInfo":{"name":"fixture","version":"1"}})),
+        {"request":{"method":"POST","path":"/mcp"},"response":{"status":202,"chunksBase64":[]}},
+        post(1,json!({"tools":[tool],"nextCursor":"second"})), post(2,json!({"tools":[tool]}))
+    ]}));
+    let session = Session::open_http(HttpOptions {
+        endpoint: format!("http://{}/mcp", fixture.addr),
+        admission: Arc::new(Pin(fixture.addr)),
+        bearer: None,
+        headers: Default::default(),
+        protocol: Protocol::Legacy,
+        timing: Timing::default(),
+    })
+    .unwrap();
+    assert_eq!(
+        session.invoke(Call::ListTools, Instant::now() + Duration::from_secs(3)),
+        Err(plur1bus_mcp::session::Error::Protocol)
+    );
+    assert_eq!(fixture.received().len(), 4);
     session.close().unwrap();
 }

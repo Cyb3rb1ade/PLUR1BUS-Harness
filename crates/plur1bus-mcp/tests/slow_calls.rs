@@ -317,3 +317,35 @@ async fn all_eight_host_workers_can_run_before_the_first_reply() {
     stop.send(true).unwrap();
     assert_eq!(served.join().unwrap(), Ok(()));
 }
+
+#[tokio::test]
+async fn a_tool_reply_can_use_more_than_the_ping_reservation() {
+    struct Description;
+    impl plur1bus_mcp::server::Host for Description {
+        fn admit(&self, _: &plur1bus_mcp::server::Actor, _: &str) -> bool {
+            true
+        }
+        fn call(
+            &self,
+            _: &plur1bus_mcp::server::Actor,
+            _: &str,
+            _: serde_json::Map<String, Value>,
+            _: Instant,
+            _: &dyn Fn() -> bool,
+        ) -> Result<Value, plur1bus_mcp::server::Error> {
+            Ok(json!("w".repeat(512)))
+        }
+    }
+    let (client, stop, served) = server_with_host(Arc::new(Description), Duration::from_secs(2));
+    let mut p = BufReader::new(client);
+    initialize_client(&mut p).await;
+    tool_call(&mut p, 19, "slow").await;
+    let reply = tokio::time::timeout(Duration::from_secs(2), read(&mut p))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply["id"], 19);
+    assert!(reply["result"].to_string().contains(&"w".repeat(512)));
+    stop.send(true).unwrap();
+    assert_eq!(served.join().unwrap(), Ok(()));
+}
