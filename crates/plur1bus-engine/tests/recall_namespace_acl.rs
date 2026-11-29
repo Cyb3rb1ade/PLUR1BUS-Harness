@@ -396,6 +396,7 @@ fn pipeline<'a>(
         tombstones: None,
         cancel,
         limits: StageLimits {
+            score_scale: Default::default(),
             top_n: 4,
             candidate_top_k: 40,
             candidate_hard_limit: 100,
@@ -404,6 +405,7 @@ fn pipeline<'a>(
             canonical_max_items: 2,
         },
         flags: StageFlags {
+            hybrid: false,
             canonical: false,
             associative: false,
             defer_final_cap: true,
