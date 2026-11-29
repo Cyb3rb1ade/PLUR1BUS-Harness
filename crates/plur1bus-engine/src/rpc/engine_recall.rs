@@ -29,7 +29,7 @@ use crate::{
         pattern_source::BoundPatternSource,
         render::{RenderError, RenderRequest},
         runtime::{self, DiagnosticSelection, RuntimeRequest},
-        score::EmotionalRecallState,
+        score::{EmotionalRecallState, ScoreScale},
         stages::{StageClocks, StageFlags, StageLimits},
         tombstone_mask::TombstoneMask,
     },
@@ -65,6 +65,8 @@ struct Foreground<'a> {
     options: &'a RecallOptions,
     raw: Value,
     overrides: Value,
+    embedder: Arc<dyn crate::embedding::EmbeddingProvider>,
+    score_scale: ScoreScale,
     reranker: Option<Arc<dyn crate::embedding::Reranker>>,
     missing_reranker: bool,
     started: Instant,
@@ -75,7 +77,6 @@ enum RecallAccess<'a> {
     Foreground,
     Diagnostic {
         routes: &'a dyn StoreRoutes,
-        embedder: &'a dyn crate::embedding::EmbeddingProvider,
         candidate_pool: usize,
         selection: &'a mut DiagnosticSelection,
     },
@@ -182,6 +183,7 @@ pub(super) fn compare(
     let missing_reranker =
         options.reranker == Some(RecallOptionsReranker::On) && reranker.is_none();
     let embedder = engine.embedding.diagnostic_embedder();
+    let score_scale = ScoreScale::configured(&raw["recall"], embedder.identity())?;
     let now = host.now_ms();
     let mood = engine.mood.snapshot(query, caller).ok();
     let mut cases = Vec::with_capacity(POOLS.len());
@@ -200,6 +202,8 @@ pub(super) fn compare(
             options,
             raw: raw.clone(),
             overrides: overrides.clone(),
+            embedder: embedder.clone(),
+            score_scale,
             reranker: reranker.clone(),
             missing_reranker,
             started,
@@ -215,7 +219,6 @@ pub(super) fn compare(
             mood.as_ref(),
             RecallAccess::Diagnostic {
                 routes: &routes,
-                embedder: embedder.as_ref(),
                 candidate_pool,
                 selection: &mut selection,
             },
@@ -292,6 +295,8 @@ pub(super) fn run(
         return engine_warm::result(&control, degraded, missing_reranker);
     };
     control.timer.record("entry", control.timer.elapsed_ms());
+    let embedder = engine.embedding.pipeline_embedder();
+    let score_scale = ScoreScale::configured(&raw["recall"], embedder.identity())?;
     let request = Foreground {
         engine,
         base,
@@ -299,6 +304,8 @@ pub(super) fn run(
         options,
         raw,
         overrides,
+        embedder,
+        score_scale,
         reranker,
         missing_reranker,
         started,
@@ -439,6 +446,8 @@ fn retrieve(
         ref raw,
         ref overrides,
         ref reranker,
+        ref embedder,
+        score_scale,
         missing_reranker,
         started,
         caller,
@@ -451,19 +460,12 @@ fn retrieve(
         return empty(control, Value::Null).map(Served::Announced);
     }
     let pools;
-    let foreground_embedder;
-    let (routes, embedder) = match &access {
+    let routes: &dyn StoreRoutes = match &access {
         RecallAccess::Foreground => {
             pools = engine.live_stores.recall_pools()?;
-            foreground_embedder = engine.embedding.pipeline_embedder();
-            (
-                pools.as_ref() as &dyn StoreRoutes,
-                foreground_embedder.as_ref(),
-            )
+            pools.as_ref()
         }
-        RecallAccess::Diagnostic {
-            routes, embedder, ..
-        } => (*routes, *embedder),
+        RecallAccess::Diagnostic { routes, .. } => *routes,
     };
     let read_only = matches!(access, RecallAccess::Diagnostic { .. });
     let neo = engine_warm::neo_root(&raw["neo"], base);
@@ -483,7 +485,7 @@ fn retrieve(
         identity_providers: &[],
         context,
         denials: &Denials,
-        embedder,
+        embedder: embedder.as_ref(),
         reranker: reranker.as_deref(),
         workspace_dir: workspace,
         edges: &[],
@@ -491,6 +493,7 @@ fn retrieve(
         tombstones: Some(&tombstones),
         cancel: caller,
         limits: StageLimits {
+            score_scale,
             top_n,
             candidate_top_k: top_k,
             candidate_hard_limit: CANDIDATE_HARD_LIMIT,
