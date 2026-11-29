@@ -134,6 +134,7 @@ impl Fixture {
             bound_graph: None,
             tombstones: None,
             limits: StageLimits {
+                score_scale: Default::default(),
                 top_n: 12,
                 candidate_top_k: 40,
                 candidate_hard_limit: 100,
@@ -142,6 +143,7 @@ impl Fixture {
                 canonical_max_items: 5,
             },
             flags: StageFlags {
+                hybrid: false,
                 canonical: true,
                 associative: false,
                 defer_final_cap: true,

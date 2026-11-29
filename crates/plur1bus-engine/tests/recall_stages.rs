@@ -372,6 +372,7 @@ fn workspace_for(root: &Path, scenario: &Value) -> Option<PathBuf> {
 
 fn limits_of(scenario: &Value) -> StageLimits {
     StageLimits {
+        score_scale: Default::default(),
         top_n: usize_field(scenario, "topN"),
         candidate_top_k: usize_field(scenario, "candidateTopK"),
         candidate_hard_limit: usize_field(scenario, "candidateHardLimit"),
@@ -383,6 +384,7 @@ fn limits_of(scenario: &Value) -> StageLimits {
 
 fn flags_of(scenario: &Value) -> StageFlags {
     StageFlags {
+        hybrid: false,
         canonical: scenario["knowledge"].is_object(),
         associative: scenario["associativeEnabled"].as_bool().unwrap(),
         defer_final_cap: scenario["deferFinalCap"].as_bool().unwrap(),
