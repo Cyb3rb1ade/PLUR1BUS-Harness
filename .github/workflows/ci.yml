@@ -234,6 +234,16 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' && needs.changes.outputs.rust == 'true' }}
         shell: pwsh
         run: ./scripts/ci/test-windows-wire.ps1
+      - name: Linux media authenticated HTTPS redirect
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.changes.outputs.rust == 'true' }}
+        shell: bash
+        run: |
+          binary=$(cargo test --locked -p plur1bus-media --test http --no-run --message-format=json |
+            jq -ers 'map(select(.reason == "compiler-artifact" and .target.name == "http" and .executable != null)) |
+              if length == 1 then .[0].executable else error("expected one media HTTP test executable") end')
+          sudo ip address add 192.0.2.18/32 dev lo
+          trap 'sudo ip address del 192.0.2.18/32 dev lo' EXIT
+          python3 crates/plur1bus-media/tests/fixtures/media_redirect_tls.py "$binary"
       - name: run Rust workspace tests
         if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
         shell: bash
@@ -453,6 +463,16 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' && needs.changes.outputs.rust == 'true' }}
         shell: pwsh
         run: ./scripts/ci/test-windows-wire.ps1
+      - name: Linux media authenticated HTTPS redirect
+        if: ${{ !cancelled() && runner.os == 'Linux' && needs.changes.outputs.rust == 'true' }}
+        shell: bash
+        run: |
+          binary=$(cargo test --locked -p plur1bus-media --test http --no-run --message-format=json |
+            jq -ers 'map(select(.reason == "compiler-artifact" and .target.name == "http" and .executable != null)) |
+              if length == 1 then .[0].executable else error("expected one media HTTP test executable") end')
+          sudo ip address add 192.0.2.18/32 dev lo
+          trap 'sudo ip address del 192.0.2.18/32 dev lo' EXIT
+          python3 crates/plur1bus-media/tests/fixtures/media_redirect_tls.py "$binary"
       - name: run Rust workspace tests
         if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}
         shell: bash
