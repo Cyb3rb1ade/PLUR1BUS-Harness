@@ -3495,6 +3495,12 @@ sessions keep their own pool of half the processors (`media/session.rs`); they w
 and the two pools were not measured together.
 
 
+### Exact and lexical recall (RE-D12 and RE-D15)
+
+Native `recall.hybridEnabled` opts into exact ID and metadata lookup, BM25 over German and English terms, and vector retrieval. The physical `memories` table supplies every returned row. The query's validity window, lifecycle, row authorization and committed tombstones apply before reranking or display. Each source contributes at most one reciprocal rank per ID, with denominator offset 60. Equal totals retain source discovery order.
+
+The writer maintains a separate Lance table named `_lexical`. It indexes the analyzed text and summary with whitespace tokenization on both fields. The match query uses OR, unit boosts and no stored positions. The watermark in `lexical-state.json` records the memories version and analyzer version. A repair compares SHA-256 over text, NUL, summary, NUL and status. It adds missing rows, updates changed terms and deletes terms for absent or inactive rows. A store-local file lock serializes repair. Read-only leases can consume an existing index. Writers can rebuild an index from committed text without loading a model.
+
 ### Group reasoning filter (D137 Ü2)
 
 The native input filter checks the start of the supplied group message bodies. It strips one transport label followed by a colon and whitespace, with a limit of 80 UTF-16 units inside brackets and 61 for a plain label. A plain display name can start with a bracketed tag. It accepts the effective enable flag, the configured prefix list and the channel adapter's verified sender identifier. An individual exact entry in `allowFrom` or `groupAllowFrom` exempts that sender. Wildcard entries grant no exemption. A matching event returns an ignore decision with at most a hash of the sender. Direct conversations pass through.
