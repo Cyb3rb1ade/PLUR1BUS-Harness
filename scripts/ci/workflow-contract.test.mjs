@@ -283,22 +283,26 @@ test('unit-os preserves every unit step while Ubuntu and Windows run Core only i
 });
 
 test('unit checks continue after earlier failures, stop on cancellation and time Rust build separately', () => {
+  const mediaFixture = 'crates/plur1bus-media/tests/fixtures/media_redirect_tls.py';
+  const { rust } = classify({ event: 'pull_request', files: [mediaFixture] });
+  assert.equal(rust, true);
+  assert.equal(selections({ proceed: 'true', rust: String(rust) }).unit, true);
   for (const name of ['unit', 'unit-os']) {
     const block = jobBlocks(workflow())[name];
     const independent = block.slice(block.indexOf('      # The vacuous-run guard'));
     const steps = independent.split(/(?=^      - )/m).filter(step => /^      - /m.test(step));
-    assert.equal(steps.length, 13, `${name}: guard, release, installer, fmt, clippy, three tokenizer steps, library build, full build, Windows wire tests, run and diagnostics`);
+    assert.equal(steps.length, 14, `${name}: guard, release, installer, fmt, clippy, three tokenizer steps, library build, full build, Windows wire tests, Linux media redirect, run and diagnostics`);
     for (const step of steps) {
       const expression = /^ {6}(?:- |  )if: \$\{\{ (.*?) \}\}$/m.exec(step)?.[1];
       assert.ok(expression?.includes('!cancelled()'), `${name}: explicit status guard for ${step}`);
       for (const cancelled of [false, true]) for (const rust of [false, true]) {
-        const evaluate = status => expression.replace('!cancelled()', String(!cancelled))
+        const evaluate = os => expression.replace('!cancelled()', String(!cancelled))
           .replace("needs.changes.outputs.rust == 'true'", String(rust))
-          .replace("runner.os == 'Windows'", String(status === 'Windows'));
+          .replace(/runner\.os == '(Windows|Linux)'/g, (_, required) => String(os === required));
         for (const os of ['Windows', 'macOS', 'Linux']) {
           assert.equal(Function(`return (${evaluate(os)});`)(),
             !cancelled && (!expression.includes('outputs.rust') || rust) &&
-              (!expression.includes('runner.os') || os === 'Windows'));
+              (!expression.includes('runner.os') || expression.includes(`runner.os == '${os}'`)));
         }
       }
     }
@@ -318,7 +322,14 @@ test('unit checks continue after earlier failures, stop on cancellation and time
     assert.match(wire, /runner\.os == 'Windows'/);
     assert.match(wire, /needs\.changes\.outputs\.rust == 'true'/);
     assert.equal(steps.indexOf(build) + 1, steps.indexOf(wire));
-    assert.equal(steps.indexOf(wire) + 1, steps.indexOf(run));
+    const redirect = steps.find(step => step.includes('name: Linux media authenticated HTTPS redirect'));
+    assert.match(redirect, /runner\.os == 'Linux' && needs\.changes\.outputs\.rust == 'true'/);
+    assert.ok(redirect.includes('cargo test --locked -p plur1bus-media --test http --no-run --message-format=json'));
+    assert.ok(redirect.includes('          sudo ip address add 192.0.2.18/32 dev lo\n' +
+      "          trap 'sudo ip address del 192.0.2.18/32 dev lo' EXIT\n" +
+      '          python3 crates/plur1bus-media/tests/fixtures/media_redirect_tls.py "$binary"'));
+    assert.equal(steps.indexOf(wire) + 1, steps.indexOf(redirect));
+    assert.equal(steps.indexOf(redirect) + 1, steps.indexOf(run));
     for (const phase of [library, build, run]) {
       assert.doesNotMatch(phase.replace(windowsEngineSplit, ''),
         /--(?:exclude|skip|features|no-default-features|target-dir|release)\b/);
