@@ -1,6 +1,6 @@
 {
   "source": ".github/workflows/ci.yml",
-  "sha256": "a888718f60c45cc692d5da514bd41c74323df031adecad8b922ae3b47e751a13",
+  "sha256": "33e8157302962339331e7a159cff1f7a735aac0e215d2e24940e7edb2f73b3fe",
   "projection": "Job bodies omitted; trigger and root metadata retained from parsed source.",
   "workflow": {
     "name": "ci",
