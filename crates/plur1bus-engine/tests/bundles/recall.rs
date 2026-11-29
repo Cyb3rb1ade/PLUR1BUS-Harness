@@ -37,6 +37,8 @@ mod recall_render;
 mod recall_render_boundaries;
 #[path = "../recall_rerank.rs"]
 mod recall_rerank;
+#[path = "../recall_score.rs"]
+mod recall_score;
 #[path = "../recall_sources.rs"]
 mod recall_sources;
 #[path = "../recall_stages.rs"]
