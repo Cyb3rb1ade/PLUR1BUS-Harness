@@ -3430,6 +3430,26 @@ Three changes to where a foreground recall spends its time. None changes what a 
 changes one failure case, named there. The measurements are in the [parity report](evidence/engine-parity-phase1.md). Besides them, the trace redactor compiles the patterns of the
 shared redaction catalogue once per process instead of once per request.
 
+### RE-D241 · Read-only Recall comparison
+
+`engine.recall.compare` runs the native recall selector with candidate pools of 40, 50
+and 100. It accepts a foreground user query from the verified live Core link. Before
+forwarding, the host authorizes the person and binds the query to the selected agent
+and project. The engine resolves that principal with the ordinary recall ACL and
+checks the host workspace binding. The diagnostic result returns ordinary memory
+IDs in their selected order after tombstone revalidation, initial authorized
+candidate counts across tables, selected canonical counts, elapsed milliseconds
+per pool, and the reason for the difference from the 40-candidate case. A degraded case is marked incomplete.
+The ID order is measured before prompt text clipping.
+
+The three cases use the same read-only namespace routes and the last stored mood
+projection. Store opening skips recovery and table creation. The embedding facade
+uses the same provider, batch bounds, and vector validation without consulting or
+populating the embedding cache. Recall statistics, mood updates, knowledge-cache
+writes, retrieval ledgers, and host events are excluded. The production defaults
+and the host's public RPC surface stay unchanged. Run a corpus comparison without
+concurrent writes to its fixture stores so differences can be attributed to the pool.
+
 ### RE-D230 · The turn's mood is committed beside retrieval
 
 A foreground recall applies the prompt's emotion to the caller's mood and scores with the result, as before. The
@@ -3475,8 +3495,30 @@ sessions keep their own pool of half the processors (`media/session.rs`); they w
 and the two pools were not measured together.
 
 
+### Exact and lexical recall (RE-D12 and RE-D15)
+
+Native `recall.hybridEnabled` opts into exact ID and metadata lookup, BM25 over German and English terms, and vector retrieval. The physical `memories` table supplies every returned row. The query's validity window, lifecycle, row authorization and committed tombstones apply before reranking or display. Each source contributes at most one reciprocal rank per ID, with denominator offset 60. Equal totals retain source discovery order.
+
+The writer maintains a separate Lance table named `_lexical`. It indexes the analyzed text and summary with whitespace tokenization on both fields. The match query uses OR, unit boosts and no stored positions. The watermark in `lexical-state.json` records the memories version and analyzer version. A repair compares SHA-256 over text, NUL, summary, NUL and status. It adds missing rows, updates changed terms and deletes terms for absent or inactive rows. A store-local file lock serializes repair. Read-only leases can consume an existing index. Writers can rebuild an index from committed text without loading a model.
+
 ### Group reasoning filter (D137 Ü2)
 
 The native input filter checks the start of the supplied group message bodies. It strips one transport label followed by a colon and whitespace, with a limit of 80 UTF-16 units inside brackets and 61 for a plain label. A plain display name can start with a bracketed tag. It accepts the effective enable flag, the configured prefix list and the channel adapter's verified sender identifier. An individual exact entry in `allowFrom` or `groupAllowFrom` exempts that sender. Wildcard entries grant no exemption. A matching event returns an ignore decision with at most a hash of the sender. Direct conversations pass through.
 
 At the Core flip, the channel adapter must apply this decision before constructing a model turn. It supplies a trusted chat classification and sender ID in the same namespace as both allow lists. On an ignore decision, the host claims the event without an automatic response. The log entry may carry the returned hash and omits the message body and raw routing identifiers.
+
+### Persisted afterthought schedule (D137 Ü3)
+
+The authorized Afterthought job draws a due time once, 15 to 120 minutes after the latest foreground assistant turn in the owner-bound journal. It stores `schedule.generation` and `schedule.dueAt` alongside the session's reflection state. Older state can be read without the schedule fields. Repeat checks and engine restarts use the persisted value. The newest user turn clears its session's schedule. A changed assistant revision gets its own due time. A fresh check binds the journal revision and current policy before the model call and before durable publication. The current quiet hours and the 120-minute end of the eligibility window also apply.
+
+`not_due` marks a scheduled revision before its due time. `delivery_pending` marks a durable intent whose outcome still needs to be established. A new intent uses the revision as its idempotency key. Repeated checks of a pending intent skip model work and delivery. System instructions and the bounded, escaped conversation travel in distinct model messages.
+
+At the Core flip, the host must invoke the authorized path after recording the completed turn, check it every minute, and bind each check to the same owner, agent and workspace grant. Delivery composition must claim the idempotency key durably and use a receipt tied to the same generation. A pending intent with an unknown transport outcome requires reconciliation before retry. New activity and current routing authority are checked again at the delivery boundary.
+
+### Daily compaction and conflict proposals (RY-B3)
+
+The daily job takes candidates from the authorized agent's physical Lance generation. Its scan is scoped to agent, workspace, owner and the current ACL partition. It considers live, non-protected cards from the last 30 days. It groups identical normalized text across batch boundaries. Remaining rows can form similarity groups in batches of 50 at cosine 0.88 when the table's embedding identity is verified. The newest row anchors each group. Compatible rows may receive a merge suggestion from the configured merging route. Deterministic actions cover other cases. The proposal retains the source IDs, evidence state and validity bounds. Changes to those inputs, ownership or tombstones are checked before publication.
+
+Native proposals and the compatible compaction cursor fields live below `_consolidation/<owner-binding>/.adaptive-learning`. The partition hash incorporates agent, workspace and owner. The job keeps the existing Node envelope fields in `merge-proposals.jsonl`. It advances the per-partition cursor after durable proposal publication and reuses matching exact candidates from the preceding page. A retry after publication recognizes the existing snapshots. Private output stays in the bound sink.
+
+A configured host completion route can review up to 20 unresolved, explicitly owned conflict pairs at least seven days old. The job checks both current rows and the workspace log before model access and again before publication. `conflict-resolved.jsonl` keeps the original observation and unknown fields, the Node-compatible recommendation and a timestamp. Missing, stale or ambiguous observations remain pending in the source log. The Node resolver recognizes an exported native receipt when reopening the same synthetic observation. Appending a recommendation grants no authority to apply it.
