@@ -179,7 +179,19 @@ test("CI verifies pinned tokenizer caches before every workspace Cargo test with
   const jobs = Object.fromEntries(yaml.slice(yaml.indexOf("\njobs:\n")).split(/(?=^  [a-z][\w-]*:\n)/m).slice(1)
     .map((block) => [/^  ([\w-]+):/.exec(block)[1], block]));
   // The Windows Engine leg also runs the native tokenizer tests.
-  assert.equal((yaml.match(/node scripts\/tokens\/setup-tokenizers\.mjs/g) ?? []).length, 4);
+  assert.equal((yaml.match(/node scripts\/tokens\/setup-tokenizers\.mjs/g) ?? []).length, 5);
+  const directory = /^          PLUR1BUS_TOKENIZER_DIR: \$\{\{ runner.temp \}\}\/plur1bus-tokenizers$/m;
+  {
+    const name = "rust-workspace-tests-macos";
+    const job = jobs[name];
+    assert.match(job, /^      PLUR1BUS_TOKENIZER_FILES_REQUIRED: "1"$/m, name);
+    const steps = job.split(/(?=^      - )/m);
+    const setup = steps.findIndex((step) => /node scripts\/tokens\/setup-tokenizers\.mjs/.test(step));
+    const execution = steps.findIndex((step) => /^          cargo test --workspace --no-fail-fast --timings\b/m.test(step));
+    assert.ok(setup >= 0 && execution > setup, `${name}: verification precedes tests`);
+    assert.match(steps[setup], directory, `${name}: setup writes the verified files`);
+    assert.match(steps[execution], directory, `${name}: workspace tests read those files`);
+  }
   {
     const job = jobs["engine-tests-windows"];
     assert.match(job, /^      PLUR1BUS_TOKENIZER_FILES_REQUIRED: "1"$/m);
@@ -211,7 +223,6 @@ test("CI verifies pinned tokenizer caches before every workspace Cargo test with
     const jobEnv = /^    env:\n((?:(?: {6}.*)?\n)*)/m.exec(job.slice(0, job.indexOf("\n    steps:\n")))?.[1] ?? "";
     assert.doesNotMatch(jobEnv, /\$\{\{\s*runner\./, `${name}: no runner context in the job's env`);
     const steps = job.split(/(?=^      - )/m);
-    const directory = /^          PLUR1BUS_TOKENIZER_DIR: \$\{\{ runner.temp \}\}\/plur1bus-tokenizers$/m;
     const setupStep = steps.find((step) => /node scripts\/tokens\/setup-tokenizers\.mjs/.test(step));
     assert.ok(setupStep, `${name}: explicit verified setup required`);
     assert.match(setupStep, directory, `${name}: setup writes the cache directory`);

@@ -74,11 +74,18 @@ test("Playwright cache keys isolate lockfile changes, runner OS and architecture
   }
 });
 
-test("existing cache actions cannot opt into failed saves or expanded credential-bearing paths", () => {
+test("cache paths stay scoped and only the separate macOS Rust job can save on failure", () => {
   for (const step of steps()) {
     const action = field(step, "uses") ?? "";
     if (action.startsWith("Swatinem/rust-cache@")) {
-      assert.doesNotMatch(step.body, /cache-on-failure:\s*["']?true/);
+      if (step.file === "ci.yml" && step.job === "rust-workspace-tests-macos") {
+        assert.match(step.body, /^          cache-on-failure: true$/m);
+        assert.match(step.body, /^          key: macos-rust-workspace$/m);
+        assert.match(step.body, /^          save-if: \$\{\{ github.ref == 'refs\/heads\/main' \|\| \(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\) \}\}$/m);
+        assert.doesNotMatch(step.body, /^          (?:shared-key|prefix-key):/m);
+      } else {
+        assert.doesNotMatch(step.body, /cache-on-failure:\s*["']?true/);
+      }
       assert.doesNotMatch(step.body, /add-rust-environment-hash-key:\s*["']?false/);
       assert.doesNotMatch(step.body, /cache-directories:/, "keep the reviewed Cargo dependency/target paths");
     }

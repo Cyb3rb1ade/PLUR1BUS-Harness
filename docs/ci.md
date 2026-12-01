@@ -67,8 +67,8 @@ is no reason to wait on a name.
 `web-browser-macos` was an advisory dependency of the gate until the owner decision of 2026-10-28: the gate waited for its two-shard matrix outcome, although it accepted a failure. Merges then waited for hours on the macOS runner queue, so the gate no longer waits for it. It still runs when `proceed`, `web` and `macos` are all true and reports its own check.
 
 Everything else in `ci.yml` is deliberately outside the gate and not in its `needs`, so it can neither fail nor delay it:
-`unit-os` (`unit (macos-15)` and `unit (windows-2025)`: slow, and the macOS leg has a known failing package; since the
-Actions concurrency change below it only runs under the full-platform policy), the Windows Core shards
+`unit-os` (`unit (macos-15)` and `unit (windows-2025)`, under the full-platform policy), the separate
+`rust-workspace-tests-macos` job, the Windows Core shards
 `core-unit-shard-windows` (`core unit shard i/3 (windows-2025)`) and their partition check `core-unit-windows`, which
 follow the same policy, the corresponding macOS jobs `core-unit-shard-macos` and `core-unit-macos`,
 `python-host` (including the experimental `windows-11-arm` leg), `system`, `service`, `sandbox`, `release-scripts`,
@@ -108,7 +108,7 @@ preflight for a genuine measurement after P1–P5 integration. No after measurem
 
 `gate.test.mjs` exercises result combinations, and `workflow-contract.test.mjs` evaluates the actual job-level boolean
 conditions against the skip policy, proves the gate's `needs` are exactly the gated jobs and every other job is on the
-`UNGATED` list, proves `unit-os` preserves the unit steps with every platform excluding its separately sharded Core package (the Windows shards use the Ubuntu partition, follow the full-platform policy and stay outside the gate), and evaluates the gate's job name for every event. Matrix
+`UNGATED` list, proves `unit-os` preserves the remaining unit steps after the Core sharding and macOS Rust execution split, and evaluates the gate's job name for every event. Matrix
 failures of gated jobs remain failures. Performance jobs still run their existing diagnostic commands and
 known-gap behavior; no numerical budget is promoted from advisory to a hard assertion.
 
@@ -149,6 +149,7 @@ Legs of `ci.yml` that follow this policy (everything else in the file, including
 | Job | Non-Linux legs that wait for the policy | Always on a selected push |
 | --- | --- | --- |
 | `unit-os` | `unit (macos-15)`, `unit (windows-2025)`: the whole job is conditional (`needs.changes.outputs.macos == 'true'`), because all its legs are non-Linux | none (the Linux leg is `unit`) |
+| `rust-workspace-tests-macos` | `Rust workspace tests (macos-15)`, selected for Rust under the full-platform policy | none |
 | `core-unit-shard-macos`, `core-unit-macos` | `core unit shard i/3 (macos-15)` and its partition check, conditional like the Windows shards | none |
 | `core-unit-shard-windows`, `core-unit-windows` | `core unit shard i/3 (windows-2025)` and its partition check: conditional like `unit-os`, whose Windows leg leaves Core to them | none (the Linux shards are `core-unit-shard`) |
 | `system` | `macos-15` | `ubuntu-24.04` |
@@ -310,7 +311,8 @@ so on) would stay pending on a PR that skips it; migrate to the aggregate `ci-ga
 | `docs-hygiene` | Gated. Hygiene, source quality, i18n, doc links and `pnpm docs:check` (generated documents), for every selected run |
 | `unit` | Gated (ubuntu-24.04). Toolchain, fixture drift, lint, offline TypeScript tests outside Core, Rust fmt/clippy/tests |
 | `core-unit-shard`, `core-unit` | Gated. Three measured Ubuntu Core shards plus the exact-partition check; missing manifests, failure and cancellation block |
-| `unit-os` | Not gated; only under the full-platform policy. The same steps as `unit` on `macos-15` and `windows-2025`, check names `unit (macos-15)` and `unit (windows-2025)`: offline TypeScript tests for every package except the separately sharded Core on both platforms. The Windows Rust workspace leg delegates the engine crate to its separate native job. |
+| `unit-os` | Not gated; only under the full-platform policy. The same steps as `unit` on `macos-15` and `windows-2025`, check names `unit (macos-15)` and `unit (windows-2025)`: offline TypeScript tests for every package except the separately sharded Core on both platforms. The Windows Rust workspace leg delegates the engine crate to its separate native job. The macOS leg keeps the Rust build checks and delegates workspace execution. |
+| `rust-workspace-tests-macos` | Advisory. Runs the full `cargo test --workspace --no-fail-fast --timings` on hosted macOS with a separate Rust cache, a 65-minute job ceiling and a 30-minute test step. |
 | `front-door-windows` | Gated when selected (output `front-door`; every full run). On `windows-2025`: the Rust tests of `plur1bus-core` (the whole `front_door` scenario binary), `plur1bus-audit`, `plur1bus-tools` and `plur1bus-rpc` (also `--features server`), the supervisor's core-slot spec, the `core` command and 1staid's legacy-core kill in `plur1bus`, and the TypeScript seam (`module-api` `front-door-link`, `core` `core-front-door` and `bin-entry`). Linux and macOS run the same tests in `unit` |
 | `core-unit-shard-macos`, `core-unit-macos` | Advisory under the full-platform policy. Three timed macOS Core shards and an independent exact-partition check. |
 | `core-unit-shard-windows`, `core-unit-windows` | Not gated; only under the full-platform policy. Core on `windows-2025` in the three measured Ubuntu shards (`core unit shard i/3 (windows-2025)`) plus their exact-partition check |
@@ -357,7 +359,7 @@ workspace build. `unit (ubuntu-24.04)` took 20 min 45 s on `main` (scheduled run
 36 min 08 s on the PR's first run with a cold cache for that closure (run 40060694169), within the 65-minute job
 ceiling (90 on Windows, unchanged). Its `cargo test --workspace --no-fail-fast` step took 16 min 26 s of its 20-minute
 budget on that cold run against 7 min 54 s on `main` (`cargo clippy` 7 min 39 s against 1 min 24 s), too thin a margin
-for a closure that only grows, so the test execution step has 30 minutes in `unit` and `unit-os`; their separate test-build step now has 25 minutes (see below). The PR's second run (40086339873,
+for a closure that only grows, so the test execution step has 30 minutes in `unit` and the Windows leg of `unit-os`; their separate test-build step now has 25 minutes (see below). The PR's second run (40086339873,
 after a lockfile change) measured the same, job 35 min 17 s, `cargo test` 16 min 06 s, `cargo clippy` 7 min 25 s:
 `rust-cache` did not shorten the Rust steps, so these figures are the working assumption, not a cold-cache outlier.
 RE-R6 of the Rust-engine plan tracks the cost; the next measurement after RE-02, the first code that links Lance, decides whether the engine tests get
@@ -418,10 +420,13 @@ remain failures of the job. `ci-gate` and the existing job names/dependencies ar
 `cargo test --workspace --no-run` has a separate 25-minute build budget. The following
 `cargo test --workspace --no-fail-fast` retains its 30-minute execution budget. Run 2487 on Windows spent about
 20 minutes compiling and then 10 minutes testing before the former combined 30-minute step was killed. The 25-minute
-build budget covers that measured build; the existing 30-minute test budget now applies entirely to test execution.
+build budget covers that measured build. The 30-minute test step stays in the Ubuntu and Windows unit jobs.
+
+The macOS Unit job timed out at its 65-minute ceiling after the separate builds and before the Rust workspace run finished.
+It retains its existing fmt, Clippy, build and tokenizer checks. The advisory `rust-workspace-tests-macos` job sets up its
+own dependencies and runs the same unfiltered workspace command with a 30-minute step limit. Its 65-minute job ceiling leaves time for setup and cache upload.
 The 90-minute Windows / 65-minute macOS job ceilings remain. These ceilings are not promises that all step maxima can
-be consumed together: a complete hosted run is still required to establish the total, especially on macOS where Rust
-was previously skipped. A separate Rust job requires an owner decision if the measured total does not fit.
+be consumed together: a complete hosted run is still required to establish the total, including a cold macOS run. The first two completed runs measure cold and warm step times.
 
 Baseline: [main run 2487](https://github.com/Cyb3rb1ade/PLUR1BUS-Harness/actions/runs/40572184733), 2026-10-27.
 A dash means no completed measurement, not zero time or a pass.
@@ -483,18 +488,19 @@ The existing `Swatinem/rust-cache` key includes Cargo lockfiles/manifests, toolc
 architecture; its default failure-cache option is off. Keep these actions instead of adding overlapping caches.
 The pinned implementations and reviewed paths are recorded in the [GP5 P4 handoff](handoffs/2026-10-21-gp5-p4-ci-caches.md).
 
-For `unit` and `unit-os`, Rust cache writes are explicitly limited to successful `refs/heads/main` runs
-(`save-if`), while PRs still restore the compatible default-branch cache. `cache-on-failure` remains explicitly `false`;
-the existing cache-policy regression requires failed jobs not to publish caches. Run 2487 reported no restored cache on
-both Ubuntu and Windows. With the default failure-save setting, a consistently red job cannot seed its own cache.
+For `unit` and `unit-os`, Rust cache writes are limited to successful `refs/heads/main` runs. PRs can restore a compatible
+default-branch cache. The separate `rust-workspace-tests-macos` job uses `cache-on-failure: true` so completed job post-steps
+can preserve dependency artifacts after a failed test. It writes on `main` and on same-repository PR runs. GitHub stores those
+PR writes under that PR's merge ref, which can be used by a later run of the same PR.
+The cache-policy test limits failure saves to this job and enforces the existing key and path constraints.
 The reviewed pinned implementation includes the job, OS/architecture, toolchain and manifests in its key, with a
 lockfile-independent restore prefix; a different job's successful cache is therefore not evidence of a reusable unit
-cache. Main-only writes bound the producers without removing key dimensions or caching additional paths.
+cache. Job and reference scopes bound the producers without removing key dimensions or caching additional paths.
 
 The Actions cache inventory request on 2026-10-27 returned HTTP 403, so current cache bytes, hit age and repository
 quota usage could not be measured. Eviction at the 10-GB quota is a hypothesis, not a diagnosis; no cache was deleted
 and no quota/repository setting was changed. Confirm inventory and first successful main save/next restore before
-claiming a cache hit or speedup. The policy deliberately does not promise a cache for a still-failing main job.
+claiming a cache hit or speedup. The macOS Rust job also needs evidence of the post-step save and subsequent restore.
 
 The Playwright cache key includes OS, architecture and the lockfile hash. Chromium installation still runs to
 install Linux libraries and download missing browser files. The combined cache action saves only on success.
