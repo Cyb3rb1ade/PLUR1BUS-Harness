@@ -234,7 +234,7 @@ test('macOS runs Core on three native runners within the existing deadline and v
   assert.doesNotMatch(jobs['unit-os'], /--filter=@plur1bus\/core/);
 });
 
-test('unit-os preserves every unit step while Ubuntu and Windows run Core only in their measured shards', () => {
+test('unit-os preserves unit steps outside the separately scheduled Core and macOS Rust execution', () => {
   const jobs = jobBlocks(workflow());
   assert.match(stepsOf(jobs.unit), /^          node scripts\/run-ts-tests\.mjs --filter=!@plur1bus\/core$/m);
   const rustToolchain =
@@ -251,7 +251,9 @@ test('unit-os preserves every unit step while Ubuntu and Windows run Core only i
   const expected = stepsOf(jobs.unit)
     .replace(rustToolchain, rustToolchain + macToolchains)
     .replace(/^          cargo test --workspace (?=--(?:lib --no-run|no-run|no-fail-fast)\b)/gm,
-      windowsEngineSplit + '          cargo test --workspace "${packages[@]}" ');
+      windowsEngineSplit + '          cargo test --workspace "${packages[@]}" ')
+    .replace(/(name: run Rust workspace tests\n        if: \$\{\{ !cancelled\(\) && )/,
+      "$1runner.os == 'Windows' && ");
   assert.equal(stepsOf(jobs['unit-os']), expected);
   const windowsEngine = jobs['engine-tests-windows'];
   assert.doesNotMatch(/^    needs: \[.*\]$/m.exec(jobs["ci-gate"])[0], /\bengine-tests-windows\b/);
@@ -280,6 +282,33 @@ test('unit-os preserves every unit step while Ubuntu and Windows run Core only i
   // Hosted check names stay stable; the separately tested trusted VM route declares its actual environment.
   assert.doesNotMatch(jobs.unit, /^    name:/m, 'Linux keeps the default unit matrix check name');
   assert.match(jobs['unit-os'], /^    name: unit \(\$\{\{ .* && 'macOS VM' \|\| matrix\.os \}\}\)$/m);
+});
+
+test('macOS Rust execution keeps the full workspace command in a separate advisory job', () => {
+  const jobs = jobBlocks(workflow());
+  const id = 'rust-workspace-tests-macos';
+  const macos = jobs[id];
+  const jobCondition = value => /^    if: (.*)$/m.exec(value)[1];
+  const outputs = { proceed: 'true', macos: 'true', rust: 'true' };
+  assert.equal(condition(jobCondition(macos), outputs), true);
+  for (const key of Object.keys(outputs)) {
+    assert.equal(condition(jobCondition(macos), { ...outputs, [key]: 'false' }), false, key);
+  }
+  assert.match(macos, /^    needs: changes$/m);
+  assert.match(macos, /^    runs-on: macos-15$/m);
+  const macosLimit = /^    timeout-minutes: (\d+)$/m.exec(macos)[1];
+  assert.equal(macosLimit, '65');
+  assert.match(jobs['unit-os'], /timeout-minutes: \$\{\{.*65.*\}\}/);
+  const step = (block, name) => stepsOf(block).split(/(?=^      - )/m)
+    .find(text => text.startsWith(`      - name: ${name}\n`));
+  const guard = "        if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}\n";
+  for (const name of ['install pinned tokenizer files', 'run Rust workspace tests']) {
+    assert.equal(step(macos, name), step(jobs.unit, name).replace(guard, ''));
+  }
+  assert.match(step(jobs['unit-os'], 'run Rust workspace tests'), /runner\.os == 'Windows'/);
+  assert.match(macos, /pnpm gen && pnpm build/);
+  assert.ok(UNGATED.includes(id));
+  assert.doesNotMatch(/^    needs: \[.*\]$/m.exec(jobs['ci-gate'])[0], /\brust-workspace-tests-macos\b/);
 });
 
 test('unit checks continue after earlier failures, stop on cancellation and time Rust build separately', () => {
