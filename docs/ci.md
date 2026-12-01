@@ -491,6 +491,11 @@ The reviewed pinned implementation includes the job, OS/architecture, toolchain 
 lockfile-independent restore prefix; a different job's successful cache is therefore not evidence of a reusable unit
 cache. Main-only writes bound the producers without removing key dimensions or caching additional paths.
 
+On `windows-2025`, the `service` job restores the `windows-release-service` Rust cache. The release-smoke job
+builds the same release binaries and exercises both service test targets on that runner. Successful release-smoke
+runs on `main` publish the shared cache. Windows Service runs skip the post-job save and keep their 20-minute
+overall limit. The Ubuntu and macOS legs retain their own cache keys and save policy.
+
 The Actions cache inventory request on 2026-10-27 returned HTTP 403, so current cache bytes, hit age and repository
 quota usage could not be measured. Eviction at the 10-GB quota is a hypothesis, not a diagnosis; no cache was deleted
 and no quota/repository setting was changed. Confirm inventory and first successful main save/next restore before
