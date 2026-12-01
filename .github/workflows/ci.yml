@@ -1413,7 +1413,12 @@ jobs:
         with: { node-version: 24.21.0 }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
         with: { toolchain: "1.95" }
+      # Windows restores the release-smoke cache. Saving it would consume the 20-minute job limit.
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          shared-key: ${{ matrix.os == 'windows-2025' && 'windows-release-service' || '' }}
+          save-if: ${{ matrix.os != 'windows-2025' }}
+          cache-on-failure: false
       - run: cargo build --release -p plur1bus -p plur1bus-tools
       - name: compile service tests
         run: cargo test --release -p plur1bus --test service --no-run
