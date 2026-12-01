@@ -303,7 +303,7 @@ test('macOS Rust execution keeps the full workspace command in a separate adviso
   const step = (block, name) => stepsOf(block).split(/(?=^      - )/m)
     .find(text => text.startsWith(`      - name: ${name}\n`));
   const guard = "        if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}\n";
-  for (const name of ['pinned tokenizer cache', 'install pinned tokenizer files', 'run Rust workspace tests']) {
+  for (const name of ['install pinned tokenizer files', 'run Rust workspace tests']) {
     assert.equal(step(macos, name), step(jobs.unit, name).replace(guard, ''));
   }
   assert.match(step(jobs['unit-os'], 'run Rust workspace tests'), /runner\.os == 'Windows'/);

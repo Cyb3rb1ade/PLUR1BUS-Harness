@@ -541,11 +541,6 @@ jobs:
       - run: pnpm gen && pnpm build
       - name: native binaries for workspace tests
         run: cargo build --locked -p plur1bus-tools -p plur1bus
-      - name: pinned tokenizer cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ${{ runner.temp }}/plur1bus-tokenizers
-          key: tokenizers-v1-${{ hashFiles('crates/plur1bus-tokens/src/artifacts.json', 'scripts/tokens/tiktoken-to-json.mjs') }}
       - name: install pinned tokenizer files
         run: node scripts/tokens/setup-tokenizers.mjs
         timeout-minutes: 10
