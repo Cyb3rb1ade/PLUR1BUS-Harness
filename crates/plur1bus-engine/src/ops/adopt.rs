@@ -2,11 +2,12 @@
 use crate::{
     contract::{
         AdoptReport, Cancel, EmbedKind, EmbeddingIdentity, EmbeddingService, EngineError,
-        MemoryOpErrorCode, PlatformCapabilities, StoreAdoptRequest, StoreOps,
+        MemoryOpErrorCode, PlatformCapabilities, StoreAdoptRequest, StoreError, StoreOps,
     },
     store::{
         lance::adopt_probe::{self, ProbeRow},
         paths::assert_trusted_path,
+        OpenMode, Store,
     },
     text::js::locale_compare,
 };
@@ -39,7 +40,7 @@ impl AdoptionRoutes for CopiedStoreRoutes {
     ) -> Result<Vec<Vec<ProbeRow>>, EngineError> {
         adopt_probe::read(&base.join(agent), cancel)
             .map(|rows| vec![rows])
-            .map_err(|_| super::context::error(MemoryOpErrorCode::Storage))
+            .map_err(EngineError::from)
     }
 }
 fn invalid() -> EngineError {
@@ -104,6 +105,37 @@ fn locations(root: &Path) -> Vec<(PathBuf, String)> {
     });
     found
 }
+fn shared_tables(root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![root.to_owned()];
+    roots.extend(
+        children(root)
+            .into_iter()
+            .filter(|name| !name.starts_with(['.', '_']) && name != "generations")
+            .map(|name| root.join(name)),
+    );
+    let mut tables = Vec::new();
+    for root in roots {
+        for kind in ["users", "workspaces"] {
+            let parent = root.join(".plur1bus-shared").join(kind);
+            tables.extend(
+                children(&parent)
+                    .into_iter()
+                    .map(|name| parent.join(name))
+                    .filter(|path| fs::symlink_metadata(path.join("memories.lance")).is_ok()),
+            );
+        }
+    }
+    tables
+}
+
+fn schema_rejection(error: &StoreError) -> &'static str {
+    match error {
+        StoreError::NewerSchema => "schema-mismatch",
+        StoreError::Corrupt => "schema-unreadable",
+        _ => "identity-unverifiable",
+    }
+}
+
 fn positive_dimension(value: &Value) -> bool {
     value
         .as_f64()
@@ -298,6 +330,12 @@ impl StoreAdopter {
         let mut seen = HashSet::new();
         let mut groups: Vec<(PathBuf, Vec<String>)> = Vec::new();
         for root in roots {
+            for table in shared_tables(&root) {
+                cancel.check()?;
+                if let Err(error) = Store::open(&table, OpenMode::ReadOnly, None) {
+                    return reject(result, schema_rejection(&error));
+                }
+            }
             for (base, agent) in locations(&root) {
                 if !seen.insert((base.clone(), agent.clone())) {
                     continue;
@@ -316,6 +354,10 @@ impl StoreAdopter {
                 cancel.check()?;
                 match self.routes.read(&base, &agent, cancel) {
                     Ok(rows) => tables.extend(rows),
+                    Err(EngineError::Store(error)) => {
+                        cancel.check()?;
+                        return reject(result, schema_rejection(&error));
+                    }
                     Err(_) => {
                         cancel.check()?;
                         return reject(result, "identity-unverifiable");

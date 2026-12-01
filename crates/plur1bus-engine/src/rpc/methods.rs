@@ -154,6 +154,11 @@ impl From<EngineError> for WireError {
                     "store-unavailable",
                     "engine store unavailable",
                 ),
+                StoreError::NewerSchema => Self::application(
+                    "E_STORAGE",
+                    "store-newer-schema",
+                    "engine store schema is newer than supported",
+                ),
                 StoreError::Corrupt => Self::application(
                     "E_STORAGE",
                     "store-corrupt",

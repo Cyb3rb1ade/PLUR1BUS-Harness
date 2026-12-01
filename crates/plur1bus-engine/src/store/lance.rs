@@ -239,15 +239,7 @@ impl Store {
         if mode == OpenMode::ReadWrite && matches!(status, IdentityStatus::Mismatch { .. }) {
             return Err(StoreError::IdentityMismatch);
         }
-        let dim = match schema
-            .field_with_name("vector")
-            .map_err(|_| StoreError::Corrupt)?
-            .data_type()
-        {
-            arrow_schema::DataType::FixedSizeList(_, dim) => *dim as usize,
-            _ => return Err(StoreError::Corrupt),
-        };
-        row::validate_shared_schema(&schema, dim, partial_sharing)?;
+        let dim = row::validate_open_schema(&schema, partial_sharing)?;
         if let Some(identity) = &identity {
             if identity.dimension.as_u64() != Some(dim as u64) {
                 return Err(StoreError::Corrupt);
@@ -827,10 +819,19 @@ impl Store {
     fn writable(&self) -> Result<(), StoreError> {
         self.trusted()?;
         if self.mode == OpenMode::ReadOnly {
-            Err(StoreError::ReadOnly)
-        } else {
-            Ok(())
+            return Err(StoreError::ReadOnly);
         }
+        let table = self.table.clone();
+        let actual = self
+            .executor
+            .run(async move { table.schema().await.map_err(backend_error) })?;
+        if actual.fields() != self.schema.fields() {
+            row::validate_open_schema(&actual, true)?;
+            // This handle was opened on a different physical layout. It must be
+            // reopened rather than writing a batch with a stale field list.
+            return Err(StoreError::Busy);
+        }
+        Ok(())
     }
     fn maintain_lexical<T>(&self, result: Result<T, StoreError>) -> Result<T, StoreError> {
         let value = result?;
@@ -952,9 +953,26 @@ impl Store {
             )?;
             self.validate_vector(&row.vector)?;
         }
-        let batch = row::to_batch(rows, self.schema.clone())?;
+        self.merge_rows(rows, row::row_values(rows)?)
+    }
+
+    fn merge_rows(
+        &self,
+        rows: &[MemoryRow],
+        values: Vec<serde_json::Value>,
+    ) -> Result<(), StoreError> {
         let table = self.table.clone();
         let schema = self.schema.clone();
+        if schema
+            .fields()
+            .iter()
+            .any(|field| super::plugin_columns::contains(field.name()))
+        {
+            return self.maintain_lexical(self.executor.run(
+                super::plugin_columns::merge_preserving(table, schema, rows.to_vec(), values),
+            ));
+        }
+        let batch = row::values_to_batch(rows, &values, schema.clone())?;
         self.maintain_lexical(self.executor.run(async move {
             let batches = arrow_array::RecordBatchIterator::new(vec![Ok(batch)], schema);
             let mut merge = table.merge_insert(&["id"]);

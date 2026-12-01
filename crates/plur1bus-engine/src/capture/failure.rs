@@ -72,7 +72,9 @@ pub fn classify(error: &EngineError) -> FailureClass {
         EngineError::Store(error) => match error {
             StoreError::Io { .. } | StoreError::Unavailable | StoreError::Busy => Transient,
             StoreError::IdentityMismatch => Terminal("identity-mismatch"),
-            StoreError::Corrupt | StoreError::ReadOnly => Terminal("store-refused"),
+            StoreError::Corrupt | StoreError::NewerSchema | StoreError::ReadOnly => {
+                Terminal("store-refused")
+            }
             StoreError::InvalidInput => Terminal("invalid-input"),
             StoreError::UntrustedPath => Terminal("untrusted-path"),
             StoreError::TombstoneBlocked => Terminal("tombstone-blocked"),

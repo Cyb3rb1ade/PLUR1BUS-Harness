@@ -1,7 +1,14 @@
 //! Real C3 Node/Lance ownership migrations, recovery and conservative reversal.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
+#[allow(
+    dead_code,
+    reason = "this suite uses a subset of the shared physical fixtures"
+)]
+#[path = "support/plugin_store.rs"]
+mod plugin_store;
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::store::row::arrow_schema;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{Cancel, EngineError, MemoryRow, Principal, StoreError},
@@ -397,4 +404,58 @@ fn cancellation_before_apply_creates_nothing_and_mid_apply_resumes_durable_inten
         wire(ops.rebind(&req, &p, &a, &Cancel::never())),
         json!({"error":"storage"})
     );
+}
+
+#[test]
+fn d139_rebind_changes_owner_and_keeps_plugin_columns() {
+    use plugin_store::{copy_and_hash, make_fixture, physical_row, Form, ID};
+    use plur1bus_engine::store::OpenMode;
+    let golden: Value =
+        serde_json::from_str(include_str!("fixtures/ops/golden/rebind.json")).unwrap();
+    let case = golden["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "apply-repeat")
+        .unwrap();
+    let principal = serde_json::from_value(golden["principal"].clone()).unwrap();
+    let agent = serde_json::from_value(golden["agent"].clone()).unwrap();
+    let request = serde_json::from_value(case["request"].clone()).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for form in [Form::Fresh, Form::Migrated] {
+        let temp = support::canonical_tempdir();
+        let base = temp.path().join("store");
+        let original = temp.path().join("original");
+        let copy = base.join("agent");
+        rt.block_on(make_fixture(&original, form, false));
+        let hash = copy_and_hash(&original, Some(&copy));
+        let physical = rt.block_on(physical_row(&copy, ID));
+        let store = Arc::new(Store::open(&copy, OpenMode::ReadWrite, None).unwrap());
+        let mut row: MemoryRow = serde_json::from_value(case["initialRows"][0].clone()).unwrap();
+        row.id = ID.into();
+        store.upsert(&[row]).unwrap();
+        let workspace = temp.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let host = Arc::new(support::TestHost::new(temp.path().join("state")));
+        host.set_workspace("agent", workspace);
+        host.time
+            .store(golden["now"].as_i64().unwrap(), Ordering::SeqCst);
+        let routes = Arc::new(Routes {
+            store: store.clone(),
+            missing: false,
+            fail: AtomicBool::new(false),
+            reads: AtomicUsize::new(0),
+            writes: AtomicUsize::new(0),
+            cancel_after_patch: None,
+        });
+        let rebinder = Rebinder::new(Arc::new(OperationContext::new(host)), routes, base);
+        let result = wire(rebinder.rebind(&request, &principal, &agent, &Cancel::never()));
+        assert_eq!(result["value"]["rebound"], 1, "{result}");
+        assert_eq!(
+            store.get(ID).unwrap().unwrap().owner_user_id,
+            case["beforeUnbindRows"][0]["ownerUserId"].as_str().unwrap()
+        );
+        assert_eq!(rt.block_on(physical_row(&copy, ID)), physical);
+        assert_eq!(copy_and_hash(&original, None), hash);
+    }
 }

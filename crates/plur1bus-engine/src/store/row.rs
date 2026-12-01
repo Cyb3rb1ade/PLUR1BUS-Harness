@@ -110,44 +110,64 @@ pub(super) fn validate_schema(schema: &Schema, dim: usize) -> Result<(), StoreEr
     validate_shared_schema(schema, dim, false)
 }
 
-pub(super) fn validate_shared_schema(
+pub(super) fn validate_open_schema(
     schema: &Schema,
-    dim: usize,
-    partial: bool,
-) -> Result<(), StoreError> {
-    let expected = arrow_schema(dim)?;
-    let extra = schema
-        .fields()
-        .len()
-        .checked_sub(expected.fields().len())
-        .ok_or(StoreError::Corrupt)?;
-    if extra > super::shared_row::COLUMNS.len()
-        || (!partial && extra != 0 && extra != super::shared_row::COLUMNS.len())
+    partial_sharing: bool,
+) -> Result<usize, StoreError> {
+    let dim = match schema
+        .field_with_name("vector")
+        .map_err(|_| StoreError::Corrupt)?
+        .data_type()
     {
+        DataType::FixedSizeList(_, dim) => {
+            usize::try_from(*dim).map_err(|_| StoreError::Corrupt)?
+        }
+        _ => return Err(StoreError::Corrupt),
+    };
+    validate_shared_schema(schema, dim, partial_sharing)?;
+    Ok(dim)
+}
+
+fn validate_shared_schema(schema: &Schema, dim: usize, partial: bool) -> Result<(), StoreError> {
+    let expected = arrow_schema(dim)?;
+    let mut names = std::collections::HashSet::new();
+    let mut base = expected.fields().iter();
+    let mut shared = 0;
+    for field in schema.fields() {
+        let name = field.name().as_str();
+        if !names.insert(name) {
+            return Err(StoreError::Corrupt);
+        }
+        if super::shared_row::COLUMNS.contains(&name) {
+            if base.len() != 0
+                || field.is_nullable()
+                || !super::plugin_columns::text(field.data_type())
+            {
+                return Err(StoreError::Corrupt);
+            }
+            shared += 1;
+        } else if super::plugin_columns::contains(name) {
+            continue;
+        } else {
+            if expected.field_with_name(name).is_err() {
+                return Err(StoreError::NewerSchema);
+            }
+            let expected = base.next().ok_or(StoreError::Corrupt)?;
+            let compatible = field.data_type() == expected.data_type()
+                || (expected.data_type() == &DataType::Utf8
+                    && field.data_type() == &DataType::LargeUtf8);
+            if name != expected.name()
+                || field.is_nullable() != expected.is_nullable()
+                || !compatible
+            {
+                return Err(StoreError::Corrupt);
+            }
+        }
+    }
+    if base.len() != 0 || (!partial && shared != 0 && shared != super::shared_row::COLUMNS.len()) {
         return Err(StoreError::Corrupt);
     }
-    let mut seen = std::collections::HashSet::new();
-    for field in schema.fields().iter().skip(expected.fields().len()) {
-        if !super::shared_row::COLUMNS.contains(&field.name().as_str())
-            || !seen.insert(field.name())
-            || field.is_nullable()
-            || !matches!(field.data_type(), DataType::Utf8 | DataType::LargeUtf8)
-        {
-            return Err(StoreError::Corrupt);
-        }
-    }
-    for (actual, expected) in schema.fields().iter().zip(expected.fields()) {
-        let compatible = actual.data_type() == expected.data_type()
-            || (expected.data_type() == &DataType::Utf8
-                && actual.data_type() == &DataType::LargeUtf8);
-        if actual.name() != expected.name()
-            || actual.is_nullable() != expected.is_nullable()
-            || !compatible
-        {
-            return Err(StoreError::Corrupt);
-        }
-    }
-    Ok(())
+    super::plugin_columns::validate_layout(schema)
 }
 
 /// Neutral Arrow text shared with the Node recorder.
@@ -172,12 +192,14 @@ pub fn schema_text(schema: &Schema) -> String {
 }
 
 pub(super) fn to_batch(rows: &[MemoryRow], schema: SchemaRef) -> Result<RecordBatch, StoreError> {
-    let values = rows
-        .iter()
+    values_to_batch(rows, &row_values(rows)?, schema)
+}
+
+pub(super) fn row_values(rows: &[MemoryRow]) -> Result<Vec<serde_json::Value>, StoreError> {
+    rows.iter()
         .map(serde_json::to_value)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| StoreError::Corrupt)?;
-    values_to_batch(rows, &values, schema)
+        .map_err(|_| StoreError::Corrupt)
 }
 
 pub(super) fn values_to_batch(
@@ -194,19 +216,26 @@ pub(super) fn values_to_batch(
         .iter()
         .map(|field| -> Result<ArrayRef, StoreError> {
             let name = field.name();
+            let strings = || {
+                values
+                    .iter()
+                    .map(|row| match row.get(name) {
+                        Some(serde_json::Value::String(text)) => Ok(Some(text.as_str())),
+                        Some(serde_json::Value::Null)
+                            if field.is_nullable() && super::plugin_columns::contains(name) =>
+                        {
+                            Ok(None)
+                        }
+                        None if super::plugin_columns::contains(name) => {
+                            Ok(Some(super::plugin_columns::default_text(name)))
+                        }
+                        _ => Err(StoreError::Corrupt),
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            };
             Ok(match field.data_type() {
-                DataType::Utf8 => Arc::new(StringArray::from(
-                    values
-                        .iter()
-                        .map(|row| row[name].as_str().ok_or(StoreError::Corrupt))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )),
-                DataType::LargeUtf8 => Arc::new(LargeStringArray::from(
-                    values
-                        .iter()
-                        .map(|row| row[name].as_str().ok_or(StoreError::Corrupt))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )),
+                DataType::Utf8 => Arc::new(StringArray::from(strings()?)),
+                DataType::LargeUtf8 => Arc::new(LargeStringArray::from(strings()?)),
                 DataType::Boolean => Arc::new(BooleanArray::from(
                     values
                         .iter()
@@ -288,6 +317,7 @@ pub(super) fn decode_row(mut value: serde_json::Value) -> Result<MemoryRow, Stor
     for column in super::shared_row::COLUMNS {
         row.remove(column);
     }
+    row.retain(|name, _| !super::plugin_columns::contains(name));
     serde_json::from_value(value).map_err(|_| StoreError::Corrupt)
 }
 
