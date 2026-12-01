@@ -83,7 +83,12 @@ event("started", { mode, lifeline: values.lifeline ?? null, testInternals: value
 if (process.env.FAKE_ENGINE_IGNORE_SIGTERM === "1") process.on("SIGTERM", () => event("sigterm"));
 // FAKE_ENGINE_GRANDCHILD=1: a child of the engine that inherits its stdout and outlives it (event `grandchild`).
 if (process.env.FAKE_ENGINE_GRANDCHILD === "1") {
-  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: ["ignore", "inherit", "ignore"], windowsHide: true });
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+    stdio: ["ignore", "inherit", "ignore"],
+    // On Windows the child needs its own process group to survive the fake engine's exit.
+    detached: process.platform === "win32",
+    windowsHide: true,
+  });
   child.unref();
   event("grandchild", { grandchildPid: child.pid });
 }
