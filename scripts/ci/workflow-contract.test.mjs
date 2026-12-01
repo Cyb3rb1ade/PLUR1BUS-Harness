@@ -296,10 +296,9 @@ test('macOS Rust execution keeps the full workspace command in a separate adviso
   }
   assert.match(macos, /^    needs: changes$/m);
   assert.match(macos, /^    runs-on: macos-15$/m);
-  assert.match(macos, /^    timeout-minutes: 30$/m);
-  assert.match(macos, /^          key: macos-rust-workspace$/m);
-  assert.match(macos, /save-if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/);
-  assert.match(macos, /^          cache-on-failure: false$/m);
+  const macosLimit = /^    timeout-minutes: (\d+)$/m.exec(macos)[1];
+  assert.equal(macosLimit, '65');
+  assert.match(jobs['unit-os'], /timeout-minutes: \$\{\{.*65.*\}\}/);
   const step = (block, name) => stepsOf(block).split(/(?=^      - )/m)
     .find(text => text.startsWith(`      - name: ${name}\n`));
   const guard = "        if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}\n";

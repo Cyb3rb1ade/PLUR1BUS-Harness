@@ -312,7 +312,7 @@ so on) would stay pending on a PR that skips it; migrate to the aggregate `ci-ga
 | `unit` | Gated (ubuntu-24.04). Toolchain, fixture drift, lint, offline TypeScript tests outside Core, Rust fmt/clippy/tests |
 | `core-unit-shard`, `core-unit` | Gated. Three measured Ubuntu Core shards plus the exact-partition check; missing manifests, failure and cancellation block |
 | `unit-os` | Not gated; only under the full-platform policy. The same steps as `unit` on `macos-15` and `windows-2025`, check names `unit (macos-15)` and `unit (windows-2025)`: offline TypeScript tests for every package except the separately sharded Core on both platforms. The Windows Rust workspace leg delegates the engine crate to its separate native job. The macOS leg keeps the Rust build checks and delegates workspace execution. |
-| `rust-workspace-tests-macos` | Advisory. Runs the full `cargo test --workspace --no-fail-fast --timings` on hosted macOS with a separate Rust cache and a 30-minute job limit. |
+| `rust-workspace-tests-macos` | Advisory. Runs the full `cargo test --workspace --no-fail-fast --timings` on hosted macOS with a separate Rust cache, a 65-minute job ceiling and a 30-minute test step. |
 | `front-door-windows` | Gated when selected (output `front-door`; every full run). On `windows-2025`: the Rust tests of `plur1bus-core` (the whole `front_door` scenario binary), `plur1bus-audit`, `plur1bus-tools` and `plur1bus-rpc` (also `--features server`), the supervisor's core-slot spec, the `core` command and 1staid's legacy-core kill in `plur1bus`, and the TypeScript seam (`module-api` `front-door-link`, `core` `core-front-door` and `bin-entry`). Linux and macOS run the same tests in `unit` |
 | `core-unit-shard-macos`, `core-unit-macos` | Advisory under the full-platform policy. Three timed macOS Core shards and an independent exact-partition check. |
 | `core-unit-shard-windows`, `core-unit-windows` | Not gated; only under the full-platform policy. Core on `windows-2025` in the three measured Ubuntu shards (`core unit shard i/3 (windows-2025)`) plus their exact-partition check |
@@ -424,9 +424,9 @@ build budget covers that measured build. The 30-minute test step stays in the Ub
 
 The macOS Unit job timed out at its 65-minute ceiling after the separate builds and before the Rust workspace run finished.
 It retains its existing fmt, Clippy, build and tokenizer checks. The advisory `rust-workspace-tests-macos` job sets up its
-own dependencies and runs the same unfiltered workspace command with a 30-minute overall limit.
+own dependencies and runs the same unfiltered workspace command with a 30-minute step limit. Its 65-minute job ceiling leaves time for setup and cache upload.
 The 90-minute Windows / 65-minute macOS job ceilings remain. These ceilings are not promises that all step maxima can
-be consumed together: a complete hosted run is still required to establish the total, including a cold macOS run. The dedicated job's first run measures how much of its limit the cold build and tests need.
+be consumed together: a complete hosted run is still required to establish the total, including a cold macOS run. The first two completed runs measure cold and warm step times.
 
 Baseline: [main run 2487](https://github.com/Cyb3rb1ade/PLUR1BUS-Harness/actions/runs/40572184733), 2026-10-27.
 A dash means no completed measurement, not zero time or a pass.
@@ -488,18 +488,19 @@ The existing `Swatinem/rust-cache` key includes Cargo lockfiles/manifests, toolc
 architecture; its default failure-cache option is off. Keep these actions instead of adding overlapping caches.
 The pinned implementations and reviewed paths are recorded in the [GP5 P4 handoff](handoffs/2026-10-21-gp5-p4-ci-caches.md).
 
-For `unit`, `unit-os` and `rust-workspace-tests-macos`, Rust cache writes are explicitly limited to successful `refs/heads/main` runs
-(`save-if`), while PRs still restore the compatible default-branch cache. `cache-on-failure` remains explicitly `false`;
-the existing cache-policy regression requires failed jobs not to publish caches. Run 2487 reported no restored cache on
-both Ubuntu and Windows. With the default failure-save setting, a consistently red job cannot seed its own cache.
+For `unit` and `unit-os`, Rust cache writes are limited to successful `refs/heads/main` runs. PRs can restore a compatible
+default-branch cache. The separate `rust-workspace-tests-macos` job uses `cache-on-failure: true` so completed job post-steps
+can preserve dependency artifacts after a failed test. It writes on `main` and on same-repository PR runs. GitHub stores those
+PR writes under that PR's merge ref, which can be used by a later run of the same PR.
+The cache-policy test limits failure saves to this job and enforces the existing key and path constraints.
 The reviewed pinned implementation includes the job, OS/architecture, toolchain and manifests in its key, with a
 lockfile-independent restore prefix; a different job's successful cache is therefore not evidence of a reusable unit
-cache. Main-only writes bound the producers without removing key dimensions or caching additional paths.
+cache. Job and reference scopes bound the producers without removing key dimensions or caching additional paths.
 
 The Actions cache inventory request on 2026-10-27 returned HTTP 403, so current cache bytes, hit age and repository
 quota usage could not be measured. Eviction at the 10-GB quota is a hypothesis, not a diagnosis; no cache was deleted
 and no quota/repository setting was changed. Confirm inventory and first successful main save/next restore before
-claiming a cache hit or speedup. The policy deliberately does not promise a cache for a still-failing main job.
+claiming a cache hit or speedup. The macOS Rust job also needs evidence of the post-step save and subsequent restore.
 
 The Playwright cache key includes OS, architecture and the lockfile hash. Chromium installation still runs to
 install Linux libraries and download missing browser files. The combined cache action saves only on success.
