@@ -31,7 +31,12 @@ jobs:
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with: { toolchain: '1.95' }
+      # Successful main runs publish the cache used by the Windows service job.
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          shared-key: ${{ matrix.os == 'windows-2025' && 'windows-release-service' || '' }}
+          save-if: ${{ matrix.os != 'windows-2025' || github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
       - name: install pinned dependencies
         shell: bash
         env:

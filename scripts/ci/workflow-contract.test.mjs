@@ -414,6 +414,29 @@ test('the Windows Core shards run the Ubuntu partition under the full-platform p
   for (const job of ['core-unit-shard-windows', 'core-unit-windows']) assert.ok(UNGATED.includes(job), job);
 });
 
+test('Windows Service restores the cache written by successful main release smoke', () => {
+  const service = jobBlocks(workflow()).service;
+  const smokeWorkflow = readFileSync(new URL('../../.github/workflows/release-smoke.yml', import.meta.url), 'utf8');
+  const smoke = jobBlocks(smokeWorkflow).smoke;
+  const rustCache = job => stepsOf(job).split(/(?=^      - )/m)
+    .find(step => step.startsWith('      - uses: Swatinem/rust-cache@'));
+  const serviceCache = rustCache(service);
+  const smokeCache = rustCache(smoke);
+  const key = "          shared-key: ${{ matrix.os == 'windows-2025' && 'windows-release-service' || '' }}";
+  assert.ok(serviceCache.includes(key));
+  assert.ok(smokeCache.includes(key));
+  assert.match(serviceCache, /save-if: \$\{\{ matrix\.os != 'windows-2025' \}\}/);
+  assert.match(smokeCache, /save-if: \$\{\{ matrix\.os != 'windows-2025' \|\| github\.ref == 'refs\/heads\/main' \}\}/);
+  for (const [job, cache] of [[service, serviceCache], [smoke, smokeCache]]) {
+    assert.match(cache, /cache-on-failure: false/);
+    assert.ok(job.indexOf(cache) < job.indexOf('run: cargo build --release -p plur1bus -p plur1bus-tools'));
+    assert.match(job, /cargo test --release -p plur1bus --test service_real -- --test-threads=1/);
+  }
+  assert.match(service, /^    timeout-minutes: 20$/m);
+  assert.match(service, /cargo test --release -p plur1bus --test service\n        timeout-minutes: 5/);
+  assert.match(service, /cargo test --release -p plur1bus --test service_real -- --test-threads=1\n        timeout-minutes: 10/);
+});
+
 test('a label run for another label cannot report a check named ci-gate', () => {
   const yaml = workflow();
   const gate = jobBlocks(yaml)['ci-gate'];
