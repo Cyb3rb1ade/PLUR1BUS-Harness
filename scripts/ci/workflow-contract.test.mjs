@@ -461,7 +461,7 @@ test('a label run for another label cannot report a check named ci-gate', () => 
 test('docs-hygiene uses the verified pnpm v6 commit', () => {
   const yaml = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const block = yaml.split('  docs-hygiene:\n')[1].split(/\n  [a-z][\w-]*:\n/)[0];
-  assert.match(block, /pnpm\/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6\.1\.0/);
+  assert.match(block, /pnpm\/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6\.1\.1/);
 });
 
 // #621's added macOS browser job used a renamed planning dependency. Catch this even when YAML merges cleanly.
