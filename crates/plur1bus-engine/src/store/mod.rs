@@ -17,6 +17,7 @@ pub mod lock;
 pub mod neo_files;
 mod neo_lock;
 pub mod paths;
+mod plugin_columns;
 pub mod pool;
 /// Private A1 recall counters and query digests; callers own ACL and render admission.
 pub mod recall_stats;

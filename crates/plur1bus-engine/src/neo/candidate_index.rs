@@ -33,6 +33,8 @@ const FIELDS: &[&str] = &[
     "sourceTurnIds",
     "embeddingDims",
     "emotionalDominant",
+    "sensitivity",
+    "sensitivitySource",
 ];
 const ORIGIN_FIELDS: &[&str] = &["kind", "role", "trustLevel", "ownerId", "scope"];
 const ROOT_AUTHORITY: &[&str] = &["scope", "workspaceIdentity", "workspaceId", "aclBindings"];

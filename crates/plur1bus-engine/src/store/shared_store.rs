@@ -223,20 +223,6 @@ impl Store {
             plain.push(row.clone());
             values.push(value);
         }
-        let batch = row::values_to_batch(&plain, &values, self.schema.clone())?;
-        let table = self.table.clone();
-        let schema = self.schema.clone();
-        self.maintain_lexical(self.executor.run(async move {
-            let batches = arrow_array::RecordBatchIterator::new(vec![Ok(batch)], schema);
-            let mut merge = table.merge_insert(&["id"]);
-            merge
-                .when_matched_update_all(None)
-                .when_not_matched_insert_all();
-            merge
-                .execute(Box::new(batches))
-                .await
-                .map_err(backend_error)?;
-            Ok(())
-        }))
+        self.merge_rows(&plain, values)
     }
 }

@@ -1,13 +1,13 @@
-//! Read copied tables without schema validation, migrations, metadata writes or vector normalization.
-use super::{backend_error, Executor};
+//! Inspect copied tables through the normal read-only store opener, before sampling vectors.
+use super::{backend_error, OpenMode, Store};
 use crate::{
     contract::{Cancel, StoreError},
-    store::{directory::TrustedDirectory, paths::assert_trusted_path, row},
+    store::row,
     text::js::js_trim,
 };
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 /// A raw persisted vector and its nonempty trimmed passage.
 #[derive(Clone, Debug)]
@@ -23,55 +23,32 @@ pub fn valid_vector(vector: &[f64]) -> bool {
         && vector.iter().all(|v| v.is_finite())
         && vector.iter().map(|v| v * v).sum::<f64>() > 0.
 }
-/// Read at most sixteen valid rows in batches of two hundred, retaining legacy status fallback.
+/// Read at most sixteen valid active rows in batches of two hundred.
 /// The held directory is checked before and after the read; no create/open-for-write API is used.
 pub fn read(path: &Path, cancel: &Cancel) -> Result<Vec<ProbeRow>, StoreError> {
-    assert_trusted_path(path)?;
-    assert_trusted_path(&path.join("memories.lance"))?;
-    let directory = TrustedDirectory::open(path)?;
-    let uri = directory
-        .lance_path()
-        .to_str()
-        .ok_or(StoreError::InvalidInput)?
-        .to_owned();
-    let executor = Executor::new()?;
+    cancel.check().map_err(|_| StoreError::Unavailable)?;
+    let store = Store::open(path, OpenMode::ReadOnly, None)?;
+    let table = store.table.clone();
     let cancel = cancel.clone();
-    let rows = executor.run(async move {
-        let connection = lancedb::connect(&uri)
-            .read_consistency_interval(Duration::ZERO)
-            .execute()
-            .await
-            .map_err(backend_error)?;
-        let table = connection
-            .open_table("memories")
-            .execute()
-            .await
-            .map_err(backend_error)?;
+    let rows = store.executor.run(async move {
         let mut rows = Vec::new();
         let mut offset = 0;
-        let mut with_status = true;
         while rows.len() < 16 {
             if cancel.is_cancelled() {
                 return Err(StoreError::Unavailable);
             }
-            let mut query = table
+            let batches = table
                 .query()
                 .select(Select::columns(&["text", "vector"]))
                 .limit(200)
-                .offset(offset);
-            if with_status {
-                query = query.only_if("status IS NULL OR status = 'active' OR status = ''");
-            }
-            let result = async { query.execute().await?.try_collect::<Vec<_>>().await }.await;
-            let batches = match result {
-                Ok(batches) => batches,
-                Err(_) if with_status => {
-                    with_status = false;
-                    offset = 0;
-                    continue;
-                }
-                Err(_) => break,
-            };
+                .offset(offset)
+                .only_if("status IS NULL OR status = 'active' OR status = ''")
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)?;
             let mut count = 0;
             for batch in batches {
                 count += batch.num_rows();
@@ -104,6 +81,6 @@ pub fn read(path: &Path, cancel: &Cancel) -> Result<Vec<ProbeRow>, StoreError> {
         }
         Ok(rows)
     })?;
-    directory.assert_unchanged()?;
+    store.trusted()?;
     Ok(rows)
 }

@@ -83,3 +83,44 @@ impl Store {
         )
     }
 }
+
+#[cfg(test)]
+use crate::store::row::arrow_schema;
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "this suite uses a subset of the shared physical fixtures"
+)]
+#[path = "../../tests/support/plugin_store.rs"]
+mod plugin_store;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "fixture assertions")]
+#[test]
+fn d139_daily_consolidation_decay_keeps_plugin_columns() {
+    use super::OpenMode;
+    use plugin_store::{copy_and_hash, make_fixture, physical_row, Form, ID};
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for form in [Form::Fresh, Form::Migrated] {
+        let original = base.join(format!("{form:?}"));
+        let copy = base.join(format!("copy-{form:?}"));
+        rt.block_on(make_fixture(&original, form, false));
+        let hash = copy_and_hash(&original, Some(&copy));
+        let physical = rt.block_on(physical_row(&copy, ID));
+        let store = Store::open(&copy, OpenMode::ReadWrite, None).unwrap();
+        let row = store.get(ID).unwrap().unwrap();
+        assert_eq!(
+            store
+                .write_daily_decay(&row, 0.5, 1_800_000_000_000)
+                .unwrap(),
+            1
+        );
+        let updated = store.get(ID).unwrap().unwrap();
+        assert_eq!(updated.memory_strength.as_f64(), Some(0.5));
+        assert_eq!(updated.last_dynamics_at.as_f64(), Some(1_800_000_000_000.0));
+        assert_eq!(rt.block_on(physical_row(&copy, ID)), physical);
+        assert_eq!(copy_and_hash(&original, None), hash);
+    }
+}

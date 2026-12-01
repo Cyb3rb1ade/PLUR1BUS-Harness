@@ -18,6 +18,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+#[allow(
+    dead_code,
+    reason = "this suite uses a subset of the shared physical fixtures"
+)]
+#[path = "support/plugin_store.rs"]
+mod plugin_store;
+use plur1bus_engine::store::row::arrow_schema;
+
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ops")
 }
@@ -86,21 +94,85 @@ impl EmbeddingService for Embed {
         Err(StoreError::Unavailable.into())
     }
 }
-fn copy(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for e in fs::read_dir(src).unwrap() {
-        let e = e.unwrap();
-        let next = dst.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &next)
-        } else {
-            fs::copy(e.path(), next).unwrap();
-        }
-    }
-}
 fn copy_fixture(name: &str, dst: &Path) {
-    copy(&fixture().join("adopt-stores").join(name), dst)
+    use arrow_array::{
+        new_null_array, ArrayRef, FixedSizeListArray, RecordBatch, RecordBatchIterator, StringArray,
+    };
+    use arrow_schema::DataType;
+    use futures::TryStreamExt;
+    use lancedb::query::ExecutableQuery;
+
+    // The Node recorder built sparse tables for its vector probe. Use its same data
+    // with the complete baseline Arrow schema so the stricter opener is also exercised.
+    let source = fixture().join("adopt-stores").join(name);
+    fs::create_dir_all(dst).unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let open = |path: &Path| lancedb::connect(path.to_string_lossy().as_ref()).execute();
+        let db = open(&source).await.unwrap();
+        let table = db.open_table("memories").execute().await.unwrap();
+        let sparse = table.schema().await.unwrap();
+        let DataType::FixedSizeList(_, width) =
+            sparse.field_with_name("vector").unwrap().data_type()
+        else {
+            panic!("expected fixed-width Node vectors");
+        };
+        let schema = arrow_schema(*width as usize).unwrap();
+        let batches = table
+            .query()
+            .execute()
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        let mut row_number = 0;
+        let batches = batches
+            .iter()
+            .map(|batch| {
+                let columns = schema
+                    .fields()
+                    .iter()
+                    .map(|field| -> ArrayRef {
+                        if field.name() == "id" {
+                            let ids = (0..batch.num_rows()).map(|_| {
+                                row_number += 1;
+                                format!("00000000-0000-4000-8000-{row_number:012}")
+                            });
+                            return Arc::new(StringArray::from_iter_values(ids));
+                        }
+                        let Some(column) = batch.column_by_name(field.name()) else {
+                            return new_null_array(field.data_type(), batch.num_rows());
+                        };
+                        if let DataType::FixedSizeList(child, width) = field.data_type() {
+                            let list = column
+                                .as_any()
+                                .downcast_ref::<FixedSizeListArray>()
+                                .unwrap();
+                            return Arc::new(
+                                FixedSizeListArray::try_new(
+                                    child.clone(),
+                                    *width,
+                                    list.values().clone(),
+                                    arrow_array::Array::nulls(list).cloned(),
+                                )
+                                .unwrap(),
+                            );
+                        }
+                        column.clone()
+                    })
+                    .collect();
+                RecordBatch::try_new(schema.clone(), columns)
+            })
+            .collect::<Vec<_>>();
+        let target = open(dst).await.unwrap();
+        target
+            .create_table("memories", RecordBatchIterator::new(batches, schema))
+            .execute()
+            .await
+            .unwrap();
+    });
 }
+
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(root: &Path, p: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for e in fs::read_dir(p).unwrap() {
@@ -316,4 +388,72 @@ fn closed_or_cancelled_inspection_does_not_read_or_embed() {
     ));
     assert!(e.calls.lock().unwrap().is_empty());
     assert!(snapshot(work.path()).is_empty());
+}
+
+#[test]
+fn d139_original_sparse_node_probe_fixture_is_rejected_by_both_openers() {
+    use plur1bus_engine::store::{lance::adopt_probe, OpenMode, Store};
+    let temp = support::canonical_tempdir();
+    let original = fixture().join("adopt-stores/normal");
+    let copied = temp.path().join("node-probe-fixture");
+    let hash = plugin_store::copy_and_hash(&original, Some(&copied));
+    assert!(matches!(
+        Store::open(&copied, OpenMode::ReadOnly, None),
+        Err(StoreError::Corrupt)
+    ));
+    assert!(matches!(
+        adopt_probe::read(&copied, &Cancel::never()),
+        Err(StoreError::Corrupt)
+    ));
+    assert_eq!(plugin_store::copy_and_hash(&copied, None), hash);
+    assert_eq!(plugin_store::copy_and_hash(&original, None), hash);
+}
+
+#[test]
+fn d139_copied_root_adoption_validates_shared_tables_before_embedding() {
+    use plugin_store::{copy_and_hash, make_fixture, physical_row, Form, ID};
+    let identity = golden()["identity"].clone();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for (pool_form, verdict, reason) in [
+        (Form::Legacy, "ok", Value::Null),
+        (Form::Migrated, "ok", Value::Null),
+        (Form::Unknown, "incompatible", json!("schema-mismatch")),
+        (Form::Corrupt, "incompatible", json!("schema-unreadable")),
+    ] {
+        let temp = support::canonical_tempdir();
+        let base = temp.path().join("original");
+        let copy = temp.path().join("copied");
+        rt.block_on(make_fixture(&base.join("agent"), Form::Fresh, false));
+        let pool = Path::new(".plur1bus-shared")
+            .join("workspaces")
+            .join("pool-hash");
+        rt.block_on(make_fixture(&base.join(&pool), pool_form, true));
+        fs::write(base.join("_schema.json"), r#"{"schemaVersion":"1"}"#).unwrap();
+        let original = copy_and_hash(&base, Some(&copy));
+        let copy_before = copy_and_hash(&copy, None);
+        let (adopter, embed) = make(&json!({}), &identity, Cancel::never());
+        let report = adopter
+            .adopt(
+                serde_json::from_value(json!({
+                    "path":copy, "expectedIdentity":identity, "dryRun":true
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let report = serde_json::to_value(report).unwrap();
+        assert_eq!(report["verdict"], verdict, "{pool_form:?}");
+        assert_eq!(report["reason"], reason);
+        assert_eq!(
+            embed.calls.lock().unwrap().len(),
+            usize::from(verdict == "ok")
+        );
+        if verdict == "ok" {
+            assert_eq!(
+                rt.block_on(physical_row(&copy.join(&pool), ID)),
+                rt.block_on(physical_row(&base.join(&pool), ID))
+            );
+        }
+        assert_eq!(copy_and_hash(&copy, None), copy_before);
+        assert_eq!(copy_and_hash(&base, None), original);
+    }
 }

@@ -1,7 +1,11 @@
 //! Publication edges: retained global history, collision ownership and filesystem redirection.
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
+#[allow(dead_code, reason = "this suite only uses the fixture copy helper")]
+#[path = "support/plugin_store.rs"]
+mod plugin_store;
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::store::row::arrow_schema;
 use plur1bus_engine::{
     capture::shared_scope::CapturePolicy,
     context::{harness_user_principal, RequestContext},
@@ -92,6 +96,80 @@ fn publication_retains_global_history_and_newer_status_and_old_dedupe_keys() {
         .unwrap()
         .contains(&json!("pruned-history-id")));
 }
+#[test]
+fn d139_rebuild_preserves_sensitivity_on_journal_and_index_only_candidates() {
+    use plugin_store::copy_and_hash;
+    use plur1bus_engine::{
+        neo::{global::Options, merged::MetadataReader},
+        store::neo_files::{Generation, NeoFiles},
+    };
+    let (root, host, journal, mut turn, ctx, dir) = setup();
+    drop(journal);
+    let index = dir.join("candidate-index.jsonl");
+    let source = dir.join("memory-candidates.jsonl");
+    let mut revision = rows(&source)[0].clone();
+    revision["updatedAt"] = json!("2099-01-01T00:00:00.000Z");
+    revision["sensitivity"] = json!("confidential");
+    revision["sensitivitySource"] = json!("rules");
+    append(&source, &revision);
+
+    let mut index_only = rows(&index)[0].clone();
+    index_only["id"] = json!("d139-index-only-candidate");
+    index_only["sensitivity"] = json!("personal");
+    index_only["sensitivitySource"] = json!("llm");
+    index_only["embeddingDims"] = json!(1);
+    append(&index, &index_only);
+    let id = index_only["id"].as_str().unwrap().to_owned();
+    NeoFiles::open(&dir)
+        .unwrap()
+        .write_generation(&Generation::new(0), &[(id.clone(), vec![1.])])
+        .unwrap();
+    assert!(!rows(&source)
+        .iter()
+        .any(|row| row["id"] == index_only["id"]));
+
+    let copied = support::canonical_tempdir();
+    let original = copy_and_hash(root.path(), Some(copied.path()));
+    let copied_journal = CaptureJournal::open(copied.path(), host, Arc::new(Allow)).unwrap();
+    turn.messages[0].content = "another unique project fact".into();
+    copied_journal
+        .record(&turn, &ctx, &Cancel::never())
+        .unwrap();
+
+    let rebuilt = rows(&copied.path().join(index.strip_prefix(root.path()).unwrap()));
+    for expected in [revision, index_only] {
+        let row = rebuilt
+            .iter()
+            .find(|row| row["id"] == expected["id"])
+            .unwrap();
+        assert_eq!(row["sensitivity"], expected["sensitivity"]);
+        assert_eq!(row["sensitivitySource"], expected["sensitivitySource"]);
+        for key in ["scope", "ownerUserId", "visibility"] {
+            assert_eq!(row[key], expected[key], "{key}");
+        }
+    }
+    let reader = MetadataReader::open(copied.path(), &ctx.workspace_key).unwrap();
+    let result = reader
+        .search_global(
+            &Options {
+                query_vector: &[1.],
+                top_k: 10,
+                min_similarity: 0.,
+                half_life_days: 30.,
+                max_candidates: 100,
+                exclude_ids: &[],
+                now_ms: 1_800_000_000_000.,
+            },
+            &ctx,
+            &Cancel::never(),
+        )
+        .unwrap();
+    assert!(result.from_index);
+    assert_eq!(result.with_vector, 1);
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(copy_and_hash(root.path(), None), original);
+}
+
 #[test]
 fn distinct_principals_keep_separate_content_and_the_shared_index_keeps_both() {
     let (root, host, journal, mut turn, _, dir) = setup();

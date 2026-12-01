@@ -15,6 +15,8 @@ pub enum StoreError {
     Unavailable,
     /// Persisted store metadata failed validation.
     Corrupt,
+    /// The table has columns from a newer, unsupported schema.
+    NewerSchema,
     /// Another writer owns the store lock.
     Busy,
     /// A mutation was requested through a read-only handle.
@@ -38,6 +40,7 @@ impl fmt::Display for StoreError {
             Self::IdentityMismatch => "vector-space identity mismatch",
             Self::Unavailable => "store unavailable",
             Self::Corrupt => "invalid persisted metadata",
+            Self::NewerSchema => "newer store schema",
             Self::Busy => "store is busy",
             Self::TombstoneBlocked => "content write is blocked by a tombstone",
             Self::ReadOnly => "store is read-only",
