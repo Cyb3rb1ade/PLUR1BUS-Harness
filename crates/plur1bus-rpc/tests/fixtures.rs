@@ -42,6 +42,9 @@ fn method_fixture(name: &str, f: &Value) {
     use types::*;
     match name {
         "bridge.hello" => pair::<BridgeHelloParams, BridgeHelloResult>(name, f),
+        "bridge.shadow.compare" => {
+            pair::<BridgeShadowCompareParams, BridgeShadowCompareResult>(name, f)
+        }
         "bridge.secret.preload" => {
             pair::<BridgeSecretPreloadParams, BridgeSecretPreloadResult>(name, f)
         }
