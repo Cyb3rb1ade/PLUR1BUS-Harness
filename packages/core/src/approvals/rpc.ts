@@ -14,9 +14,9 @@ import { createHash } from "node:crypto";
 import { buildGrantMethods } from "../grants/rpc.ts";
 import { surfaceMayDecide, type GrantScope } from "../policy/index.ts";
 import { RpcError } from "../rpc/errors.ts";
-import type { Handler } from "../rpc/server.ts";
+import type { CallContext, Handler } from "../rpc/server.ts";
 import { grantRecordOf, page, approvalRecordOf, iso } from "./wire.ts";
-import { guarded, type ApprovalMethodDeps, type Caller, type PermissionHandles } from "./rpc-common.ts";
+import { guarded, operationAttester, type ApprovalMethodDeps, type Caller, type PermissionHandles } from "./rpc-common.ts";
 import type { ApprovalView } from "./service.ts";
 
 export type { ApprovalMethodDeps, PermissionHandles } from "./rpc-common.ts";
@@ -62,7 +62,7 @@ export function buildApprovalMethods(d: ApprovalMethodDeps): Record<ApprovalMeth
   const unavailable = (): RpcError => new RpcError("E_NOT_AVAILABLE", "no OS confirmation is available here; this connection can decide low-risk requests only", { reason: "attestation-unavailable" });
 
   /** Issue #192: does this decision need, and may it get, one OS confirmation? `attested` is the surface-2 lift for exactly this call. */
-  async function liftWithAttestation(p: ApprovalDecideParams, c: Caller, h: PermissionHandles): Promise<{ attestedVia: string } | undefined> {
+  async function liftWithAttestation(p: ApprovalDecideParams, c: Caller, h: PermissionHandles, ctx: CallContext): Promise<{ attestedVia: string } | undefined> {
     if (p.decision !== "approve" || p.nonce !== undefined || c.surface !== 1) return undefined; // a relayed (nonce) decision never opens a host dialog
     const view = h.service.get(p.id, c.person);
     if (!view || view.status !== "pending" || view.risk === undefined || view.flags === undefined) return undefined;
@@ -70,11 +70,15 @@ export function buildApprovalMethods(d: ApprovalMethodDeps): Record<ApprovalMeth
     const req = { capability: view.capability, risk: view.risk as never, flags: view.flags as never };
     if (surfaceMayDecide(req, 1, scope) || !surfaceMayDecide(req, 2, scope)) return undefined; // T1 suffices, or even T2 would not (T3 needs the embedder's attestation)
     if (d.requireOsConfirmation?.() === false) return undefined; // disable the lift; the existing surface refusal still applies
-    const attester = d.attester;
+    const attester = operationAttester(d, "approval.decide", c, ctx);
     if (!attester) return undefined; // no attestation wired in at all (an embedder that never asked for it): the D109 refusal stands unchanged
     if (asking.has(p.id)) throw new RpcError("E_CONFLICT", "another decision of this request is waiting for its OS confirmation", { reason: "attestation-in-progress" });
+    const input = {
+      actionHash: attestationHash(view, scope, p.delegable === true), person: c.person, requestId: view.id, agentId: view.subject.id, scope,
+      text: `Allow agent "${printable(view.subject.id)}" to use ${printable(view.capability)}${view.tool ? ` via ${printable(view.tool)}` : ""} ${SCOPE_WORDS[scope]}${p.delegable === true ? ", also for the helpers it starts" : ""}`,
+    };
     if (p.attest !== true) {
-      const probe = await attester.probe();
+      const probe = await attester.probe(input);
       if (!probe.available) { change(view, "failed"); throw unavailable(); }
       change(view, "pending", probe.method);
       throw new RpcError("E_APPROVAL_REQUIRED", `this decision needs one confirmation by the operating system (${probe.method})`, { reason: "attestation-required", detail: probe.method });
@@ -82,10 +86,7 @@ export function buildApprovalMethods(d: ApprovalMethodDeps): Record<ApprovalMeth
     asking.add(p.id);
     change(view, "pending");
     try {
-      const r = await attester.attest({
-        actionHash: attestationHash(view, scope, p.delegable === true), person: c.person, requestId: view.id, agentId: view.subject.id, scope,
-        text: `Allow agent "${printable(view.subject.id)}" to use ${printable(view.capability)}${view.tool ? ` via ${printable(view.tool)}` : ""} ${SCOPE_WORDS[scope]}${p.delegable === true ? ", also for the helpers it starts" : ""}`,
-      });
+      const r = await attester.attest(input);
       if (!r.ok) {
         change(view, r.reason === "cancelled" ? "denied" : "failed");
         if (r.reason === "unavailable") throw unavailable();
@@ -114,9 +115,14 @@ export function buildApprovalMethods(d: ApprovalMethodDeps): Record<ApprovalMeth
 
     "approval.get": guard("approval.get", async (p: ApprovalGetParams, c: Caller, h) => record(h, c, p.id)),
 
-    "approval.decide": guard("approval.decide", async (p: ApprovalDecideParams, c: Caller, h): Promise<ApprovalDecideResult> => {
+    "approval.decide": guard("approval.decide", async (p: ApprovalDecideParams, c: Caller, h, ctx): Promise<ApprovalDecideResult> => {
       if (!h.service.get(p.id, c.person)) throw notFound(p.id);
-      const lift = await liftWithAttestation(p, c, h);
+      const lift = await liftWithAttestation(p, c, h, ctx);
+      if (lift && d.nativeAttester) {
+        ctx.signal.throwIfAborted();
+        const latest = await d.principalOf(ctx, "approval.decide", p);
+        if (!latest || !operationAttester(d, "approval.decide", { ...c, principal: latest }, ctx)) throw unavailable();
+      }
       const input = {
         requestId: p.id, decision: p.decision, person: c.person, surface: lift ? (2 as const) : c.surface,
         ...(p.scope !== undefined ? { scope: p.scope } : {}), ...(p.delegable === true ? { delegable: true } : {}),

@@ -4,7 +4,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isEngineJobId } from "@plur1bus/rpc-schema";
 import type { GrantCreateParams, GrantGetParams, GrantListParams, GrantMatch, GrantRecord, GrantRevokeParams } from "@plur1bus/rpc-schema";
-import { guarded, type ApprovalMethodDeps, type Caller, type PermissionHandles } from "../approvals/rpc-common.ts";
+import { guarded, operationAttester, type ApprovalMethodDeps, type Caller, type PermissionHandles } from "../approvals/rpc-common.ts";
 import { grantRecordOf, page, parseIso } from "../approvals/wire.ts";
 import { CAPABILITIES, maxScopeFor, requiredSurface, scopeRank, type CallFlags, type GrantScope } from "../policy/index.ts";
 import { authorize } from "../rbac/authorize.ts";
@@ -103,13 +103,15 @@ export function buildGrantMethods(d: ApprovalMethodDeps): Record<"grant.list" | 
           throw new RpcError("E_INVALID_PARAMS", `a ${p.scope} grant on a home, drive root or system tree is not possible; at most ${maxScopeFor(def, flags)}`, { reason: "ceiling-exceeded" });
         }
         const required = requiredSurface(def, p.scope as GrantScope, flags);
-        if (jobConsent && surface === 1 && required === 2 && p.attest === true && d.attester && d.requireOsConfirmation?.() !== false) {
+        if (jobConsent && surface === 1 && required === 2 && p.attest === true && (d.attester || d.nativeAttester) && d.requireOsConfirmation?.() !== false) {
+          const attester = operationAttester(d, "grant.create", c, ctx);
+          if (!attester) throw new RpcError("E_DENIED", "a more trusted surface is required", { reason: "surface-untrusted" });
           const key = JSON.stringify([c.person, p.agent]);
           if (confirmations.has(key)) throw new RpcError("E_CONFLICT", "background consent is already awaiting confirmation", { reason: "attestation-in-progress" });
           confirmations.add(key);
           try {
             const actionHash = createHash("sha256").update(JSON.stringify(["memory.jobs.run", c.person, p.agent, p.jobId, p.expiresAt ?? null])).digest("hex");
-            const confirmation = await d.attester.attest({ actionHash, person: c.person, requestId: randomUUID(), agentId: p.agent, scope: "always",
+            const confirmation = await attester.attest({ actionHash, person: c.person, requestId: randomUUID(), agentId: p.agent, scope: "always",
               text: `Allow background memory work (${p.jobId}) for ${c.person} with agent ${p.agent}?` });
             if (!confirmation.ok) throw new RpcError("E_DENIED", "background consent was not confirmed", { reason: "attestation-failed", detail: confirmation.reason });
             ctx.signal.throwIfAborted();

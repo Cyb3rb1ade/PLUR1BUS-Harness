@@ -100,13 +100,7 @@ fn service_vectors_replay() {
                 AttestationService::new(helper, &host, Some(&mut lines), &clock, &mut nonce, None);
             for step in sc["steps"].as_array().unwrap() {
                 let got = svc.attest(&input_of(&step["input"]));
-                assert_eq!(
-                    got.json(),
-                    step["result"],
-                    "{} {}",
-                    sc["name"],
-                    step["input"]
-                );
+                assert_eq!(got.json(), step["result"], "vector {}", sc["name"]);
                 steps += 1;
             }
             if let Some(p) = sc.get("probe") {
@@ -133,5 +127,6 @@ fn service_vectors_replay() {
             sc["name"]
         );
     }
-    assert!(steps > 30, "{steps}");
+    assert_eq!(f.as_array().unwrap().len(), 36);
+    assert_eq!(steps, 33);
 }

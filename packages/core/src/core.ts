@@ -164,7 +164,7 @@ import { createPermissionRuntime, type PermissionRuntime } from "./approvals/run
 import type { ApprovalService } from "./approvals/service.ts";
 import { createPolicyAudit } from "./policy/audit.ts";
 import { connectionSurface, type ConnectionAttestation } from "./rbac/connection-surface.ts";
-import { createAttestationService, helperFromEnv, type Attester, type HelperSpec } from "./attestation/index.ts";
+import { createAttestationService, helperFromEnv, nativeAttestationEnabled, type AttestProbe, type AttestResult, type AttestInput, type Attester, type HelperSpec } from "./attestation/index.ts";
 
 /** G17: the replies a stop waits for before it closes the sockets. `memory.capture` is among them, so a stored reply
  *  is never cut off (the client would journal the text and the next core would store it a second time); the admin ops
@@ -920,6 +920,21 @@ export function createCore(o: CoreOptions): Core {
         if (api !== undefined) return api;
         const who = await originalResolver(ctx, method, params); return who && who.kind === "person" && people.person(who.userId)?.disabled ? null : who ? people.resolve(who) : who;
       };
+      const nativeAttester = nativeAttestationEnabled(frontDoor, process.platform, process.env.PLUR1BUS_INTERNAL_ATTESTATION)
+        ? (method: "approval.decide" | "grant.create"): Attester => {
+          async function ask<T>(input: AttestInput, probe: boolean): Promise<T> {
+            const client = await connect({ address: coreAddress(home), token: frontDoorToken!, expectedServerPid: frontDoorIdentity(l.corePid).pid });
+            try { return await client.call<T>(method, { ...input, probe }, 90_000); }
+            finally { await client.close(); }
+          }
+          return {
+            attest: input => ask<AttestResult>(input, false).catch(() => ({ ok: false, reason: "failed" })),
+            probe: async input => {
+              if (input) try { return await ask<AttestProbe>(input, true); } catch { /* unavailable */ }
+              return { available: false, reason: "unavailable" };
+            },
+          };
+        } : undefined;
       const nativeVerify: NativeVerify | undefined = frontDoor && process.env.PLUR1BUS_INTERNAL_AUDIT_VERIFY === "1"
         ? async pin => {
           const client = await connect({ address: coreAddress(home), token: frontDoorToken!,
@@ -1339,6 +1354,7 @@ export function createCore(o: CoreOptions): Core {
           jobGrantsEnabled: () => cfg().engine.implementation === "rust",
           surfaceOf: (principal, ctx) => connectionSurface({ principal, now: clock(), attestation: o.rbac?.attest?.(ctx) }),
           requireOsConfirmation: () => cfg().approvals?.requireOsConfirmation ?? true,
+          ...(nativeAttester ? { nativeAttester } : {}),
           attester: o.attestation?.attester ?? createAttestationService({ helper: o.attestation?.helper !== undefined ? o.attestation.helper : helperFromEnv(process.env), audit: createPolicyAudit({ sink: rbacAudit, clock: { now: clock }, redactor: secretStore.redaction.redactor() }), now: clock }),
           requireAgent: (agentId) => { requireAgent(registry, agentId); }, notify: { grantChanged: notifier.grantChanged, confirmationChanged: notifier.confirmationChanged },
           onGrantsInspected: (grants, now) => alwaysGrantsToInbox(inboxPort, grants, now),

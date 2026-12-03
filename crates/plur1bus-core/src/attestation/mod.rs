@@ -3,15 +3,12 @@
 //! core reads the answer; a confirmation is valid for exactly the approval it was asked for (nonce and action hash bound),
 //! once, for at most 60 s. The helper itself is `crates/plur1bus-attest`; this module is the core's side of the protocol.
 //!
-//! **Nothing here runs in the product.** No RPC method and no approval flow reaches this module; the flip wires it. What it
-//! needs comes in as a trait (R-K-2): [`HelperHost`] (verify the pinned binary, run it once with a deadline: the process
-//! and file work of `helper.ts`), [`FileProbe`] (the `lstat` and user id behind `helperPinned`), [`AttestAudit`] (the
-//! policy audit writer), the clock and the nonce source. The orchestration around them ([`run_helper`]: verify before,
-//! run, verify after and drop an answer from a file that changed) is ported here.
-//!
-//! Not ported: the process spawn, the descriptor-bound SHA-256 of the binary and the `codesign` / Authenticode checks of
-//! `verifyHelper`. They are the production [`HelperHost`] the flip supplies (with the process rules of K10).
+//! The Unix bridge binds the installed helper, clock, nonce source and native audit port.
 pub mod helper;
+#[cfg(unix)]
+pub(crate) mod port;
+#[cfg(unix)]
+mod process;
 pub mod service;
 
 #[cfg(test)]
