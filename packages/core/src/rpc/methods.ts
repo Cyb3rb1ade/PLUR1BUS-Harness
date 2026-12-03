@@ -10,7 +10,7 @@ import type {
 import { buildActivityMethods } from "../activity-rpc.ts";
 import type { ActivityTracker } from "../activity.ts";
 import { buildAdminMethods } from "../admin-ops.ts";
-import { buildAuditMethods } from "../audit/rpc.ts";
+import { buildAuditMethods, type NativeVerify } from "../audit/rpc.ts";
 import type { AuditChain } from "../audit/chain.ts";
 import { buildBackupMethods } from "../backup-ops.ts";
 import type { Layout } from "../paths.ts";
@@ -85,6 +85,7 @@ export interface MethodDeps {
   backup?: { layout: Layout; baseDbPath: string; native?: import("../engine/client.ts").EngineClient["backup"] };
   /** B5: the hash-chained audit file (`audit.verify`). */
   auditChain?: AuditChain;
+  nativeVerify?: NativeVerify;
   auditVerified?: (ok: boolean) => void;
   /** D112: harness-side system jobs registry. */
   systemJobs?: import("../system-jobs/index.ts").SystemJobs;
@@ -506,7 +507,7 @@ export function buildMethods(d: MethodDeps): Record<string, Handler> {
     ...buildAdminMethods({ engine: d.engine, agents: d.agents, logger: d.logger, isStopping: d.isStopping, onMigrated: d.onMigrated, signal: d.captureSignal }),
     ...(d.reembed ?? {}),
 
-    ...(d.auditChain ? buildAuditMethods({ chain: d.auditChain, ...(d.auditVerified ? { verified: d.auditVerified } : {}) }) : {}),
+    ...(d.auditChain ? buildAuditMethods({ chain: d.auditChain, ...(d.nativeVerify ? { native: d.nativeVerify } : {}), ...(d.auditVerified ? { verified: d.auditVerified } : {}) }) : {}),
     ...(d.backup ? buildBackupMethods({ ...d.backup, engine: d.engine, logger: d.logger, isStopping: d.isStopping }) : {}),
 
     ...buildActivityMethods(d.activity, () => d.agents.list()),

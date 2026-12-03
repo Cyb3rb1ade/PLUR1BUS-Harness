@@ -40,7 +40,7 @@ import { createSecretRedaction } from "./secrets/redaction.ts";
 import { createRedactionFeed } from "./secrets/redaction-feed.ts";
 import { loadConfigDisclosurePolicy, watchConfigDisclosurePolicy } from "./config-disclosure.ts";
 import { logConfigWarnings } from "./config-warnings.ts";
-import { apiPrincipal, checkAdoptionNonce, createOrphanWatch, readRunToken, engineRunFiles, unitAddress, type OrphanWatch, type SecurePathOptions } from "@plur1bus/module-api";
+import { connect, apiPrincipal, checkAdoptionNonce, createOrphanWatch, readRunToken, engineRunFiles, unitAddress, type OrphanWatch, type SecurePathOptions } from "@plur1bus/module-api";
 import { RPC_VERSION, SCHEMA, buildCapabilities, precompileMethods, type CoreStatusResult, type JobsStatus, type ProcessState } from "@plur1bus/rpc-schema";
 import { ActivityTracker } from "./activity.ts";
 import { ADMIN_METHODS } from "./admin-ops.ts";
@@ -77,6 +77,9 @@ import { cleanupCompletedSource } from "./import/source-cleanup.ts";
 import { type HarnessLogger, type Level } from "./logger.ts";
 import { CURATION_METHODS } from "./memory-curation.ts";
 import { MEMORY_OP_METHODS, requireAgent } from "./memory-ops.ts";
+import { toolsPipeServerPid } from "./tools-service/pipe-peer.ts";
+import type { NativeVerify } from "./audit/rpc.ts";
+import type { VerifyResult } from "./audit/chain.ts";
 import { coreAddress, layout, resolveHome, type Layout } from "./paths.ts";
 import { createPlatformCapabilities } from "./platform.ts";
 import { a1CandidateMemory, type A1MemoryOperations } from "./dreams/producer.ts";
@@ -896,6 +899,14 @@ export function createCore(o: CoreOptions): Core {
         if (api !== undefined) return api;
         const who = await originalResolver(ctx, method, params); return who && who.kind === "person" && people.person(who.userId)?.disabled ? null : who ? people.resolve(who) : who;
       };
+      const nativeVerify: NativeVerify | undefined = frontDoor && process.env.PLUR1BUS_INTERNAL_AUDIT_VERIFY === "1"
+        ? async pin => {
+          const client = await connect({ address: coreAddress(home), token: frontDoorToken!,
+            expectedServerPid: frontDoorIdentity(l.corePid).pid,
+            ...(process.platform === "win32" ? { serverPidOf: toolsPipeServerPid } : {}) });
+          try { return await client.call<VerifyResult>("audit.verify", pin ? { pin } : {}); }
+          finally { await client.close(); }
+        } : undefined;
       auditNotices = createAuditNotices({ port: inboxPort, clock,
         owners: () => people.users().filter(u => !u.disabled && u.role === "owner").map(u => u.id) });
       const auditNoticeLog = createAuditNoticeLogReader({ file: path.join(l.logs, "audit.log"), consume: auditNotices.record, onOversize: () => auditNotices?.refused("audit-unavailable") });
@@ -1288,6 +1299,7 @@ export function createCore(o: CoreOptions): Core {
         identity,
         backup: { layout: l, baseDbPath: String(engineConfig.baseDbPath), ...(selectedEngine instanceof EngineClient ? { native: selectedEngine.backup } : {}) },
         auditChain,
+        ...(nativeVerify ? { nativeVerify } : {}),
         auditVerified: ok => auditHealth.verified(ok),
         reembed: buildReembedMethods({ driver: migration, isStopping: () => state.state === "stopping" || state.state === "stopped", logger: log, targetPolicy: () => reembedTargetPolicy(cfg()), egress }),
         ...(budget ? { budget } : {}),

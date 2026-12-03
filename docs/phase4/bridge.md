@@ -35,8 +35,11 @@ itself. Two independent rules keep everyone else out.
 - **The front door relays nothing under `legacy.`.** Whoever the client is (owner, API, scoped client, engine) and
   whether the schema knows the method or not, a request whose method starts with `legacy.` is answered by the front
   door: `E_INTERNAL`, reason `method-not-found`, JSON-RPC -32601, the answer a TypeScript core gives for a method it does
-  not serve (`route::Route::Legacy`). The legacy core's own bridge connection gets `bridge-principal`, as for everything
-  that is not `bridge.*`.
+  not serve (`route::Route::Legacy`). The legacy core's own bridge connection gets `bridge-principal` for `legacy.*`.
+- With `PLUR1BUS_INTERNAL_AUDIT_VERIFY=1`, the legacy service may call `audit.verify` on its authenticated bridge
+  connection after authorizing a local owner on the public RPC. The front door checks the stored owner again and reads
+  under the system writers' SQLite locking range. The legacy service retains the successful-verification marker.
+  The switch defaults to off. API delegates, scoped clients and engine connections keep their existing route.
 - **The legacy core serves `legacy.*` on one connection only: the control link.** That is the front door's own
   connection, opened before it listens. Its handshake names it: `core.auth.frontDoor.caller = "front-door"` (since
   1.27.0), with the owner credentials, which the legacy core verifies as for an owner's link. A link named `owner`,

@@ -16,8 +16,10 @@
 // what stands under a key named like a secret). No value may be in a recorded frame other than a `logs.query` request
 // or answer, or in any log file the processes wrote themselves.
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createAuditChain, type VerifyResult } from "../../packages/core/src/audit/chain.ts";
+import { isDeepStrictEqual } from "node:util";
 import { layout } from "../../packages/core/src/paths.ts";
 import { tempDir } from "../../packages/core/test/helpers/temp-dir.ts";
 import { settled } from "./p4-10-parity.ts";
@@ -123,7 +125,9 @@ function recordingLines(dir: string): string[] {
 export async function scenario(leg: Leg, findings: string[], notes: string[] = []): Promise<Step[]> {
   const home = tempDir("p1b-redaction-");
   const recordings = tempDir("p1b-redaction-rec-");
-  const env = { ...(leg.env ?? {}), PLUR1BUS_SECRETS_KEYRING: "memory", PLUR1BUS_PARITY_RECORD: join(recordings, "rpc.ndjson") };
+  const env = { ...(leg.env ?? {}), PLUR1BUS_INTERNAL_AUDIT_VERIFY: leg.impl === "rust" && !leg.env ? "1" : undefined,
+    PLUR1BUS_NATIVE_BIN: process.env.PLUR1BUS_NATIVE_BIN ?? resolve(process.env.PLUR1BUS_BIN ?? (process.platform === "win32" ? "target/debug/plur1bus.exe" : "target/debug/plur1bus")),
+    PLUR1BUS_SECRETS_KEYRING: "memory", PLUR1BUS_PARITY_RECORD: join(recordings, "rpc.ndjson") };
   const target = await startProcessTarget(leg.impl, { home, env, stderr: "ignore" });
   const steps: Step[] = [];
   let queries = 0;
@@ -170,6 +174,14 @@ export async function scenario(leg: Leg, findings: string[], notes: string[] = [
       if (!await change("secret.delete", "secret.delete", { name: NAME })) return steps;
       const deleted = await step("deleted: both stay masked", planted());
       if (shows(deleted, FIRST) || shows(deleted, SECOND)) findings.push(`${leg.name}: after the deletion, a value is in the answer`);
+
+      // Examine the same writer generation after a rotation and deletion. Verification
+      // exposes only metadata; the success marker is outside the evidence it compares.
+      const audit = await call("audit.verify", {});
+      const expected = createAuditChain({ dir: logs }).verify();
+      if (!isDeepStrictEqual(audit.result as VerifyResult, expected) || VALUES.some(value => JSON.stringify(audit).includes(value))) {
+        findings.push(`${leg.name}: audit verification differed from the local chain profile or disclosed a value`);
+      }
 
       await step("oldest first", planted({ order: "asc" }));
       await step("errors only", planted({ minLevel: "error" }));
