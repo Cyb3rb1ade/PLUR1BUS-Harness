@@ -190,7 +190,8 @@ test('the advisory Rust engine runs the same Linux system suites as Node', () =>
   const [ownership] = runs.filter(step => step.includes('tests/system/rust-job-ownership.test.ts'));
   assert.match(ownership ?? '', /if: matrix\.engine == 'rust'/);
   const shared = runs.filter(step => step !== ownership);
-  assert.equal(shared.length, 3);
+  assert.equal(shared.length, 4);
+  assert.ok(shared.some(step => step.includes('tests/system/flip1-1-shadow.test.ts')));
   for (const step of shared) assert.doesNotMatch(step, /matrix\.engine/, step);
 });
 
@@ -621,8 +622,8 @@ test('the front door Windows leg runs the front door suites on windows-2025 unde
   for (const line of steps.split('\n').filter(l => /cargo test /.test(l) && !/--no-run/.test(l) && /-p plur1bus-tools\b/.test(l))) {
     assert.match(line, /-p plur1bus-tools --lib --bins --test service$/, line);
   }
-  const testSteps = steps.split(/(?=^      - )/m).filter(step => /cargo test (?![^\n]*--no-run)|node "\$\{flags\[@\]\}"/.test(step));
-  assert.equal(testSteps.length, 5, 'core/audit/rpc, tools service, RPC server half, supervisor slot, TypeScript seam');
+  const testSteps = steps.split(/(?=^      - )/m).filter(step => /cargo test (?![^\n]*--no-run)|node "\$\{flags\[@\]\}"|node .*tests\/system\/flip1-1-shadow\.test\.ts/.test(step));
+  assert.equal(testSteps.length, 6, 'core/audit/rpc, tools service, RPC server half, supervisor slot, TypeScript seam, shadow');
   for (const step of testSteps) assert.match(step, /^        if: \$\{\{ !cancelled\(\) \}\}$/m, step);
   assert.match(steps, /cargo test --locked -p plur1bus --bin plur1bus -- supervisor::child::tests::the_rust_core_spec_runs_the_front_door_with_the_lifeline_and_instance /);
   for (const file of ['test/front-door-link.test.ts', 'test/core-front-door.test.ts', 'test/bin-entry.test.ts']) assert(steps.includes(file), file);

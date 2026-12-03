@@ -2,7 +2,9 @@
 import type { CodeSessionCheckParams, CodeSessionDiffParams, CodeSessionModeParams, CodeSessionOpenParams } from "@plur1bus/rpc-schema";
 import type { CodingActions } from "../coding/actions.ts";
 import type { CodingSessions } from "../coding/sessions.ts";
-import { authenticatedPrincipal } from "../rbac/guard.ts";
+import { apiPrincipal, isClientContext, isEngineContext } from "@plur1bus/module-api";
+import type { DecisionShadow } from "../shadow/compare.ts";
+import { LOCAL_OWNER, authenticatedPrincipal } from "../rbac/guard.ts";
 import { RpcError } from "./errors.ts";
 import { mapSessionError } from "../session/methods.ts";
 import { surfaceError } from "./surface-errors.ts";
@@ -14,6 +16,7 @@ export function buildCodeSurface(d: {
   actions: CodingActions;
   surfaceOf(ctx: CallContext): 0 | 1 | 2 | 3 | Promise<0 | 1 | 2 | 3>;
   openPermissions(): Promise<unknown>;
+  shadow?: DecisionShadow;
 }): Record<string, Handler> {
   const wrap =
     (action: Handler): Handler =>
@@ -39,13 +42,18 @@ export function buildCodeSurface(d: {
         signal: ctx.signal,
       }),
     ),
-    "code.session.open": wrap(async (p: CodeSessionOpenParams, ctx) =>
-      d.coding.open(p, authenticatedPrincipal(ctx), {
+    "code.session.open": wrap(async (p: CodeSessionOpenParams, ctx) => {
+      const who = authenticatedPrincipal(ctx);
+      const shadow = who.userId === LOCAL_OWNER.userId && who.role === "owner" && !who.binding
+        && !who.tokenScopes && apiPrincipal(ctx) === undefined && !isClientContext(ctx) && !isEngineContext(ctx)
+        ? d.shadow : undefined;
+      return d.coding.open(p, who, {
         connectionId: ctx.connectionId,
         surface: await d.surfaceOf(ctx),
         signal: ctx.signal,
-      }),
-    ),
+        ...(shadow ? { shadow } : {}),
+      });
+    }),
     "code.session.diff": wrap((p: CodeSessionDiffParams, ctx) =>
       d.actions.diff(p, authenticatedPrincipal(ctx), d.coding.taskId(ctx.connectionId, p.sessionId)),
     ),

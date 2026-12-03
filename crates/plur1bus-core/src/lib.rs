@@ -113,6 +113,7 @@ pub mod secrets;
 pub mod secrets_owner;
 pub mod server;
 pub mod sessions;
+mod shadow;
 pub mod skill_mining;
 pub mod toolcall;
 pub mod triage;

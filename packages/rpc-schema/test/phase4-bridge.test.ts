@@ -16,7 +16,7 @@ describe("Phase 4 bridge (P4-10)", () => {
     assert.equal(def["x-deprecated"].since, "1.25.0");
     assert.match(def["x-deprecated"].removeAfter, /0\.1 cut/);
     assert.equal(def.params.additionalProperties, false);
-    assert.deepEqual(METHODS_BY_SERVER.bridge, ["bridge.hello", "bridge.secret.preload", "bridge.secret.status", "bridge.secret.list", "bridge.secret.set", "bridge.secret.describe", "bridge.secret.meta", "bridge.secret.reveal", "bridge.secret.delete", "bridge.secret.lease", "legacy.account.changed", "legacy.redaction.changes", "legacy.secret.changed"]);
+    assert.deepEqual(METHODS_BY_SERVER.bridge, ["bridge.hello", "bridge.shadow.compare", "bridge.secret.preload", "bridge.secret.status", "bridge.secret.list", "bridge.secret.set", "bridge.secret.describe", "bridge.secret.meta", "bridge.secret.reveal", "bridge.secret.delete", "bridge.secret.lease", "legacy.account.changed", "legacy.redaction.changes", "legacy.secret.changed"]);
   });
 
   it("the bridge is methods only and never shows in another server's capabilities", () => {
@@ -24,7 +24,7 @@ describe("Phase 4 bridge (P4-10)", () => {
     for (const role of ["core", "supervisor", "module", "engine", "tools"] as const) {
       for (const method of METHODS_BY_SERVER.bridge) assert.equal(buildCapabilities([], role).methods[method], undefined, `${role} ${method}`);
     }
-    assert.deepEqual(Object.keys(buildCapabilities([], "bridge").methods), ["bridge.hello", "bridge.secret.preload", "bridge.secret.status", "bridge.secret.list", "bridge.secret.set", "bridge.secret.describe", "bridge.secret.meta", "bridge.secret.reveal", "bridge.secret.delete", "bridge.secret.lease", "legacy.account.changed", "legacy.redaction.changes", "legacy.secret.changed"]);
+    assert.deepEqual(Object.keys(buildCapabilities([], "bridge").methods), ["bridge.hello", "bridge.shadow.compare", "bridge.secret.preload", "bridge.secret.status", "bridge.secret.list", "bridge.secret.set", "bridge.secret.describe", "bridge.secret.meta", "bridge.secret.reveal", "bridge.secret.delete", "bridge.secret.lease", "legacy.account.changed", "legacy.redaction.changes", "legacy.secret.changed"]);
     for (const method of METHODS_BY_SERVER.bridge) assert.ok(buildCapabilities([], "bridge").methods[method]!.deprecated, method);
   });
 

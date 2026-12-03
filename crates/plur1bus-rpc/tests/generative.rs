@@ -2330,6 +2330,8 @@ table! {
     Result "core.auth" CoreAuthResult,
     Params "bridge.hello" BridgeHelloParams,
     Result "bridge.hello" BridgeHelloResult,
+    Params "bridge.shadow.compare" BridgeShadowCompareParams,
+    Result "bridge.shadow.compare" BridgeShadowCompareResult,
     Params "bridge.secret.preload" BridgeSecretPreloadParams,
     Result "bridge.secret.preload" BridgeSecretPreloadResult,
     Params "bridge.secret.status" BridgeSecretStatusParams,
