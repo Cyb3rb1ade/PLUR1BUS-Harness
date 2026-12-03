@@ -5,6 +5,8 @@
 //! P4-03: moved here from `crates/plur1bus/src/audit_chain.rs` so the CLI and the Rust core share one writer. The only
 //! change is [`Actor`]: the events the chain writes on its own behalf name the writer the caller passes, where the CLI
 //! used to read the OS user itself.
+pub mod verify;
+
 use crate::create_private;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -91,6 +93,9 @@ struct Parsed {
 fn parse_line(line: &str) -> io::Result<Parsed> {
     let v: Value = serde_json::from_str(line)
         .map_err(|_| invalid("tail-malformed", "last line is not a chain line"))?;
+    parse_value(&v)
+}
+fn parse_value(v: &Value) -> io::Result<Parsed> {
     let seq = v["seq"].as_u64().filter(|s| *s > 0 && *s <= MAX_SEQ);
     if !hex64(&v["prev"]) || !v["rec"].is_object() {
         return Err(invalid("tail-malformed", "last line is not a chain line"));
@@ -190,15 +195,18 @@ fn read_anchor(dir: &Path) -> io::Result<Anchor> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Anchor::Absent),
         Err(e) => return Err(e),
     };
-    let Ok(a) = serde_json::from_slice::<Value>(&bytes) else {
-        return Ok(Anchor::Invalid);
+    Ok(parse_anchor(&bytes))
+}
+fn parse_anchor(bytes: &[u8]) -> Anchor {
+    let Ok(a) = serde_json::from_slice::<Value>(bytes) else {
+        return Anchor::Invalid;
     };
     let seq = a["seq"].as_u64().filter(|s| *s > 0 && *s <= MAX_SEQ);
     match (seq, a["hash"].as_str()) {
         (Some(seq), Some(hash)) if a["v"] == 1 && hex64(&a["hash"]) => {
-            Ok(Anchor::At(seq, hash.to_string()))
+            Anchor::At(seq, hash.to_string())
         }
-        _ => Ok(Anchor::Invalid),
+        _ => Anchor::Invalid,
     }
 }
 
@@ -324,9 +332,12 @@ struct OsLock(File);
 impl OsLock {
     fn acquire(dir: &Path) -> io::Result<Self> {
         let file = create_private(&dir.join("audit-chain.lock"), false)?;
+        Self::wait(file, true)
+    }
+    fn wait(file: File, exclusive: bool) -> io::Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            match try_lock(&file) {
+            match try_range_lock(&file, exclusive) {
                 Ok(true) => return Ok(Self(file)),
                 Ok(false) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(5))
@@ -345,14 +356,21 @@ impl OsLock {
         }
     }
 }
-/// Exclusive, non-blocking: `Ok(false)` when another process holds any part of the range.
-#[cfg(unix)]
 pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
+    try_range_lock(file, true)
+}
+/// Same SQLite locking range for writers and read-only snapshots.
+#[cfg(unix)]
+fn try_range_lock(file: &File, exclusive: bool) -> io::Result<bool> {
     use std::os::fd::AsRawFd;
     // SAFETY: zero is a valid starting representation of flock; all relevant fields
     // are set below, and the pointer remains valid for this synchronous fcntl call.
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = libc::F_WRLCK as _;
+    lock.l_type = if exclusive {
+        libc::F_WRLCK
+    } else {
+        libc::F_RDLCK
+    } as _;
     lock.l_whence = libc::SEEK_SET as _;
     lock.l_start = 0x4000_0000;
     lock.l_len = 512; // SQLite pending + reserved + shared bytes, beyond present EOF
@@ -368,7 +386,7 @@ pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
 }
 /// Exclusive, non-blocking: `Ok(false)` when another handle holds any part of the range.
 #[cfg(windows)]
-pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
+fn try_range_lock(file: &File, exclusive: bool) -> io::Result<bool> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
@@ -384,7 +402,12 @@ pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
     if unsafe {
         LockFileEx(
             file.as_raw_handle(),
-            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            LOCKFILE_FAIL_IMMEDIATELY
+                | if exclusive {
+                    LOCKFILE_EXCLUSIVE_LOCK
+                } else {
+                    0
+                },
             0,
             512,
             0,

@@ -163,6 +163,8 @@ pub struct Checks {
     adopt_result: jsonschema::Validator,
     hello_params: jsonschema::Validator,
     hello_result: jsonschema::Validator,
+    audit_params: jsonschema::Validator,
+    audit_result: jsonschema::Validator,
     shadow_params: jsonschema::Validator,
 }
 
@@ -181,6 +183,8 @@ impl Checks {
             adopt_result: part("core.adopt", "result")?,
             hello_params: part("bridge.hello", "params")?,
             hello_result: part("bridge.hello", "result")?,
+            audit_params: part("audit.verify", "params")?,
+            audit_result: part("audit.verify", "result")?,
             shadow_params: part(crate::shadow::METHOD, "params")?,
         })
     }
@@ -1738,7 +1742,7 @@ fn legacy_namespace(
     );
 }
 
-/// The legacy core's bridge connection: `bridge.*` only, served here.
+/// The legacy core's authenticated bridge connection, including its opt-in audit reader.
 fn bridge_call(front: &Arc<FrontDoor>, conn: &Arc<Conn>, id: &RawId, method: &str, msg: &Value) {
     match method {
         "bridge.hello" => {
@@ -1782,6 +1786,52 @@ fn bridge_call(front: &Arc<FrontDoor>, conn: &Arc<Conn>, id: &RawId, method: &st
                 None => conn.error(
                     id,
                     RpcErr::new("E_NOT_AVAILABLE", "shadow comparison unavailable", None),
+                ),
+            }
+        }
+        // A callback on the authenticated legacy link. The public method still enters the
+        // live TS guard, which owns transport selection and the successful-verify marker.
+        "audit.verify" if std::env::var("PLUR1BUS_INTERNAL_AUDIT_VERIFY").as_deref() == Ok("1") => {
+            let params = without_meta(msg.get("params").unwrap_or(&json!({})));
+            if !front.checks.request.is_valid(msg) || !front.checks.audit_params.is_valid(&params) {
+                return conn.error(
+                    id,
+                    RpcErr::new("E_INVALID_PARAMS", "invalid audit parameters", None),
+                );
+            }
+            if !front.native.audit_owner() {
+                return conn.error(
+                    id,
+                    RpcErr::new("E_DENIED", "local owner unavailable", Some("audit-owner")),
+                );
+            }
+            let pin = match params.get("pin") {
+                None => None,
+                Some(p) => match (p["seq"].as_f64(), p["hash"].as_str()) {
+                    // The schema has already checked the safe-integer range, including JSON 1.0.
+                    (Some(seq), Some(hash)) => Some((seq as u64, hash)),
+                    _ => {
+                        return conn.error(
+                            id,
+                            RpcErr::new("E_INVALID_PARAMS", "invalid audit pin", None),
+                        )
+                    }
+                },
+            };
+            let answer = plur1bus_audit::chain::verify::read(&front.files.home.join("logs"), pin)
+                .ok()
+                .filter(|v| front.checks.audit_result.is_valid(v))
+                .map(|v| id.frame("result", &v))
+                .filter(|bytes| bytes.len() <= frame::MAX_LINE);
+            match answer {
+                Some(bytes) => conn.send_raw(bytes),
+                None => conn.error(
+                    id,
+                    RpcErr::new(
+                        "E_STORAGE",
+                        "the audit chain could not be read",
+                        Some("audit-unreadable"),
+                    ),
                 ),
             }
         }

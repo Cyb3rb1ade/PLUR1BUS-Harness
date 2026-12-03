@@ -66,6 +66,9 @@
 //! (`legacy.account.changed`). The change stands whatever that call does (in TypeScript nothing after the commit can
 //! undo it either); a call that fails is logged. A write is refused before anything is stored when the legacy core
 //! cannot be reached at all (`E_NOT_AVAILABLE`, reason `stopping`): the control link only ends when the core stops.
+#[cfg(unix)]
+pub mod audit_port;
+
 use crate::identity::admin_store::{AdminError, AdminStore, Person};
 use crate::identity::error::{IdentityError, IdentityErrorCode};
 use crate::identity::principals::derive_user_principal;
@@ -130,6 +133,31 @@ struct AuditTee {
 
 impl AuditSink for AuditTee {
     fn append(&mut self, event: &AuditEvent) -> Result<(), String> {
+        let (user, host) = writer_identity();
+        self.append_as(
+            event,
+            &chain::Actor {
+                user: &user,
+                host: &host,
+                writer: "core",
+            },
+        )
+    }
+}
+
+fn writer_identity() -> (String, String) {
+    let user = Some(whoami::username())
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "unknown".to_owned());
+    let host = plur1bus_rpc::process::hostname()
+        .ok()
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "localhost".to_owned());
+    (user, host)
+}
+
+impl AuditTee {
+    fn append_as(&mut self, event: &AuditEvent, actor: &chain::Actor<'_>) -> Result<(), String> {
         let line = JsonlAuditSink::new(self.logs.join("audit.log"), Some(Box::new(secure)))
             .and_then(|mut sink| sink.append(event));
         if line.is_err() {
@@ -146,19 +174,7 @@ impl AuditSink for AuditTee {
             let record = json!({ "at": event.at, "actor": { "user": event.user, "host": event.host },
                 "action": event.action, "target": event.target, "detail": detail });
             // Who writes, for the events the chain adds on its own behalf (`actorOfThisProcess` of `audit/chain.ts`).
-            let user = Some(whoami::username())
-                .filter(|u| !u.is_empty())
-                .unwrap_or_else(|| "unknown".to_owned());
-            let host = plur1bus_rpc::process::hostname()
-                .ok()
-                .filter(|h| !h.is_empty())
-                .unwrap_or_else(|| "localhost".to_owned());
-            let actor = chain::Actor {
-                user: &user,
-                host: &host,
-                writer: "core",
-            };
-            chain::append(&self.logs, &actor, &record).map_err(|e| {
+            chain::append(&self.logs, actor, &record).map_err(|e| {
                 // The chain's own short code (`anchor-missing`, `lock-timeout`, ...), never content.
                 lost("audit-chain", chain::refusal_reason(&e).unwrap_or("io"));
                 e.to_string()
@@ -694,6 +710,34 @@ impl Native {
             ));
         }
         Ok(())
+    }
+
+    /// Commit an audit record before a future local K2/K3 effect. No producer selects this port yet.
+    #[cfg(unix)]
+    pub fn audit_required<T>(
+        &self,
+        action: &'static str,
+        fields: &Value,
+        effect: impl FnOnce() -> T,
+    ) -> Result<T, String> {
+        let mirror = self.redaction.get().ok_or("redaction-sync")?;
+        audit_port::AuditPort::new(&self.home.join("logs"), &now, mirror)
+            .required(action, fields, effect)
+    }
+
+    /// The legacy service has checked the original transport. Repeat the live owner check on
+    /// the authenticated callback; a missing row, store or guard cannot supply an owner.
+    pub(crate) fn audit_owner(&self) -> bool {
+        !self.held.load(std::sync::atomic::Ordering::SeqCst)
+            && self
+                .with_admin(|admin| admin.resolve_person(&local_owner().user_id))
+                .is_ok_and(|person| {
+                    person.is_some_and(|p| {
+                        p.role == Role::Owner
+                            && p.kind == Some(PrincipalKind::Person)
+                            && p.token_scopes.is_none()
+                    })
+                })
     }
 
     /// `breakglass.notices`: the 200 newest break-glass notices about the caller, newest first.

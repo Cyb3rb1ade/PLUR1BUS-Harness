@@ -11,10 +11,18 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { layout } from "../../packages/core/src/paths.ts";
+import { acquireExclusiveLock } from "@plur1bus/module-api";
 import { tempDir } from "../../packages/core/test/helpers/temp-dir.ts";
 import { settled } from "./p4-10-parity.ts";
 import { rawConnect } from "./raw-client.ts";
 import { startProcessTarget } from "./target.ts";
+
+/** Keep a real TypeScript system-writer transaction open while another process verifies. */
+export async function withAuditWriter<T>(logs: string, probe: () => Promise<T>): Promise<T> {
+  const lock = acquireExclusiveLock(join(logs, "audit-chain.lock"));
+  if (!lock) throw new Error("fixture audit writer did not acquire the lock");
+  try { return await probe(); } finally { lock.release(); }
+}
 
 /** The smallest rotation size the configuration accepts. */
 export const MAX_BYTES = 1_048_576;

@@ -179,6 +179,23 @@ impl RedactionMirror {
         self.state().synced
     }
 
+    /// Hold a synchronized registry generation through one audit commit. A follower cannot
+    /// invalidate or replace its masks between the admission check and the durable append.
+    #[cfg(unix)]
+    pub(crate) fn with_audit_redactor<T>(
+        &self,
+        commit: impl FnOnce(&dyn crate::logs::redact::TextRedactor) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.catch_up(CATCH_UP_WAIT)?;
+        let state = self.state();
+        if !state.synced {
+            return Err("redaction-sync".into());
+        }
+        let result = commit(&self.set.redactor(false, false));
+        drop(state);
+        result
+    }
+
     /// Where the mirror stands: the epoch and the number of the last change applied.
     fn position(&self) -> (String, u64) {
         let state = self.state();
