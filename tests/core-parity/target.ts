@@ -32,8 +32,9 @@ export class RustCoreNotBuilt extends Error {
 /** The front door binary: `PLUR1BUS_CORE_BIN`, else the release build, else the debug build. */
 export function rustCoreBin(env: NodeJS.ProcessEnv = process.env): string {
   if (env.PLUR1BUS_CORE_BIN) return resolve(env.PLUR1BUS_CORE_BIN);
-  const release = resolve("target/release/plur1bus-core");
-  return existsSync(release) ? release : resolve("target/debug/plur1bus-core");
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const release = resolve("target/release/plur1bus-core" + exe);
+  return existsSync(release) ? release : resolve("target/debug/plur1bus-core" + exe);
 }
 
 /** `PLUR1BUS_CORE_IMPL` (default `ts`); any other value is an error, not a default. */

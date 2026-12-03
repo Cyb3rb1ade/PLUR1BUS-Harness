@@ -163,6 +163,7 @@ pub struct Checks {
     adopt_result: jsonschema::Validator,
     hello_params: jsonschema::Validator,
     hello_result: jsonschema::Validator,
+    shadow_params: jsonschema::Validator,
 }
 
 impl Checks {
@@ -180,6 +181,7 @@ impl Checks {
             adopt_result: part("core.adopt", "result")?,
             hello_params: part("bridge.hello", "params")?,
             hello_result: part("bridge.hello", "result")?,
+            shadow_params: part(crate::shadow::METHOD, "params")?,
         })
     }
 }
@@ -1761,6 +1763,27 @@ fn bridge_call(front: &Arc<FrontDoor>, conn: &Arc<Conn>, id: &RawId, method: &st
                 );
             }
             conn.send_raw(id.frame("result", &result));
+        }
+        crate::shadow::METHOD if crate::shadow::enabled() => {
+            let params = without_meta(msg.get("params").unwrap_or(&Value::Null));
+            if !front.checks.request.is_valid(msg) || !front.checks.shadow_params.is_valid(&params)
+            {
+                return conn.error(
+                    id,
+                    RpcErr::new("E_INVALID_PARAMS", "invalid shadow request", None),
+                );
+            }
+            // This branch is reachable only from the authenticated legacy-core link. It has no persistent ports.
+            let result = std::panic::catch_unwind(|| crate::shadow::compare(params))
+                .ok()
+                .flatten();
+            match result {
+                Some(answer) => conn.send_raw(id.frame("result", &answer)),
+                None => conn.error(
+                    id,
+                    RpcErr::new("E_NOT_AVAILABLE", "shadow comparison unavailable", None),
+                ),
+            }
         }
         "core.auth" => handle_auth(front, conn, id, msg, false, None, &Value::Null),
         _ => conn.error(id, bridge_principal()),

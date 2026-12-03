@@ -1,0 +1,24 @@
+{
+  "params": {
+    "kind": "egress",
+    "revision": "0123456789abcdef",
+    "facts": {
+      "config": {
+        "allowHosts": [],
+        "allowPorts": [
+          443
+        ],
+        "allowLoopback": false
+      },
+      "url": null,
+      "a2a": false
+    }
+  },
+  "result": {
+    "revision": "0123456789abcdef",
+    "decision": {
+      "allowed": false,
+      "reason": "invalid-url"
+    }
+  }
+}

@@ -7,7 +7,9 @@ import type { Collab } from "../collab/service.ts";
 import type { ProjectWorktreePort } from "../collab/coding-surface.ts";
 import { requireAgent } from "../memory-ops.ts";
 import { deriveUserPrincipal } from "../identity/principals.ts";
-import { decide, type GrantSource } from "../policy/decide.ts";
+import { comparePolicy } from "../shadow/policy.ts";
+import type { DecisionShadow } from "../shadow/compare.ts";
+import { decide, type Call, type Context, type GrantSource } from "../policy/decide.ts";
 import type { DenyEntry, PathRoot } from "../policy/paths-index.ts";
 import { authorize } from "../rbac/authorize.ts";
 import type { AuditSink } from "../rbac/audit.ts";
@@ -33,6 +35,7 @@ export interface CodeOpen {
   interactive?: boolean;
 }
 interface CodeConnection {
+  shadow?: DecisionShadow;
   connectionId: string;
   surface: 0 | 1 | 2 | 3;
   signal?: AbortSignal;
@@ -145,7 +148,7 @@ export class CodingSessions {
     // No unbound session is created in a pipe/editor run merely to ask for permission nobody can give there.
     const mayAsk =
       p.interactive === true && p.caller.channel === "cli" && connection.surface >= 1 && existing?.kind !== "acp";
-    if (!existing && !this.#granted(root, who.userId, p.agentId, "", p.projectId) && !mayAsk) {
+    if (!existing && !this.#granted(root, who.userId, p.agentId, "", p.projectId, undefined, connection.shadow) && !mayAsk) {
       throw new RpcError("E_APPROVAL_REQUIRED", "folder is not a granted root; open it from an interactive local CLI", {
         reason: "root-not-granted",
       });
@@ -177,7 +180,7 @@ export class CodingSessions {
     this.#presence.delete(key);
     this.#presence.set(key, mode);
     if (this.#presence.size > MAX_CODE_PRESENCES) this.#endPresence(this.#presence.keys().next().value!);
-    if (!this.#granted(root, who.userId, session.agentId, session.id, p.projectId, mode.taskId)) {
+    if (!this.#granted(root, who.userId, session.agentId, session.id, p.projectId, mode.taskId, connection.shadow)) {
       if (!mayAsk)
         throw new RpcError("E_APPROVAL_REQUIRED", "folder grant is missing or revoked", { reason: "root-not-granted" });
       let approval =
@@ -496,35 +499,35 @@ export class CodingSessions {
     sessionId: string,
     projectId?: string,
     taskId?: string,
+    shadow?: DecisionShadow,
   ) {
     if (taskId && !this.hasTask(taskId, sessionId, person)) taskId = undefined;
-    const decision = decide(
-      {
-        capability: "fs.read",
-        tool: "file.read",
-        effect: "read",
-        flags: {
-          outsideRoots: root.rootId === null,
-          denyListHit: false,
-          ...(root.systemTree ? { systemTree: true } : {}),
-        },
-        targets: [root.canonical],
-        access: "read",
-        actionHash: createHash("sha256")
-          .update(JSON.stringify([sessionId, root.canonical]))
-          .digest("hex"),
+    const call: Call = {
+      capability: "fs.read",
+      tool: "file.read",
+      effect: "read",
+      flags: {
+        outsideRoots: root.rootId === null,
+        denyListHit: false,
+        ...(root.systemTree ? { systemTree: true } : {}),
       },
-      // A read-permission probe never asserts a human surface or makes a decision.
-      {
-        principal: { person },
-        subject: { kind: "agent", agentId },
-        surface: 0,
-        sessionId,
-        ...(taskId ? { taskId } : {}),
-        ...(projectId ? { projectId } : {}),
-      },
-      { grants: this.#d.grants, clock: { now: this.#d.clock } },
-    );
+      targets: [root.canonical],
+      access: "read",
+      actionHash: createHash("sha256")
+        .update(JSON.stringify([sessionId, root.canonical]))
+        .digest("hex"),
+    };
+    // A read-permission probe never asserts a human surface or makes a decision.
+    const context: Context = {
+      principal: { person },
+      subject: { kind: "agent", agentId },
+      surface: 0,
+      sessionId,
+      ...(taskId ? { taskId } : {}),
+      ...(projectId ? { projectId } : {}),
+    };
+    const deps = { grants: this.#d.grants, clock: { now: this.#d.clock } };
+    const decision = shadow ? comparePolicy(shadow, call, context, deps) : decide(call, context, deps);
     if (decision.kind !== "allow") return false;
     if (decision.via !== "grant") return true;
     const grant = decision.grantId ? this.#d.grants.get(decision.grantId) : undefined;

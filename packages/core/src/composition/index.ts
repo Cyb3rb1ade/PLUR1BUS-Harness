@@ -133,6 +133,7 @@ export interface CompositionDeps {
   /** Owner SSH connection writes use the supervisor's existing validated configuration transaction. */
   importConfigSource?: (changes: { key: string; value: unknown }[]) => Promise<void> | null;
   resolvePrincipal?: import("../rbac/guard.ts").PrincipalResolver;
+  policyShadow?: import("../shadow/compare.ts").DecisionShadow;
   home: string; config: () => HarnessConfig; engine: Engine; agents: AgentRegistry; logger: HarnessLogger;
   /** Live configuration events owned by the existing ConfigSource; no filesystem watcher or polling. */
   configChanges?: (listener: () => void) => () => void;
@@ -619,7 +620,8 @@ export async function openTurnComposition(d: CompositionDeps): Promise<TurnCompo
     const codeActions = new CodingActions({ coding: codeSessions, storeFor: id => sessions.forSession(id).store,
       verifier: codeVerifier, redact: text => createRedactor({ secrets: [...registered, ...(d.secrets.redaction?.values() ?? [])] }).text(text) });
     const codeMethods = buildCodeSurface({ coding: codeSessions, actions: codeActions,
-      surfaceOf: ctx => d.surfaceOf?.(authenticatedPrincipal(ctx), ctx) ?? 0, openPermissions: () => d.permissions.open() });
+      surfaceOf: ctx => d.surfaceOf?.(authenticatedPrincipal(ctx), ctx) ?? 0, openPermissions: () => d.permissions.open(),
+      ...(d.policyShadow ? { shadow: d.policyShadow } : {}) });
     let learn: LearnService | null = null;
     try {
       learn = composeLearning(d, turnProviderOptions, sessions, collab, toolsForTurn, options.createTurnProvider ?? createTurnProvider);

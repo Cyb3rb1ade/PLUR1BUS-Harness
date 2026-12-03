@@ -9,7 +9,7 @@ use super::gate::{bare_host, effective_port, is_loopback_host, Decision, DenyRea
 use super::guard::{resolve_guarded, AddressPolicy, Resolver};
 use super::ip::Cidr;
 use super::policy::{compile_egress_policy, host_allowed, EgressPolicy, HostMatch};
-use super::{parse_url, Idna};
+use super::{parse_url, Idna, Url};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -185,14 +185,19 @@ impl<'a> Egress<'a> {
 
     /// `decide(url, { purpose })`: judge one URL without connecting.
     pub fn decide(&self, raw: &str, purpose: Purpose) -> DryRun {
+        self.decide_parsed(parse_url(raw).as_ref(), purpose)
+    }
+
+    /// Judge the primary caller's parsed URL using only the facts supplied by the host.
+    pub fn decide_parsed(&self, url: Option<&Url>, purpose: Purpose) -> DryRun {
         let policy = self.policy();
         let denied = |reason: DenyReason, message: String| DryRun::Denied { reason, message };
-        let Some(url) = parse_url(raw) else {
+        let Some(url) = url else {
             self.record(Decision::Denied(DenyReason::InvalidUrl));
             return denied(DenyReason::InvalidUrl, "not a valid URL".to_owned());
         };
         let mut gate = Gate::new(&policy, |d| self.record(d));
-        if let Err(d) = gate.before_resolve(&url) {
+        if let Err(d) = gate.before_resolve(url) {
             return denied(d.reason, d.message);
         }
         let a2a = purpose == Purpose::A2a;
@@ -200,7 +205,7 @@ impl<'a> Egress<'a> {
             explicit_only: false,
             exact_only: true,
         };
-        if a2a && !host_allowed(&policy, &bare_host(&url), exact) {
+        if a2a && !host_allowed(&policy, &bare_host(url), exact) {
             self.record(Decision::Denied(DenyReason::HostNotAllowed));
             return denied(
                 DenyReason::HostNotAllowed,
@@ -222,12 +227,12 @@ impl<'a> Egress<'a> {
                 return denied(reason, f.message);
             }
         };
-        if let Err(d) = gate.after_resolve(&url, &pin) {
+        if let Err(d) = gate.after_resolve(url, &pin) {
             return denied(d.reason, d.message);
         }
         DryRun::Allowed {
-            host: bare_host(&url),
-            port: effective_port(&url),
+            host: bare_host(url),
+            port: effective_port(url),
             address: pin.address,
             family: pin.family,
         }

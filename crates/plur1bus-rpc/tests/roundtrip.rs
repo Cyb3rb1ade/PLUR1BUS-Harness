@@ -126,6 +126,10 @@ fn every_method_fixture_round_trips_and_checks_serde_contracts() {
                 fixture,
                 &root_schema,
             ),
+            "bridge.shadow.compare" => check_pair::<
+                types::BridgeShadowCompareParams,
+                types::BridgeShadowCompareResult,
+            >(name, fixture, &root_schema),
             "bridge.secret.preload" => check_pair::<
                 types::BridgeSecretPreloadParams,
                 types::BridgeSecretPreloadResult,

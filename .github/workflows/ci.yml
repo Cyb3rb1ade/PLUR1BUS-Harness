@@ -1124,6 +1124,13 @@ jobs:
           flags=(--import "$prerequisites" --experimental-strip-types --conditions=source --no-warnings=ExperimentalWarning --test --test-concurrency=1 --test-timeout=120000)
           (cd packages/module-api && node "${flags[@]}" test/front-door-link.test.ts)
           (cd packages/core && node "${flags[@]}" test/core-front-door.test.ts test/bin-entry.test.ts)
+      - name: Egress and policy shadow through the front door
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          PLUR1BUS_BIN: ${{ github.workspace }}/target/debug/plur1bus.exe
+        run: node --experimental-strip-types --conditions=source --test --test-timeout=120000 tests/system/flip1-1-shadow.test.ts
 
   system:
     needs: [changes, unit]
@@ -1169,7 +1176,7 @@ jobs:
           fi
           git config --global --add "url.${base}.insteadOf" "git@github.com:"
           git config --global --add "url.${base}.insteadOf" "ssh://git@github.com/"
-      - run: pnpm install --frozen-lockfile && pnpm gen && pnpm build && cargo build --release -p plur1bus -p plur1bus-tools
+      - run: pnpm install --frozen-lockfile && pnpm gen && pnpm build && cargo build --release -p plur1bus -p plur1bus-tools -p plur1bus-core
       - if: matrix.engine == 'rust'
         run: cargo build --locked --release -p plur1bus-engine
       # X1 Task 14: the extension fixtures (signed and tampered packages, the module fixture) are generated per run with a
@@ -1181,6 +1188,11 @@ jobs:
       - run: node --experimental-strip-types --test --test-timeout=120000 tests/system/two-session-recall.test.ts tests/system/memory-ops.test.ts tests/system/reconnect.test.ts tests/system/config-restart.test.ts tests/system/modules.test.ts tests/system/admin.test.ts tests/system/setup.test.ts tests/system/install-scripts.test.ts tests/system/extensions.test.ts tests/system/turn-pipeline.test.ts tests/system/reembed.test.ts tests/system/redaction-everywhere.test.ts tests/e2e/smoke.test.ts
         timeout-minutes: 10
         env: { PLUR1BUS_BIN: target/release/plur1bus, PLUR1BUS_CI_RECALL_HARD_MS: "3000", PLUR1BUS_EXT_FIXTURES: "${{ runner.temp }}/p1x-fx" } # H3-R26: shared runners are not reference hardware
+      - name: Egress and policy shadow through the front door
+        timeout-minutes: 5
+        env:
+          PLUR1BUS_BIN: ${{ github.workspace }}/target/release/plur1bus
+        run: node --experimental-strip-types --conditions=source --test --test-timeout=120000 tests/system/flip1-1-shadow.test.ts
       - name: Rust background job ownership
         if: matrix.engine == 'rust'
         run: node --experimental-strip-types --conditions=source --test --test-timeout=120000 tests/system/rust-job-ownership.test.ts
