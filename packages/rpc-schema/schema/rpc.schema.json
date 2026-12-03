@@ -18632,6 +18632,59 @@
           }
         }
       },
+      "bridge.shadow.compare": {
+        "x-stability": "experimental",
+        "x-since": "1.28.0",
+        "x-server": "bridge",
+        "x-deprecated": {
+          "since": "1.28.0",
+          "removeAfter": "the 0.1 cut (P4-90)",
+          "replacement": "none: the legacy core is the only sender during the shadow comparison"
+        },
+        "description": "Effect-free comparison of captured egress or policy facts. Served only on the authenticated legacy-core link when the internal shadow switch is enabled.",
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "revision",
+            "facts"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "egress",
+                "policy"
+              ]
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            },
+            "facts": {
+              "type": "object"
+            }
+          }
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "revision",
+            "decision"
+          ],
+          "properties": {
+            "revision": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{16}$"
+            },
+            "decision": {
+              "type": "object"
+            }
+          }
+        }
+      },
       "bridge.secret.preload": {
         "x-stability": "experimental",
         "x-since": "1.27.0",

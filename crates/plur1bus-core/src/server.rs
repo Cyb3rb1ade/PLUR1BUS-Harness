@@ -165,6 +165,7 @@ pub struct Checks {
     hello_result: jsonschema::Validator,
     audit_params: jsonschema::Validator,
     audit_result: jsonschema::Validator,
+    shadow_params: jsonschema::Validator,
 }
 
 impl Checks {
@@ -184,6 +185,7 @@ impl Checks {
             hello_result: part("bridge.hello", "result")?,
             audit_params: part("audit.verify", "params")?,
             audit_result: part("audit.verify", "result")?,
+            shadow_params: part(crate::shadow::METHOD, "params")?,
         })
     }
 }
@@ -1765,6 +1767,27 @@ fn bridge_call(front: &Arc<FrontDoor>, conn: &Arc<Conn>, id: &RawId, method: &st
                 );
             }
             conn.send_raw(id.frame("result", &result));
+        }
+        crate::shadow::METHOD if crate::shadow::enabled() => {
+            let params = without_meta(msg.get("params").unwrap_or(&Value::Null));
+            if !front.checks.request.is_valid(msg) || !front.checks.shadow_params.is_valid(&params)
+            {
+                return conn.error(
+                    id,
+                    RpcErr::new("E_INVALID_PARAMS", "invalid shadow request", None),
+                );
+            }
+            // This branch is reachable only from the authenticated legacy-core link. It has no persistent ports.
+            let result = std::panic::catch_unwind(|| crate::shadow::compare(params))
+                .ok()
+                .flatten();
+            match result {
+                Some(answer) => conn.send_raw(id.frame("result", &answer)),
+                None => conn.error(
+                    id,
+                    RpcErr::new("E_NOT_AVAILABLE", "shadow comparison unavailable", None),
+                ),
+            }
         }
         // A callback on the authenticated legacy link. The public method still enters the
         // live TS guard, which owns transport selection and the successful-verify marker.

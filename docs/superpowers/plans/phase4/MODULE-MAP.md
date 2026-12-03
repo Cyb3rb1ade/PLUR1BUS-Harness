@@ -54,7 +54,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 | P4-11 Configuration, logs, doctor, metrics | 42 | 29 | 3 | 0 | 0 | 10 | 0 |
 | P4-12 Identity, RBAC, principals, memory exposure | 47 | 47 | 0 | 0 | 0 | 0 | 0 |
 | P4-20 Secrets and the redactor | 19 | 19 | 0 | 0 | 0 | 0 | 0 |
-| P4-21 D109 policy, egress, audit append, attestation | 23 | 23 | 0 | 0 | 0 | 0 | 0 |
+| P4-21 D109 policy, egress, audit append, attestation | 25 | 25 | 0 | 0 | 0 | 0 | 0 |
 | P4-22 Approvals, grants, inbox, delivery, channel hand-off | 29 | 29 | 0 | 0 | 0 | 0 | 0 |
 | P4-23 Auth ladder, credential pool, OAuth clients | 30 | 30 | 0 | 0 | 0 | 0 | 0 |
 | P4-24 Budgets and usage | 17 | 17 | 0 | 0 | 0 | 0 | 0 |
@@ -90,7 +90,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 | P4-93 Local ML on ONNX Runtime (after 0.1) | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
 | RE-11 Node engine retired (RE programme) | 2 | 0 | 0 | 0 | 2 | 0 | 0 |
 | — no package: stays as it is | 26 | 0 | 0 | 0 | 0 | 26 | 0 |
-| **all** | **1207** | **882** | **5** | **30** | **2** | **288** | **0** |
+| **all** | **1209** | **884** | **5** | **30** | **2** | **288** | **0** |
 
 ## Files by TypeScript package
 
@@ -105,7 +105,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 | `packages/channels-slack` | 15 | 17 | 0 | 15 | 0 | 0 | 0 | 0 | 0 |
 | `packages/channels-telegram` | 10 | 12 | 0 | 10 | 0 | 0 | 0 | 0 | 0 |
 | `packages/config-schema` | 10 | 42 | 0 | 0 | 0 | 0 | 0 | 10 | 0 |
-| `packages/core` | 801 | 1082 | 1 | 662 | 2 | 3 | 2 | 132 | 0 |
+| `packages/core` | 803 | 1083 | 1 | 664 | 2 | 3 | 2 | 132 | 0 |
 | `packages/documents` | 14 | 9 | 3 | 14 | 0 | 0 | 0 | 0 | 0 |
 | `packages/embedding-adapters` | 27 | 25 | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
 | `packages/hostctl` | 10 | 21 | 0 | 10 | 0 | 0 | 0 | 0 | 0 |
@@ -124,16 +124,16 @@ A test file with no mode carries a reason instead (test support, a package that 
 
 | Mode | Test files |
 |---|---:|
-| `V` | 555 |
+| `V` | 556 |
 | `T` | 919 |
 | `S` | 0 |
 | `W` | 399 |
 | `B` | 168 |
 | no mode, with a reason | 121 |
 | unassigned owner | 0 |
-| **all** | **1646** |
+| **all** | **1647** |
 
-Test files for mode S are the suites of `tests/system/` (30, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
+Test files for mode S are the suites of `tests/system/` (31, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
 
 ## Unassigned
 
@@ -390,6 +390,8 @@ Columns: file · disposition · note. A note starting with `PROVISIONAL` is a lo
 | `packages/core/src/policy/index.ts` | port | plan §1.2 |
 | `packages/core/src/policy/paths-index.ts` | port | plan §1.2 |
 | `packages/core/src/policy/paths.ts` | port | plan §1.2 |
+| `packages/core/src/shadow/compare.ts` | port | plan §1.2 |
+| `packages/core/src/shadow/policy.ts` | port | plan §1.2 |
 
 <a id="source-p4-22"></a>
 
@@ -2043,6 +2045,7 @@ Columns: file · mode · reason (the reason names why a test has no mode, or wha
 | `packages/core/test/policy/permission-eval.fixtures.ts` | V | decision vectors per OS, egress classification |
 | `packages/core/test/policy/permission-eval.test.ts` | V | decision vectors per OS, egress classification |
 | `packages/core/test/policy/system-tree.test.ts` | V | decision vectors per OS, egress classification |
+| `packages/core/test/shadow/compare.test.ts` | V | decision vectors per OS, egress classification |
 
 ### P4-22 — Approvals, grants, inbox, delivery, channel hand-off
 
@@ -3539,6 +3542,7 @@ Neither `src` nor tests; kept visible so nothing hides.
 | `tests/system/desktop-attach.test.ts` | P4-80c |  |
 | `tests/system/dreams.test.ts` | P4-51 |  |
 | `tests/system/extensions.test.ts` | P4-70 |  |
+| `tests/system/flip1-1-shadow.test.ts` | unassigned | no entry in SYSTEM_SUITES |
 | `tests/system/flip1-2-audit.test.ts` | P4-21 | owner verification, writer lock, marker and relay audience |
 | `tests/system/help-isolation.test.ts` | P4-10 | named in the P4-10 PR |
 | `tests/system/helpers.test.ts` | P4-02 | tests of the harness helpers |

@@ -1,7 +1,8 @@
 // The harness's metric set (D3). Everything here is a number or a member of a closed enumeration: no agent name,
 // user, path, host, model or error text is ever a label (see registry.ts for how that is enforced).
 import { METHODS_BY_SERVER } from "@plur1bus/rpc-schema";
-import { createRegistry } from "./registry.ts";
+import type { ShadowClass, ShadowOutcome } from "../shadow/compare.ts";
+import { createRegistry, type Counter } from "./registry.ts";
 import { INBOX_KINDS } from "../inbox/store.ts";
 import {
   createTurnTelemetryAggregate, TOOL_CHOICE_STATUSES, TOOL_NEED_REASONS, TURN_END_REASONS,
@@ -40,6 +41,7 @@ export interface MetricsOptions {
 }
 
 export interface Metrics {
+  shadowDecision(kind: ShadowClass, outcome: ShadowOutcome): void;
   learnRun(run: { outcome: string | null; reason: string | null }, findings: { desiredTier: string; status: string }[], tokens: number): void;
   learnFinding(tier: string, status: string): void;
   /** One finished RPC call: `result` is `ok` or the RPC error code; both are folded into enumerations. */
@@ -59,6 +61,7 @@ export interface Metrics {
 
 export function createMetrics(o: MetricsOptions): Metrics {
   const r = createRegistry();
+  let shadow: Counter | undefined;
   const learningRuns = r.counter('plur1bus_learn_runs_total', 'Learning attempts by outcome and fixed reason.', { outcome: ['completed','skipped','failed','deferred'], reason: ['none','transcript-cap','disabled','no-sessions','budget','breaker-open','no-model','local-only','source-unavailable','invalid-output','provider-failed','rights-changed','interrupted'] });
   const learningFindings = r.counter('plur1bus_learn_findings_total', 'Published learning findings and human decision transitions.', { tier: ['A','B','C'], status: ['pending','accepted','rejected','waiting-h3','withdrawn'] });
   const learningTokens = r.counter('plur1bus_learn_tokens_total', 'Measured learning input and output tokens; no estimates.', {});
@@ -108,6 +111,11 @@ export function createMetrics(o: MetricsOptions): Metrics {
   r.gaugeFn("plur1bus_core_uptime_seconds", "Seconds since the core started.", () => health().uptimeSeconds);
 
   return {
+    shadowDecision(kind, outcome) {
+      shadow ??= r.counter("plur1bus_shadow_decisions_total", "Native shadow comparisons by class and result.",
+        { class: ["egress", "policy"], outcome: ["same", "different", "unavailable"] });
+      shadow.inc({ class: kind, outcome });
+    },
     learnRun(run, findings, tokens) { learningRuns.inc({ outcome: run.outcome ?? 'other', reason: run.reason ?? 'none' }); for (const f of findings) learningFindings.inc({ tier: f.desiredTier, status: f.status }); learningTokens.inc({}, tokens); },
     learnFinding(tier, status) { learningFindings.inc({ tier, status }); },
     inboxPublished(kind) { if ((INBOX_KINDS as readonly string[]).includes(kind)) inbox.inc({ kind }); },

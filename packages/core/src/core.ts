@@ -127,6 +127,7 @@ import { createRpcServer, type CallContext, type RpcServer } from "./rpc/server.
 import { sharedMemoryStatus } from "./shared-memory.ts";
 import { projectModels, startWarmup, type Warmup } from "./warmup.ts";
 import path from "node:path";
+import { createDecisionShadow, SHADOW_BUDGET_MS } from "./shadow/compare.ts";
 import { createEgress } from "./egress/index.ts";
 import type { SearxngWebSearch } from "./sidecars/web-search.ts";
 import { createConfiguredWebSearch } from "./sidecars/web-search-router.ts";
@@ -585,7 +586,23 @@ export function createCore(o: CoreOptions): Core {
     toolsService = new ToolsClient({ home: l.home, supervised: supervisedSpawn, orphanGraceMs: config.supervisor.graceMs });
     platform.securePath(l.catalog, { mode: 0o700 });
     platform.securePath(l.systemJobs, { mode: 0o700 });
-    const egress = createEgress({ config: () => cs.current().egress, now: clock, ...(o.discovery?.resolver ? { resolver: o.discovery.resolver } : {}) });
+    const shadowEnabled = frontDoor && process.env.PLUR1BUS_INTERNAL_DECISION_SHADOW === "1";
+    const fileRevision = (config: HarnessConfig): string => createHash("sha256").update(JSON.stringify(config)).digest("hex").slice(0, 16);
+    let shadowFileRevision = shadowEnabled ? fileRevision(cs.current()) : null;
+    const shadow = shadowEnabled ? createDecisionShadow({
+      revision: () => cs.revision() ?? shadowFileRevision,
+      native: async (sample, signal) => {
+        const client = await connect({ address: coreAddress(home), token: frontDoorToken!,
+          expectedServerPid: frontDoorIdentity(l.corePid).pid, signal,
+          ...(process.platform === "win32" ? { serverPidOf: toolsPipeServerPid } : {}),
+          callTimeoutMs: SHADOW_BUDGET_MS });
+        try { return await client.call("bridge.shadow.compare", sample, SHADOW_BUDGET_MS); }
+        finally { void client.close(); }
+      },
+      count: metrics.shadowDecision,
+      warn: (message, fields) => log.warn(message, fields),
+    }) : undefined;
+    const egress = createEgress({ config: () => cs.current().egress, now: clock, ...(shadow ? { shadow } : {}), ...(o.discovery?.resolver ? { resolver: o.discovery.resolver } : {}) });
 
     // web.search (D95): the SearXNG sidecar plus the keyed providers (Brave, Tavily, Exa), chosen per agent from `modules.web-search`.
     // The sidecar's destination is configuration (sidecars.searxng) or the address the container layer injected; the keyed
@@ -641,7 +658,11 @@ export function createCore(o: CoreOptions): Core {
     // `agents` are read per use; a `core`-class change waits for the supervisor's restart (restartPending).
     const watchedOrphans = orphans;
     cs.onChange((prev, next, plan) => {
-      if (plan.changed.some(k => k === "egress" || k.startsWith("egress."))) server?.notify("egress.changed", {});
+      if (shadowEnabled) shadowFileRevision = fileRevision(next);
+      if (plan.changed.some(k => k === "egress" || k.startsWith("egress."))) {
+        const revision = shadow?.revision();
+        server?.notify("egress.changed", revision ? { revision } : {});
+      }
       if(plan.changed.some(k=>k==="privacy"||k.startsWith("privacy.")||/^agents\.[^.]+\.privacy(?:\.|$)/.test(k)))server?.notify("chat.models.changed",{at:clock(),reason:"privacy"});
       if (plan.changed.some(key => key === "appleFm" || key.startsWith("appleFm."))) {
         server?.notify("chat.models.changed", { at: clock(), reason: "catalog" });
@@ -1017,7 +1038,7 @@ export function createCore(o: CoreOptions): Core {
           return t;
         },
       });
-      try { turnComposition = await openTurnComposition({ learningMetrics: metrics, securePath: platform.securePath, home: l.home, appleFm, systemJobs, mediaHostFetchReady: typeof host.fetch === "function", supervised: o.supervisorConfig !== undefined, config: cfg, configChanges: listener => cs.onChange(() => listener()), engine: eng, agents: executionRegistry, memoryAgents: registry, logger: log,
+      try { turnComposition = await openTurnComposition({ learningMetrics: metrics, securePath: platform.securePath, home: l.home, appleFm, systemJobs, ...(shadow ? { policyShadow: shadow } : {}), mediaHostFetchReady: typeof host.fetch === "function", supervised: o.supervisorConfig !== undefined, config: cfg, configChanges: listener => cs.onChange(() => listener()), engine: eng, agents: executionRegistry, memoryAgents: registry, logger: log,
         maintenance: { held: () => importHold.held, onRelease: callback => importHold.onRelease(callback) },
         voiceConfigSource: changes => cs.set(changes), importConfigSource: changes => cs.set(changes), inbox: inboxPort, resolvePrincipal,
         surfaceOf: (principal, ctx) => connectionSurface({ principal, now: clock(), attestation: o.rbac?.attest?.(ctx) }),

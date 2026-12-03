@@ -14,6 +14,7 @@ The name gives the direction: `bridge.*` is served by the front door, `legacy.*`
 | Method | Since | Served by | Caller | Purpose | Removed by |
 |---|---|---|---|---|---|
 | `bridge.hello` | 1.25.0 (P4-10) | front door (`plur1bus-core`) | the legacy core: a connection that authenticated with `core.auth { token: <run/core-legacy.token> }` | the bridge's handshake and probe; returns the front door's `rpc`, `instanceId` and `pid` | P4-90 |
+| `bridge.shadow.compare` | 1.28.0 (Flip 1.1) | front door | the authenticated legacy-core link on the core endpoint | evaluates captured facts only while the internal switch is on. The legacy core’s answer remains authoritative | P4-90 |
 | `bridge.secret.preload` | 1.27.0 (P4-20 flip B1) | front door (`plur1bus-core`) | the legacy core, on the secret-store endpoint (below) | the store's start-up read (`preloadRedaction`): every value, for the legacy core's redaction registry. Also the call that fetches the effects after an error. Refused when the caller derives another keyring service from its home than the front door | the packages that take the store's callers out of the legacy core, P4-90 at the latest |
 | `bridge.secret.status` | 1.27.0 (P4-20 flip B1) | front door (`plur1bus-core`) | the legacy core, on the secret-store endpoint (below) | `status(principal)` of the store | the packages that take the store's callers out of the legacy core, P4-90 at the latest |
 | `bridge.secret.list` | 1.27.0 (P4-20 flip B1) | front door (`plur1bus-core`) | the legacy core, on the secret-store endpoint (below) | `list(principal)` | the packages that take the store's callers out of the legacy core, P4-90 at the latest |
@@ -40,6 +41,15 @@ itself. Two independent rules keep everyone else out.
   connection after authorizing a local owner on the public RPC. The front door checks the stored owner again and reads
   under the system writers' SQLite locking range. The legacy service retains the successful-verification marker.
   The switch defaults to off. API delegates, scoped clients and engine connections keep their existing route.
+  The controller accepted two differences between the readers. Rust retains its stricter parsing of noncanonical
+  sequence numbers. TypeScript continues to accept a numeric value such as `1.0` as an integer.
+  When a chain exists but its writer lock file is missing, the native reader returns `E_STORAGE` and leaves the
+  directory untouched. The TypeScript service can create the lock file during verification.
+
+  Native verification covers at most 32,768 entries and 16 MiB per call, counted across all chain files and anchors.
+  A chain exceeding either limit cannot currently be verified natively. Before cut 4 and before enabling native
+  verification by default, a follow-up must support verification across multiple calls and carry the verification
+  state between them.
 - **The legacy core serves `legacy.*` on one connection only: the control link.** That is the front door's own
   connection, opened before it listens. Its handshake names it: `core.auth.frontDoor.caller = "front-door"` (since
   1.27.0), with the owner credentials, which the legacy core verifies as for an owner's link. A link named `owner`,

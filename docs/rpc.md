@@ -553,6 +553,7 @@ Everything else is experimental and may change in any minor release (ADR-016 §4
 ### bridge server
 
 - `bridge.hello`: experimental, since 1.25.0
+- `bridge.shadow.compare`: experimental, since 1.28.0
 - `bridge.secret.preload`: experimental, since 1.27.0
 - `bridge.secret.status`: experimental, since 1.27.0
 - `bridge.secret.list`: experimental, since 1.27.0
@@ -12954,6 +12955,66 @@ Phase 4 (P4-10): the bridge's handshake and probe. Served by the Rust front door
     },
     "pid": {
       "type": "integer"
+    }
+  }
+}
+```
+
+### `bridge.shadow.compare`
+
+**Stability:** experimental · since 1.28.0 · **deprecated** since 1.28.0, removal not before the 0.1 cut (P4-90); use none: the legacy core is the only sender during the shadow comparison
+
+**Served by:** bridge
+
+Effect-free comparison of captured egress or policy facts. Served only on the authenticated legacy-core link when the internal shadow switch is enabled.
+
+**params**
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "revision",
+    "facts"
+  ],
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": [
+        "egress",
+        "policy"
+      ]
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{16}$"
+    },
+    "facts": {
+      "type": "object"
+    }
+  }
+}
+```
+
+**result**
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "revision",
+    "decision"
+  ],
+  "properties": {
+    "revision": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{16}$"
+    },
+    "decision": {
+      "type": "object"
     }
   }
 }

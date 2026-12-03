@@ -1,6 +1,7 @@
 // The egress service (B4): one object the rest of the core asks before it talks to the network. It compiles the live
 // configuration on each call (so `egress.*` config changes apply without a restart), owns the decision counters and
 // wraps the one guarded HTTP client with the gate, so redirects are re-checked and the connect is pinned to the vetted IP.
+import type { DecisionShadow } from "../shadow/compare.ts";
 import { modelDownloadPolicy } from "./model-downloads.ts";
 import { WebFailure } from "../tools/web/failure.ts";
 import { makeAddressPolicy, resolveGuarded, systemResolver, type Resolver } from "../tools/web/guard.ts";
@@ -34,6 +35,7 @@ export interface EgressOptions {
   config: () => EgressConfig;
   resolver?: Resolver;
   now?: () => number;
+  shadow?: DecisionShadow;
 }
 
 export function createEgress(o: EgressOptions): Egress {
@@ -66,29 +68,51 @@ export function createEgress(o: EgressOptions): Egress {
       }
     },
     async decide(raw, options) {
-      const policy = compileEgressPolicy(o.config());
+      const config = o.config();
+      const revision = o.shadow?.revision() ?? null;
+      const policy = compileEgressPolicy(config);
       const gate = createGate(policy, { onDecision: record });
-      let url: URL;
+      let url: URL | undefined;
+      let resolution: { host: string; answers?: Awaited<ReturnType<Resolver>> } | undefined;
+      const observedResolver: Resolver = async host => {
+        resolution = { host };
+        const answers = await resolver(host);
+        if (answers.length <= 64) resolution.answers = answers.map(({ address, family }) => ({ address, family }));
+        else resolution = undefined;
+        return answers;
+      };
+      const finish = (decision: DryRun): DryRun => {
+        if (o.shadow) {
+          const facts = {
+            config: { allowHosts: config.allowHosts, allowPorts: config.allowPorts, allowLoopback: config.allowLoopback },
+            url: url ? { scheme: url.protocol.slice(0, -1), hostname: url.hostname, port: url.port === "" ? null : Number(url.port), credentials: !!(url.username || url.password) } : null,
+            a2a: options?.purpose === "a2a", resolution,
+          };
+          const comparable = decision.allowed ? decision : { allowed: false, reason: decision.reason };
+          o.shadow.submit("egress", revision, facts, comparable, decision.allowed ? "allowed" : decision.reason);
+        }
+        return decision;
+      };
       try {
         url = new URL(raw);
       } catch {
         record({ allowed: false, reason: "invalid-url" });
-        return { allowed: false, reason: "invalid-url", message: "not a valid URL" };
+        return finish({ allowed: false, reason: "invalid-url", message: "not a valid URL" });
       }
       try {
         gate.beforeResolve(url);
         if (options?.purpose === "a2a" && !hostAllowed(policy, bareHost(url), { exactOnly: true })) {
           record({ allowed: false, reason: "host-not-allowed" });
-          return { allowed: false, reason: "host-not-allowed", message: "A2A requires an exact allowed host name or IP literal" };
+          return finish({ allowed: false, reason: "host-not-allowed", message: "A2A requires an exact allowed host name or IP literal" });
         }
-        const pin = await resolveGuarded(url.hostname, resolver, addressPolicy(policy, options?.purpose === 'a2a'));
+        const pin = await resolveGuarded(url.hostname, o.shadow ? observedResolver : resolver, addressPolicy(policy, options?.purpose === 'a2a'));
         gate.afterResolve(url, pin);
-        return { allowed: true, host: bareHost(url), port: effectivePort(url), address: pin.address, family: pin.family };
+        return finish({ allowed: true, host: bareHost(url), port: effectivePort(url), address: pin.address, family: pin.family });
       } catch (err) {
         if (err instanceof WebFailure) {
           const reason = (err as { reason?: DenyReason }).reason ?? (err.code === "private-address" ? "private-address" : err.code === "not-found" ? "not-found" : "invalid-url");
           if (reason === "private-address") record({ allowed: false, reason });
-          return { allowed: false, reason, message: err.message };
+          return finish({ allowed: false, reason, message: err.message });
         }
         throw err;
       }
