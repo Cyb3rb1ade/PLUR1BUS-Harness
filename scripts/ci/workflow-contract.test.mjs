@@ -241,7 +241,7 @@ test('unit-os preserves unit steps outside the separately scheduled Core and mac
     '      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)\n' +
     '        with: { toolchain: "1.95", components: "clippy, rustfmt" }\n';
   const macToolchains =
-    '      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0\n' +
+    '      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0\n' +
     "        if: matrix.os == 'macos-15'\n" +
     '        with: { go-version: "1.27.1", cache: false }\n' +
     '      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0\n' +
