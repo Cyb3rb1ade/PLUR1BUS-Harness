@@ -46,10 +46,19 @@ itself. Two independent rules keep everyone else out.
   When a chain exists but its writer lock file is missing, the native reader returns `E_STORAGE` and leaves the
   directory untouched. The TypeScript service can create the lock file during verification.
 
-  Native verification covers at most 32,768 entries and 16 MiB per call, counted across all chain files and anchors.
-  A chain exceeding either limit cannot currently be verified natively. Before cut 4 and before enabling native
-  verification by default, a follow-up must support verification across multiple calls and carry the verification
-  state between them.
+  The private link reads up to 32,768 entries and 16 MiB per call across all files and eras.
+  On a partial read it replies with `{"pending":true}`. The same authenticated connection
+  requests the next step with `{"continue":true}`. Rust keeps the pin, era, file, byte offset,
+  partial line, hashes, anchor and findings in memory. The public route returns one profile
+  and updates the verified marker only after a successful final result. Disconnecting drops
+  the cursor. One JSON line or anchor must still fit the 16 MiB parser buffer.
+
+  Each step releases the writer lock. The next step checks the inventory and the file
+  identities, sizes and change times. Rotation, anchor replacement (including a normal
+  committed append), or a rewritten file returns `E_STORAGE` with reason
+  `audit-verify-restart`. A fresh call then includes the new chain generation. If only
+  the active file grew before its anchor advanced, Rust rescans the prefix before accepting
+  the extra bytes. Growth on the same inode could also accompany an edit to earlier lines.
 - **The legacy core serves `legacy.*` on one connection only: the control link.** That is the front door's own
   connection, opened before it listens. Its handshake names it: `core.auth.frontDoor.caller = "front-door"` (since
   1.27.0), with the owner credentials, which the legacy core verifies as for an owner's link. A link named `owner`,

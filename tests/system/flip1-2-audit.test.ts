@@ -76,12 +76,26 @@ for (const enabled of [false, true]) {
           }
         } finally { writeFileSync(active, original); }
 
-        // A chain just beyond the entry budget distinguishes the actual selected verifier.
+        // The private link yields at the entry limit. The public route returns one profile.
         writeFileSync(join(l.logs, "audit-chain.jsonl"), "\n".repeat(32_769));
         const legacy = chain.verify();
         assert.equal(legacy.findingsTotal >= 32_769, true);
-        if (enabled) await assert.rejects(() => owner.call("audit.verify"), { error: "E_STORAGE" });
-        else assert.deepEqual(await owner.call("audit.verify"), legacy);
+        if (enabled) {
+          assert.deepEqual(await link.call("audit.verify"), { pending: true });
+          await assert.rejects(link.call("audit.verify", { continue: true, offset: 0 }), { error: "E_INVALID_PARAMS" });
+          const second = await connect({ ...open, token: readFileSync(join(l.run, "core-legacy.token"), "utf8").trim() });
+          try { await assert.rejects(second.call("audit.verify", { continue: true }), { reason: "audit-verify-restart" }); }
+          finally { await second.close(); }
+          assert.deepEqual(await link.call("audit.verify", { continue: true }), legacy);
+          await assert.rejects(link.call("audit.verify", { continue: true }), { reason: "audit-verify-restart" });
+          assert.deepEqual(await link.call("audit.verify"), { pending: true });
+          const anchor = join(l.logs, "audit-chain.anchor");
+          const originalAnchor = readFileSync(anchor);
+          writeFileSync(anchor, Buffer.concat([originalAnchor, Buffer.from(" ")]));
+          try { await assert.rejects(link.call("audit.verify", { continue: true }), { reason: "audit-verify-restart" }); }
+          finally { writeFileSync(anchor, originalAnchor); }
+        }
+        assert.deepEqual(await owner.call("audit.verify"), legacy);
         assert.deepEqual(await api.call<VerifyResult>("audit.verify"), legacy, "an API-delegated owner stays on the relay");
 
         if (enabled) {

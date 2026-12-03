@@ -921,11 +921,20 @@ export function createCore(o: CoreOptions): Core {
         const who = await originalResolver(ctx, method, params); return who && who.kind === "person" && people.person(who.userId)?.disabled ? null : who ? people.resolve(who) : who;
       };
       const nativeVerify: NativeVerify | undefined = frontDoor && process.env.PLUR1BUS_INTERNAL_AUDIT_VERIFY === "1"
-        ? async pin => {
+        ? async (pin, signal) => {
           const client = await connect({ address: coreAddress(home), token: frontDoorToken!,
             expectedServerPid: frontDoorIdentity(l.corePid).pid,
             ...(process.platform === "win32" ? { serverPidOf: toolsPipeServerPid } : {}) });
-          try { return await client.call<VerifyResult>("audit.verify", pin ? { pin } : {}); }
+          try {
+            type Page = VerifyResult | { pending: true };
+            let page = await client.call<Page>("audit.verify", pin ? { pin } : {});
+            while ("pending" in page) {
+              signal.throwIfAborted();
+              page = await client.call<Page>("audit.verify", { continue: true });
+            }
+            signal.throwIfAborted();
+            return page;
+          }
           finally { await client.close(); }
         } : undefined;
       auditNotices = createAuditNotices({ port: inboxPort, clock,

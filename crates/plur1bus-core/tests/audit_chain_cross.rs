@@ -193,14 +193,27 @@ fn verification_charges_bytes_and_entries_across_files_at_the_exact_limits() {
     fs::write(&active, vec![b' '; verify::MAX_BYTES - 1]).unwrap();
     assert!(verify::read(root, None).is_ok(), "exact byte budget");
     fs::write(&active, vec![b' '; verify::MAX_BYTES]).unwrap();
-    assert!(verify::read(root, None).is_err(), "one byte over");
+    let mut cursor = verify::Verification::new(root, None);
+    assert!(
+        cursor.step().unwrap().is_none(),
+        "must yield at the byte limit"
+    );
+    assert_eq!(cursor.step().unwrap().unwrap()["findingsTotal"], 2);
     fs::write(&active, vec![b'\n'; verify::MAX_ENTRIES - 1]).unwrap();
     assert_eq!(
         verify::read(root, None).unwrap()["findingsTotal"],
         verify::MAX_ENTRIES
     );
     fs::write(&active, vec![b'\n'; verify::MAX_ENTRIES]).unwrap();
-    assert!(verify::read(root, None).is_err(), "one entry over");
+    let mut cursor = verify::Verification::new(root, None);
+    assert!(
+        cursor.step().unwrap().is_none(),
+        "must yield at the entry limit"
+    );
+    assert_eq!(
+        cursor.step().unwrap().unwrap()["findingsTotal"],
+        verify::MAX_ENTRIES + 1
+    );
 }
 
 #[test]
@@ -303,4 +316,108 @@ fn orphaned_evidence_requires_the_writer_to_restore_its_lock() {
     let legacy = driver("profile", dir.path());
     assert_eq!(legacy["ok"], true);
     assert_eq!(verify::read(dir.path(), None).unwrap(), legacy);
+}
+
+#[test]
+fn large_intact_chain_matches_typescript_across_both_budgets_and_a_writer_commit() {
+    use plur1bus_audit::chain::{self, verify};
+    use std::{
+        fs,
+        io::{BufWriter, Write},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("audit-chain.lock"), []).unwrap();
+    let mut out = BufWriter::new(fs::File::create(root.join(chain::ACTIVE)).unwrap());
+    let mut hash = "0".repeat(64);
+    let count = verify::MAX_ENTRIES + 2;
+    let padding = "a".repeat(480);
+    let mut pin = String::new();
+    for seq in 1..=count {
+        let row =
+            json!({"seq":seq,"prev":hash,"rec":{"action":"fixture", "detail":padding}}).to_string();
+        writeln!(out, "{row}").unwrap();
+        hash = chain::hash_line(&row);
+        if seq == 7 {
+            pin = hash.clone();
+        }
+    }
+    drop(out);
+    assert!(root.join(chain::ACTIVE).metadata().unwrap().len() > verify::MAX_BYTES as u64);
+    fs::write(
+        root.join(chain::ANCHOR),
+        json!({"v":1,"seq":count,"hash":hash}).to_string(),
+    )
+    .unwrap();
+    let expected = driver("profile", root);
+    assert_eq!(expected["ok"], true);
+    assert_eq!(expected["records"], count);
+    assert_eq!(verify::read(root, Some((7, &pin))).unwrap(), expected);
+    let wrong = verify::read(root, Some((7, chain::GENESIS))).unwrap();
+    assert_eq!(
+        wrong["findings"][0],
+        json!({"code":"pin-mismatch","file":chain::ACTIVE,"line":7,"seq":7})
+    );
+    let mut reader = verify::Verification::new(root, None);
+    assert!(reader.step().unwrap().is_none());
+    // The real TS writer can obtain its lock, rotate the full file and advance the anchor.
+    driver("append", root);
+    assert!(verify::restart_required(&reader.step().unwrap_err()));
+    let final_profile = verify::read(root, None).unwrap();
+    assert_eq!(final_profile, driver("profile", root));
+    assert_eq!(final_profile["records"], count + 1);
+}
+
+#[test]
+fn cursor_detects_rotation_replacement_and_changes_to_an_already_read_prefix() {
+    use plur1bus_audit::chain::{self, verify};
+    use std::{fs, io::Write};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("audit-chain.lock"), []).unwrap();
+    let active = root.join(chain::ACTIVE);
+    let original = vec![b'\n'; verify::MAX_ENTRIES + 1];
+    let begin = || {
+        fs::write(&active, &original).unwrap();
+        let mut reader = verify::Verification::new(root, None);
+        assert!(reader.step().unwrap().is_none());
+        reader
+    };
+    let mut reader = begin();
+    fs::rename(&active, root.join("audit-chain.0000000001.jsonl")).unwrap();
+    assert!(verify::restart_required(&reader.step().unwrap_err()));
+    fs::rename(root.join("audit-chain.0000000001.jsonl"), &active).unwrap();
+
+    let mut reader = begin();
+    fs::rename(&active, root.join("old-active")).unwrap();
+    fs::write(&active, &original).unwrap();
+    assert!(verify::restart_required(&reader.step().unwrap_err()));
+
+    let mut reader = begin();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&active)
+        .unwrap()
+        .write_all(b" ")
+        .unwrap();
+    assert!(verify::restart_required(&reader.step().unwrap_err()));
+
+    let mut reader = begin();
+    // A longer file can have different old bytes too. A retained clean prefix alone cannot certify it.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&active)
+        .unwrap()
+        .write_all(b" ")
+        .unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&active)
+        .unwrap()
+        .write_all(b"\n")
+        .unwrap();
+    assert!(reader.step().unwrap().is_none());
+    let updated = reader.step().unwrap().unwrap();
+    assert_eq!(updated["findingsTotal"], verify::MAX_ENTRIES + 1);
+    assert_eq!(updated, driver("profile", root));
 }
