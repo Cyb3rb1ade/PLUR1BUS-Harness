@@ -8,9 +8,9 @@
 //! `crates/plur1bus-core/tests/audit_chain_cross.rs` proves that the TypeScript verifier accepts what this sink writes, and
 //! that a chain written in turns by the TypeScript core and by this sink stays one verified chain.
 //!
-//! **Nothing here runs in the product.** Not ported here (the K2 entry of the ledger): `verify` and `rotate` of the core's
-//! chain object (the crate has `inspect`), the health read (`health.ts`), the owner notices (`notices.ts`) and the
-//! `audit.*` RPC methods (`rpc.ts`): they are the surface of the flip (mode T).
+//! The future K2/K3 producer port composes the existing sinks in `native::audit_port` (Unix).
+//! The opt-in reader is `plur1bus_audit::chain::verify`. The legacy service owns
+//! the successful-verify marker, audit health and the inbox observer.
 use crate::logs::redact::TextRedactor;
 use crate::rbac::audit::{AuditEvent, AuditSink};
 use plur1bus_audit::chain::{append, Actor};

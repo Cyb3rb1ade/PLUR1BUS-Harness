@@ -107,3 +107,200 @@ fn the_typescript_verifier_accepts_a_chain_the_rust_sink_writes_and_both_writers
         ]
     );
 }
+
+#[test]
+fn copied_chain_survives_writer_restart_and_verifiers_agree() {
+    use plur1bus_audit::chain::{self, verify};
+    const CHILD: &str = "PLUR1BUS_TEST_COPIED_CHAIN_WRITER";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let actor = chain::Actor {
+            user: "fixture",
+            host: "other-host",
+            writer: "cli",
+        };
+        chain::append(
+            Path::new(&dir),
+            &actor,
+            &json!({"action":"fixture", "actor":{"user":"fixture","host":"other-host"}}),
+        )
+        .unwrap();
+        return;
+    }
+    let original = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let append = |dir: &Path| {
+        assert!(Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "copied_chain_survives_writer_restart_and_verifiers_agree"
+            ])
+            .env(CHILD, dir)
+            .status()
+            .unwrap()
+            .success());
+    };
+    let compare = |dir: &Path| {
+        let ts = driver("profile", dir);
+        let native = verify::read(dir, None).unwrap();
+        assert_eq!(native, ts);
+        native
+    };
+    append(original.path());
+    driver("append", original.path());
+    assert_eq!(compare(original.path())["records"], 2);
+    for entry in std::fs::read_dir(original.path()).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), copy.path().join(entry.file_name())).unwrap();
+    }
+    driver("append", copy.path());
+    append(copy.path());
+    assert_eq!(compare(copy.path())["records"], 4);
+    let active = copy.path().join(chain::ACTIVE);
+    let good = std::fs::read_to_string(&active).unwrap();
+    let lines: Vec<_> = good.lines().collect();
+    for (bytes, code) in [
+        (format!("{}\n", lines[..3].join("\n")), "truncated"),
+        (format!("{good}torn"), "torn-tail"),
+        (format!("{good}{}\n", lines[0]), "hash-mismatch"),
+        (good.replacen("fixture", "changed", 1), "hash-mismatch"),
+    ] {
+        std::fs::write(&active, bytes).unwrap();
+        let result = compare(copy.path());
+        assert_eq!(result["findings"][0]["code"], code);
+    }
+    std::fs::write(&active, good).unwrap();
+    std::fs::write(
+        copy.path().join(chain::ANCHOR),
+        json!({"v":1,"seq":4,"hash":chain::GENESIS}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        compare(copy.path())["findings"][0]["code"],
+        "anchor-mismatch"
+    );
+}
+
+#[test]
+fn verification_charges_bytes_and_entries_across_files_at_the_exact_limits() {
+    use plur1bus_audit::chain::{self, verify};
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("audit-chain.lock"), []).unwrap();
+    let rotated = root.join("audit-chain.0000000001.jsonl");
+    let active = root.join(chain::ACTIVE);
+    fs::write(&rotated, b"\n").unwrap();
+    fs::write(&active, vec![b' '; verify::MAX_BYTES - 1]).unwrap();
+    assert!(verify::read(root, None).is_ok(), "exact byte budget");
+    fs::write(&active, vec![b' '; verify::MAX_BYTES]).unwrap();
+    assert!(verify::read(root, None).is_err(), "one byte over");
+    fs::write(&active, vec![b'\n'; verify::MAX_ENTRIES - 1]).unwrap();
+    assert_eq!(
+        verify::read(root, None).unwrap()["findingsTotal"],
+        verify::MAX_ENTRIES
+    );
+    fs::write(&active, vec![b'\n'; verify::MAX_ENTRIES]).unwrap();
+    assert!(verify::read(root, None).is_err(), "one entry over");
+}
+
+#[test]
+fn archived_eras_pins_and_noncanonical_sequences_have_explicit_profiles() {
+    use plur1bus_audit::chain::{self, verify};
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let profile = || driver("profile", root);
+    assert_eq!(profile(), verify::read(root, None).unwrap());
+    driver("append", root);
+    let active = root.join(chain::ACTIVE);
+    let anchor = root.join(chain::ANCHOR);
+    fs::rename(&active, root.join("audit-chain.0000000001.jsonl")).unwrap();
+    driver("append", root);
+    let first = fs::read_to_string(root.join("audit-chain.0000000001.jsonl")).unwrap();
+    let pin = chain::hash_line(first.trim_end());
+    let expected = profile();
+    assert_eq!(verify::read(root, Some((1, &pin))).unwrap(), expected);
+    fs::write(&anchor, "{}").unwrap();
+    let actor = chain::Actor {
+        user: "fixture",
+        host: "h",
+        writer: "cli",
+    };
+    chain::reanchor(root, &actor, "test", false).unwrap();
+    let result = profile();
+    assert_eq!(verify::read(root, None).unwrap(), result);
+    assert_eq!(result["previousChains"][0]["announced"], true);
+    assert_eq!(result["previousChains"][0]["anchor"]["status"], "invalid");
+
+    // Preserve the established parser verdicts of the two systems; this case is reported to the controller.
+    let bytes = fs::read_to_string(&active)
+        .unwrap()
+        .replace(r#""seq":1"#, r#""seq":1.0"#);
+    fs::write(&active, &bytes).unwrap();
+    fs::write(
+        anchor,
+        json!({"v":1,"seq":1,"hash":chain::hash_line(bytes.trim_end())}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(profile()["ok"], true);
+    assert_eq!(
+        verify::read(root, None).unwrap()["findings"][0]["code"],
+        "line-malformed"
+    );
+}
+
+#[test]
+fn rust_writer_waits_for_the_typescript_writer_transaction() {
+    use plur1bus_audit::chain::{self, Actor};
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let dir = tempfile::tempdir().unwrap();
+    let mut child =
+        Command::new(std::env::var_os("PLUR1BUS_NODE").unwrap_or_else(|| "node".into()))
+            .current_dir(root())
+            .args([
+                "--experimental-strip-types",
+                "--conditions=source",
+                "tests/core-parity/audit-chain-driver.ts",
+                "hold",
+            ])
+            .arg(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "held");
+    let actor = Actor {
+        user: "fixture",
+        host: "h",
+        writer: "cli",
+    };
+    let blocked = chain::append(dir.path(), &actor, &json!({}));
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        chain::refusal_reason(&blocked.unwrap_err()),
+        Some("lock-timeout")
+    );
+    assert!(!dir.path().join(chain::ACTIVE).exists());
+    chain::append(dir.path(), &actor, &json!({})).unwrap();
+    assert_eq!(driver("profile", dir.path())["ok"], true);
+}
+
+#[test]
+fn orphaned_evidence_requires_the_writer_to_restore_its_lock() {
+    use plur1bus_audit::chain::verify;
+    let dir = tempfile::tempdir().unwrap();
+    driver("append", dir.path());
+    let lock = dir.path().join("audit-chain.lock");
+    std::fs::remove_file(&lock).unwrap();
+    assert!(verify::read(dir.path(), None).is_err());
+    assert!(!lock.exists());
+    let legacy = driver("profile", dir.path());
+    assert_eq!(legacy["ok"], true);
+    assert_eq!(verify::read(dir.path(), None).unwrap(), legacy);
+}
