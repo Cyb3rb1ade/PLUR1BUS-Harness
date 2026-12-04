@@ -11,6 +11,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { pin, root: source, require: installed } = useInstalledEngine();
+// This pinned Engine preserves the original user's binding. A general
+// agent-private write stores a separate row when it cannot preserve that owner.
+const preservesUserBinding = pin === "371d1da321000a5b596a7edf45b1f292059a4711";
+
 const legacyMarker = ["open", "claw"].join("");
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const hashes = engineSourceHashes(source);
@@ -72,11 +76,18 @@ async function record(){const cases=[];
    internal.pool.withWriteDb=async(agent,fn)=>{assert.equal(agent,"alpha");return fn(db);};
    const params={...base,...scenario.params};const memoryCtx={agentId:"alpha",userPrincipal:OWNER,workspaceIdentity:WORKSPACE,workspaceId:WORKSPACE,workspaceDir:workspace,workspaceAliases:{paths:[],aliases:[]},sessionKey:"fixture"};
    const result=await internal.storeMemoryFromToolParams({memoryCtx,workspaceDir:workspace,callContext:{runtimeLlm:llm,signal:AbortSignal.timeout(15000)}},params);
-   assert.equal(result.details?.action,scenario.expected??"merged",`${scenario.name}: ${JSON.stringify(result)}`);
-   assert.equal(stored.length,1);assert.equal(calls.length,scenario.name==="auto-apply-off"||scenario.name==="meaningful-difference"?0:1);
+   const expectedAction = preservesUserBinding
+     ? "stored" : (scenario.expected ?? "merged");
+   assert.equal(result.details?.action, expectedAction, scenario.name);
+   if (preservesUserBinding) assert.deepEqual(rows.get(ID), original, "the owner-bound source must survive unchanged");
+   assert.equal(stored.length,1);assert.equal(calls.length,preservesUserBinding||scenario.name==="auto-apply-off"||scenario.name==="meaningful-difference"?0:1);
    if(result.details.action==="merged"){assert.equal(embeddings.length,2);assert(!rows.has(ID));}else assert(rows.has(ID));
    const archiveDir=join(root,`.${legacyMarker}`,"memory","_archive","alpha");const archive=existsSync(archiveDir)?readdirSync(archiveDir).map(name=>({name,value:JSON.parse(readFileSync(join(archiveDir,name),"utf8"))})):[];
    const auditPath=join(workspace,".adaptive-learning/destructive-ops.jsonl");const audit=existsSync(auditPath)?readFileSync(auditPath,"utf8").trim().split("\n").map(line=>JSON.parse(line)):[];
+   if (preservesUserBinding) {
+     assert.deepEqual(archive, []);
+     assert.deepEqual(audit, []);
+   }
    const category=params.category?{category:params.category,reason:"caller-provided"}:categorizeMemoryWithReason(params.text);
    const origin=MEMORY_ORIGINS.includes(params.origin)?params.origin:"dm";
    const importance=computeMemoryImportance({text:params.text,category:category.category,categoryReason:category.reason,explicitImportance:params.importance,origin});

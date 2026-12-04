@@ -8,6 +8,20 @@ import { fileURLToPath } from "node:url";
 const enginePackage = "@cyb3rb1ade/plur1bus-memory";
 const repo = fileURLToPath(new URL("../../../../../", import.meta.url));
 
+// Independently recorded from the two frozen Harness installations. This
+// attests the selected package and facade even when a pnpm link is stale.
+const installedSources = new Map([
+  ["9f34008c143c5da87b2194b5a28442b407ff8ba7", [
+    "a9410bb3358de13e6de90824d7236ae7586323aa22887f0ff3a6d978de09cea0",
+    "616601790f1859fee2a61494bfd2ed8cd82874bdc759c37b8e5295c183028ed6",
+  ]],
+  ["371d1da321000a5b596a7edf45b1f292059a4711", [
+    "527529bd5fd393242c0004d991bbcb286fe677c6698f9f46de0aeede3c261973",
+    "0410db25c192fc05d4d50c8c74c95ae8e3096ff45e66d9ceb5e2cde98226acde",
+  ]],
+]);
+
+
 export function useInstalledEngine(workspace = repo) {
   if (process.version !== "v24.21.0") throw new Error("recording requires Node 24.21.0");
   const manifest = join(workspace, "packages/core/package.json");
@@ -25,14 +39,18 @@ export function useInstalledEngine(workspace = repo) {
   if (lock !== installed || !lock.includes("specifier: " + spec)) {
     throw new Error("the Engine install does not match the pinned workspace lockfile");
   }
-  // The actual package-store slot must match the locked Core importer, not
-  // merely any package with the same name somewhere in the virtual store.
+  // Require the Core importer to resolve through its own installation link.
   const link = join(workspace, "packages/core/node_modules", enginePackage);
   const localManifest = realpathSync(join(link, "package.json"));
   if (localManifest !== packageFile || JSON.parse(readFileSync(packageFile, "utf8")).name !== enginePackage) {
     throw new Error("the Core Engine link does not match package resolution");
   }
-  return { pin, root: dirname(packageFile), require: createRequire(packageFile) };
+  const root = dirname(packageFile);
+  const expected = installedSources.get(pin);
+  if (!expected || digest(packageFile) !== expected[0] || digest(join(root, "engine/create-engine.js")) !== expected[1]) {
+    throw new Error("the installed Engine package and facade do not match the recorded pin");
+  }
+  return { pin, root, require: createRequire(packageFile) };
 }
 
 const digest = file => createHash("sha256").update(readFileSync(file)).digest("hex");
