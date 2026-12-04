@@ -139,7 +139,9 @@ impl HelperHost for ProcessHost {
         use rustix::fs::{fcntl_setfl, OFlags};
         let deadline = Instant::now() + Duration::from_millis(deadline_ms as u64);
         let Ok(child) = Command::new(&spec.path)
+            .args(&spec.args)
             .arg(mode)
+            .envs(spec.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -148,7 +150,10 @@ impl HelperHost for ProcessHost {
             return HelperOutcome::Missing;
         };
         let mut child = ChildGuard(child);
-        let mut stdin = child.0.stdin.take().expect("piped stdin");
+        let (Some(mut stdin), Some(mut stdout)) = (child.0.stdin.take(), child.0.stdout.take())
+        else {
+            return HelperOutcome::Refused("helper-pipe-unavailable");
+        };
         if let Some(input) = request {
             // Fits into a fresh pipe; Rust's JSON numbers for whole TTLs are encoded as integers.
             let line = format!("{input}\n");
@@ -157,7 +162,6 @@ impl HelperHost for ProcessHost {
             }
         }
         drop(stdin);
-        let mut stdout = child.0.stdout.take().expect("piped stdout");
         if fcntl_setfl(&stdout, OFlags::NONBLOCK).is_err() {
             return HelperOutcome::Broken;
         }
@@ -197,6 +201,27 @@ mod tests {
     use super::*;
     use crate::attestation::{run_helper, HelperPin};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn process_double_receives_bound_arguments_and_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("double");
+        fs::write(&path, br#"#!/bin/sh
+[ "$#" = 3 ] && [ "$1" = "argument with spaces" ] && [ "$2" = "two" ] && [ "$3" = "--probe" ] && [ "$ATTEST_DOUBLE_ONLY" = "fixture" ] || exit 1
+echo '{"v":1,"available":true,"method":"double"}'
+"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let spec = HelperSpec {
+            path: path.to_str().unwrap().into(),
+            args: vec!["argument with spaces".into(), "two".into()],
+            env: vec![("ATTEST_DOUBLE_ONLY".into(), "fixture".into())],
+            ..Default::default()
+        };
+        assert!(
+            matches!(run_helper(&ProcessHost, &spec, "--probe", None, 5000.),
+            HelperOutcome::Reply(v) if v.get("available") == Some(&Value::Bool(true)))
+        );
+    }
 
     #[test]
     fn process_double_cannot_confirm_after_its_file_changes() {
