@@ -74,13 +74,13 @@ test("Playwright cache keys isolate lockfile changes, runner OS and architecture
   }
 });
 
-test("cache paths stay scoped and only the separate macOS Rust job can save on failure", () => {
+test("cache paths stay scoped and only workspace Rust shards can save on failure", () => {
   for (const step of steps()) {
     const action = field(step, "uses") ?? "";
     if (action.startsWith("Swatinem/rust-cache@")) {
-      if (step.file === "ci.yml" && step.job === "rust-workspace-tests-macos") {
+      if (step.file === "rust-workspace-shard.yml" && step.job === "test") {
         assert.match(step.body, /^          cache-on-failure: true$/m);
-        assert.match(step.body, /^          key: macos-rust-workspace$/m);
+        assert.match(step.body, /^          key: workspace-v1-\$\{\{ inputs\.os \}\}-\$\{\{ matrix\.shard \}\}$/m);
         assert.match(step.body, /^          save-if: \$\{\{ github.ref == 'refs\/heads\/main' \|\| \(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\) \}\}$/m);
         assert.doesNotMatch(step.body, /^          (?:shared-key|prefix-key):/m);
       } else {
@@ -94,7 +94,8 @@ test("cache paths stay scoped and only the separate macOS Rust job can save on f
       const path = /^          path: (.+)$/m.exec(step.body)?.[1];
       assert.ok(["~/.cache/ms-playwright", "${{ github.workspace }}/.models-cache"].includes(path) ||
         (step.file === "ci.yml" && step.job === "web-browser-macos" && path === "~/Library/Caches/ms-playwright") ||
-        (step.file === "ci.yml" && ["unit", "unit-os", "engine-parity"].includes(step.job) &&
+        ((step.file === "ci.yml" && step.job === "engine-parity" ||
+          step.file === "rust-workspace-shard.yml" && step.job === "test") &&
           path === "${{ runner.temp }}/plur1bus-tokenizers"), `${step.file}/${step.job}: unreviewed cache path ${path}`);
       assert.doesNotMatch(step.body, /^          (?:path|key):.*secrets\./m);
     }

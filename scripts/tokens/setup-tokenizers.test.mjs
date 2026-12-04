@@ -178,19 +178,28 @@ test("CI verifies pinned tokenizer caches before every workspace Cargo test with
     .replace(/\r\n/g, "\n");
   const jobs = Object.fromEntries(yaml.slice(yaml.indexOf("\njobs:\n")).split(/(?=^  [a-z][\w-]*:\n)/m).slice(1)
     .map((block) => [/^  ([\w-]+):/.exec(block)[1], block]));
-  // The Windows Engine leg also runs the native tokenizer tests.
-  assert.equal((yaml.match(/node scripts\/tokens\/setup-tokenizers\.mjs/g) ?? []).length, 5);
+  // The Windows Engine and parity jobs keep their independent setup.
+  assert.equal((yaml.match(/node scripts\/tokens\/setup-tokenizers\.mjs/g) ?? []).length, 2);
   const directory = /^          PLUR1BUS_TOKENIZER_DIR: \$\{\{ runner.temp \}\}\/plur1bus-tokenizers$/m;
   {
-    const name = "rust-workspace-tests-macos";
-    const job = jobs[name];
+    const name = "rust-workspace-shard.yml";
+    const job = (await readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8"))
+      .replace(/\r\n/g, "\n");
     assert.match(job, /^      PLUR1BUS_TOKENIZER_FILES_REQUIRED: "1"$/m, name);
     const steps = job.split(/(?=^      - )/m);
+    const cache = steps.findIndex((step) => /path: \$\{\{ runner.temp \}\}\/plur1bus-tokenizers/.test(step));
     const setup = steps.findIndex((step) => /node scripts\/tokens\/setup-tokenizers\.mjs/.test(step));
-    const execution = steps.findIndex((step) => /^          cargo test --workspace --no-fail-fast --timings\b/m.test(step));
-    assert.ok(setup >= 0 && execution > setup, `${name}: verification precedes tests`);
+    assert.ok(cache >= 0 && setup > cache, `${name}: verify restored tokenizers`);
+    assert.match(steps[cache], /actions\/cache@[a-f0-9]{40}/, name);
+    assert.match(steps[cache], /hashFiles\('crates\/plur1bus-tokens\/src\/artifacts.json'/, name);
     assert.match(steps[setup], directory, `${name}: setup writes the verified files`);
-    assert.match(steps[execution], directory, `${name}: workspace tests read those files`);
+    const cargoSteps = steps.filter((step) => /cargo (?:test|build) --locked/.test(step) &&
+      !/name: (?:Linux media authenticated HTTPS redirect|Windows native document browser)/.test(step));
+    assert.equal(cargoSteps.length, 6, "package and doctest build and execution, including the isolated engine");
+    for (const step of cargoSteps) {
+      assert.ok(steps.indexOf(step) > setup, `${name}: setup precedes Cargo`);
+      assert.match(step, directory, `${name}: Cargo reads verified tokenizer files`);
+    }
   }
   {
     const job = jobs["engine-tests-windows"];
@@ -216,27 +225,6 @@ test("CI verifies pinned tokenizer caches before every workspace Cargo test with
     assert.ok(build > steps.indexOf(setup), "engine-parity: the tokenizer files are verified before the engine is built");
   }
   for (const name of ["unit", "unit-os"]) {
-    const job = jobs[name];
-    assert.match(job, /^      PLUR1BUS_TOKENIZER_FILES_REQUIRED: "1"$/m, name);
-    // A job's env has no `runner` context; referencing it there makes GitHub reject the whole workflow file, so no
-    // job runs at all. The directory is set on setup, Cargo build and Cargo execution steps.
-    const jobEnv = /^    env:\n((?:(?: {6}.*)?\n)*)/m.exec(job.slice(0, job.indexOf("\n    steps:\n")))?.[1] ?? "";
-    assert.doesNotMatch(jobEnv, /\$\{\{\s*runner\./, `${name}: no runner context in the job's env`);
-    const steps = job.split(/(?=^      - )/m);
-    const setupStep = steps.find((step) => /node scripts\/tokens\/setup-tokenizers\.mjs/.test(step));
-    assert.ok(setupStep, `${name}: explicit verified setup required`);
-    assert.match(setupStep, directory, `${name}: setup writes the cache directory`);
-    const cargoSteps = steps.filter((step) => /^(?:        run: |          )cargo test --workspace\b/m.test(step));
-    assert.equal(cargoSteps.length, 3, `${name}: library build, complete build and execution`);
-    for (const step of cargoSteps) {
-      assert.match(step, directory, `${name}: every Cargo test step reads the verified cache`);
-      assert.ok(job.indexOf(setupStep) < job.indexOf(step), name);
-    }
-    assert.match(setupStep, /if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\.rust == 'true' \}\}/, name);
-    const cacheStep = job.split(/(?=^      - )/m).find((step) => /path: \$\{\{ runner.temp \}\}\/plur1bus-tokenizers/.test(step));
-    assert.ok(cacheStep, `${name}: cache tokenizer files outside the workspace`);
-    assert.match(cacheStep, /actions\/cache@[a-f0-9]{40}/, name);
-    assert.match(cacheStep, /hashFiles\('crates\/plur1bus-tokens\/src\/artifacts.json'/, name);
-    assert.match(job, /node --test scripts\/tokens\/\*\.test\.mjs/, name);
+    assert.match(jobs[name], /node --test scripts\/tokens\/\*\.test\.mjs/, name);
   }
 });
