@@ -7,6 +7,36 @@ import type { AuditChain, AuditPin, VerifyResult } from "./chain.ts";
 
 export type NativeVerify = (pin: AuditPin | undefined, signal: AbortSignal) => Promise<VerifyResult>;
 
+type Page = VerifyResult | { pending: true };
+type VerifyRequest = { pin?: AuditPin } | { continue: true };
+
+// Per attempt: 64 byte-limited steps (1 GiB), 64 entry-limited steps (2 Mi records),
+// plus four for anchors, block read-ahead and rounding. Three attempts share one budget.
+const MAX_VERIFY_STEPS = 396;
+const MAX_RETRIES = 2;
+
+export async function readNativeProfile(call: (params: VerifyRequest) => Promise<Page>,
+  pin: AuditPin | undefined, signal: AbortSignal): Promise<VerifyResult> {
+  const start = pin ? { pin } : {};
+  let request: VerifyRequest = start;
+  let retries = 0;
+  for (let step = 0; step < MAX_VERIFY_STEPS; step++) {
+    signal.throwIfAborted();
+    try {
+      const page = await call(request);
+      signal.throwIfAborted();
+      if (!("pending" in page)) return page;
+      request = { continue: true };
+    } catch (e) {
+      if (!(e instanceof RpcCallError && e.error === "E_STORAGE" && e.reason === "audit-verify-restart")
+        || retries >= MAX_RETRIES) throw e;
+      retries++;
+      request = start;
+    }
+  }
+  throw new RpcCallError(-32000, "E_STORAGE", "audit verification exceeded its step limit", "audit-verify-step-limit");
+}
+
 export function buildAuditMethods(d: { chain: AuditChain; native?: NativeVerify; verified?: (ok: boolean) => void }): Record<string, Handler> {
   return {
     "audit.verify": async (params, ctx) => {
@@ -21,7 +51,7 @@ export function buildAuditMethods(d: { chain: AuditChain; native?: NativeVerify;
       }
       catch (e) {
         if (local && e instanceof RpcCallError && (e.error === "E_DENIED" || e.error === "E_UNAUTHORIZED"
-          || (e.error === "E_STORAGE" && e.reason === "audit-verify-restart"))) {
+          || (e.error === "E_STORAGE" && (e.reason === "audit-verify-restart" || e.reason === "audit-verify-step-limit")))) {
           throw new RpcError(e.error, e.message, e.reason ? { reason: e.reason } : {});
         }
         // The log directory cannot be read or the writer lock never came free: say so, never claim the chain is fine.

@@ -53,12 +53,15 @@ itself. Two independent rules keep everyone else out.
   and updates the verified marker only after a successful final result. Disconnecting drops
   the cursor. One JSON line or anchor must still fit the 16 MiB parser buffer.
 
-  Each step releases the writer lock. The next step checks the inventory and the file
-  identities, sizes and change times. Rotation, anchor replacement (including a normal
-  committed append), or a rewritten file returns `E_STORAGE` with reason
-  `audit-verify-restart`. A fresh call then includes the new chain generation. If only
-  the active file grew before its anchor advanced, Rust rescans the prefix before accepting
-  the extra bytes. Growth on the same inode could also accompany an edit to earlier lines.
+  Under R-FLIP-16 each step releases the writer lock. Any change in the inventory,
+  file identity, size or change time between steps returns `E_STORAGE / audit-verify-restart`,
+  including growth of the active file before an anchor update. Growth alone cannot establish
+  that the previously read prefix is intact. Rust performs zero silent restarts.
+  The public caller starts again with its original pin at most twice. All three attempts
+  share a limit of 396 bridge calls. Exhausting it returns `E_STORAGE / audit-verify-step-limit`.
+  The sizing target per attempt is one ordinary chain of 1 GiB and 2,097,152 records:
+  64 byte-limited steps plus 64 entry-limited steps and four steps for anchor handling,
+  read-ahead and rounding. Failed and partial attempts leave the verified marker untouched.
 - **The legacy core serves `legacy.*` on one connection only: the control link.** That is the front door's own
   connection, opened before it listens. Its handshake names it: `core.auth.frontDoor.caller = "front-door"` (since
   1.27.0), with the owner credentials, which the legacy core verifies as for an owner's link. A link named `owner`,

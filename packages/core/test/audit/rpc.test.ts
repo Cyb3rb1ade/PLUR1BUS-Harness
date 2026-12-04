@@ -9,7 +9,7 @@ import { validateResult } from "@plur1bus/rpc-schema";
 import { createCore, type Core } from "../../src/core.ts";
 import { layout } from "../../src/paths.ts";
 import { guardMethods, LOCAL_OWNER } from "../../src/rbac/guard.ts";
-import { buildAuditMethods } from "../../src/audit/rpc.ts";
+import { buildAuditMethods, readNativeProfile } from "../../src/audit/rpc.ts";
 import { ACTIVE_NAME, createAuditChain, hashLine } from "../../src/audit/chain.ts";
 import type { Principal } from "../../src/rbac/types.ts";
 import { connect } from "../helpers/connect.ts";
@@ -112,5 +112,23 @@ it("propagates a native verification restart without certifying a partial profil
   await assert.rejects(async () => methods["audit.verify"]!({}, {
     requestId: "verify", connectionId: "local", signal: new AbortController().signal,
   }), { error: "E_STORAGE", reason: "audit-verify-restart" });
+  assert.equal(marked, false);
+});
+
+it("shares the step limit across restarts without certifying a partial profile", async () => {
+  let steps = 0;
+  let marked = false;
+  const methods = guardMethods(buildAuditMethods({
+    chain: createAuditChain({ dir: tempDir("verify-limit-") }),
+    native: (pin, signal) => readNativeProfile(async () => {
+      if (++steps === 300) throw new RpcCallError(-32000, "E_STORAGE", "changed", "audit-verify-restart");
+      return { pending: true };
+    }, pin, signal),
+    verified: () => { marked = true; },
+  }), { resolve: () => LOCAL_OWNER, now: Date.now });
+  await assert.rejects(async () => methods["audit.verify"]!({}, {
+    requestId: "verify", connectionId: "local", signal: new AbortController().signal,
+  }), { error: "E_STORAGE", reason: "audit-verify-step-limit" });
+  assert.equal(steps, 396);
   assert.equal(marked, false);
 });

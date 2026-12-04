@@ -1,8 +1,8 @@
 //! Private progress for a single verifier. File identities and change times cover
 //! already-consumed bytes as well as future files. No cursor is trusted from the wire.
 use super::{
-    inventory, limit, lock, open_file, parse_anchor, profile, Anchor, Context, Scan, ACTIVE,
-    MAX_BYTES, MAX_ENTRIES,
+    inventory, limit, lock, open_file, parse_anchor, profile, Anchor, Context, Scan, MAX_BYTES,
+    MAX_ENTRIES,
 };
 use crate::chain::WRITER;
 use serde_json::Value;
@@ -135,6 +135,8 @@ impl Verification {
         let mut snapshot = BTreeMap::new();
         if let Some(lock) = &locked {
             snapshot.insert("audit-chain.lock".into(), stamp(&lock.0)?);
+        } else if self.snapshot.is_some() {
+            return Err(io::Error::other(Restart));
         } else if !eras.is_empty() {
             return Err(io::Error::other("audit lock unavailable"));
         }
@@ -145,25 +147,9 @@ impl Verification {
                 snapshot.insert(name.clone(), stamp(&open_file(&self.dir.join(name))?)?);
             }
         }
-        if let Some(old) = &self.snapshot {
-            if *old != snapshot {
-                // A raw append can precede its anchor update. Re-read the prefix even
-                // for growth on the same inode: growth alone cannot prove append-only.
-                let growth = old
-                    .get(ACTIVE)
-                    .zip(snapshot.get(ACTIVE))
-                    .is_some_and(|(a, b)| a.id == b.id && b.len > a.len);
-                if growth
-                    && old.len() == snapshot.len()
-                    && old
-                        .iter()
-                        .all(|(k, v)| k == ACTIVE || snapshot.get(k) == Some(v))
-                {
-                    self.walk = Walk::default();
-                } else {
-                    return Err(io::Error::other(Restart));
-                }
-            }
+        // Growth can also conceal a rewrite of bytes consumed by the previous step.
+        if self.snapshot.as_ref().is_some_and(|old| old != &snapshot) {
+            return Err(io::Error::other(Restart));
         }
         let snapshot = self.snapshot.insert(snapshot);
         let mut budget = Budget {

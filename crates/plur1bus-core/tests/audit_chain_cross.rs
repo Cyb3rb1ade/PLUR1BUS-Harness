@@ -416,8 +416,8 @@ fn cursor_detects_rotation_replacement_and_changes_to_an_already_read_prefix() {
         .unwrap()
         .write_all(b"\n")
         .unwrap();
-    assert!(reader.step().unwrap().is_none());
-    let updated = reader.step().unwrap().unwrap();
+    assert!(verify::restart_required(&reader.step().unwrap_err()));
+    let updated = verify::read(root, None).unwrap();
     assert_eq!(updated["findingsTotal"], verify::MAX_ENTRIES + 1);
     assert_eq!(updated, driver("profile", root));
 }

@@ -78,8 +78,7 @@ import { type HarnessLogger, type Level } from "./logger.ts";
 import { CURATION_METHODS } from "./memory-curation.ts";
 import { MEMORY_OP_METHODS, requireAgent } from "./memory-ops.ts";
 import { toolsPipeServerPid } from "./tools-service/pipe-peer.ts";
-import type { NativeVerify } from "./audit/rpc.ts";
-import type { VerifyResult } from "./audit/chain.ts";
+import { readNativeProfile, type NativeVerify } from "./audit/rpc.ts";
 import { coreAddress, layout, resolveHome, type Layout } from "./paths.ts";
 import { createPlatformCapabilities } from "./platform.ts";
 import { a1CandidateMemory, type A1MemoryOperations } from "./dreams/producer.ts";
@@ -926,14 +925,7 @@ export function createCore(o: CoreOptions): Core {
             expectedServerPid: frontDoorIdentity(l.corePid).pid,
             ...(process.platform === "win32" ? { serverPidOf: toolsPipeServerPid } : {}) });
           try {
-            type Page = VerifyResult | { pending: true };
-            let page = await client.call<Page>("audit.verify", pin ? { pin } : {});
-            while ("pending" in page) {
-              signal.throwIfAborted();
-              page = await client.call<Page>("audit.verify", { continue: true });
-            }
-            signal.throwIfAborted();
-            return page;
+            return await readNativeProfile(params => client.call("audit.verify", params), pin, signal);
           }
           finally { await client.close(); }
         } : undefined;
