@@ -3,7 +3,7 @@
 import { fakeHelper } from "../attestation/fixtures/pinned-fake.ts";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createAttestationService } from "../../src/attestation/index.ts";
+import { createAttestationService, nativeAttestationEnabled } from "../../src/attestation/index.ts";
 import type { AttestInput, AttestProbe, AttestResult, Attester } from "../../src/attestation/index.ts";
 import { createPolicyAudit } from "../../src/policy/audit.ts";
 import { memoryAuditSink } from "../../src/rbac/audit.ts";
@@ -253,4 +253,30 @@ it("disabling optional OS confirmation never bypasses the existing surface rule"
   assert.equal(result.error,"E_DENIED");assert.equal(result.reason,"surface-untrusted");
   assert.equal(a.calls.length,0);assert.equal(r.stores.grants.inspect().length,0);
  } finally {r.service.dispose();}
+});
+
+it("selects the native attester only with an explicit Unix front-door switch", () => {
+  for (const os of ["linux", "darwin", "win32"] as const) {
+    assert.equal(nativeAttestationEnabled(true, os, undefined), false);
+    assert.equal(nativeAttestationEnabled(false, os, "1"), false);
+    assert.equal(nativeAttestationEnabled(true, os, "1"), os !== "win32");
+  }
+});
+
+it("a native attempt is never repeated through the TypeScript helper", async () => {
+  const local = spy(), native = spy({ ok: false, reason: "mismatch" });
+  const rig = await rpcRig({ deps: { attester: local, nativeAttester: () => native } });
+  rig.who = { userId: "local-owner", kind: "person", role: "owner" };
+  try {
+    const { id } = await rig.park({ ...SHELL, principal: "local-owner" });
+    const input = { id, decision: "approve", scope: "session", attest: true };
+    rig.who = { ...rig.who, tokenScopes: ["*"] };
+    await assert.rejects(rig.call("approval.decide", input));
+    assert.equal(native.calls.length, 0);
+    rig.who = { userId: "local-owner", kind: "person", role: "owner" };
+    assert.deepEqual(await refused(rig.call("approval.decide", input)), { error: "E_DENIED", reason: "attestation-failed", detail: "mismatch" });
+    assert.equal(native.calls.length, 1);
+    assert.equal(local.calls.length, 0);
+    assert.equal(rig.stores.grants.inspect().length, 0);
+  } finally { rig.service.dispose(); rig.stores.close(); }
 });

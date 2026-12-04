@@ -384,6 +384,8 @@ fn delegated_person(claim: &Value) -> Option<Principal> {
 
 /// The state of the native methods of one front door.
 pub struct Native {
+    #[cfg(unix)]
+    pub(crate) attestation: crate::attestation::port::Port,
     home: PathBuf,
     admin: Mutex<Option<AdminStore>>,
     legacy: OnceLock<Arc<dyn LegacyCore>>,
@@ -419,6 +421,8 @@ impl Native {
     /// For the home at `home`. Opens nothing: `state/admin.sqlite` is opened by the first native call, if it exists.
     pub fn new(home: &Path) -> Native {
         Native {
+            #[cfg(unix)]
+            attestation: Default::default(),
             home: home.to_path_buf(),
             admin: Mutex::new(None),
             legacy: OnceLock::new(),
@@ -712,7 +716,7 @@ impl Native {
         Ok(())
     }
 
-    /// Commit an audit record before a future local K2/K3 effect. No producer selects this port yet.
+    /// Commit an audit record before a local K2/K3 effect.
     #[cfg(unix)]
     pub fn audit_required<T>(
         &self,

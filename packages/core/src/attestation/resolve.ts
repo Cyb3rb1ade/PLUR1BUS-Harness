@@ -23,3 +23,8 @@ export function helperFromEnv(env: Readonly<Record<string, string | undefined>>)
   if (thumb !== undefined) { if (!/^[0-9a-fA-F]{40}$/u.test(thumb)) return null; pin.winThumbprint = thumb.toUpperCase(); }
   return Object.keys(pin).length > 0 ? { path: p, pin } : { path: p };
 }
+
+/** The Windows audit writer is still owned by the legacy service (R-FLIP-6). */
+export function nativeAttestationEnabled(behindFrontDoor: boolean, platform: NodeJS.Platform, flag: string | undefined): boolean {
+  return behindFrontDoor && platform !== "win32" && flag === "1";
+}

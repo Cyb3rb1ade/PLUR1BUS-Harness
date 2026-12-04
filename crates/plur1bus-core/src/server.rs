@@ -1789,6 +1789,41 @@ fn bridge_call(front: &Arc<FrontDoor>, conn: &Arc<Conn>, id: &RawId, method: &st
                 ),
             }
         }
+        #[cfg(unix)]
+        "approval.decide" | "grant.create"
+            if std::env::var("PLUR1BUS_INTERNAL_ATTESTATION").as_deref() == Ok("1") =>
+        {
+            if !front.native.audit_owner() {
+                return conn.error(
+                    id,
+                    RpcErr::new(
+                        "E_DENIED",
+                        "local owner unavailable",
+                        Some("attestation-owner"),
+                    ),
+                );
+            }
+            let params = without_meta(msg.get("params").unwrap_or(&Value::Null));
+            if front.checks.request.is_valid(msg) {
+                if let Some(result) = front.native.attestation.call(&front.native, method, params) {
+                    if !front.native.audit_owner() {
+                        return conn.error(
+                            id,
+                            RpcErr::new(
+                                "E_DENIED",
+                                "local owner unavailable",
+                                Some("attestation-owner"),
+                            ),
+                        );
+                    }
+                    return conn.send_raw(id.frame("result", &result));
+                }
+            }
+            conn.error(
+                id,
+                RpcErr::new("E_INVALID_PARAMS", "invalid attestation operation", None),
+            )
+        }
         // A callback on the authenticated legacy link. The public method still enters the
         // live TS guard, which owns transport selection and the successful-verify marker.
         "audit.verify" if std::env::var("PLUR1BUS_INTERNAL_AUDIT_VERIFY").as_deref() == Ok("1") => {

@@ -315,6 +315,7 @@ export const SYSTEM_SUITES = [
   ["a2a.test.ts", "P4-72", ""], ["admin.test.ts", "P4-22", "plan P4-22 names `admin`"], ["backup.test.ts", "P4-51", ""],
   ["config-restart.test.ts", "P4-10", "named in the P4-10 PR"], ["desktop-attach.test.ts", "P4-80c", ""], ["dreams.test.ts", "P4-51", ""],
   ["extensions.test.ts", "P4-70", ""], ["help-isolation.test.ts", "P4-10", "named in the P4-10 PR"], ["identity.test.ts", "P4-12", ""],
+  ["flip1-3-attestation.test.ts", "P4-21", "bound approval, helper process identity, audience and audit-before-helper"],
   ["flip1-2-audit.test.ts", "P4-21", "owner verification, writer lock, marker and relay audience"],
   ["import.test.ts", "P4-85", ""], ["kill-soak.test.ts", "P4-10", "named in the P4-10 PR"], ["mcp-server.test.ts", "P4-70", ""],
   ["memory-ops.test.ts", "P4-51", ""], ["model-discovery.test.ts", "P4-44", ""], ["model-switch.test.ts", "P4-43", ""],
