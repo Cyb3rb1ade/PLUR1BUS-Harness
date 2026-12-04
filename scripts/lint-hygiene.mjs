@@ -109,10 +109,14 @@ const ALLOW = new Map([
   // Only this exact recorder import and the golden's source-path metadata are exempt; runtime
   // Harness imports and other adapter imports in the recorder remain forbidden.
   ["crates/plur1bus-engine/tests/fixtures/capture/record-accept.mjs", [
-    /^\s*load\("engine\/create-engine\.js"\), load\("lib\/host-services\.js"\), load\("tests\/helpers\/hash-embedder\.js"\),\s*$/,
+    /^\s*load\("engine\/create-engine\.js"\), load\("lib\/host-services\.js"\),\s*$/,
   ]],
   ["crates/plur1bus-engine/tests/fixtures/capture/golden/accept.json", [
     /^\s*"lib\/(?:host-services\.js|setup\/(?:control-ui|feature-cron|obsidian-vault|reembedding|selftest|skill-workshop|workspace-policy)-plugin-runtime\.js)"\s*$/,
+  ]],
+  // The reembedding recorder uses the installed Engine's stub HostServices.
+  ["crates/plur1bus-engine/tests/fixtures/ops/record-reembedding-validation.mjs", [
+    /^\s*load\("lib\/host-services\.js"\),\s*$/,
   ]],
   // RX6 row/classifier/merge recorders: exact verified test-host import and source provenance, never runtime imports.
   ...["record-rows", "record-pipeline-boundaries", "record-classifier", "record-durable-merge", "record-normal-store-merge", "record-normal-store-candidates", "record-normal-store-new", "record-normal-store-effects"].map(name => [`crates/plur1bus-engine/tests/fixtures/capture/${name}.mjs`, [

@@ -41,6 +41,7 @@ jobs:
           unset GH_ENGINE_READ_TOKEN base
           pnpm install --frozen-lockfile
       - run: node scripts/release/third-party.mjs --check
+      - run: node scripts/parity/check-engine-recordings.mjs
       - run: pnpm gen
       - run: pnpm build
       - name: strict types, theme independence and lint
