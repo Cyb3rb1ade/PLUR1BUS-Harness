@@ -71,7 +71,7 @@ pub fn run_helper(
         Err(reason) => return HelperOutcome::Refused(reason),
     };
     let out = host.run(spec, mode, request, deadline_ms);
-    if !matches!(out, HelperOutcome::Reply(_)) || spec.pin.is_none() {
+    if !matches!(out, HelperOutcome::Reply(_)) {
         return out;
     }
     // The answer counts only if the file that gave it is still the one that was checked.

@@ -279,3 +279,26 @@ the links it opens to the legacy core (`run/core-legacy.token` and the caller ki
 `front-door` for its own control link). Only the
 legacy core accepts it, and only together with the client's own credentials, which it verifies again; every other server
 refuses it with `E_UNAUTHORIZED reason=front-door-link`. It goes with the legacy core at P4-90.
+
+### Flip 1.3 · Confirmation of a local approval or job grant
+
+With `PLUR1BUS_INTERNAL_ATTESTATION=1` on Unix, the TypeScript decision handler selects
+the authenticated legacy-core callback only for the local owner and an operation requiring
+T2. Scoped clients, engine callers and API-delegated people cannot select it. The bridge
+uses the operation's name (`approval.decide` or `grant.create`), its bound action hash and
+display facts. Executable path and pins come from the supervisor environment. Rust commits
+the request through `Native::audit_required`, generates the nonce, executes the installed
+helper and checks its file identity and configured pins again before accepting the reply.
+Only the outcome, method and time cross back. A failed callback ends the attempt. TypeScript
+still decides the level and writes the approval or grant.
+
+The switch defaults off. Windows always uses TypeScript, including with the switch on,
+because R-FLIP-6 leaves it without a native audit writer. R-FLIP-14 retains the native post-run file identity and digest check for development
+helpers without a baked pin. TypeScript skips that second check for an unpinned helper.
+R-FLIP-15 requires the native service to reject a reply received after the challenge
+deadline even when the reported helper time is plausible. TypeScript enforces the time
+window through the deadline of `runHelper`.
+The native probe commits its request before starting the process. One native confirmation
+can run per core at a time. Before cut 4 the platform runners must supply installed-helper
+evidence for the Linux package pin and process boundary, the macOS signature and Team ID,
+and the existing Windows Authenticode, path and process-end checks.

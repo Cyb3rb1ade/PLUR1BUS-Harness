@@ -1,5 +1,7 @@
 // What the grant.* and approval.* handlers share: who is calling (a person, established by the core), at which surface level, and the
 // stores behind it. Every handler starts with `callerOf`, before any store is touched: an agent never causes the stores to open.
+import { apiPrincipal, isClientContext, isEngineContext } from "@plur1bus/module-api";
+import { LOCAL_OWNER } from "../rbac/guard.ts";
 import type { GrantRecord } from "@plur1bus/rpc-schema";
 import type { Attester } from "../attestation/index.ts";
 import type { GrantStore, StoredGrant } from "../grants/store.ts";
@@ -27,6 +29,7 @@ export interface ApprovalMethodDeps {
   clock: () => number;
   /** Issue #192: asks the OS for one confirmation that lifts a single approval of an unattested local connection (T1) to T2. Absent: nothing can be lifted. */
   attester?: Attester;
+  nativeAttester?: (method: ConfirmationMethod) => Attester;
   requireOsConfirmation?: () => boolean;
   jobGrantsEnabled?: () => boolean;
   /** `grant.changed` for grants this file creates or revokes (the service announces the ones a decision creates). */
@@ -36,6 +39,16 @@ export interface ApprovalMethodDeps {
 }
 
 export interface Caller { principal: Principal; person: string; surface: SurfaceTrustLevel }
+
+export type ConfirmationMethod = "approval.decide" | "grant.create";
+
+export function operationAttester(d: ApprovalMethodDeps, method: ConfirmationMethod, c: Caller, ctx: CallContext): Attester | undefined {
+  if (!d.nativeAttester) return d.attester;
+  const who = c.principal;
+  if (who.kind !== "person" || who.userId !== LOCAL_OWNER.userId || who.role !== "owner" || who.binding || who.tokenScopes
+    || apiPrincipal(ctx) !== undefined || isClientContext(ctx) || isEngineContext(ctx)) return undefined;
+  return d.nativeAttester(method);
+}
 
 /** A person, or an RpcError. An agent principal, a principal without `kind: "person"` and a missing person id are E_DENIED `agent-principal`. */
 export async function callerOf(d: ApprovalMethodDeps, method: string, params: unknown, ctx: CallContext): Promise<Caller> {

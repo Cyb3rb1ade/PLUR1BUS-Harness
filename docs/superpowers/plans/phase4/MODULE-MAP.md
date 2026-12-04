@@ -133,7 +133,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 | unassigned owner | 0 |
 | **all** | **1647** |
 
-Test files for mode S are the suites of `tests/system/` (31, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
+Test files for mode S are the suites of `tests/system/` (32, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
 
 ## Unassigned
 
@@ -3544,6 +3544,7 @@ Neither `src` nor tests; kept visible so nothing hides.
 | `tests/system/extensions.test.ts` | P4-70 |  |
 | `tests/system/flip1-1-shadow.test.ts` | unassigned | no entry in SYSTEM_SUITES |
 | `tests/system/flip1-2-audit.test.ts` | P4-21 | owner verification, writer lock, marker and relay audience |
+| `tests/system/flip1-3-attestation.test.ts` | P4-21 | bound approval, helper process identity, audience and audit-before-helper |
 | `tests/system/help-isolation.test.ts` | P4-10 | named in the P4-10 PR |
 | `tests/system/helpers.test.ts` | P4-02 | tests of the harness helpers |
 | `tests/system/identity.test.ts` | P4-12 |  |

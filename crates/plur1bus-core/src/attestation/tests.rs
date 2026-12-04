@@ -91,14 +91,14 @@ fn run_helper_refuses_an_unpinned_or_changed_binary() {
     );
     let same = Host::new(vec![Ok("a".into()), Ok("a".into())], ok.clone());
     assert_eq!(run_helper(&same, &spec(true), "--attest", None, 1.0), ok);
-    // Without a pin there is no fingerprint to compare, so the answer stands.
+    // Development helpers still have a descriptor-bound identity.
     let unpinned = Host::new(
         vec![Ok(String::new()), Err("helper-hash-mismatch")],
         ok.clone(),
     );
     assert_eq!(
         run_helper(&unpinned, &spec(false), "--attest", None, 1.0),
-        ok
+        HelperOutcome::Refused("helper-changed-during-run")
     );
 }
 
@@ -204,7 +204,7 @@ fn the_lifetime_is_clamped_to_one_ms_and_sixty_seconds() {
         attest(&host, &mut Audit::default(), svc_ttl, input_ttl);
         assert_eq!(
             host.request.borrow().as_ref().unwrap()["ttlMs"],
-            json!(want),
+            json!(want as u64),
             "{svc_ttl:?} {input_ttl:?}"
         );
     }
@@ -388,5 +388,28 @@ fn the_environment_names_the_helper_and_a_malformed_pin_means_none() {
     assert_eq!(
         from(&[bin, ("PLUR1BUS_ATTEST_WIN_THUMBPRINT", "xyz")]),
         None
+    );
+}
+
+#[test]
+fn confirmation_received_after_the_deadline_cannot_lift_the_operation() {
+    let host = Host::new(
+        vec![Ok("same".into())],
+        reply(&json!({
+            "ok": true, "v":1, "nonce":"fixture", "method":"double", "at":101, "actionHash":input().action_hash
+        })),
+    );
+    let t = Cell::new(100.);
+    let clock = || {
+        let issued = t.get();
+        t.set(150.);
+        issued
+    };
+    let mut nonce = || "fixture".into();
+    let mut service =
+        AttestationService::new(Some(spec(true)), &host, None, &clock, &mut nonce, Some(10.));
+    assert_eq!(
+        service.attest(&input()),
+        AttestResult::Failed(AttestFailure::Mismatch)
     );
 }

@@ -166,6 +166,11 @@ impl<'a> AttestationService<'a> {
         }
     }
 
+    #[cfg(unix)]
+    pub(super) fn swap_history(&mut self, history: &mut VecDeque<String>) {
+        std::mem::swap(&mut self.consumed, history);
+    }
+
     fn consume(&mut self, nonce: &str) {
         self.issued.remove(nonce);
         self.consumed.push_back(nonce.to_owned());
@@ -235,6 +240,8 @@ impl<'a> AttestationService<'a> {
         self.issued.insert(nonce.clone());
         let ttl_json = if ttl.is_nan() {
             Value::Null
+        } else if ttl.fract() == 0.0 {
+            json!(ttl as u64)
         } else {
             json!(ttl)
         };
@@ -297,8 +304,10 @@ impl<'a> AttestationService<'a> {
             .get("at")
             .and_then(Value::as_f64)
             .filter(|a| a.is_finite());
-        let Some(at) = at.filter(|a| *a >= issued_at - SKEW_MS && *a <= (self.now)() + SKEW_MS)
-        else {
+        let finished = (self.now)();
+        let Some(at) = at.filter(|a| {
+            finished <= issued_at + ttl && *a >= issued_at - SKEW_MS && *a <= finished + SKEW_MS
+        }) else {
             return fail(self, AttestFailure::Mismatch, None);
         };
         self.result(

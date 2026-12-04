@@ -29,7 +29,7 @@ export interface Attester {
   /** Asks the OS for a fresh confirmation. Never throws. */
   attest(input: AttestInput): Promise<AttestResult>;
   /** Reports whether a confirmation could be asked for, without showing any dialog. Never throws. */
-  probe(): Promise<AttestProbe>;
+  probe(input?: AttestInput): Promise<AttestProbe>;
 }
 
 /** The request the helper receives on stdin (one JSON line). */
