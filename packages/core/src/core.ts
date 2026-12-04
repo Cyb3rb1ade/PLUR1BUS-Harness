@@ -78,8 +78,7 @@ import { type HarnessLogger, type Level } from "./logger.ts";
 import { CURATION_METHODS } from "./memory-curation.ts";
 import { MEMORY_OP_METHODS, requireAgent } from "./memory-ops.ts";
 import { toolsPipeServerPid } from "./tools-service/pipe-peer.ts";
-import type { NativeVerify } from "./audit/rpc.ts";
-import type { VerifyResult } from "./audit/chain.ts";
+import { readNativeProfile, type NativeVerify } from "./audit/rpc.ts";
 import { coreAddress, layout, resolveHome, type Layout } from "./paths.ts";
 import { createPlatformCapabilities } from "./platform.ts";
 import { a1CandidateMemory, type A1MemoryOperations } from "./dreams/producer.ts";
@@ -936,11 +935,13 @@ export function createCore(o: CoreOptions): Core {
           };
         } : undefined;
       const nativeVerify: NativeVerify | undefined = frontDoor && process.env.PLUR1BUS_INTERNAL_AUDIT_VERIFY === "1"
-        ? async pin => {
+        ? async (pin, signal) => {
           const client = await connect({ address: coreAddress(home), token: frontDoorToken!,
             expectedServerPid: frontDoorIdentity(l.corePid).pid,
             ...(process.platform === "win32" ? { serverPidOf: toolsPipeServerPid } : {}) });
-          try { return await client.call<VerifyResult>("audit.verify", pin ? { pin } : {}); }
+          try {
+            return await readNativeProfile(params => client.call("audit.verify", params), pin, signal);
+          }
           finally { await client.close(); }
         } : undefined;
       auditNotices = createAuditNotices({ port: inboxPort, clock,

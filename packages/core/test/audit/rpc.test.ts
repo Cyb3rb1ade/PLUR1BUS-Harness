@@ -3,12 +3,14 @@ import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { CoreClient } from "@plur1bus/module-api";
+import { RpcCallError, type CoreClient } from "@plur1bus/module-api";
 import { defaults } from "@plur1bus/config-schema";
 import { validateResult } from "@plur1bus/rpc-schema";
 import { createCore, type Core } from "../../src/core.ts";
 import { layout } from "../../src/paths.ts";
-import { ACTIVE_NAME, hashLine } from "../../src/audit/chain.ts";
+import { guardMethods, LOCAL_OWNER } from "../../src/rbac/guard.ts";
+import { buildAuditMethods, readNativeProfile } from "../../src/audit/rpc.ts";
+import { ACTIVE_NAME, createAuditChain, hashLine } from "../../src/audit/chain.ts";
 import type { Principal } from "../../src/rbac/types.ts";
 import { connect } from "../helpers/connect.ts";
 import { flatTestInternals } from "../helpers/flat-embedder.ts";
@@ -98,4 +100,35 @@ describe("audit.verify in a running core", () => {
     who = { userId: "u-owner", role: "owner" };
     await assert.rejects(c.call("audit.verify", { full: true }), (e: any) => e.error === "E_INVALID_PARAMS");
   });
+});
+
+it("propagates a native verification restart without certifying a partial profile", async () => {
+  let marked = false;
+  const methods = guardMethods(buildAuditMethods({
+    chain: createAuditChain({ dir: tempDir("verify-restart-") }),
+    native: async () => { throw new RpcCallError(-32000, "E_STORAGE", "restart audit verification", "audit-verify-restart"); },
+    verified: () => { marked = true; },
+  }), { resolve: () => LOCAL_OWNER, now: Date.now });
+  await assert.rejects(async () => methods["audit.verify"]!({}, {
+    requestId: "verify", connectionId: "local", signal: new AbortController().signal,
+  }), { error: "E_STORAGE", reason: "audit-verify-restart" });
+  assert.equal(marked, false);
+});
+
+it("shares the step limit across restarts without certifying a partial profile", async () => {
+  let steps = 0;
+  let marked = false;
+  const methods = guardMethods(buildAuditMethods({
+    chain: createAuditChain({ dir: tempDir("verify-limit-") }),
+    native: (pin, signal) => readNativeProfile(async () => {
+      if (++steps === 300) throw new RpcCallError(-32000, "E_STORAGE", "changed", "audit-verify-restart");
+      return { pending: true };
+    }, pin, signal),
+    verified: () => { marked = true; },
+  }), { resolve: () => LOCAL_OWNER, now: Date.now });
+  await assert.rejects(async () => methods["audit.verify"]!({}, {
+    requestId: "verify", connectionId: "local", signal: new AbortController().signal,
+  }), { error: "E_STORAGE", reason: "audit-verify-step-limit" });
+  assert.equal(steps, 396);
+  assert.equal(marked, false);
 });

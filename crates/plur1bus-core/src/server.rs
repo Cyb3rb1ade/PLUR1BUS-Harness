@@ -681,6 +681,7 @@ pub struct Conn {
 
 #[derive(Default)]
 struct ConnState {
+    audit_verify: Option<Box<plur1bus_audit::chain::verify::Verification>>,
     authed: bool,
     /// A `core.auth` reached the credential check (fix round 1b F5, narrowed by re-review N1): from then on the connection
     /// is never ended to make room for another. Any other line before the handshake leaves it counted and evictable.
@@ -1827,40 +1828,64 @@ fn bridge_call(front: &Arc<FrontDoor>, conn: &Arc<Conn>, id: &RawId, method: &st
         // A callback on the authenticated legacy link. The public method still enters the
         // live TS guard, which owns transport selection and the successful-verify marker.
         "audit.verify" if std::env::var("PLUR1BUS_INTERNAL_AUDIT_VERIFY").as_deref() == Ok("1") => {
+            use plur1bus_audit::chain::verify::{restart_required, Verification};
             let params = without_meta(msg.get("params").unwrap_or(&json!({})));
-            if !front.checks.request.is_valid(msg) || !front.checks.audit_params.is_valid(&params) {
+            let resume = params == json!({"continue":true});
+            if !front.checks.request.is_valid(msg)
+                || (!resume && !front.checks.audit_params.is_valid(&params))
+            {
                 return conn.error(
                     id,
                     RpcErr::new("E_INVALID_PARAMS", "invalid audit parameters", None),
                 );
             }
+            let prior = relock(&conn.state).audit_verify.take();
             if !front.native.audit_owner() {
                 return conn.error(
                     id,
                     RpcErr::new("E_DENIED", "local owner unavailable", Some("audit-owner")),
                 );
             }
-            let pin = match params.get("pin") {
-                None => None,
-                Some(p) => match (p["seq"].as_f64(), p["hash"].as_str()) {
-                    // The schema has already checked the safe-integer range, including JSON 1.0.
-                    (Some(seq), Some(hash)) => Some((seq as u64, hash)),
-                    _ => {
-                        return conn.error(
-                            id,
-                            RpcErr::new("E_INVALID_PARAMS", "invalid audit pin", None),
-                        )
-                    }
-                },
+            let restart = || {
+                RpcErr::new(
+                    "E_STORAGE",
+                    "restart audit verification",
+                    Some("audit-verify-restart"),
+                )
             };
-            let answer = plur1bus_audit::chain::verify::read(&front.files.home.join("logs"), pin)
-                .ok()
-                .filter(|v| front.checks.audit_result.is_valid(v))
-                .map(|v| id.frame("result", &v))
-                .filter(|bytes| bytes.len() <= frame::MAX_LINE);
-            match answer {
-                Some(bytes) => conn.send_raw(bytes),
-                None => conn.error(
+            let mut reader = if resume {
+                let Some(reader) = prior else {
+                    return conn.error(id, restart());
+                };
+                reader
+            } else {
+                // Schema-checked safe integers include the JSON spelling 1.0.
+                let pin = params
+                    .get("pin")
+                    .and_then(|p| Some((p["seq"].as_f64()? as u64, p["hash"].as_str()?)));
+                Box::new(Verification::new(&front.files.home.join("logs"), pin))
+            };
+            match reader.step() {
+                Ok(None) => {
+                    relock(&conn.state).audit_verify = Some(reader);
+                    conn.send_raw(id.frame("result", &json!({"pending":true})));
+                }
+                Ok(Some(profile)) if front.checks.audit_result.is_valid(&profile) => {
+                    let bytes = id.frame("result", &profile);
+                    if bytes.len() <= frame::MAX_LINE {
+                        return conn.send_raw(bytes);
+                    }
+                    conn.error(
+                        id,
+                        RpcErr::new(
+                            "E_STORAGE",
+                            "audit profile exceeds frame limit",
+                            Some("audit-unreadable"),
+                        ),
+                    );
+                }
+                Err(e) if restart_required(&e) => conn.error(id, restart()),
+                _ => conn.error(
                     id,
                     RpcErr::new(
                         "E_STORAGE",
