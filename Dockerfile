@@ -30,7 +30,7 @@ RUN sed -i "s|http://deb.debian.org/debian-security|http://snapshot.debian.org/a
     && rm -rf /var/lib/apt/lists/* && rm -f rust-toolchain.toml
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --release --locked -p plur1bus -p plur1bus-engine \
+    CARGO_PROFILE_RELEASE_LTO=off cargo build --release --locked -p plur1bus -p plur1bus-engine \
     && install -D -m 0755 target/release/plur1bus /out/plur1bus \
     && install -D -m 0755 target/release/plur1bus-engine /out/plur1bus-engine \
     && touch -m -d "@${SOURCE_DATE_EPOCH}" /out/plur1bus /out/plur1bus-engine
