@@ -7,75 +7,21 @@ pub use plur1bus_engine::{contract, store, text};
 
 use plur1bus_engine::capture::{emotion_blends, emotion_score, tier1, tier2};
 
+use plur1bus_engine as engine;
+use plur1bus_engine::{
+    capture::emotion_engine::{AnalysisOptions, EmotionEngine},
+    contract::Cancel,
+};
+use std::sync::{Arc, Mutex};
 use text::js::JsString;
 use text::json::{parse_json, write_json, TolerantJsonValue as Json};
 
-const NOW: i64 = 1_710_000_000_000;
-
-fn fixture() -> Json {
-    parse_json(include_str!("fixtures/capture/golden/emotion.json")).unwrap()
-}
-fn get<'a>(value: &'a Json, key: &str) -> &'a Json {
-    static NULL: Json = Json::Null;
-    if let Json::Object(fields) = value {
-        fields
-            .iter()
-            .rev()
-            .find(|(name, _)| name == &JsString::from(key))
-            .map_or(&NULL, |(_, value)| value)
-    } else {
-        &NULL
-    }
-}
-fn array(value: &Json) -> &[Json] {
-    if let Json::Array(values) = value {
-        values
-    } else {
-        &[]
-    }
-}
-fn string(value: &Json) -> String {
-    if let Json::String(value) = value {
-        value.to_utf8_lossy()
-    } else {
-        String::new()
-    }
-}
-fn js_string(value: &Json) -> JsString {
-    if let Json::String(value) = value {
-        value.clone()
-    } else {
-        JsString::from("")
-    }
-}
-
-fn compare_score(score: &emotion_score::EmotionScore, expected: &Json) {
-    assert_eq!(
-        score.to_dict_json().unwrap(),
-        string(get(expected, "dictLine"))
-    );
-    assert_eq!(score.vector_json(), string(get(expected, "vectorLine")));
-    assert_eq!(
-        Json::Bool(score.is_high_intensity()),
-        *get(expected, "highIntensity")
-    );
-    assert_eq!(
-        Json::Bool(score.is_ambivalent()),
-        *get(expected, "ambivalent")
-    );
-    assert_eq!(
-        score.effective_label(),
-        string(get(expected, "effectiveLabel"))
-    );
-    assert_eq!(
-        score.active_emotions_json(),
-        string(get(expected, "activeLine"))
-    );
-    assert_eq!(
-        write_json(&score.unrounded()),
-        write_json(get(expected, "unrounded"))
-    );
-}
+#[path = "fixtures/capture/emotion_golden_support.rs"]
+mod golden;
+use golden::{
+    array, compare_score, completion, fixture, get, js_string, run_recorded_case, string, NOW,
+    TIMED_CASES,
+};
 
 #[test]
 fn emotion_score_validation_rounding_vectors_and_field_order_equal_node() {
@@ -84,7 +30,7 @@ fn emotion_score_validation_rounding_vectors_and_field_order_equal_node() {
         if get(case, "ok") == &Json::Bool(false) {
             assert!(result.is_err());
         } else {
-            compare_score(&result.unwrap(), get(case, "result"));
+            compare_score(&result.unwrap(), get(case, "result"), "emotion score");
         }
     }
 }
@@ -104,7 +50,7 @@ fn every_curated_english_and_german_word_preserves_the_node_tier1_result() {
             assert!(result.is_none(), "{}", string(get(case, "text")));
         } else {
             let score = result.unwrap();
-            compare_score(&score, get(case, "result"));
+            compare_score(&score, get(case, "result"), "emotion classifier");
         }
     }
 }
@@ -121,7 +67,7 @@ fn tier2_density_softmax_german_markers_and_confidence_are_byte_identical() {
                 NOW,
             )
             .unwrap();
-        compare_score(&score, get(case, "result"));
+        compare_score(&score, get(case, "result"), "emotion classifier");
     }
 }
 
@@ -141,115 +87,23 @@ fn every_blend_rule_keeps_trigger_threshold_transition_and_tie_order() {
     }
 }
 
-use plur1bus_engine::capture::emotion_engine::{AnalysisOptions, EmotionEngine};
-use plur1bus_engine::contract::{Cancel, HostError, LlmParams, LlmPort, LlmResult};
-use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex};
-struct RecordedEmotionCompletion {
-    behavior: String,
-    answers: serde_json::Value,
-    calls: Arc<Mutex<Vec<(String, String)>>>,
-}
-impl LlmPort for RecordedEmotionCompletion {
-    fn complete(&self, params: LlmParams, cancel: &Cancel) -> Result<LlmResult, HostError> {
-        #[derive(serde::Serialize)]
-        struct Message<'a> {
-            role: &'a contract::MessageRole,
-            content: &'a str,
-        }
-        let messages = params
-            .messages
-            .iter()
-            .map(|m| Message {
-                role: &m.role,
-                content: &m.content,
-            })
-            .collect::<Vec<_>>();
-        let line = serde_json::to_string(&messages).unwrap();
-        let hash = format!("{:x}", Sha256::digest(line.as_bytes()));
-        self.calls
-            .lock()
-            .unwrap()
-            .push((hash.clone(), line.clone()));
-        assert!(
-            params.model.is_none() && params.max_tokens.is_none() && params.temperature.is_none()
-        );
-        if self.behavior == "reject" {
-            return Err(HostError::Failed);
-        }
-        if self.behavior == "cancel" {
-            cancel.cancel();
-            return Err(HostError::Failed);
-        }
-        let fixture = &self.answers[&hash];
-        assert_eq!(fixture["promptLine"], line);
-        if self.behavior == "delayed" {
-            let end = std::time::Instant::now() + std::time::Duration::from_millis(20);
-            while std::time::Instant::now() < end {
-                cancel.check()?;
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        }
-        Ok(LlmResult {
-            text: fixture["answer"].as_str().unwrap().into(),
-            model: None,
-            usage: None,
-        })
-    }
-}
-fn completion(behavior: &str, calls: Arc<Mutex<Vec<(String, String)>>>) -> Arc<dyn LlmPort> {
-    let fixture: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/capture/llm/emotion.json")).unwrap();
-    Arc::new(RecordedEmotionCompletion {
-        behavior: behavior.into(),
-        answers: fixture["answers"].clone(),
-        calls,
-    })
-}
-
 #[test]
 fn tier_routing_calls_exact_recorded_prompts_and_returns_node_scores_and_stats() {
-    for case in array(get(get(&fixture(), "results"), "engine")) {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let provider = string(get(case, "provider"));
-        let port = (!provider.is_empty()).then(|| completion(&provider, calls.clone()));
-        let mut engine = EmotionEngine::new(get(case, "config"), port, Arc::new(|| NOW)).unwrap();
-        let force = if let Json::Number(n) = get(case, "forceTier") {
-            n.parse().ok()
+    let data = fixture();
+    let cases = array(get(get(&data, "results"), "engine"));
+    let mut timed = 0;
+    for case in cases {
+        if TIMED_CASES.contains(&string(get(case, "name")).as_str()) {
+            timed += 1;
         } else {
-            None
-        };
-        let result = engine.analyze(
-            &js_string(get(case, "text")),
-            "user",
-            AnalysisOptions {
-                force_tier: force,
-                skip_tier3: get(case, "skipTier3") == &Json::Bool(true),
-            },
-            &Cancel::never(),
-        );
-        if get(case, "rejected") == &Json::Bool(true) {
-            assert!(result.is_err());
-        } else {
-            compare_score(&result.unwrap(), get(case, "result"));
-            assert_eq!(
-                engine.stats_json(),
-                string(get(case, "statsLine")),
-                "{}",
-                string(get(case, "name"))
-            );
+            run_recorded_case(case, None);
         }
-        let expected = array(get(case, "calls"))
-            .iter()
-            .map(|c| (string(get(c, "hash")), string(get(c, "promptLine"))))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            *calls.lock().unwrap(),
-            expected,
-            "{}",
-            string(get(case, "name"))
-        );
     }
+    assert_eq!(
+        timed,
+        TIMED_CASES.len(),
+        "the two timed goldens have dedicated library tests"
+    );
 }
 
 #[test]
@@ -272,7 +126,7 @@ fn emotion_context_transitions_match_node_and_never_cross_instances() {
                 &Cancel::never(),
             )
             .unwrap();
-        compare_score(&score, get(case, "result"));
+        compare_score(&score, get(case, "result"), "emotion classifier");
     }
     let mut other = EmotionEngine::new(&Json::Null, None, Arc::new(|| NOW)).unwrap();
     let first = other
@@ -294,7 +148,7 @@ fn caller_cancellation_never_turns_into_a_successful_local_fallback_or_updates_s
     let calls = Arc::new(Mutex::new(Vec::new()));
     let mut engine = EmotionEngine::new(
         &Json::Null,
-        Some(completion("cancel", calls.clone())),
+        Some(completion("cancel", calls.clone(), None)),
         Arc::new(|| NOW),
     )
     .unwrap();

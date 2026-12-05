@@ -17,6 +17,8 @@ export function selections(o) {
   return {
     'docs-hygiene': enabled,
     unit: enabled && runtime, // ubuntu-24.04 only; the macos/windows legs are the ungated `unit-os`
+    'rust-workspace-shard': enabled && o.rust === 'true',
+    'rust-workspace': enabled && o.rust === 'true',
     'core-unit-shard': enabled && o['ts-core'] === 'true',
     'core-unit': enabled && o['ts-core'] === 'true',
     wsl: enabled && (runtime || o.python === 'true'),
@@ -28,8 +30,8 @@ export function selections(o) {
 
 // Jobs of ci.yml that run but are deliberately not part of the gate (see docs/ci.md, "Required check and failures").
 // `core-unit-shard-windows` and `core-unit-windows` are the Windows half of `unit-os`'s Core split, ungated like it.
-// The Windows engine and macOS Rust workspace execution each have their own advisory job.
-export const UNGATED = ['unit-os', 'rust-workspace-tests-macos', 'core-unit-shard-windows', 'core-unit-windows', 'core-unit-shard-macos', 'core-unit-macos', 'engine-tests-windows', 'system', 'service', 'python-host',
+// The Windows engine and macOS/Windows Rust workspace shards remain advisory.
+export const UNGATED = ['unit-os', 'rust-workspace-shard-os', 'core-unit-shard-windows', 'core-unit-windows', 'core-unit-shard-macos', 'core-unit-macos', 'engine-tests-windows', 'system', 'service', 'python-host',
   'web-browser-build', 'web-browser-shard', 'web-browser-macos', 'release-scripts', 'sandbox', 'perf-startup',
   'perf-budgets', 'documents-golden', 'host-tool-eval', 'engine-parity', 'engine-hop-budget', 'core-parity'];
 
