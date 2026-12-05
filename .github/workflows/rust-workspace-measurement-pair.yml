@@ -1,0 +1,35 @@
+name: R-CI-3 measurement pair
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      shards:
+        required: true
+        type: string
+    secrets:
+      GH_ENGINE_READ_TOKEN:
+        required: false
+permissions:
+  contents: read
+
+jobs:
+  cold:
+    uses: ./.github/workflows/rust-workspace-shard.yml
+    with:
+      os: ${{ inputs.os }}
+      shards: ${{ inputs.shards }}
+      diagnostics-prefix: cold-
+    secrets:
+      GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
+  warm:
+    needs: cold
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/rust-workspace-shard.yml
+    with:
+      os: ${{ inputs.os }}
+      shards: ${{ inputs.shards }}
+      diagnostics-prefix: warm-
+    secrets:
+      GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
