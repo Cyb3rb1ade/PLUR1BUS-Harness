@@ -8,7 +8,7 @@ carry-forward decision before production work begins.
 
 ## Run the native experiment
 
-From the repository root with Node 24.21.0, pnpm 10.28.0 and Rust 1.95:
+From the repository root with Node 24.21.0, pnpm 10.28.0 and Rust 1.96.1:
 
 ```sh
 pnpm --filter @plur1bus/desktop-ui build

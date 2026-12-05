@@ -17,7 +17,7 @@ docker buildx build --secret id=engine_token,env=GH_ENGINE_READ_TOKEN -t plur1bu
 - `Dockerfile` has three stages: `rust-build` (`cargo build --release --locked -p plur1bus -p plur1bus-engine`), `node-build` (`pnpm install
   --frozen-lockfile`, build, then `pnpm deploy --legacy --prod` of `@plur1bus/core`: a self-contained production tree) and
   `runtime` (Node 24 Debian slim, glibc: LanceDB and onnxruntime prebuilds).
-- **Base images are pinned by digest** (`rust:1.95-slim-bookworm`, `node:24.21.0-bookworm-slim`, the multi-arch index digest).
+- **Base images are pinned by digest** (`rust:1.96.1-slim-bookworm`, `node:24.21.0-bookworm-slim`, the multi-arch index digest).
   Bump tag and digest together (`docker buildx imagetools inspect <tag>`). `scripts/release/test/container-files.test.ts`
   fails an unpinned `FROM`.
 - **The engine token is a BuildKit secret, nothing else.** The engine (`@cyb3rb1ade/plur1bus-memory`) is a pinned git

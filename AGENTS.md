@@ -34,11 +34,11 @@ committed lockfile (see `packages/core/package.json`'s dependency). Local develo
   pnpm built-in commands (`docs` among them), which is why the docs script is called `docs:gen`;
   if a root script ever collides with a built-in, run it as `pnpm run <name>` so the workspace
   script runs and not pnpm's own command.
-- **Rust 1.95** (`rust-toolchain.toml`, with `clippy` and `rustfmt`), one Cargo workspace under
+- **Rust 1.96.1** (`rust-toolchain.toml`, with `clippy` and `rustfmt`), one Cargo workspace under
   `crates/`.
-- `node scripts/check-toolchain.mjs` (or `pnpm check`) verifies the installed Node/pnpm/cargo meet
-  the floors in `package.json#engines` and `rust-toolchain.toml` and fails loudly if not — run it
-  first when something behaves oddly in a fresh shell.
+- `node scripts/check-toolchain.mjs` (or `pnpm check`) checks the minimum Node, pnpm and Cargo
+  versions. The Cargo floor is 1.95.0. Rustup selects the pinned workspace toolchain from
+  `rust-toolchain.toml`. Run the check first when something behaves oddly in a fresh shell.
 
 ## Build / test / lint
 

@@ -42,7 +42,7 @@ directory and named in the failure message.
 
 ### Running locally
 
-Needs `rustup toolchain install nightly` and `cargo install cargo-fuzz --locked`. `rust-toolchain.toml` pins 1.95, so name the
+Needs `rustup toolchain install nightly` and `cargo install cargo-fuzz --locked`. `rust-toolchain.toml` pins 1.96.1, so name the
 toolchain explicitly:
 
 ```bash

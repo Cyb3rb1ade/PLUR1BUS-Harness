@@ -10,16 +10,13 @@ use super::{
     tier3,
 };
 use crate::{
-    contract::{Cancel, EngineError, LlmPort},
+    contract::{deadline_now, Cancel, EngineError, LlmPort},
     text::{
         js::JsString,
         json::{write_json, TolerantJsonValue as Json},
     },
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Duration};
 
 /// One explicit analysis choice; automatic capture may suppress tier 3 without losing local scores.
 #[derive(Clone, Copy, Default)]
@@ -247,7 +244,7 @@ impl EmotionEngine {
         let Some(port) = self.completion.as_deref() else {
             return Ok(local);
         };
-        let budget = cancel.limited_to(Instant::now() + self.timeout);
+        let budget = cancel.limited_to(deadline_now() + self.timeout);
         let result = tier3::classify(
             port,
             input,

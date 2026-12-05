@@ -20,8 +20,6 @@ const jobBlocks = yaml => Object.fromEntries(yaml.slice(yaml.indexOf('\njobs:\n'
   .map(block => [/^  ([\w-]+):/.exec(block)[1], block]));
 // A job's block also carries the comment lines written above the next job; they are not steps.
 const stepsOf = block => block.slice(block.indexOf('\n    steps:\n')).replace(/(?:^  #.*\n)+$/m, '');
-const windowsEngineSplit = '          packages=()\n' +
-  '          if [ "$RUNNER_OS" = Windows ]; then packages=(--exclude plur1bus-engine); fi\n';
 
 test('B1 fixture selftests prepare the pinned Go and Python toolchains before execution', () => {
   for (const name of ['unit', 'unit-os']) {
@@ -235,12 +233,12 @@ test('macOS runs Core on three native runners within the existing deadline and v
   assert.doesNotMatch(jobs['unit-os'], /--filter=@plur1bus\/core/);
 });
 
-test('unit-os preserves unit steps outside the separately scheduled Core and macOS Rust execution', () => {
+test('unit-os preserves unit steps outside the separately scheduled Core and Rust execution', () => {
   const jobs = jobBlocks(workflow());
   assert.match(stepsOf(jobs.unit), /^          node scripts\/run-ts-tests\.mjs --filter=!@plur1bus\/core$/m);
   const rustToolchain =
     '      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)\n' +
-    '        with: { toolchain: "1.95", components: "clippy, rustfmt" }\n';
+    '        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }\n';
   const macToolchains =
     '      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0\n' +
     "        if: matrix.os == 'macos-15'\n" +
@@ -249,12 +247,7 @@ test('unit-os preserves unit steps outside the separately scheduled Core and mac
     "        if: matrix.os == 'macos-15'\n" +
     '        with: { python-version: "3.13" }\n';
   assert.ok(stepsOf(jobs.unit).includes(rustToolchain));
-  const expected = stepsOf(jobs.unit)
-    .replace(rustToolchain, rustToolchain + macToolchains)
-    .replace(/^          cargo test --workspace (?=--(?:lib --no-run|no-run|no-fail-fast)\b)/gm,
-      windowsEngineSplit + '          cargo test --workspace "${packages[@]}" ')
-    .replace(/(name: run Rust workspace tests\n        if: \$\{\{ !cancelled\(\) && )/,
-      "$1runner.os == 'Windows' && ");
+  const expected = stepsOf(jobs.unit).replace(rustToolchain, rustToolchain + macToolchains);
   assert.equal(stepsOf(jobs['unit-os']), expected);
   const windowsEngine = jobs['engine-tests-windows'];
   assert.doesNotMatch(/^    needs: \[.*\]$/m.exec(jobs["ci-gate"])[0], /\bengine-tests-windows\b/);
@@ -285,85 +278,78 @@ test('unit-os preserves unit steps outside the separately scheduled Core and mac
   assert.match(jobs['unit-os'], /^    name: unit \(\$\{\{ .* && 'macOS VM' \|\| matrix\.os \}\}\)$/m);
 });
 
-test('macOS Rust execution keeps the full workspace command in a separate advisory job', () => {
+test('Rust shards share a matrix across platforms, with only Ubuntu required', () => {
   const jobs = jobBlocks(workflow());
-  const id = 'rust-workspace-tests-macos';
-  const macos = jobs[id];
-  const jobCondition = value => /^    if: (.*)$/m.exec(value)[1];
-  const outputs = { proceed: 'true', macos: 'true', rust: 'true' };
-  assert.equal(condition(jobCondition(macos), outputs), true);
-  for (const key of Object.keys(outputs)) {
-    assert.equal(condition(jobCondition(macos), { ...outputs, [key]: 'false' }), false, key);
+  const ubuntu = jobs['rust-workspace-shard'];
+  const advisory = jobs['rust-workspace-shard-os'];
+  const aggregate = jobs['rust-workspace'];
+  assert.match(ubuntu, /^      os: ubuntu-24\.04$/m);
+  assert.match(advisory, /^        os: \[macos-15, windows-2025\]$/m);
+  assert.match(advisory, /^      os: \$\{\{ matrix\.os \}\}$/m);
+  for (const caller of [ubuntu, advisory]) {
+    assert.match(caller, /^    uses: \.\/\.github\/workflows\/rust-workspace-shard\.yml$/m);
+    assert.match(caller, /^      shards: \$\{\{ needs\.changes\.outputs\.rust_shards \}\}$/m);
   }
-  assert.match(macos, /^    needs: changes$/m);
-  assert.match(macos, /^    runs-on: macos-15$/m);
-  const macosLimit = /^    timeout-minutes: (\d+)$/m.exec(macos)[1];
-  assert.equal(macosLimit, '65');
-  assert.match(jobs['unit-os'], /timeout-minutes: \$\{\{.*65.*\}\}/);
-  const step = (block, name) => stepsOf(block).split(/(?=^      - )/m)
-    .find(text => text.startsWith(`      - name: ${name}\n`));
-  const guard = "        if: ${{ !cancelled() && needs.changes.outputs.rust == 'true' }}\n";
-  for (const name of ['install pinned tokenizer files', 'run Rust workspace tests']) {
-    assert.equal(step(macos, name), step(jobs.unit, name).replace(guard, ''));
-  }
-  assert.match(step(jobs['unit-os'], 'run Rust workspace tests'), /runner\.os == 'Windows'/);
-  assert.match(macos, /pnpm gen && pnpm build/);
-  assert.ok(UNGATED.includes(id));
-  assert.doesNotMatch(/^    needs: \[.*\]$/m.exec(jobs['ci-gate'])[0], /\brust-workspace-tests-macos\b/);
+  assert.match(aggregate, /^    needs: \[changes, rust-workspace-shard\]$/m);
+  assert.match(aggregate, /SHARDS: \$\{\{ needs\.rust-workspace-shard\.result \}\}\n        run: test "\$SHARDS" = success/);
+  const output = { proceed: 'true', rust: 'true', macos: 'true' };
+  const selectsAdvisory = flags => condition(/^    if: (.*)$/m.exec(advisory)[1], flags);
+  assert.equal(selectsAdvisory(output), true);
+  for (const key of Object.keys(output)) assert.equal(selectsAdvisory({ ...output, [key]: 'false' }), false);
+  assert.match(readFileSync(new URL('../../.github/workflows/release-quality.yml', import.meta.url), 'utf8'),
+    /run: node scripts\/ci\/rust-workspace-shards\.mjs/);
 });
 
-test('unit checks continue after earlier failures, stop on cancellation and time Rust build separately', () => {
-  const mediaFixture = 'crates/plur1bus-media/tests/fixtures/media_redirect_tls.py';
-  const { rust } = classify({ event: 'pull_request', files: [mediaFixture] });
-  assert.equal(rust, true);
-  assert.equal(selections({ proceed: 'true', rust: String(rust) }).unit, true);
+test('Rust shard execution keeps the test targets, native checks and deadlines', () => {
+  const yaml = readFileSync(new URL('../../.github/workflows/rust-workspace-shard.yml', import.meta.url), 'utf8');
+  const job = jobBlocks(yaml).test;
+  assert.match(job, /^      fail-fast: false$/m);
+  assert.match(job, /^      matrix: \$\{\{ fromJSON\(inputs\.shards\) \}\}$/m);
+  assert.match(job, /^    timeout-minutes: 65$/m);
+  const steps = stepsOf(job).split(/(?=^      - )/m);
+  const find = name => steps.find(step => step.startsWith(`      - name: ${name}\n`));
+  for (const name of ['Build Rust library tests', 'Build Rust tests and examples']) {
+    assert.match(find(name), /cargo test --locked "\$\{args\[@\]\}" (?:--lib )?--no-run\b/);
+    assert.match(find(name), /^        timeout-minutes: 25$/m);
+    assert.match(find(name), /--message-format=json-render-diagnostics > rust-build-diagnostics\/[^ ]+\.log 2>&1/);
+    assert.match(find(name), /tail -n 120 rust-build-diagnostics\/[^ ]+\.log >&2\n            exit "\$status"/);
+  }
+  const packages = find('Run Rust package tests');
+  const docs = find('Run Rust workspace doctests');
+  const windows = find('Test the native engine on Windows');
+  for (const step of [packages, docs, windows]) {
+    assert.match(step, /^        timeout-minutes: 30$/m);
+    assert.match(step, /--no-fail-fast/);
+  }
+  assert.match(packages, /matrix\.shard != 'doctests'/);
+  assert.match(packages, /cargo test --locked "\$\{args\[@\]\}" --tests\b/);
+  assert.match(docs, /matrix\.shard == 'doctests'/);
+  assert.match(docs, /cargo test --locked --workspace --doc\b/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib -- "\$\{isolation\[@\]\}" --test-threads=1/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine --tests --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /for filter in "\$\{isolation\[@\]\}"; do remainder\+=\(--skip "\$filter"\); done/);
+  const redirect = find('Linux media authenticated HTTPS redirect');
+  assert.match(redirect, /runner\.os == 'Linux' && matrix\.shard == 'wire'/);
+  assert.match(redirect, /cargo test --locked -p plur1bus-media --test http --no-run --message-format=json/);
+  assert.match(redirect, /python3 crates\/plur1bus-media\/tests\/fixtures\/media_redirect_tls\.py "\$binary"/);
+  const browser = find('Windows native document browser');
+  assert.match(browser, /runner\.os == 'Windows' && matrix\.shard == 'wire'/);
+  assert.match(browser, /run: \.\/scripts\/ci\/test-windows-wire\.ps1/);
+  assert.match(readFileSync(new URL('./test-windows-wire.ps1', import.meta.url), 'utf8'),
+    /cargo test --locked -p plur1bus-documents --test native_browser -- --ignored --test-threads=1/);
+});
+
+test('unit retains Rust fmt, clippy and tokenizer regressions, without executing the workspace', () => {
+  const jobs = jobBlocks(workflow());
   for (const name of ['unit', 'unit-os']) {
-    const block = jobBlocks(workflow())[name];
-    const independent = block.slice(block.indexOf('      # The vacuous-run guard'));
-    const steps = independent.split(/(?=^      - )/m).filter(step => /^      - /m.test(step));
-    assert.equal(steps.length, 14, `${name}: guard, release, installer, fmt, clippy, three tokenizer steps, library build, full build, Windows wire tests, Linux media redirect, run and diagnostics`);
-    for (const step of steps) {
-      const expression = /^ {6}(?:- |  )if: \$\{\{ (.*?) \}\}$/m.exec(step)?.[1];
-      assert.ok(expression?.includes('!cancelled()'), `${name}: explicit status guard for ${step}`);
-      for (const cancelled of [false, true]) for (const rust of [false, true]) {
-        const evaluate = os => expression.replace('!cancelled()', String(!cancelled))
-          .replace("needs.changes.outputs.rust == 'true'", String(rust))
-          .replace(/runner\.os == '(Windows|Linux)'/g, (_, required) => String(os === required));
-        for (const os of ['Windows', 'macOS', 'Linux']) {
-          assert.equal(Function(`return (${evaluate(os)});`)(),
-            !cancelled && (!expression.includes('outputs.rust') || rust) &&
-              (!expression.includes('runner.os') || expression.includes(`runner.os == '${os}'`)));
-        }
-      }
+    const job = jobs[name];
+    for (const command of ['cargo fmt --all -- --check', 'cargo clippy --workspace --all-targets',
+      'node --test scripts/tokens/*.test.mjs']) {
+      const step = stepsOf(job).split(/(?=^      - )/m).find(text => text.includes(command));
+      assert.ok(step, `${name}: missing ${command}`);
+      assert.match(step, /if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\.rust == 'true' \}\}/);
     }
-    const findPhase = flags => {
-      const prefix = name === 'unit-os' ? windowsEngineSplit + '          cargo test --workspace "${packages[@]}" ' :
-        '          cargo test --workspace ';
-      return steps.find(step => step.includes(prefix + flags + ' '));
-    };
-    const library = findPhase('--lib --no-run');
-    const build = findPhase('--no-run');
-    const run = findPhase('--no-fail-fast');
-    assert.match(library, /timeout-minutes: 25/);
-    assert.match(build, /timeout-minutes: 25/);
-    assert.match(run, /timeout-minutes: 30/);
-    assert.equal(steps.indexOf(library) + 1, steps.indexOf(build));
-    const wire = steps.find(step => step.includes('run: ./scripts/ci/test-windows-wire.ps1'));
-    assert.match(wire, /runner\.os == 'Windows'/);
-    assert.match(wire, /needs\.changes\.outputs\.rust == 'true'/);
-    assert.equal(steps.indexOf(build) + 1, steps.indexOf(wire));
-    const redirect = steps.find(step => step.includes('name: Linux media authenticated HTTPS redirect'));
-    assert.match(redirect, /runner\.os == 'Linux' && needs\.changes\.outputs\.rust == 'true'/);
-    assert.ok(redirect.includes('cargo test --locked -p plur1bus-media --test http --no-run --message-format=json'));
-    assert.ok(redirect.includes('          sudo ip address add 192.0.2.18/32 dev lo\n' +
-      "          trap 'sudo ip address del 192.0.2.18/32 dev lo' EXIT\n" +
-      '          python3 crates/plur1bus-media/tests/fixtures/media_redirect_tls.py "$binary"'));
-    assert.equal(steps.indexOf(wire) + 1, steps.indexOf(redirect));
-    assert.equal(steps.indexOf(redirect) + 1, steps.indexOf(run));
-    for (const phase of [library, build, run]) {
-      assert.doesNotMatch(phase.replace(windowsEngineSplit, ''),
-        /--(?:exclude|skip|features|no-default-features|target-dir|release)\b/);
-    }
+    assert.doesNotMatch(job, /cargo test --workspace/);
   }
 });
 
@@ -478,11 +464,23 @@ test('workflow dependency references resolve, including a regression for the #62
   assert.deepEqual(unknownNeeds(yaml + macosJob.replaceAll('needs: plan', 'needs: changes').replaceAll('needs.plan.', 'needs.changes.')), []);
 });
 
-test('every executable CI job has a bounded timeout, including the Core shard and its gate', () => {
-  const yaml = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const jobs = yaml.slice(yaml.indexOf('\njobs:\n')).split(/(?=^  [a-z][\w-]*:\n)/m).slice(1);
-  for (const job of jobs) {
-    const name = /^  ([\w-]+):/.exec(job)[1];
+test('CI runner jobs, including the reusable Rust shards, have bounded timeouts', () => {
+  const jobs = jobBlocks(workflow());
+  const reusable = new Set();
+  for (const [name, job] of Object.entries(jobs)) {
+    const called = /^    uses: \.\/\.github\/workflows\/([\w-]+\.yml)$/m.exec(job)?.[1];
+    if (called) {
+      reusable.add(called);
+      delete jobs[name];
+    }
+  }
+  for (const called of reusable) {
+    const yaml = readFileSync(new URL(`../../.github/workflows/${called}`, import.meta.url), 'utf8');
+    const calledJobs = Object.entries(jobBlocks(yaml));
+    assert.ok(calledJobs.length > 0, called);
+    for (const [name, job] of calledJobs) jobs[`${called}/${name}`] = job;
+  }
+  for (const [name, job] of Object.entries(jobs)) {
     const timeout = /^    timeout-minutes: (.+)$/m.exec(job)?.[1];
     assert.ok(timeout, `${name}: explicit job timeout required`);
     const minutes = timeout.startsWith('${{') ? [...timeout.matchAll(/(?:&&|\|\|)\s*(\d+)/g)].map(m => Number(m[1])) : [Number(timeout)];
@@ -580,7 +578,7 @@ test("Core shards prepare the pinned Rust toolchain and protected cache before n
       cache > toolchain && cache < build,
       `${job}: pinned cache after toolchain and before build`,
     );
-    assert.match(block.slice(toolchain, cache), /toolchain: "1\.95"/);
+    assert.match(block.slice(toolchain, cache), /toolchain: "1\.96\.1"/);
     assert.match(
       block.slice(cache, build),
       /save-if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/,

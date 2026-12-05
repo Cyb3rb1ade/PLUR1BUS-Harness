@@ -15,7 +15,7 @@ Die Geräterollen stammen vom Owner; sie sind keine Hardwaremessungen:
 
 VM-Reports sind ausdrücklich als VM gekennzeichnet und nennen die Host-Rolle **NAS** bzw. **Owner-Mac**, keinen persönlichen Hostnamen. Gemessene logische Kerne sind dort **vCPUs**, der RAM ist der dem Gast sichtbare RAM. Host-Hardware wird nicht aus Gastdaten abgeleitet. Budgetgrenzen bleiben unverändert sichtbar, VM-Ergebnisse sind jedoch diagnostisch und **keine Bare-Metal-Abnahme**. Ein Vergleich muss diesen Unterschied ausdrücklich nennen. Die ausgewählte Rolle wird vor dem Start mit dem tatsächlich erkannten OS und der Architektur abgeglichen; eine unpassende Rolle wird abgewiesen.
 
-Voraussetzung: vorbereiteter Checkout mit Node **24.21.0**, pnpm **10.28.0**, Rust **1.95**, den gepinnten Workspace-Abhängigkeiten sowie ausgeführtem `pnpm prep` und `cargo build --release -p plur1bus`. Die folgenden Befehle werden jeweils **im Repository-Verzeichnis auf dem betreffenden Gerät** ausgeführt. Der Collector installiert nichts und ändert keine Dienste.
+Voraussetzung: vorbereiteter Checkout mit Node **24.21.0**, pnpm **10.28.0**, Rust **1.96.1**, den gepinnten Workspace-Abhängigkeiten sowie ausgeführtem `pnpm prep` und `cargo build --release -p plur1bus`. Die folgenden Befehle werden jeweils **im Repository-Verzeichnis auf dem betreffenden Gerät** ausgeführt. Der Collector installiert nichts und ändert keine Dienste.
 
 ### 1. Owner-Mac — macOS arm64
 
@@ -59,7 +59,7 @@ Owner-designated roles: Apple Silicon owner Mac (`owner-mac`); always-running Wi
 
 VM reports identify the VM, its host role (**NAS** or **Owner-Mac**) and guest-visible vCPU/RAM. They never infer host hardware from guest values. Unchanged budget limits are diagnostic for VMs; a VM result is **not bare-metal acceptance**. Any comparison must explicitly state that distinction. The supplied role must match the detected OS/architecture.
 
-Use an already prepared checkout: Node **24.21.0**, pnpm **10.28.0**, Rust **1.95**, pinned dependencies installed, `pnpm prep` and `cargo build --release -p plur1bus` completed. Run the single command inside the repository **on the named device/guest**. The collector installs no system software and changes no services.
+Use an already prepared checkout: Node **24.21.0**, pnpm **10.28.0**, Rust **1.96.1**, pinned dependencies installed, `pnpm prep` and `cargo build --release -p plur1bus` completed. Run the single command inside the repository **on the named device/guest**. The collector installs no system software and changes no services.
 
 ### 1. Owner Mac — macOS arm64
 

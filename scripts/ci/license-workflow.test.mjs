@@ -30,6 +30,13 @@ for (const [checkout, newline] of [["LF", "\n"], ["CRLF", "\r\n"]]) {
     assert.match(workflow, /runs-on: \$\{\{ \(matrix\.os == 'macos-15' && vars\.MACOS_SELF_HOSTED == 'true' && .*\|\| matrix\.os \}\}$/m, "Linux and Windows on their hosted runner");
     assert.ok(workflow.includes(`exclude: \${{ fromJSON(github.event_name == 'push' && '[{"os":"macos-15"},{"os":"windows-2025"}]' || '[]') }}`));
     assert.match(workflow, /name: dependency-licenses-\$\{\{ matrix\.os \}\}/, "one artifact per leg");
+    const prefetch = workflow.indexOf("      - name: prepare locked Cargo metadata inputs on Windows");
+    const collect = workflow.indexOf("      - name: collect licence report");
+    assert.ok(prefetch >= 0 && prefetch < collect, "fetch the locked inputs before starting the collector");
+    const preparation = workflow.slice(prefetch, collect);
+    assert.match(preparation, /if: runner\.os == 'Windows'/);
+    assert.match(preparation, /cargo fetch --locked --manifest-path Cargo\.toml/);
+    assert.match(preparation, /cargo fetch --locked --manifest-path apps\/desktop\/Cargo\.toml/);
     for (const step of workflow.split(/\n(?=      - )/).filter((s) => /\brun: \|/.test(s))) assert.match(step, /shell: bash/, "bash on every OS");
   });
 

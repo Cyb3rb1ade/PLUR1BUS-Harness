@@ -355,7 +355,7 @@ Library crates add `#![warn(missing_docs)]` and `#![warn(clippy::print_stdout, c
 Before requesting review, the author has run and can quote:
 
 ```text
-[ ] node scripts/check-toolchain.mjs                   Node 24.21, pnpm 10, Rust 1.95
+[ ] node scripts/check-toolchain.mjs                   Node 24.21, pnpm 10, Cargo ≥ 1.95.0 (workspace pin 1.96.1)
 [ ] pnpm lint                                          typecheck, source quality, hygiene, i18n
 [ ] pnpm test  (or the package's test script)          and the system suites the change touches
 [ ] cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
