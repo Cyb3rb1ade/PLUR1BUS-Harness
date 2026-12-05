@@ -154,7 +154,9 @@ describe("config source (B7)", () => {
     let changes = 0;
     source.onChange(() => { changes++; });
     const bad = defaults();
-    bad.engine.captureChunkingJev = { apiKeyEnv: "CAPTURE_REFERENCE", apiKey: {} };
+    let nested: unknown = {};
+    for (let depth = 0; depth < 65; depth++) nested = [nested];
+    bad.engine.captureChunkingJev = { apiKeyEnv: "CAPTURE_REFERENCE", apiKey: nested };
     sup.push({ ...bad });
     await until(() => changes > 0 || logger.records.some(r => r.msg === "pushed configuration is invalid; ignored"));
     assert.equal(source.revision(), before);
