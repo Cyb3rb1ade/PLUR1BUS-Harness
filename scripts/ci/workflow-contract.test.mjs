@@ -311,11 +311,9 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   for (const name of ['Build Rust library tests', 'Build Rust tests and examples']) {
     assert.match(find(name), /cargo test --locked "\$\{args\[@\]\}" (?:--lib )?--no-run\b/);
     assert.match(find(name), /^        timeout-minutes: 25$/m);
+    assert.match(find(name), /--message-format=json-render-diagnostics > rust-build-diagnostics\/[^ ]+\.log 2>&1/);
+    assert.match(find(name), /tail -n 120 rust-build-diagnostics\/[^ ]+\.log >&2\n            exit "\$status"/);
   }
-  const jobs = find('Limit concurrent macOS CLI compilers');
-  assert.match(jobs, /if: runner\.os == 'macOS' && matrix\.shard == 'cli'/);
-  assert.match(jobs, /CARGO_BUILD_JOBS=2/);
-  assert.ok(steps.indexOf(jobs) < steps.indexOf(find('Build Rust library tests')));
   const packages = find('Run Rust package tests');
   const docs = find('Run Rust workspace doctests');
   const windows = find('Test the native engine on Windows');

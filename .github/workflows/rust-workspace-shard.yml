@@ -47,10 +47,6 @@ jobs:
         if: runner.os == 'Windows' && matrix.shard == 'engine'
         shell: bash
         run: echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - name: Limit concurrent macOS CLI compilers
-        if: runner.os == 'macOS' && matrix.shard == 'cli'
-        shell: bash
-        run: echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           key: workspace-v2-${{ inputs.os }}-${{ matrix.shard }}
@@ -96,6 +92,8 @@ jobs:
         timeout-minutes: 10
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      # Retain full build logs in the diagnostic artifact. Leave the streamed log
+      # available for test results even when a hosted runner stops uploading logs.
       - name: Build Rust library tests
         if: ${{ !cancelled() && matrix.shard != 'doctests' }}
         shell: bash
@@ -104,7 +102,11 @@ jobs:
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           mkdir -p rust-build-diagnostics
-          cargo test --locked "${args[@]}" --lib --no-run --timings --verbose --message-format=json-render-diagnostics 2>&1 | tee rust-build-diagnostics/library-test-build.log
+          cargo test --locked "${args[@]}" --lib --no-run --timings --verbose --message-format=json-render-diagnostics > rust-build-diagnostics/library-test-build.log 2>&1 || {
+            status=$?
+            tail -n 120 rust-build-diagnostics/library-test-build.log >&2
+            exit "$status"
+          }
         timeout-minutes: 25
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
@@ -117,7 +119,11 @@ jobs:
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           mkdir -p rust-build-diagnostics
           # With no target filter Cargo also compiles examples needed by integration tests.
-          cargo test --locked "${args[@]}" --no-run --timings --verbose --message-format=json-render-diagnostics 2>&1 | tee rust-build-diagnostics/test-build.log
+          cargo test --locked "${args[@]}" --no-run --timings --verbose --message-format=json-render-diagnostics > rust-build-diagnostics/test-build.log 2>&1 || {
+            status=$?
+            tail -n 120 rust-build-diagnostics/test-build.log >&2
+            exit "$status"
+          }
         timeout-minutes: 25
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
