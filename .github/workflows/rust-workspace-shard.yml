@@ -141,8 +141,32 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' && matrix.shard == 'wire' }}
         shell: pwsh
         run: ./scripts/ci/test-windows-wire.ps1
+      - name: Run Rust lib and bin targets (macOS CLI)
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == 'cli' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --lib --bins --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit.log
+        timeout-minutes: 10
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust integration targets (macOS CLI)
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == 'cli' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --test '*' --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-integration.log
+        timeout-minutes: 20
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
       - name: Run Rust package tests
-        if: ${{ !cancelled() && matrix.shard != 'doctests' && !(runner.os == 'Windows' && matrix.shard == 'engine') }}
+        if: ${{ !cancelled() && matrix.shard != 'doctests' && !(runner.os == 'Windows' && matrix.shard == 'engine') && !(runner.os == 'macOS' && matrix.shard == 'cli') }}
         shell: bash
         run: |
           read -r -a packages <<< "$SHARD_PACKAGES"
