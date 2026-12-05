@@ -47,9 +47,16 @@ jobs:
         if: runner.os == 'Windows' && matrix.shard == 'engine'
         shell: bash
         run: echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+      - name: Limit concurrent macOS CLI compilers
+        if: runner.os == 'macOS' && matrix.shard == 'cli'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          key: workspace-v1-${{ inputs.os }}-${{ matrix.shard }}
+          key: workspace-v2-${{ inputs.os }}-${{ matrix.shard }}
+          # Keep compiled dependencies for the longest builds. The other shards cache
+          # downloads only, reducing pressure on the repository's shared cache quota.
+          cache-targets: ${{ matrix.shard == 'engine' }}
           # A same-repository pull request publishes only to its own merge ref.
           save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
           cache-on-failure: true

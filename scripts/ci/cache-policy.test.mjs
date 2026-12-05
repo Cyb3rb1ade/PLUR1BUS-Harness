@@ -80,8 +80,9 @@ test("cache paths stay scoped and only workspace Rust shards can save on failure
     if (action.startsWith("Swatinem/rust-cache@")) {
       if (step.file === "rust-workspace-shard.yml" && step.job === "test") {
         assert.match(step.body, /^          cache-on-failure: true$/m);
-        assert.match(step.body, /^          key: workspace-v1-\$\{\{ inputs\.os \}\}-\$\{\{ matrix\.shard \}\}$/m);
+        assert.match(step.body, /^          key: workspace-v2-\$\{\{ inputs\.os \}\}-\$\{\{ matrix\.shard \}\}$/m);
         assert.match(step.body, /^          save-if: \$\{\{ github.ref == 'refs\/heads\/main' \|\| \(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\) \}\}$/m);
+        assert.match(step.body, /^          cache-targets: \$\{\{ matrix\.shard == 'engine' \}\}$/m);
         assert.doesNotMatch(step.body, /^          (?:shared-key|prefix-key):/m);
       } else {
         assert.doesNotMatch(step.body, /cache-on-failure:\s*["']?true/);
