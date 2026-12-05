@@ -1,35 +1,158 @@
-// Actual pinned Engine facade, real Lance stores, synthetic providers, no network.
-import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
-import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';import path from 'node:path';import {pathToFileURL} from 'node:url';
-const root=process.env.PLUR1BUS_ENGINE_SRC;assert.ok(root);assert.equal(process.version,'v24.21.0');
-const sourcePath=path.join(root,'engine/create-engine.js');
-const sourceSha256=createHash('sha256').update(readFileSync(sourcePath)).digest('hex');
-assert.equal(sourceSha256,'616601790f1859fee2a61494bfd2ed8cd82874bdc759c37b8e5295c183028ed6');
-const {createEngine}=await import(pathToFileURL(sourcePath));
-const {normalizeEmbeddingFingerprint}=await import(pathToFileURL(path.join(root,'lib/reembedding/fingerprint.js')));
-const {config,flatEmbedder,seedAndGetId,twoWorkspaceHost}=await import(pathToFileURL(path.join(root,'tests/helpers/shared-workspace-engine.js')));
-const {prepareEngineSharedBase}=await import(pathToFileURL(path.join(root,'tests/helpers/win32-shared-owner.js')));
-const cases=[{name:'ready',count:2,mode:'flat'},{name:'empty',count:0,mode:'error'},{name:'query-error',count:1,mode:'error'},{name:'recall-miss',count:6,mode:'miss'}];
-async function run(){const results=[];for(const c of cases){
- const work=mkdtempSync(path.join(tmpdir(),'rx5-validation-'));const {host}=twoWorkspaceHost(path.join(work,'state'));let queries=0;
- const axes=new Map();const one=i=>Array.from({length:8},(_,j)=>+(i===j));
- const passage=text=>{if(!axes.has(text))axes.set(text,axes.size);return c.mode==='miss'?one(axes.get(text)):one(0);};
- const query=text=>{queries++;if(c.mode==='error')throw Error('synthetic query failed');if(c.mode!=='miss')return one(0);const others=[...axes].filter(([t])=>t!==text).map(([,a])=>a);return Array.from({length:8},(_,i)=>others.includes(i)?1/Math.sqrt(others.length):0);};
- const engine=prepareEngineSharedBase(createEngine(host,config(path.join(work,'source')),{internals:{embeddings:flatEmbedder(),reembeddingTargetProvider:()=>({embed:async text=>passage(text),embedPassage:async text=>passage(text),embedBatch:async texts=>texts.map(passage),embedQuery:async text=>query(text),shutdown:async()=>{}})}}));
- try{
-  if(c.count===0)await engine.open('anna');
-  for(let i=0;i<c.count;i++)await seedAndGetId(engine,'anna',`VALIDATE_SENTINEL fact number ${i} about the lighthouse keeper`,`fact number ${i}`);
-  const planned=await engine.admin.reembedding.plan({id:'semantic-validation',target:{fingerprint:normalizeEmbeddingFingerprint({provider:'openai',model:'synthetic-target',dimensions:8},[])}});
-  let record=await engine.admin.reembedding.apply({id:'semantic-validation',token:planned.confirmation.token});
-  for(let i=0;i<20&&record.state==='running';i++)record=await engine.admin.reembedding.resume({id:'semantic-validation',token:planned.confirmation.token});
-  assert.equal(record.state,'validating');queries=0;
-  let error=null;try{record=await engine.admin.reembedding.validate({id:'semantic-validation'});}catch(e){error=e.message;record=await engine.admin.reembedding.status('semantic-validation');}
-  const v=record.receipts.validation;
-  results.push({...c,queries,error,state:record.state,validation:v?{semanticRecall:v.semanticRecall,rows:v.rows,validationMemoryIdPresent:v.validationMemoryId!==null,validationTable:v.validationTable}:null});
- }finally{await engine.close({budgetMs:5000});rmSync(work,{recursive:true,force:true});}
-}return results;}
-const recorded=await run();assert.deepEqual(await run(),recorded);
-writeFileSync(new URL('./golden/reembedding-validation.json',import.meta.url),JSON.stringify({recordedFrom:{engine:'node',pin:'9f34008c143c5da87b2194b5a28442b407ff8ba7',source:'engine/create-engine.js',sourceSha256,node:process.version},cases:recorded},null,2)+'\n');
+// Exercise the public Engine facade against real Lance stores and synthetic providers.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { flatEmbedder } from "../helpers/embeddings.mjs";
+import { useInstalledEngine } from "../helpers/installed-engine.mjs";
+
+const { pin, root } = useInstalledEngine();
+const source = "engine/create-engine.js";
+const sourceSha256 = createHash("sha256").update(readFileSync(join(root, source))).digest("hex");
+const load = file => import(pathToFileURL(join(root, file)).href);
+const [{ createEngine }, { createStubHost }, { normalizeEmbeddingFingerprint }] = await Promise.all([
+  load(source),
+  load("lib/host-services.js"),
+  load("lib/reembedding/fingerprint.js"),
+]);
+
+const cases = [
+  { name: "ready", count: 2, mode: "flat" },
+  { name: "empty", count: 0, mode: "error" },
+  { name: "query-error", count: 1, mode: "error" },
+  { name: "recall-miss", count: 6, mode: "miss" },
+];
+const agentId = "anna";
+const migrationId = "semantic-validation";
+const targetDimensions = 8;
+const target = { fingerprint: normalizeEmbeddingFingerprint({
+  provider: "openai", model: "synthetic-target", dimensions: targetDimensions,
+}, []) };
+const denyFetch = async () => { throw new Error("network is disabled during reembedding recording"); };
+
+async function seed(engine, count) {
+  if (count === 0) {
+    await engine.open(agentId);
+    return;
+  }
+  const principal = {
+    agentId,
+    workspace: `workspace:v1:${"b".repeat(64)}`,
+    channel: "telegram",
+    accountId: "fixture",
+    chat: { id: "fixture", kind: "direct" },
+    trust: "inferred",
+  };
+  const cards = Array.from({ length: count }, (_, index) => ({
+    idempotencyKey: `fact-${index}`,
+    text: `VALIDATE_SENTINEL fact number ${index} about the lighthouse keeper`,
+    kind: "fact",
+    provenance: "imported",
+  }));
+  const result = await engine.memory.import({ agentId, principal, cards }, principal, { origin: "system", background: false });
+  assert.equal(result.created, count, JSON.stringify(result));
+}
+
+async function recordCase(scenario) {
+  const work = mkdtempSync(join(realpathSync(tmpdir()), "rx5-validation-"));
+  let engine;
+  try {
+    const stateDir = join(work, "state");
+    const workspace = join(work, "workspace");
+    const baseDbPath = join(work, "source");
+    for (const dir of [stateDir, workspace, baseDbPath]) mkdirSync(dir, { mode: 0o700 });
+    const configPath = join(stateDir, "config.json");
+    const config = {
+      baseDbPath,
+      embedding: { provider: "local-transformers", local: { dimensions: 384 } },
+      autoCapture: false,
+      autoRecall: false,
+      neo: { enabled: false },
+      gc: { enabled: false },
+      dreaming: { enabled: false },
+      obsidianBridge: { enabled: false },
+      skillMiner: { enabled: false },
+    };
+    writeFileSync(configPath, JSON.stringify(config));
+    const host = createStubHost({
+      stateDir,
+      config: () => config,
+      configPath: () => configPath,
+      workspaceDir: async id => id === agentId ? workspace : undefined,
+      fetch: denyFetch,
+      pathOverrides: {
+        ["open" + "clawHome"]: () => stateDir,
+        stateDirOverride: () => stateDir,
+        configPathOverride: () => configPath,
+      },
+    });
+    const axes = new Map();
+    const one = axis => Array.from({ length: targetDimensions }, (_, index) => Number(axis === index));
+    const passage = text => {
+      if (!axes.has(text)) axes.set(text, axes.size);
+      return scenario.mode === "miss" ? one(axes.get(text)) : one(0);
+    };
+    let queries = 0;
+    const query = text => {
+      queries++;
+      if (scenario.mode === "error") throw new Error("synthetic query failed");
+      if (scenario.mode !== "miss") return one(0);
+      assert.ok(axes.has(text), "the validation query must name an embedded source row");
+      const others = [...axes.values()].filter(axis => axis !== axes.get(text));
+      return Array.from({ length: targetDimensions }, (_, index) => others.includes(index) ? 1 / Math.sqrt(others.length) : 0);
+    };
+    engine = createEngine(host, config, { internals: {
+      embeddings: flatEmbedder(),
+      reranker: null,
+      reembeddingTargetProvider: () => ({
+        embed: async text => passage(text),
+        embedPassage: async text => passage(text),
+        embedBatch: async texts => texts.map(passage),
+        embedQuery: async text => query(text),
+        shutdown: async () => {},
+      }),
+    } });
+
+    await seed(engine, scenario.count);
+    const { reembedding } = engine.admin;
+    const planned = await reembedding.plan({ id: migrationId, target });
+    const request = { id: migrationId, token: planned.confirmation.token };
+    let record = await reembedding.apply(request);
+    for (let attempt = 0; attempt < 20 && record.state === "running"; attempt++) {
+      record = await reembedding.resume(request);
+    }
+    assert.equal(record.state, "validating");
+    queries = 0;
+    let error = null;
+    try {
+      record = await reembedding.validate({ id: migrationId });
+    } catch (failure) {
+      error = failure.message;
+      record = await reembedding.status(migrationId);
+    }
+    const validation = record.receipts.validation;
+    return { ...scenario, queries, error, state: record.state, validation: validation ? {
+      semanticRecall: validation.semanticRecall,
+      rows: validation.rows,
+      validationMemoryIdPresent: validation.validationMemoryId !== null,
+      validationTable: validation.validationTable,
+    } : null };
+  } finally {
+    try { await engine?.close({ budgetMs: 5000 }); }
+    finally { rmSync(work, { recursive: true, force: true }); }
+  }
+}
+
+async function recordAll() {
+  const results = [];
+  for (const scenario of cases) results.push(await recordCase(scenario));
+  return results;
+}
+
+const recorded = await recordAll();
+assert.deepEqual(await recordAll(), recorded);
+const output = { recordedFrom: { engine: "node", pin, source, sourceSha256, node: process.version }, cases: recorded };
+writeFileSync(new URL("./golden/reembedding-validation.json", import.meta.url), JSON.stringify(output, null, 2) + "\n");
 console.log(`Recorded ${recorded.length} actual Engine validation cases twice`);
