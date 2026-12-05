@@ -203,6 +203,58 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    #[ignore = "requires a CI-installed release helper"]
+    fn installed_helper_probe_uses_pinned_process_host() {
+        assert!(
+            matches!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true")),
+            "the installed helper probe requires GitHub Actions"
+        );
+
+        let required = |name: &str| {
+            std::env::var(name).unwrap_or_else(|_| panic!("missing or invalid {name}"))
+        };
+        let bin = required("PLUR1BUS_CI_INSTALLED_ATTEST_BIN");
+        let sha256 = required("PLUR1BUS_CI_INSTALLED_ATTEST_SHA256");
+        let team_id =
+            cfg!(target_os = "macos").then(|| required("PLUR1BUS_CI_INSTALLED_ATTEST_TEAM_ID"));
+        let host = ProcessHost;
+        let spec = helper_from_env(
+            &|name| match name {
+                "PLUR1BUS_ATTEST_BIN" => Some(bin.clone()),
+                "PLUR1BUS_ATTEST_SHA256" => Some(sha256.clone()),
+                "PLUR1BUS_ATTEST_TEAM_ID" => team_id.clone(),
+                _ => None,
+            },
+            &host,
+        )
+        .expect("invalid installed helper path or pin configuration");
+
+        let probe = match run_helper(&host, &spec, "--probe", None, 5_000.0) {
+            HelperOutcome::Reply(probe) => probe,
+            HelperOutcome::Missing => panic!("installed helper is unavailable to the process host"),
+            HelperOutcome::Broken => panic!("installed helper returned no valid probe reply"),
+            HelperOutcome::Timeout => panic!("installed helper probe timed out"),
+            HelperOutcome::Refused(reason) => {
+                panic!("installed helper probe was refused: {reason}")
+            }
+        };
+        assert_eq!(probe.get("v").and_then(Value::as_u64), Some(1));
+        let field = match probe.get("available").and_then(Value::as_bool) {
+            Some(true) => "method",
+            Some(false) => "reason",
+            None => panic!("installed helper probe did not report availability"),
+        };
+        assert!(
+            probe.len() == 3
+                && probe
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty()),
+            "invalid installed helper probe response shape"
+        );
+    }
+
+    #[test]
     fn process_double_receives_bound_arguments_and_environment() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("double");
