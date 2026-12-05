@@ -23,7 +23,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.shards) }}
-    runs-on: ${{ inputs.os }}
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'Cyb3rb1ade/PLUR1BUS-Harness' &&
+      github.workflow_ref == 'Cyb3rb1ade/PLUR1BUS-Harness/.github/workflows/release-quality.yml@refs/heads/codex/r-ci-3-macos-cli-vm' &&
+      github.ref == 'refs/heads/codex/r-ci-3-macos-cli-vm' &&
+      github.actor == 'Cyb3rb1ade' && github.triggering_actor == 'Cyb3rb1ade' &&
+      inputs.os == 'macos-vm-arm64' &&
+      inputs.shards == '{"include":[{"shard":"cli","packages":"plur1bus plur1bus-remote-fs plur1bus-tools"}]}'
+    runs-on: ${{ fromJSON('["plur1bus-rci3-cli-vm-dec05-6eb8"]') }}
     timeout-minutes: 65
     env:
       PLUR1BUS_TOKENIZER_FILES_REQUIRED: "1"
@@ -31,7 +39,16 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       SHARD_PACKAGES: ${{ matrix.packages }}
     steps:
+      - name: Record guest and require build space
+        shell: bash
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64
+          df -k . | awk 'NR == 2 { print; exit ($4 < 30 * 1024 * 1024) }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b2edad78eb94b022aa6551aa9d0efa10b8699cbe
+          persist-credentials: false
       - name: Job-local CMake for macOS native builds
         if: runner.os == 'macOS'
         run: bash scripts/ci/setup-macos-cmake.sh
@@ -57,7 +74,7 @@ jobs:
           # downloads only, reducing pressure on the repository's shared cache quota.
           cache-targets: ${{ matrix.shard == 'engine' }}
           # Publish only under the isolated measurement branch.
-          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/r-ci-3-measurement' }}
+          save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/r-ci-3-macos-cli-vm' }}
           cache-on-failure: true
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'

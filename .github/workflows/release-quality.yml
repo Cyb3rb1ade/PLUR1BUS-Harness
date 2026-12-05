@@ -1,44 +1,18 @@
-name: R-CI-3 paired cold and warm measurements
+name: R-CI-3 VM CLI measurement
 on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: r-ci-3-macos-cli-vm-dec05
+  cancel-in-progress: false
 
 jobs:
-  plan:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      pairs: ${{ steps.plan.outputs.pairs }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with: { node-version: 24.21.0 }
-      - id: plan
-        run: |
-          node --input-type=module <<'JS'
-          import { appendFileSync } from 'node:fs';
-          import { rustShardMatrix } from './scripts/ci/rust-workspace-shards.mjs';
-          const include = [];
-          for (const os of ['ubuntu-24.04', 'macos-15', 'windows-2025']) {
-            for (const leg of rustShardMatrix().include) {
-              if (os === 'macos-15' && leg.shard === 'core') continue;
-              include.push({ os, shard: leg.shard, shards: JSON.stringify({ include: [leg] }) });
-            }
-          }
-          appendFileSync(process.env.GITHUB_OUTPUT, `pairs=${JSON.stringify({ include })}\n`);
-          JS
-
   measure:
-    name: ${{ matrix.os }} / ${{ matrix.shard }}
-    needs: plan
-    strategy:
-      fail-fast: false
-      max-parallel: 4
-      matrix: ${{ fromJSON(needs.plan.outputs.pairs) }}
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'Cyb3rb1ade/PLUR1BUS-Harness' && github.ref == 'refs/heads/codex/r-ci-3-macos-cli-vm' && github.actor == 'Cyb3rb1ade' && github.triggering_actor == 'Cyb3rb1ade'
     uses: ./.github/workflows/rust-workspace-measurement-pair.yml
     with:
-      os: ${{ matrix.os }}
-      shards: ${{ matrix.shards }}
+      os: macos-vm-arm64
+      shards: '{"include":[{"shard":"cli","packages":"plur1bus plur1bus-remote-fs plur1bus-tools"}]}'
     secrets:
       GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
