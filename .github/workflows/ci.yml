@@ -82,7 +82,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -301,7 +301,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.os == 'macos-15'
         with: { go-version: "1.27.1", cache: false }
@@ -514,7 +514,7 @@ jobs:
         with: { node-version: 24.21.0, cache: pnpm }
       # Workspace tests compile their authored Rust/Go/Python fixtures.
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.27.1", cache: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -587,7 +587,7 @@ jobs:
         with: { node-version: 24.21.0, cache: pnpm }
       # PT-2 checker self-tests compile their authored Rust/Go/Python fixtures.
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.27.1", cache: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -693,7 +693,7 @@ jobs:
         with: { node-version: 24.21.0, cache: pnpm }
       # PT-2 checker self-tests compile their authored Rust/Go/Python fixtures.
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.27.1", cache: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -797,7 +797,7 @@ jobs:
         with: { node-version: 24.21.0, cache: pnpm }
       # PT-2 checker self-tests compile their authored Rust/Go/Python fixtures.
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: "1.27.1", cache: false }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -890,7 +890,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -983,7 +983,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1041,7 +1041,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1072,7 +1072,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1160,7 +1160,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
       # The lockfile records the engine's git repo as git@github.com:..., and runners have no SSH key:
       # fetch it over HTTPS instead, with the read token when the engine repo is private. Runs in every
@@ -1243,7 +1243,7 @@ jobs:
           unset GH_ENGINE_READ_TOKEN base
           pnpm install --frozen-lockfile
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
       - name: build Core and CLI for served-stack browser acceptance
         run: pnpm gen && pnpm build && pnpm typecheck && cargo build -p plur1bus -p plur1bus-tools
@@ -1424,7 +1424,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0 }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       # Windows restores the release-smoke cache. Saving it would consume the 20-minute job limit.
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
@@ -1508,7 +1508,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
       # The engine read token exists in this step only; the git@github.com: -> HTTPS rewrite is step-scoped
       # (GIT_CONFIG_*), never the global gitconfig, so the test steps after it never see the token.
@@ -1722,7 +1722,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0 }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
       - run: cargo build -p plur1bus --bin plur1bus-sandbox-limits
       - name: install bubblewrap (Linux)
@@ -1809,7 +1809,7 @@ jobs:
         run: node scripts/parity/module-map.mjs --check
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - name: P4-10 parity prerequisites (the built core.js and the front door binary)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 20
@@ -1883,7 +1883,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
-        with: { toolchain: '1.95' }
+        with: { toolchain: '1.96.1' }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c
       - name: install pinned dependencies
         shell: bash
@@ -1957,7 +1957,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
-        with: { toolchain: '1.95' }
+        with: { toolchain: '1.96.1' }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c
       - name: install pinned dependencies
         shell: bash
@@ -2018,7 +2018,7 @@ jobs:
         id: chrome
         with: { chrome-version: "${{ env.CHROME_VERSION }}" }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95" }
+        with: { toolchain: "1.96.1" }
       - name: engine git access over https
         shell: bash
         run: |
@@ -2082,7 +2082,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
-        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
       # The lockfile records the engine's git repo as git@github.com:..., and runners have no SSH key:
       # fetch it over HTTPS instead, with the read token when the engine repo is private. Runs in every

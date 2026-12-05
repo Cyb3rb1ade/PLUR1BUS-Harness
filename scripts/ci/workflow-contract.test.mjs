@@ -240,7 +240,7 @@ test('unit-os preserves unit steps outside the separately scheduled Core and mac
   assert.match(stepsOf(jobs.unit), /^          node scripts\/run-ts-tests\.mjs --filter=!@plur1bus\/core$/m);
   const rustToolchain =
     '      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)\n' +
-    '        with: { toolchain: "1.95", components: "clippy, rustfmt" }\n';
+    '        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }\n';
   const macToolchains =
     '      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0\n' +
     "        if: matrix.os == 'macos-15'\n" +
@@ -580,7 +580,7 @@ test("Core shards prepare the pinned Rust toolchain and protected cache before n
       cache > toolchain && cache < build,
       `${job}: pinned cache after toolchain and before build`,
     );
-    assert.match(block.slice(toolchain, cache), /toolchain: "1\.95"/);
+    assert.match(block.slice(toolchain, cache), /toolchain: "1\.96\.1"/);
     assert.match(
       block.slice(cache, build),
       /save-if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/,

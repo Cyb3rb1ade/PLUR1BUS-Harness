@@ -55,7 +55,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
       - name: install pinned Rust metadata toolchain
-        run: rustup toolchain install 1.95.0 --profile minimal && rustup default 1.95.0
+        run: rustup toolchain install 1.96.1 --profile minimal && rustup default 1.96.1
       - name: install pinned workspace dependencies
         shell: bash
         env:

@@ -12,12 +12,12 @@
 # digest of the multi-arch index (`docker buildx imagetools inspect <tag>`) and change tag and digest together.
 
 # ---- 1. the Rust CLI and supervisor ----------------------------------------------------------------------------------
-FROM rust:1.95-slim-bookworm@sha256:d7482085ff5b415f84dba5647ae71606650bdef00db7aeb69f4b3d170c3e4082 AS rust-build
+FROM rust:1.96.1-slim-bookworm@sha256:e18a79fc84dfcfc3ab5ba72290398a644c135c97eaa881447fddc354ee4701a3 AS rust-build
 ARG SOURCE_DATE_EPOCH
 ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 WORKDIR /src
 COPY . .
-# The image's own toolchain (the digest above) is the pin; rust-toolchain.toml would make rustup resolve "1.95" again
+# The image's own toolchain (the digest above) is the pin; rust-toolchain.toml would make rustup resolve "1.96.1" again
 # and download it under another name.
 # protobuf-src (Lance) builds its pinned compiler from source.
 # hadolint ignore=DL3008

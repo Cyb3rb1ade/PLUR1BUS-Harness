@@ -337,7 +337,7 @@ old observations within a key are replaced oldest-first. Learning accepts counti
 `2^53 - 1`, so integer samples remain representable during fitting. The persisted format version and base counting
 version have separate meanings. Provider count endpoints are not called; runtime usage/RPC consumers remain T4/T5.
 
-From the repository root, with the toolchain of `AGENTS.md` (Rust 1.95):
+From the repository root, with the toolchain of `AGENTS.md` (Rust 1.96.1):
 
 ```bash
 cargo build -p plur1bus-engine

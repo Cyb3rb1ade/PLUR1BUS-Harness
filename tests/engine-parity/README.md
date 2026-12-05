@@ -19,7 +19,7 @@ pnpm parity --compare tests/engine-parity/scenarios/recall/plain.json
 node --conditions=source --test tests/engine-parity/run.test.ts
 ```
 
-Use Node 24.21.0 and Rust 1.95. `PLUR1BUS_ENGINE_BIN` can point to a different locally built binary. `--check`
+Use Node 24.21.0 and Rust 1.96.1. `PLUR1BUS_ENGINE_BIN` can point to a different locally built binary. `--check`
 with no path selects the complete scenario directory. `--report` can also select that directory by itself.
 The report shows each engine's outcome. Missing dependencies and unsupported operations fail the check.
 The four starter cases exercise plain and temporal recall, a capture and its replay, and list/show/forget
