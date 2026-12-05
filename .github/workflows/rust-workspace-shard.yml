@@ -149,10 +149,15 @@ jobs:
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           mkdir -p rust-build-diagnostics
-          cargo test --locked "${args[@]}" --tests --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run.log
+          runner=()
+          if [[ "$RUNNER_OS" == macOS && "$SHARD_NAME" == cli ]]; then
+            runner=(bash scripts/ci/mac-cli-runner-observe.sh)
+          fi
+          "${runner[@]}" cargo test --locked "${args[@]}" --tests --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run.log
         timeout-minutes: 30
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+          SHARD_NAME: ${{ matrix.shard }}
       - name: Test the native engine on Windows
         if: ${{ !cancelled() && runner.os == 'Windows' && matrix.shard == 'engine' }}
         shell: bash
