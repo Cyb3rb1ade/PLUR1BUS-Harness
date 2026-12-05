@@ -40,3 +40,43 @@ while read -r name offset size; do
   hash=$(dd if="$engine_elf" bs=1M iflag=skip_bytes,count_bytes skip="$offset" count="$size" status=none | sha256sum)
   printf '%s  %s\n' "${hash%% *}" "$name"
 done < "$scratch/file-sections" > "$prefix.section-hashes"
+
+# ELF FILE entries label following local symbols in the linked symbol table.
+{
+  printf 'symbol\tobject\tsection\ttype\tsize\n'
+  readelf -Ws "$engine_elf" | awk '
+    BEGIN { OFS = "\t" }
+    FILENAME != "-" {
+      if (match($0, /^[[:space:]]*\[[[:space:]]*[0-9]+\]/)) {
+        index_text = substr($0, RSTART, RLENGTH)
+        gsub(/[^0-9]/, "", index_text)
+        count = split(substr($0, RLENGTH + 1), fields)
+        if (count > 0 && fields[1] ~ /^[[:alnum:]_.+-]+$/ && fields[1] != "NULL") {
+          section_names[index_text] = fields[1]
+        }
+      }
+      next
+    }
+    $1 == "Symbol" && $2 == "table" {
+      in_symtab = ($3 == "\047.symtab\047")
+      object = "unknown"
+      next
+    }
+    in_symtab && $1 ~ /^[0-9]+:$/ && $5 == "LOCAL" {
+      if ($4 == "FILE") {
+        object = "unknown"
+        if ($7 == "ABS" && NF == 8) {
+          basename = $8
+          sub(/^.*\//, "", basename)
+          sub(/^.*\\/, "", basename)
+          if (basename ~ /^[[:alnum:]_.+-]+$/ && basename != "." && basename != "..") {
+            object = basename
+          }
+        }
+      } else if (NF == 8 && $8 ~ /^[[:alnum:]_$@.+-]+\.llvm\.[0-9]+$/) {
+        section = ($7 in section_names) ? section_names[$7] : "unknown"
+        print $8, object, section, $4, $3
+      }
+    }
+  ' "$prefix.sections" - | sort
+} > "$prefix.symbol-origins"

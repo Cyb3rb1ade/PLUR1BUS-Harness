@@ -113,6 +113,7 @@ jobs:
             engine-elf.sections
             engine-elf.notes
             engine-elf.symbol-sizes
+            engine-elf.symbol-origins
             engine-elf.section-hashes
       - name: size
         run: |
@@ -192,10 +193,12 @@ jobs:
             engine-elf.sections
             engine-elf.notes
             engine-elf.symbol-sizes
+            engine-elf.symbol-origins
             engine-elf.section-hashes
             second-engine-elf.sections
             second-engine-elf.notes
             second-engine-elf.symbol-sizes
+            second-engine-elf.symbol-origins
             second-engine-elf.section-hashes
           if-no-files-found: ignore
           retention-days: 7
