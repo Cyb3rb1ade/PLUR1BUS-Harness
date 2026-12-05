@@ -34,7 +34,7 @@ export const GENERATED = [
 
 const WP = String.raw`(?:P4-\d\d[a-z]?|RE-\d\d(?:/T\d+[a-z]?)?)`;
 const TRAILER = new RegExp(String.raw`^(?:(?:seam|cut|vectors) ${WP}|running-work (?:TK|LP|RX|RY)|generated)$`);
-const DEFECT_TRAILER = /^defect (P4D-\d{2})$/;
+const DEFECT_TRAILER = /^defect (P4D-(?:\d{2}|[1-9]\d{2}))$/;
 const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
 const NO_APPROVED_DEFECTS = new Map();
 const CORRECTION_FILE = 'scripts/ci/phase4-trailer-corrections.json';
