@@ -18,7 +18,7 @@ test('docs-only runs only docs/hygiene and deliberately omits every expensive jo
 test('the full matrix requires complete success from every required job', () => {
   const outputs = flags({ macos: 'true', rust: 'true', 'ts-core': 'true', web: 'true', python: 'true', documents: 'true', workflows: 'true', 'docs-only': 'false', 'front-door': 'true' });
   assert(Object.values(selections(outputs)).every(Boolean));
-  assert.deepEqual(Object.keys(selections(outputs)).sort(), ['core-unit', 'core-unit-shard', 'docs-hygiene', 'front-door-windows', 'unit', 'web-browser', 'wsl']);
+  assert.deepEqual(Object.keys(selections(outputs)).sort(), ['core-unit', 'core-unit-shard', 'docs-hygiene', 'front-door-windows', 'rust-workspace', 'rust-workspace-shard', 'unit', 'web-browser', 'wsl']);
   assert.deepEqual(evaluateGate(needs(outputs)), []);
   for (const job of Object.keys(selections(outputs))) for (const result of ['failure', 'cancelled', 'skipped', '', undefined]) {
     const input = needs(outputs);
@@ -53,9 +53,9 @@ test('web-only requires the web-browser aggregate and hygiene, no Rust unit leg'
     ['docs-hygiene', 'web-browser']);
 });
 
-test('runtime changes require unit (ubuntu), wsl and hygiene; Python alone requires wsl', () => {
+test('Rust requires the Ubuntu unit and shard checks; Python alone requires WSL', () => {
   assert.deepEqual(Object.entries(selections(flags({ rust: 'true', 'docs-only': 'false' }))).filter(([, v]) => v).map(([k]) => k).sort(),
-    ['docs-hygiene', 'unit', 'wsl']);
+    ['docs-hygiene', 'rust-workspace', 'rust-workspace-shard', 'unit', 'wsl']);
   assert.deepEqual(Object.entries(selections(flags({ python: 'true', 'docs-only': 'false' }))).filter(([, v]) => v).map(([k]) => k).sort(),
     ['docs-hygiene', 'wsl']);
 });
