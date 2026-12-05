@@ -55,6 +55,9 @@ mod snapshot;
 mod store_ops;
 
 pub use admin_ops::{AdminOps, ObsidianOps, ReembeddingOps, WorkspacePolicyOps};
+pub(crate) use cancel::deadline_now;
+#[cfg(test)]
+pub(crate) use cancel::test_clock;
 pub use cancel::{Cancel, CancelReason, Cancelled};
 pub use channels::ChannelRegistry;
 pub use embedding::EmbeddingService;
