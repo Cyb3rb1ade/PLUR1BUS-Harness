@@ -75,6 +75,15 @@ test('the four owner-approved defect trailers pass on their respective paths', (
   }
 });
 
+test('a three-digit register entry requires approval for the exact id and frozen path', () => {
+  const file = 'packages/core/src/config-load.ts';
+  const approval = { approvedDefects: new Map([['P4D-273', new Set([file])]]) };
+  const entry = commit({ message: 'Ü31\n\nPhase4: defect P4D-273', files: [file] });
+  assert.deepEqual(check([entry], approval), []);
+  assert.match(check([entry])[0].reason, /defect not approved/);
+  assert.match(check([{ ...entry, files: [DEFECT_FILE] }], approval)[0].reason, /outside/);
+});
+
 test('a defect trailer refuses every frozen source path outside its approval', () => {
   for (const extra of [
     'packages/core/src/policy/paths-index.ts',
