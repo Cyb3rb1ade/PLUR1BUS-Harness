@@ -61,6 +61,8 @@ mod output_unicode;
 
 /// Ordered lexical blend and transition rules.
 pub mod emotion_blends;
+#[cfg(test)]
+mod emotion_deadline_tests;
 /// Stateful per-owner emotion tier routing.
 pub mod emotion_engine;
 mod emotion_json;

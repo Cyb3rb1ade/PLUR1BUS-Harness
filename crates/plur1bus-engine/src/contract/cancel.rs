@@ -5,6 +5,49 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Read the monotonic clock used for cancellation deadlines.
+pub(crate) fn deadline_now() -> Instant {
+    #[cfg(test)]
+    if let Some(now) = test_clock::now() {
+        return now;
+    }
+    Instant::now()
+}
+
+/// Scoped monotonic clock for deadline tests on the current thread.
+#[cfg(test)]
+pub(crate) mod test_clock {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static NOW: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+
+    struct Reset(Option<Instant>);
+
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            NOW.set(self.0);
+        }
+    }
+
+    pub(super) fn now() -> Option<Instant> {
+        NOW.get()
+    }
+
+    pub(crate) fn with<T>(seed: Instant, test: impl FnOnce() -> T) -> T {
+        let _reset = Reset(NOW.replace(Some(seed)));
+        test()
+    }
+
+    #[allow(clippy::expect_used)]
+    pub(crate) fn advance(duration: Duration) {
+        let current = NOW.get().expect("advance requires an active test clock");
+        NOW.set(Some(current + duration));
+    }
+}
+
 /// A clonable cancellation flag and optional monotonic deadline.
 /// Clones share caller cancellation and retain the same deadline.
 #[derive(Clone, Debug)]
@@ -54,7 +97,7 @@ impl Cancel {
     /// Tokens created by never return None, including after caller cancellation.
     pub fn remaining(&self) -> Option<Duration> {
         self.deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+            .map(|deadline| deadline.saturating_duration_since(deadline_now()))
     }
 
     /// Check cancellation at a stage boundary; explicit caller cancellation takes precedence.
@@ -66,7 +109,7 @@ impl Cancel {
         }
         if self
             .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
+            .is_some_and(|deadline| deadline_now() >= deadline)
         {
             return Err(Cancelled {
                 reason: CancelReason::Deadline,
