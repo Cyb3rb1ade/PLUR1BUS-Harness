@@ -52,7 +52,7 @@ jobs:
         run: echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          key: workspace-v2-${{ inputs.os }}-${{ matrix.shard }}
+          key: workspace-v2-${{ inputs.os }}-${{ matrix.shard }}-two-test-workers
           # Keep compiled dependencies for the longest builds. The other shards cache
           # downloads only, reducing pressure on the repository's shared cache quota.
           cache-targets: ${{ matrix.shard == 'engine' }}
@@ -144,6 +144,10 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' && matrix.shard == 'wire' }}
         shell: pwsh
         run: ./scripts/ci/test-windows-wire.ps1
+      - name: Limit concurrent macOS CLI test workers
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == 'cli' }}
+        shell: bash
+        run: echo "RUST_TEST_THREADS=2" >> "$GITHUB_ENV"
       - name: Run Rust package tests
         if: ${{ !cancelled() && matrix.shard != 'doctests' && !(runner.os == 'Windows' && matrix.shard == 'engine') }}
         shell: bash

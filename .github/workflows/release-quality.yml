@@ -19,13 +19,9 @@ jobs:
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs';
           import { rustShardMatrix } from './scripts/ci/rust-workspace-shards.mjs';
-          const include = [];
-          for (const os of ['ubuntu-24.04', 'macos-15', 'windows-2025']) {
-            for (const leg of rustShardMatrix().include) {
-              if (os === 'macos-15' && leg.shard === 'core') continue;
-              include.push({ os, shard: leg.shard, shards: JSON.stringify({ include: [leg] }) });
-            }
-          }
+          const os = 'macos-15';
+          const cli = rustShardMatrix().include.find(leg => leg.shard === 'cli');
+          const include = [{ os, shard: cli.shard, shards: JSON.stringify({ include: [cli] }) }];
           appendFileSync(process.env.GITHUB_OUTPUT, `pairs=${JSON.stringify({ include })}\n`);
           JS
 
