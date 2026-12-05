@@ -141,7 +141,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' && matrix.shard == 'wire' }}
         shell: pwsh
         run: ./scripts/ci/test-windows-wire.ps1
-      - name: Run Rust lib and bin targets (macOS CLI)
+      - name: Run Rust Remote FS and Tools binaries unit targets (macOS CLI)
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == 'cli' }}
         shell: bash
         run: |
@@ -149,8 +149,44 @@ jobs:
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           mkdir -p rust-build-diagnostics
-          cargo test --locked "${args[@]}" --lib --bins --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit.log
-        timeout-minutes: 10
+          cargo test --locked "${args[@]}" --bin plur1bus-remote-fs --bin plur1bus-tools --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-other-bins.log
+        timeout-minutes: 1
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust Remote FS and Tools libraries unit targets (macOS CLI)
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == 'cli' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --lib --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-libraries.log
+        timeout-minutes: 3
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust plur1bus CLI binary unit targets (macOS CLI)
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == 'cli' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --bin plur1bus --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-cli-bin.log
+        timeout-minutes: 4
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust plur1bus sandbox binary unit targets (macOS CLI)
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.shard == 'cli' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --bin plur1bus-sandbox-limits --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-sandbox-bin.log
+        timeout-minutes: 2
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
       - name: Run Rust integration targets (macOS CLI)

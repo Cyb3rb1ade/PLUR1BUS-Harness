@@ -1,4 +1,4 @@
-name: macOS CLI test phases
+name: macOS CLI unit targets
 on:
   workflow_dispatch:
 permissions:
