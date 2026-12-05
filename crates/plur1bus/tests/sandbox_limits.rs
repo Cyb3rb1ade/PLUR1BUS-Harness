@@ -255,8 +255,16 @@ fn acp_watchdog_counts_four_bounded_forks_against_two_tasks() {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-fn acp_watchdog_counts_descendant_rss_during_streaming() {
+fn assert_streaming_rss_refused(process_tree: &str) {
+    // Perl can fold a literal repeat before either the marker or fork. Read the
+    // size at runtime and retain the allocation only in the intended descendant.
+    let prelude = concat!(
+        "sub checked_fork { my $child = fork(); die 'fixture fork failed' unless defined $child; return $child; } ",
+        "sub hold_rss { my $bytes = shift @ARGV; my $data = 'x' x $bytes; ",
+        "sleep 3; exit(length($data) == $bytes ? 0 : 1); } ",
+        "$|=1; print qq(streaming\\n); ",
+    );
+    let script = format!("{prelude}{process_tree} sleep 3;");
     let out = launcher()
         .args([
             "--watch-tree",
@@ -265,13 +273,20 @@ fn acp_watchdog_counts_descendant_rss_during_streaming() {
             "--",
             "/usr/bin/perl",
             "-e",
-            "$|=1;print qq(streaming\\n);if(fork()==0){$x='x' x (128*1024*1024);sleep 3}sleep 3",
+            &script,
+            "134217728",
         ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(122), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("rss-limit-exceeded"));
     assert!(String::from_utf8_lossy(&out.stdout).contains("streaming"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn acp_watchdog_counts_descendant_rss_during_streaming() {
+    assert_streaming_rss_refused("if (checked_fork() == 0) { hold_rss(); }");
 }
 
 #[cfg(target_os = "linux")]
@@ -366,9 +381,9 @@ fn acp_watchdog_counts_same_group_orphans_against_two_tasks() {
 #[cfg(target_os = "macos")]
 #[test]
 fn acp_watchdog_counts_streaming_same_group_orphan_rss() {
-    let out = launcher().args(["--watch-tree", "16", "33554432", "--", "/usr/bin/perl", "-e",
-        "$|=1;print qq(streaming\\n);if(fork()==0){if(fork()==0){select undef,undef,undef,0.1;$x='x' x (128*1024*1024);sleep 3}exit 0}sleep 3"]).output().unwrap();
-    assert_eq!(out.status.code(), Some(122), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("rss-limit-exceeded"));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("streaming"));
+    assert_streaming_rss_refused(concat!(
+        "if (checked_fork() == 0) { ",
+        "if (checked_fork() == 0) { select undef, undef, undef, 0.1; hold_rss(); } ",
+        "exit 0; }",
+    ));
 }
