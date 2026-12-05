@@ -8,7 +8,7 @@ This page covers what you need to build, test and submit a change. CI details ar
 - **pnpm**: `pnpm@10.28.0` (`packageManager` in [package.json](package.json))
 - **Rust**: toolchain `1.96.1` with `clippy` and `rustfmt`, pinned in [rust-toolchain.toml](rust-toolchain.toml)
 
-`node scripts/check-toolchain.mjs` (or `pnpm check`) verifies the installed versions against these floors.
+`node scripts/check-toolchain.mjs` (or `pnpm check`) verifies the minimum supported tool versions, including Cargo 1.95.0. Rustup selects the pinned Rust toolchain for the workspace.
 
 ## Setup
 
