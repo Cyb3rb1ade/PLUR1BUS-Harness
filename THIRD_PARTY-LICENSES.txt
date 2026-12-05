@@ -32881,7 +32881,7 @@ SOFTWARE.
 ============================================================
 
 SHA256 aaa78451b6fecd1b9c4594c796c133c0e90cad100372ff8bc6de615e9ef9adf1
-npm:cross-spawn@7.1.0/LICENSE
+npm:cross-spawn@7.1.1/LICENSE
 
 The MIT License (MIT)
 
