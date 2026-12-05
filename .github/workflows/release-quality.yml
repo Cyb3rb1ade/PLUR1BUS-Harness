@@ -1,60 +1,63 @@
-name: release-quality
+name: macOS watchdog evidence
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: release-quality-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  quality:
-    # Committed attribution baseline is native macOS ARM; per-target payload notices differ.
-    # The owner's macOS VM runner takes the job while MACOS_SELF_HOSTED is true, but only for code from this repository:
-    # a pull request from a fork always runs on a GitHub-hosted runner (docs/ci.md, "Self-hosted macOS runner").
-    runs-on: ${{ (vars.MACOS_SELF_HOSTED == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && fromJSON('["self-hosted","plur1bus-macos-vm"]') || 'macos-15' }}
-    timeout-minutes: 30
+  watchdog-evidence:
+    if: github.ref == 'refs/heads/codex/macos-watchdog-evidence'
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+      - name: Job-local CMake for macOS native builds
+        run: bash scripts/ci/setup-macos-cmake.sh
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 10.28.0 }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24.21.0, cache: pnpm }
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
-        with: { toolchain: '1.95' }
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
+        with: { toolchain: "1.95", components: "clippy, rustfmt" }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.1", cache: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
-      - name: install pinned dependencies
+        with:
+          key: macos-watchdog-evidence
+          save-if: false
+      - name: frozen dependencies (engine credential scoped to this step)
         shell: bash
         env:
           GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
         run: |
-          if [ -n "$GH_ENGINE_READ_TOKEN" ]; then base="https://x-access-token:${GH_ENGINE_READ_TOKEN}@github.com/"; else base="https://github.com/"; fi
+          if [ -n "${GH_ENGINE_READ_TOKEN}" ]; then base="https://x-access-token:${GH_ENGINE_READ_TOKEN}@github.com/"; else base="https://github.com/"; fi
           n=0
-          for from in $([ -n "$GH_ENGINE_READ_TOKEN" ] && echo 'https://github.com/') 'git@github.com:' 'ssh://git@github.com/'; do
+          for from in $([ -n "${GH_ENGINE_READ_TOKEN}" ] && echo "https://github.com/") "git@github.com:" "ssh://git@github.com/"; do
             export "GIT_CONFIG_KEY_$n=url.${base}.insteadOf" "GIT_CONFIG_VALUE_$n=$from"
             n=$((n + 1))
           done
           export GIT_CONFIG_COUNT=$n
           unset GH_ENGINE_READ_TOKEN base
           pnpm install --frozen-lockfile
-      - run: node scripts/release/third-party.mjs --check
-      - run: pnpm gen
-      - run: pnpm build
-      - name: strict types, theme independence and lint
-        run: pnpm lint
+      - run: pnpm gen && pnpm build
+      - name: Build the sandbox test target
+        run: cargo test --locked -p plur1bus --test sandbox_limits --no-run
+        timeout-minutes: 25
+      - name: Observe the existing streaming watchdog case in isolation
+        shell: bash
+        timeout-minutes: 8
         env:
-          NODE_OPTIONS: --max-old-space-size=4096
-      - run: node --test scripts/release/test/portable-backup.test.mjs scripts/release/test/source-quality.test.mjs scripts/release/test/check-checklist.test.mjs
-      - run: node scripts/release/check-checklist.mjs --run-local
-      - name: install pinned Rust advisory tooling
-        if: ${{ !cancelled() }}
+          PLUR1BUS_ALLOW_TEST_INTERNALS: "1"
+          PLUR1BUS_TEST_WATCHDOG_TRACE: "1"
         run: |
-          cargo install cargo-deny --version 0.20.2 --locked
-          cargo install cargo-audit --version 0.22.2 --locked
-      - run: node --test scripts/release/test/audit-policy.test.mjs
-      - name: production advisory gate and development warnings
-        if: ${{ !cancelled() }}
-        run: node scripts/release/audit-policy.mjs
+          set -euo pipefail
+          status=0
+          for attempt in {1..12}; do
+            echo "Observation $attempt of 12"
+            cargo test --locked -p plur1bus --test sandbox_limits acp_watchdog_counts_descendant_rss_during_streaming -- --exact --nocapture || status=1
+          done
+          exit "$status"

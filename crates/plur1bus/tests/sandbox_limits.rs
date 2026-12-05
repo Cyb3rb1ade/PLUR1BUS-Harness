@@ -269,9 +269,19 @@ fn acp_watchdog_counts_descendant_rss_during_streaming() {
         ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(122), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("rss-limit-exceeded"));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("streaming"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if let Some(detail) = stderr
+        .lines()
+        .find(|line| line.starts_with("sandbox watchdog detail:"))
+    {
+        eprintln!("{detail}");
+    }
+    assert_eq!(out.status.code(), Some(122), "{stderr}");
+    assert!(stderr.contains("rss-limit-exceeded"), "{stderr}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("streaming"),
+        "streaming marker missing; watchdog stderr:\n{stderr}"
+    );
 }
 
 #[cfg(target_os = "linux")]
