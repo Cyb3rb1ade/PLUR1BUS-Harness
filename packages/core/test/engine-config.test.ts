@@ -7,6 +7,13 @@ import { layout } from "../src/paths.ts";
 
 describe("engine-config", () => {
   const l = layout("/h/.plur1bus");
+  it("rejects an inline capture credential before projecting any engine arguments", () => {
+    const cfg = defaults();
+    cfg.engine.captureChunkingJev = { apiKey: "", apiKeyEnv: "CAPTURE_REFERENCE" };
+    assert.throws(() => buildEngineConfig(cfg, l), { message: "/engine/captureChunkingJev/apiKey" });
+    cfg.engine.captureChunkingJev = { apiKeyEnv: "CAPTURE_REFERENCE" };
+    assert.deepEqual(buildEngineConfig(cfg, l).captureChunkingJev, cfg.engine.captureChunkingJev);
+  });
   it("forces the harness-owned keys and passes engine keys through", () => {
     const cfg = defaults(); cfg.engine.recallMinScore = 0.42;
     const e = buildEngineConfig(cfg, l) as any;

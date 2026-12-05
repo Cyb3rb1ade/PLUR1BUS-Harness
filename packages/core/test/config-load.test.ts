@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ConfigInvalid, loadConfig } from "../src/config-load.ts";
+import { ConfigInvalid, loadConfig, readConfigFile } from "../src/config-load.ts";
 import { tempDir } from "./helpers/temp-dir.ts";
 
 describe("config-load", () => {
@@ -11,6 +11,21 @@ describe("config-load", () => {
     const first = loadConfig(p); assert.equal(first.created, true); assert.equal(first.config.schemaVersion, 1);
     assert.equal(JSON.parse(readFileSync(p, "utf8")).core.recall.softBudgetMs, 400);
     const second = loadConfig(p); assert.equal(second.created, false); assert.deepEqual(second.config, first.config);
+  });
+  it("rejects an inline capture credential before migration and reports only its field path", () => {
+    const path = join(tempDir("p1b-cfg-"), "config.json");
+    // A structured value must never contribute any of its own member names to a diagnostic.
+    const raw = '{"engine":{"captureChunkingJev":{"apiKey":{"fixture":{"__proto__":{}}}}}}';
+    writeFileSync(path, raw);
+    for (const read of [loadConfig, readConfigFile]) {
+      assert.throws(() => read(path), (error: unknown) => {
+        assert.ok(error instanceof ConfigInvalid);
+        assert.equal(error.message, "/engine/captureChunkingJev/apiKey");
+        assert.deepEqual(error.errors, ["/engine/captureChunkingJev/apiKey"]);
+        return true;
+      });
+      assert.equal(readFileSync(path, "utf8"), raw);
+    }
   });
   it("rejects an invalid file with the schema errors and does not rewrite it", () => {
     const p = join(tempDir("p1b-cfg-"), "config.json");

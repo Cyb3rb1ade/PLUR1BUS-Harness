@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { assertMemoryConfiguration } from "./licences/memory.ts";
 import type { LicenceAcceptance } from "./licences/ledger.ts";
-import type { HarnessConfig } from "@plur1bus/config-schema";
+import { inlineCaptureCredentialPath, type HarnessConfig } from "@plur1bus/config-schema";
 import type { Layout } from "./paths.ts";
 import { assertEngineFeaturesLocal, engineModelEndpoints, resolveEmbeddingProvider, resolveRerankerProvider, type ProviderPolicy } from "./composition/embedding-policy.ts";
 import { localEndpoints, localOnlyShared, redactEndpoint } from "./privacy/local-only.ts";
@@ -24,6 +24,8 @@ const BGE_RERANKER = "woxpas-ai/bge-reranker-v2-m3-onnx";
  * Engine PR E5 (host-neutral engine-config.schema.json) will let this file shrink.
  */
 export function buildEngineConfig(cfg: HarnessConfig, l: Layout, engineSchema: unknown = installedEngineSchema): Record<string, unknown> {
+  const forbidden = inlineCaptureCredentialPath(cfg);
+  if (forbidden) throw new Error(forbidden);
   assertSharedEnginePrivacy(cfg);
   const user = plain(cfg.engine);
   const { implementation: _implementation, baseDbPathOverride, baseDbPath: _b, autoRecall: _r, autoCapture: _c, media: _media, ...rawPassthrough } = user;

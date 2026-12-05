@@ -242,7 +242,17 @@ export function defaults(): HarnessConfig {
   return r.config;
 }
 
+/** Report the forbidden member before any validator or diagnostic traverses its value. */
+export function inlineCaptureCredentialPath(config: unknown): string | undefined {
+  const options = (config as { engine?: { captureChunkingJev?: unknown } } | null)?.engine?.captureChunkingJev;
+  if (options !== null && typeof options === "object" && Object.hasOwn(options, "apiKey")) {
+    return "/engine/captureChunkingJev/apiKey";
+  }
+}
+
 export function validate(value: unknown, options: { catalog?: unknown } = {}): { ok: true; config: HarnessConfig; warnings?: ConfigWarning[] } | { ok: false; errors: string[] } {
+  const forbidden = inlineCaptureCredentialPath(value);
+  if (forbidden) return { ok: false, errors: [forbidden] };
   const copy = structuredClone(value);
   const appleErrors = appleFmConfigErrors(copy, options.catalog);
   if (appleErrors.length) return { ok: false, errors: appleErrors };

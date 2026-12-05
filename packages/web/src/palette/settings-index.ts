@@ -3877,7 +3877,14 @@ export const CONFIG_POLICY_SCHEMA: ConfigSchemaNode = {
           }
         }
       },
-      "additionalProperties": true
+      "additionalProperties": true,
+      "allOf": [
+        {
+          "properties": {
+            "captureChunkingJev": {}
+          }
+        }
+      ]
     },
     "mcp": {
       "type": "object",

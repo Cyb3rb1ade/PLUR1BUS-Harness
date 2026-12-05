@@ -1,9 +1,9 @@
 import { statSync, watch as watchDirectory } from "node:fs";
 import { basename, dirname } from "node:path";
 import { assertSharedEnginePrivacy } from "./privacy/shared-engine.ts";
-import { configurationWarnings, restartPlan, type HarnessConfig } from "@plur1bus/config-schema";
+import { configurationWarnings, inlineCaptureCredentialPath, restartPlan, type HarnessConfig } from "@plur1bus/config-schema";
 import { watchSupervisorConfig, type ConfigWatch, type ImportRunControl } from "@plur1bus/module-api";
-import { loadConfig, readConfigFile, validateConfig } from "./config-load.ts";
+import { ConfigInvalid, loadConfig, readConfigFile, validateConfig } from "./config-load.ts";
 import type { HarnessLogger } from "./logger.ts";
 import type { Layout } from "./paths.ts";
 import { logConfigWarnings } from "./config-warnings.ts";
@@ -91,7 +91,8 @@ export async function openConfigSource(o: ConfigSourceOptions): Promise<ConfigSo
       try { if (builtWith) assertSharedEnginePrivacy(r.config, builtWith.engine as Record<string, unknown>); return r.config; }
       catch (err) { log?.warn(`${what} requires the running engine to restart first; ignored`, { err }); return null; }
     }
-    log?.warn(`${what} is invalid; ignored`, { revision: rev, errors: r.errors });
+    const details = inlineCaptureCredentialPath(config) ? { errors: r.errors } : { revision: rev, errors: r.errors };
+    log?.warn(`${what} is invalid; ignored`, details);
     return null;
   };
   const commit = (next: HarnessConfig, rev: string | null) => {
@@ -203,6 +204,13 @@ export async function openConfigSource(o: ConfigSourceOptions): Promise<ConfigSo
   if (o.supervised) {
     first = await tryWatch(o.attempts);
     if (!first) log?.warn("supervisor configuration unavailable; reading config.json", {});
+  }
+  if (first) {
+    const forbidden = inlineCaptureCredentialPath(first.config);
+    if (forbidden) {
+      await first.close();
+      throw new ConfigInvalid(null, [forbidden]);
+    }
   }
   const snapshot = first ? accept(first.config, first.revision, "supervisor configuration") : null;
   if (first && !snapshot) { await first.close(); first = null; }

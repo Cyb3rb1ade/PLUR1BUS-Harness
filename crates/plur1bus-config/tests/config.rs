@@ -132,6 +132,18 @@ fn set_produces_a_plan_and_refuses_bad_values() {
 }
 
 #[test]
+fn capture_credential_schema_accepts_the_reference_and_rejects_the_inline_field() {
+    let mut config = defaults();
+    config["engine"]["captureChunkingJev"] = json!({ "apiKeyEnv": "CAPTURE_REFERENCE" });
+    validate(&config).unwrap();
+    config["engine"]["captureChunkingJev"]["apiKey"] = Value::Null;
+    let errors = validate(&config).unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|e| e.starts_with("/engine/captureChunkingJev/apiKey ")));
+}
+
+#[test]
 fn write_atomic_round_trips_and_validate_reports_paths() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("config.json");

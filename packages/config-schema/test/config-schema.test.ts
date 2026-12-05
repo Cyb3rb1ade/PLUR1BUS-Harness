@@ -21,6 +21,18 @@ describe("config-schema", () => {
     }
   });
 
+  it("rejects an inline capture credential by presence and preserves its environment reference", () => {
+    for (const apiKey of [null, false, 0, "", {}, []]) {
+      const r = validate({ schemaVersion: 1, engine: { captureChunkingJev: { apiKey } } });
+      assert.equal(r.ok, false);
+      assert.deepEqual(r.errors, ["/engine/captureChunkingJev/apiKey"]);
+    }
+    const option = { apiKeyEnv: "CAPTURE_REFERENCE" };
+    const r = validate({ schemaVersion: 1, engine: { captureChunkingJev: option } });
+    assert.ok(r.ok);
+    assert.deepEqual(r.config.engine.captureChunkingJev, option);
+  });
+
   it("defaults validate and carry schemaVersion", () => {
     const d = defaults();
     assert.equal(d.schemaVersion, SCHEMA_VERSION);

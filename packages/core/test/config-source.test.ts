@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { defaults, type HarnessConfig } from "@plur1bus/config-schema";
 import { startFakeSupervisor, type FakeSupervisor } from "../../module-api/test/helpers/fake-supervisor.ts";
+import { ConfigInvalid } from "../src/config-load.ts";
 import { flattenPatch, openConfigSource, type ConfigSource } from "../src/config-source.ts";
 import type { HarnessLogger } from "../src/logger.ts";
 import { layout } from "../src/paths.ts";
@@ -106,6 +107,67 @@ describe("config source (B7)", () => {
     await until(() => seen.length === 1);
     assert.deepEqual(seen, [["debug", "warn", "core.logLevel"]]);
     assert.equal(source.revision(), sup.revision);
+  });
+
+  it("rejects an inline capture credential at supervised startup before file fallback", async () => {
+    const home = homeWith(defaults());
+    const config = defaults();
+    config.engine.captureChunkingJev = { apiKey: null };
+    const sup = await startFakeSupervisor({ home, config: { ...config } });
+    cleanup.push(sup);
+    await assert.rejects(async () => {
+      const source = await openConfigSource({ layout: layout(home), supervised: true, attempts: 1 });
+      await source.close();
+    }, (error: unknown) => {
+      assert.ok(error instanceof ConfigInvalid);
+      assert.equal(error.message, "/engine/captureChunkingJev/apiKey");
+      assert.deepEqual(error.errors, ["/engine/captureChunkingJev/apiKey"]);
+      return true;
+    });
+  });
+
+  it("keeps the active standalone configuration when a file change includes an inline capture credential", async () => {
+    const initial = defaults();
+    initial.engine.captureChunkingJev = { apiKeyEnv: "CAPTURE_REFERENCE" };
+    const home = homeWith(initial);
+    const logger = capture();
+    const source = await openConfigSource({ layout: layout(home), supervised: false, logger });
+    cleanup.push(source);
+    assert.deepEqual(source.current().engine.captureChunkingJev, initial.engine.captureChunkingJev);
+    let changes = 0;
+    source.onChange(() => { changes++; });
+    const updated = structuredClone(initial);
+    updated.engine.captureChunkingJev = { apiKey: [] };
+    writeFileSync(layout(home).configPath, JSON.stringify(updated));
+    assert.deepEqual(source.current().engine.captureChunkingJev, initial.engine.captureChunkingJev);
+    assert.equal(changes, 0);
+    const error = logger.records.find(r => r.msg === "config.json unreadable; the running configuration stays")?.fields?.err;
+    assert.ok(error instanceof ConfigInvalid);
+    assert.equal(error.message, "/engine/captureChunkingJev/apiKey");
+    assert.deepEqual(error.errors, ["/engine/captureChunkingJev/apiKey"]);
+  });
+
+  it("rejects an inline capture credential in a push and accepts the next environment reference", async () => {
+    const home = homeWith(defaults());
+    const { sup, source, logger } = await supervised(home, defaults());
+    const before = source.revision();
+    let changes = 0;
+    source.onChange(() => { changes++; });
+    const bad = defaults();
+    bad.engine.captureChunkingJev = { apiKeyEnv: "CAPTURE_REFERENCE", apiKey: {} };
+    sup.push({ ...bad });
+    await until(() => changes > 0 || logger.records.some(r => r.msg === "pushed configuration is invalid; ignored"));
+    assert.equal(source.revision(), before);
+    assert.equal(changes, 0);
+    const warning = logger.records.find(r => r.msg === "pushed configuration is invalid; ignored");
+    assert.deepEqual(warning?.fields, { errors: ["/engine/captureChunkingJev/apiKey"] });
+
+    const valid = defaults();
+    valid.engine.captureChunkingJev = { apiKeyEnv: "CAPTURE_REFERENCE" };
+    sup.push({ ...valid });
+    await until(() => source.revision() === sup.revision);
+    assert.deepEqual(source.current().engine.captureChunkingJev, valid.engine.captureChunkingJev);
+    assert.equal(changes, 1);
   });
 
   it("an invalid pushed config is ignored and logged", async () => {
