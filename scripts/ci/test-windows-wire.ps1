@@ -1,13 +1,6 @@
-# Run the wire libraries while the prebuilt test executables are available,
-# before unrelated workspace suites can consume the Windows step deadline.
+# The Rust wire shard already runs these packages' regular suites.
+# Exercise its additional, ignored native browser acceptance on Windows.
 $ErrorActionPreference = 'Stop'
-$packages = @(
-    'providers', 'channels', 'voice-providers', 'media', 'documents', 'discovery',
-    'webtools', 'mcp', 'a2a', 'canon', 'wire-fixtures', 'wire-log'
-)
-$packageArgs = foreach ($package in $packages) { '-p'; "plur1bus-$package" }
-& cargo test --locked --no-fail-fast @packageArgs
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $chrome = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA) |
     Where-Object { $_ } |

@@ -1,0 +1,202 @@
+name: Rust workspace shard
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      shards:
+        required: true
+        type: string
+    secrets:
+      GH_ENGINE_READ_TOKEN:
+        required: false
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Rust workspace (${{ inputs.os }}, ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.shards) }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 65
+    env:
+      PLUR1BUS_TOKENIZER_FILES_REQUIRED: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      SHARD_PACKAGES: ${{ matrix.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Job-local CMake for macOS native builds
+        if: runner.os == 'macOS'
+        run: bash scripts/ci/setup-macos-cmake.sh
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { version: 10.28.0 }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24.21.0, cache: pnpm }
+      # Workspace tests compile their authored Rust/Go/Python fixtures.
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
+        with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.1", cache: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.13" }
+      - name: Keep the Windows engine build non-incremental
+        if: runner.os == 'Windows' && matrix.shard == 'engine'
+        shell: bash
+        run: echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          key: workspace-v2-${{ inputs.os }}-${{ matrix.shard }}
+          # Keep compiled dependencies for the longest builds. The other shards cache
+          # downloads only, reducing pressure on the repository's shared cache quota.
+          cache-targets: ${{ matrix.shard == 'engine' }}
+          # A same-repository pull request publishes only to its own merge ref.
+          save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+          cache-on-failure: true
+      - name: install bubblewrap (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --unshare-all true && echo "bwrap ok"
+      - name: free runner disk space (Linux)
+        if: runner.os == 'Linux' && matrix.shard != 'wire'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: frozen dependencies (engine credential scoped to this step)
+        shell: bash
+        env:
+          GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
+        run: |
+          if [ -n "${GH_ENGINE_READ_TOKEN}" ]; then base="https://x-access-token:${GH_ENGINE_READ_TOKEN}@github.com/"; else base="https://github.com/"; fi
+          n=0
+          for from in $([ -n "${GH_ENGINE_READ_TOKEN}" ] && echo "https://github.com/") "git@github.com:" "ssh://git@github.com/"; do
+            export "GIT_CONFIG_KEY_$n=url.${base}.insteadOf" "GIT_CONFIG_VALUE_$n=$from"
+            n=$((n + 1))
+          done
+          export GIT_CONFIG_COUNT=$n
+          unset GH_ENGINE_READ_TOKEN base
+          pnpm test:prep
+      - name: pinned tokenizer cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/plur1bus-tokenizers
+          key: tokenizers-v1-${{ hashFiles('crates/plur1bus-tokens/src/artifacts.json', 'scripts/tokens/tiktoken-to-json.mjs') }}
+      - name: install pinned tokenizer files
+        run: node scripts/tokens/setup-tokenizers.mjs
+        timeout-minutes: 10
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      # Retain full build logs in the diagnostic artifact. Leave the streamed log
+      # available for test results even when a hosted runner stops uploading logs.
+      - name: Build Rust library tests
+        if: ${{ !cancelled() && matrix.shard != 'doctests' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --lib --no-run --timings --verbose --message-format=json-render-diagnostics > rust-build-diagnostics/library-test-build.log 2>&1 || {
+            status=$?
+            tail -n 120 rust-build-diagnostics/library-test-build.log >&2
+            exit "$status"
+          }
+        timeout-minutes: 25
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Build Rust tests and examples
+        if: ${{ !cancelled() && matrix.shard != 'doctests' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          # With no target filter Cargo also compiles examples needed by integration tests.
+          cargo test --locked "${args[@]}" --no-run --timings --verbose --message-format=json-render-diagnostics > rust-build-diagnostics/test-build.log 2>&1 || {
+            status=$?
+            tail -n 120 rust-build-diagnostics/test-build.log >&2
+            exit "$status"
+          }
+        timeout-minutes: 25
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Linux media authenticated HTTPS redirect
+        if: ${{ !cancelled() && runner.os == 'Linux' && matrix.shard == 'wire' }}
+        shell: bash
+        run: |
+          binary=$(cargo test --locked -p plur1bus-media --test http --no-run --message-format=json |
+            jq -ers 'map(select(.reason == "compiler-artifact" and .target.name == "http" and .executable != null)) |
+              if length == 1 then .[0].executable else error("expected one media HTTP test executable") end')
+          sudo ip address add 192.0.2.18/32 dev lo
+          trap 'sudo ip address del 192.0.2.18/32 dev lo' EXIT
+          python3 crates/plur1bus-media/tests/fixtures/media_redirect_tls.py "$binary"
+      - name: Windows native document browser
+        if: ${{ !cancelled() && runner.os == 'Windows' && matrix.shard == 'wire' }}
+        shell: pwsh
+        run: ./scripts/ci/test-windows-wire.ps1
+      - name: Run Rust package tests
+        if: ${{ !cancelled() && matrix.shard != 'doctests' && !(runner.os == 'Windows' && matrix.shard == 'engine') }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --tests --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run.log
+        timeout-minutes: 30
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Test the native engine on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' && matrix.shard == 'engine' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The caller deadlines in these tests measure owner isolation. Do not
+          # let unrelated Rust tests contend for the same Windows filesystem.
+          isolation=(
+            'rpc::engine::capture_tests::isolation::'
+            'rpc::engine::capture_tests::a_slow_owners_startup_recovery_never_refuses_another_owners_turn'
+          )
+          remainder=()
+          for filter in "${isolation[@]}"; do remainder+=(--skip "$filter"); done
+          status=0
+          cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?
+          cargo test --locked -p plur1bus-engine --tests --no-fail-fast --timings -- "${remainder[@]}" || status=$?
+          exit "$status"
+        timeout-minutes: 30
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Build Rust libraries for doctests
+        if: ${{ !cancelled() && matrix.shard == 'doctests' }}
+        shell: bash
+        run: |
+          mkdir -p rust-build-diagnostics
+          cargo build --locked --workspace --lib --timings 2>&1 | tee rust-build-diagnostics/doctest-build.log
+        timeout-minutes: 25
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust workspace doctests
+        if: ${{ !cancelled() && matrix.shard == 'doctests' }}
+        shell: bash
+        run: |
+          mkdir -p rust-build-diagnostics
+          cargo test --locked --workspace --doc --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/doctests.log
+        timeout-minutes: 30
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Rust build diagnostics, including partial output after a timeout
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-workspace-${{ inputs.os }}-${{ matrix.shard }}-diagnostics
+          path: |
+            rust-build-diagnostics/
+            target/cargo-timings/
+          if-no-files-found: warn

@@ -25,6 +25,8 @@ jobs:
         with: { node-version: 24.21.0, cache: pnpm }
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with: { toolchain: '1.96.1' }
+      - name: verify coverage of the Rust workspace shards
+        run: node scripts/ci/rust-workspace-shards.mjs
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
       - name: install pinned dependencies
         shell: bash
