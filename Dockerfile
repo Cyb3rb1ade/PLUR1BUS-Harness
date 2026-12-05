@@ -20,8 +20,8 @@ ARG SOURCE_DATE_EPOCH=0
 ARG DEBIAN_SNAPSHOT
 WORKDIR /src
 COPY . .
-# The image's own toolchain (the digest above) is the pin; rust-toolchain.toml would make rustup resolve "1.96.1" again
-# and download it under another name.
+# The image digest pins the build toolchain. Remove the workspace toolchain file so the image
+# build uses the installed compiler without fetching the workspace's development components.
 # Lance builds its pinned protobuf compiler from source.
 # hadolint ignore=DL3008
 RUN sed -i "s|http://deb.debian.org/debian-security|http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}|; s|http://deb.debian.org/debian|http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}|" /etc/apt/sources.list.d/debian.sources \

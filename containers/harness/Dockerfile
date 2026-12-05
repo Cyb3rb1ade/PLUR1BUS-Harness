@@ -17,8 +17,8 @@ ARG SOURCE_DATE_EPOCH
 ENV SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH
 WORKDIR /src
 COPY . .
-# The image's own toolchain (the digest above) is the pin; rust-toolchain.toml would make rustup resolve "1.96.1" again
-# and download it under another name.
+# The image digest pins the build toolchain. Remove the workspace toolchain file so the image
+# build uses the installed compiler without fetching the workspace's development components.
 # protobuf-src (Lance) builds its pinned compiler from source.
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make \
