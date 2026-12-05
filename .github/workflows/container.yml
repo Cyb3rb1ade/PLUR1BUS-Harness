@@ -93,6 +93,12 @@ jobs:
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 image --scanners vuln --severity HIGH,CRITICAL --exit-code 0 "$IMAGE" || true
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock anchore/grype:v0.86.1 "docker:$IMAGE" || true
+      - name: Record first engine ELF evidence
+        if: github.event_name == 'workflow_dispatch' && matrix.arch == 'amd64'
+        run: |
+          if ! bash scripts/ci/container-engine-evidence.sh "$IMAGE" engine-elf; then
+            echo "::warning::first engine ELF evidence is incomplete"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.arch == 'amd64'
         with:
@@ -104,6 +110,10 @@ jobs:
             cli-file.txt
             engine-file.txt
             image-build-cpu.txt
+            engine-elf.sections
+            engine-elf.notes
+            engine-elf.symbol-sizes
+            engine-elf.section-hashes
       - name: size
         run: |
           set -euo pipefail
@@ -132,6 +142,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: image-id }
       - name: rebuild without cache and compare
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
@@ -157,6 +169,33 @@ jobs:
             echo "CLI metadata and checksum (first vs second):"; diff cli-file.txt second-cli-file.txt || true
             docker run --rm --entrypoint sh "$IMAGE" -c 'stat -c "%n %F %a %u:%g %Y %s" /usr/local/bin/plur1bus-engine && sha256sum /usr/local/bin/plur1bus-engine' > second-engine-file.txt
             echo "Engine metadata and checksum (first vs second):"; diff engine-file.txt second-engine-file.txt || true
+            if [ "$EVENT_NAME" = workflow_dispatch ]; then
+              if ! bash scripts/ci/container-engine-evidence.sh "$IMAGE" second-engine-elf; then
+                echo "::warning::second engine ELF evidence is incomplete"
+              fi
+              for evidence in sections notes section-hashes symbol-sizes; do
+                if [ -f "engine-elf.$evidence" ] && [ -f "second-engine-elf.$evidence" ]; then
+                  echo "Engine ELF $evidence (first vs second):"
+                  diff -u "engine-elf.$evidence" "second-engine-elf.$evidence" | head -120 || true
+                fi
+              done
+            fi
             docker history --no-trunc --format '{{.Size}}\t{{.CreatedBy}}' "$IMAGE" | cut -c1-140
           fi
           [ "$first" = "$second" ] || { echo "::warning::the two builds differ (not bit-reproducible yet)"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && github.event_name == 'workflow_dispatch'
+        with:
+          name: engine-elf-comparison
+          path: |
+            engine-elf.sections
+            engine-elf.notes
+            engine-elf.symbol-sizes
+            engine-elf.section-hashes
+            second-engine-elf.sections
+            second-engine-elf.notes
+            second-engine-elf.symbol-sizes
+            second-engine-elf.section-hashes
+          if-no-files-found: ignore
+          retention-days: 7
