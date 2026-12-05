@@ -4,7 +4,7 @@ Scope: main-based A/B fixes and C measurement, separate from WP6 PR #87.
 Owner-approved `desktop.yml` dispatch input `f2_acceptance=true` runs three
 Windows x64 `windows-2025` acceptance jobs, checking out the dispatch SHA.
 They run the commands below after the normal
-Node 24.21/pnpm 10.28/Rust 1.95 setup, frozen install and desktop UI build.
+Node 24.21/pnpm 10.28/Rust 1.96.1 setup, frozen install and desktop UI build.
 
 ```bash
 node apps/desktop/scripts/windows-flake-loop.mjs spa 20 "$RUNNER_TEMP/f2-spa"

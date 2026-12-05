@@ -205,7 +205,7 @@ uses its own displayed name and reports `sw_vers`, so a newer guest is never pre
 The pieces are in `scripts/ci/macos-vm-runner/`:
 
 - `guest-provision.sh` prepares the template, a stopped Parallels macOS VM: a hidden user `ghrunner` without admin
-  rights who runs every job, the Command Line Tools, the pinned runner (checked against its SHA-256), Rust 1.95 with
+  rights who runs every job, the Command Line Tools, the pinned runner (checked against its SHA-256), Rust 1.96.1 with
   cargo-deny 0.20.2, no Spotlight, no automatic updates, no sleep, and a pf anchor that lets jobs reach the internet
   but not the host, its LAN, a tailnet or link-local addresses. `plur1bus-runner-once`, the per-job entry point it
   installs, refuses a job while that anchor is not loaded.

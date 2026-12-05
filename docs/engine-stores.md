@@ -528,7 +528,7 @@ the single fix pass, remaining owning-task boundaries and the protected T0 zero-
 
 ## Fixtures and upgrades
 
-Run from the repository root with Node 24.21, pnpm 10 and Rust 1.95 available:
+Run from the repository root with Node 24.21, pnpm 10 and Rust 1.96.1 available:
 
 ```sh
 pnpm test:prep

@@ -22,7 +22,7 @@ Computer access sections. General holds the theme and language controls
 
 ## Development
 
-Use Node 24.21.0, pnpm 10.28.0 and Rust 1.95. From the repository root:
+Use Node 24.21.0, pnpm 10.28.0 and Rust 1.96.1. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile

@@ -187,7 +187,7 @@ Its `dependency-licenses-<os>` artifact retains `licenses.json`, `errors.txt` an
 leg and with it the gate; the artifact keeps the report.
 Missing ecosystems remain visible as incomplete; the job never passes `--allow-incomplete`.
 Python packages are not installed by this job, so their missing licence metadata may be reported
-as incomplete/unknown. Root and desktop Cargo metadata use the pinned Rust 1.95 toolchain.
+as incomplete/unknown. Root and desktop Cargo metadata use the pinned Rust 1.96.1 toolchain.
 No report contents are copied into an executable workflow command or used as an approval.
 
 By the owner decision of 2026-10-28 the job became required once all three legs had run green.
