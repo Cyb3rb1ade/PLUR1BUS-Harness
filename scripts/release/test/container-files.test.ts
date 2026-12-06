@@ -56,6 +56,16 @@ describe("Dockerfile", () => {
     assert.match(dockerfile, /pnpm install --frozen-lockfile/);
   });
 
+  it("sets lance-index codegen-units only for amd64 builds", () => {
+    const rust = dockerfile.split(" AS rust-build\n")[1]?.split("\nFROM ")[0];
+    assert.ok(rust, "missing Rust build stage");
+    assert.match(rust, /^ARG TARGETARCH$/m);
+    const build = instructions(rust).find((line) => line.includes("cargo build --release --locked"));
+    assert.ok(build, "missing Cargo build command");
+    assert.match(build, /set --\s+&& if \[ "\$TARGETARCH" = amd64 \]; then\s+set -- --config 'profile\.release\.package\.lance-index\.codegen-units=1';\s+fi\s+&& cargo build --release --locked -p plur1bus -p plur1bus-engine "\$@"/);
+    assert.equal(dockerfile.match(/profile\.release\.package\.lance-index\.codegen-units/g)?.length, 1);
+  });
+
   it("pins package metadata in both build stages before installing dependencies", () => {
     const firstStage = lines.findIndex((line) => /^FROM\s/i.test(line));
     const global = lines.slice(0, firstStage);
