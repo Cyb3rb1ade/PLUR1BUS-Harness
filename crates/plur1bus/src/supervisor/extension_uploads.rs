@@ -141,7 +141,7 @@ fn directory(layout: &Layout, name: &str) -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// The successful metadata rename is the single claim shared with the API expiry sweep. RAII removes both files.
+/// Holds the reserved metadata and package until inspection finishes. RAII removes both files.
 pub struct Claim {
     metadata: PathBuf,
     path: PathBuf,
@@ -159,6 +159,18 @@ impl Drop for Claim {
         let _ = fs::remove_file(&self.path);
         let _ = fs::remove_file(&self.metadata);
     }
+}
+
+fn take_metadata(live: &Path, id: &str) -> io::Result<PathBuf> {
+    // A fixed slot per upload lets the filesystem elect one inspector. Its name is also
+    // recognized by the API expiry sweep after a supervisor crash.
+    let claimed = live.with_file_name(format!(".{id}.claim-{:032x}.json", 0));
+    drop(plur1bus_audit::create_new_private(&claimed)?);
+    if let Err(error) = fs::rename(live, &claimed) {
+        let _ = fs::remove_file(&claimed);
+        return Err(error);
+    }
+    Ok(claimed)
 }
 
 /// Validate only metadata and file identity/size here. The worker verifies the byte digest before parsing anything.
@@ -182,17 +194,7 @@ pub fn claim(layout: &Layout, id: &str, caller: Caller<'_>) -> Result<Claim, Ext
     {
         return Err(unavailable());
     }
-    // A foreign request never renames or removes this person's files, including an expired upload.
-    if parsed.expires_at <= now || parsed.expires_at.saturating_sub(now) > UPLOAD_TTL {
-        let _ = fs::remove_file(&meta_path);
-        let _ = fs::remove_file(dir.join(id));
-        return Err(unavailable());
-    }
-    let mut nonce = [0u8; 16];
-    getrandom::fill(&mut nonce).map_err(|_| unavailable())?;
-    let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
-    let claimed_meta = dir.join(format!(".{id}.claim-{nonce}.json"));
-    fs::rename(&meta_path, &claimed_meta).map_err(|_| unavailable())?;
+    let claimed_meta = take_metadata(&meta_path, id).map_err(|_| unavailable())?;
     let claimed = Claim {
         path: dir.join(id),
         metadata: claimed_meta,
@@ -201,6 +203,7 @@ pub fn claim(layout: &Layout, id: &str, caller: Caller<'_>) -> Result<Claim, Ext
     };
     let result = (|| {
         if metadata(&claimed.metadata)? != raw
+            || parsed.expires_at.saturating_sub(now) > UPLOAD_TTL
             || parsed.expires_at <= record::now_ms()
             || parsed.size == 0
             || parsed.size > MAX_PACKAGE
@@ -333,6 +336,72 @@ pub fn check_inspection(layout: &Layout, id: &str, caller: Caller<'_>) -> Result
 pub fn remove_owner(layout: &Layout, id: &str) {
     if record::valid_id(id) {
         let _ = fs::remove_file(owner_path(layout, id));
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_owner_discards_an_invalid_expiry_after_reserving() {
+        let home = tempfile::tempdir().unwrap();
+        let layout = Layout::new(home.path().to_owned());
+        let uploads = layout.run().join("uploads");
+        for dir in [layout.run(), uploads.clone()] {
+            super::super::prepare_shared_state(&dir).unwrap();
+        }
+        let id = "u".repeat(43);
+        let package = uploads.join(&id);
+        let live = package.with_extension("json");
+        for expiry in [0, u64::MAX] {
+            plur1bus_audit::create_new_private(&package)
+                .unwrap()
+                .write_all(b"x")
+                .unwrap();
+            let raw = serde_json::json!({
+                "version": 1, "userId": "owner", "expiresAt": expiry,
+                "sha256": "0".repeat(64), "size": 1
+            });
+            serde_json::to_writer(plur1bus_audit::create_new_private(&live).unwrap(), &raw)
+                .unwrap();
+            assert!(claim(&layout, &id, Caller::Person("other")).is_err());
+            assert!(live.is_file() && package.is_file());
+            assert!(claim(&layout, &id, Caller::Person("owner")).is_err());
+            assert_eq!(fs::read_dir(&uploads).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn occupied_claim_preserves_both_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("fixture.json");
+        let slot = dir.path().join(format!(".fixture.claim-{:032x}.json", 0));
+        fs::write(&slot, b"reserved").unwrap();
+        fs::write(&live, b"pending").unwrap();
+
+        assert_eq!(
+            take_metadata(&live, "fixture").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(slot).unwrap(), b"reserved");
+        assert_eq!(fs::read(live).unwrap(), b"pending");
+    }
+
+    #[test]
+    fn failed_transfer_releases_its_own_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("fixture.json");
+        assert_eq!(
+            take_metadata(&live, "fixture").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        fs::write(&live, b"pending").unwrap();
+        let claimed = take_metadata(&live, "fixture").unwrap();
+        assert_eq!(fs::read(claimed).unwrap(), b"pending");
+        assert!(!live.exists());
     }
 }
 
