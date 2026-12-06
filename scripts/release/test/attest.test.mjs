@@ -137,6 +137,27 @@ test('workflow passes final helper hash before CLI build, including the universa
   for (const file of ['nfpm/nfpm.yaml.in', 'scoop/plur1bus.json.in', 'homebrew/plur1bus.rb.in']) assert.match(readFileSync(join(root, 'packaging', file), 'utf8'), /plur1bus-attest/);
 });
 
+test('installed helper evidence uses the same-run portable artifacts on an explicit dry run', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
+  const evidence = workflow.split('\n  installed-helper-evidence:\n')[1]?.split('\n  prepare:\n')[0];
+  assert.ok(evidence, 'installed helper evidence job exists');
+  assert.match(evidence, /if: github.event_name == 'workflow_dispatch' && inputs.helper-evidence/);
+  assert.match(evidence, /needs: \[meta, build, universal\]/);
+  for (const [platform, archive, helper] of [
+    ['ubuntu-24.04', 'release-linux-x64', 'attest-linux-x64'],
+    ['macos-15', 'release-universal', 'attest-darwin-universal'],
+    ['windows-2025', 'release-win-x64', 'attest-win-x64'],
+  ]) {
+    assert.ok(evidence.split('\n').some(line => [platform, archive, helper].every(value => line.includes(value))));
+  }
+  assert.match(evidence, /const pinsPath = 'attest-build-pin\/pins\.json'/);
+  assert.match(evidence, /'scripts\/ci\/installed-attest-evidence\.ts', installed, pinsPath/);
+  assert.match(evidence, /installed_helper_probe_uses_pinned_process_host/);
+  assert.match(evidence, /'--exact', '--ignored'/);
+  assert.match(evidence, /The required installed-helper probe did not run/);
+  assert.doesNotMatch(evidence, /PLUR1BUS_ATTEST_(?:WIN_THUMBPRINT|TEAM_ID):|run-id:|gh release|--attest(?:\s|$)/);
+});
+
 test('downloaded helper hash reaches the real CLI build constant; altered bytes are rejected', () => fixture(async d => {
   const { prepareHelper } = await import('../attest.mjs');
   const helper = join(d, process.platform === 'win32' ? 'plur1bus-attest.exe' : 'plur1bus-attest');
