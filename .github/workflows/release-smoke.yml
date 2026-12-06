@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      linux-helper-evidence:
+        description: 'Build and probe an installed Linux portable for CI evidence'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -11,6 +16,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   smoke:
+    if: github.event_name != 'workflow_dispatch' || !inputs.linux-helper-evidence
     name: functional smoke (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -42,6 +48,7 @@ jobs:
         env:
           GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
         run: |
+          set -euo pipefail
           if [ -n "$GH_ENGINE_READ_TOKEN" ]; then base="https://x-access-token:${GH_ENGINE_READ_TOKEN}@github.com/"; else base="https://github.com/"; fi
           n=0
           for from in $([ -n "$GH_ENGINE_READ_TOKEN" ] && echo 'https://github.com/') 'git@github.com:' 'ssh://git@github.com/'; do
@@ -132,3 +139,91 @@ jobs:
             echo 'Separate existing real-model acceptance also runs on this target; T6 still requires all native outcomes. OS service reboot remains manual.'
             echo 'Native injected-update rollback runs above; Windows standalone uninstall/reboot fixture port remains open; do not count empty cfg(unix) suites as passes.'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  linux-helper-evidence:
+    name: Installed attestation helper (Linux smoke)
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.linux-helper-evidence &&
+      github.repository == 'Cyb3rb1ade/PLUR1BUS-Harness' && startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: linux-x64
+      TRIPLE: x86_64-unknown-linux-gnu
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { version: 10.28.0 }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 24.21.0, cache: pnpm }
+      - name: Fixed toolchain, version and source date from the checkout
+        run: |
+          set -euo pipefail
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup target add --toolchain "$toolchain" "$TRIPLE"
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          node --input-type=module -e 'import {version} from "./scripts/release/common.mjs"; version(process.argv[1])' "$version"
+          {
+            echo "VERSION=$version"
+            echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)"
+          } >> "$GITHUB_ENV"
+      - name: Build and verify the helper pin before building the CLI
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/source"
+          cargo build --locked --release -p plur1bus-attest --target "$TRIPLE"
+          mkdir -p helper
+          cp "target/$TRIPLE/release/plur1bus-attest" helper/plur1bus-attest
+          node scripts/release/attest.mjs helper/plur1bus-attest helper/pins.json
+          node scripts/release/attest.mjs --load helper
+      - name: Install pinned dependencies and assemble the Core payload
+        env:
+          GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
+        run: |
+          if [ -n "$GH_ENGINE_READ_TOKEN" ]; then base="https://x-access-token:$GH_ENGINE_READ_TOKEN@github.com/"; else base="https://github.com/"; fi
+          n=0
+          for from in $([ -n "$GH_ENGINE_READ_TOKEN" ] && echo 'https://github.com/') 'git@github.com:' 'ssh://git@github.com/'; do
+            export "GIT_CONFIG_KEY_$n=url.$base.insteadOf" "GIT_CONFIG_VALUE_$n=$from"
+            n=$((n + 1))
+          done
+          export GIT_CONFIG_COUNT=$n
+          unset GH_ENGINE_READ_TOKEN base
+          pnpm install --frozen-lockfile
+          node packages/config-schema/src/gen-defaults.mjs --check
+          pnpm gen
+          pnpm build
+          node scripts/release/assemble-payload.mjs --target "$TARGET" --out "$RUNNER_TEMP/core-$VERSION-$TARGET.tar.gz"
+      - name: Package the pinned CLI and helpers with the production portable packager
+        run: |
+          set -euo pipefail
+          payload="$RUNNER_TEMP/core-$VERSION-$TARGET.tar.gz"
+          PLUR1BUS_CORE_SHA256="$(cut -d ' ' -f1 "$payload.sha256")"
+          export PLUR1BUS_CORE_SHA256
+          export PLUR1BUS_RELEASE_BASE_URL="https://github.com/Cyb3rb1ade/PLUR1BUS-Harness/releases/download/v$VERSION"
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/source --remap-path-prefix=$GITHUB_WORKSPACE/target=/target --remap-path-prefix=$HOME/.cargo=/cargo"
+          cargo build --locked --release -p plur1bus -p plur1bus-tools -p plur1bus-engine --target "$TRIPLE"
+          native="$RUNNER_TEMP/native"
+          mkdir -p "$native"
+          cp "target/$TRIPLE/release/"{plur1bus,plur1bus-tools,plur1bus-engine} "$native/"
+          cp helper/plur1bus-attest "$native/"
+          node --use-env-proxy scripts/release/onnx-runtime.mjs --target-directory "$RUNNER_TEMP/onnx" --release-target "$TARGET" --output-directory "$native"
+          scripts/release/package.sh "$VERSION" "$TARGET" "$native/plur1bus" "$payload" "$RUNNER_TEMP/linux-helper-portable.tar.gz"
+      - name: Verify the installed probe and native process boundary
+        timeout-minutes: 25
+        run: |
+          node scripts/ci/installed-attest-archive.mjs "$RUNNER_TEMP/linux-helper-portable.tar.gz" helper/pins.json installed-helper-evidence.json
+          echo 'Linux CI evidence from a single portable build. Release qualification is separate.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installed-helper-evidence-linux-x64
+          path: installed-helper-evidence.json
+          if-no-files-found: error
