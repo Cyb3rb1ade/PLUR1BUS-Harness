@@ -130,6 +130,12 @@ jobs:
           docker history --format '{{.Size}}\t{{.CreatedBy}}' --no-trunc "$IMAGE" | cut -c1-160 | sort -hr | head -8
           if [ "$gz_mb" -gt "$SIZE_TARGET_MB" ]; then echo "::warning::compressed image ${gz_mb} MB exceeds the ${SIZE_TARGET_MB} MB target"; fi
 
+      - name: Compare installed Rust Engine runtime
+        if: github.event_name == 'workflow_dispatch' && matrix.arch == 'amd64'
+        timeout-minutes: 30
+        shell: bash
+        run: bash scripts/ci/container-lance-runtime-compare.sh "$IMAGE"
+
   reproducible:
     # The second runner reproduces the full image, including the native engine. Both builds pin their inputs.
     needs: build
