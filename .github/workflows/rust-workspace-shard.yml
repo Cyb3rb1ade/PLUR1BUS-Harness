@@ -173,16 +173,41 @@ jobs:
         timeout-minutes: 3
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
-      - name: Run Rust plur1bus CLI binary unit targets (macOS CLI)
+      - name: Run Rust plur1bus CLI binary audit fixtures (macOS CLI)
         if: ${{ !cancelled() && steps.mac-cli-plan.outputs.route == 'split' }}
         shell: bash
         run: |
+          set -euo pipefail
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          audit_tests=(
+            'audit::tests::concurrent_writers_never_interleave_audit_lines'
+            'audit::chain::tests::mixed_typescript_and_rust_processes_share_one_intact_chain'
+          )
+          mkdir -p rust-build-diagnostics
+          log=rust-build-diagnostics/test-run-unit-cli-audit.log
+          cargo test --locked "${args[@]}" --bin plur1bus --no-fail-fast --timings -- --exact "${audit_tests[@]}" 2>&1 | tee "$log"
+          grep -Fxq 'running 2 tests' "$log"
+          for test_name in "${audit_tests[@]}"; do grep -Fxq "test $test_name ... ok" "$log"; done
+        timeout-minutes: 1
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust plur1bus CLI binary remaining unit tests (macOS CLI)
+        if: ${{ !cancelled() && steps.mac-cli-plan.outputs.route == 'split' }}
+        shell: bash
+        run: |
+          set -euo pipefail
           read -r -a packages <<< "$SHARD_PACKAGES"
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
           mkdir -p rust-build-diagnostics
-          cargo test --locked "${args[@]}" --bin plur1bus --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-cli-bin.log
-        timeout-minutes: 4
+          log=rust-build-diagnostics/test-run-unit-cli-remainder.log
+          cargo test --locked "${args[@]}" --bin plur1bus --no-fail-fast --timings -- --exact \
+            --skip 'audit::tests::concurrent_writers_never_interleave_audit_lines' \
+            --skip 'audit::chain::tests::mixed_typescript_and_rust_processes_share_one_intact_chain' 2>&1 | tee "$log"
+          grep -Eq '^test result: ok\. [0-9]+ passed; 0 failed; [0-9]+ ignored; [0-9]+ measured; 2 filtered out; ' "$log"
+        timeout-minutes: 3
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
       - name: Run Rust plur1bus sandbox binary unit targets (macOS CLI)
