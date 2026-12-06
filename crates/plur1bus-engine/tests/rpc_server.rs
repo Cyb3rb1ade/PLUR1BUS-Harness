@@ -17,9 +17,30 @@ const INSTANCE: &str = "00000000-0000-4000-8000-000000000081";
 fn token_rpc_counts_two_hundred_items_and_reserves_observations_for_core() {
     let _serial = process_test();
     let home = home();
+    let ready_started = Instant::now();
     let engine = EngineProcess::start(home.path(), Some(INSTANCE));
+    let ready_ms = ready_started.elapsed().as_millis();
+    let auth_started = Instant::now();
     let mut client = engine.connect();
-    let families = client.call("engine.tokens.families", json!({})).unwrap();
+    let auth_ms = auth_started.elapsed().as_millis();
+    let families_started = Instant::now();
+    let families = client.call("engine.tokens.families", json!({}));
+    let families_ms = families_started.elapsed().as_millis();
+    if let Some(path) = std::env::var_os("PLUR1BUS_CI_TOKEN_RPC_TIMING_FILE")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        let timings = json!({
+            "readyMs": ready_ms,
+            "authMs": auth_ms,
+            "familiesMs": families_ms,
+            "familiesOk": families.is_ok(),
+        });
+        if fs::write(path, timings.to_string()).is_err() {
+            eprintln!("could not write token RPC timing report");
+        }
+    }
+    let families = families.unwrap();
     let family = families
         .as_array()
         .unwrap()

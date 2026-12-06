@@ -234,8 +234,88 @@ jobs:
         timeout-minutes: 20
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run isolated cold token RPC (macOS Engine)
+        if: ${{ !cancelled() && inputs.os == 'macos-15' && runner.os == 'macOS' && matrix.shard == 'engine' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          rm -f -- "$PLUR1BUS_CI_TOKEN_RPC_TIMING_FILE"
+          log=rust-build-diagnostics/token-rpc-isolated.log
+          status=0
+          cargo test --locked "${args[@]}" --test rpc_server --no-fail-fast --timings -- token_rpc_counts_two_hundred_items_and_reserves_observations_for_core --exact > "$log" 2>&1 || status=$?
+          if ! node --input-type=module - "$PLUR1BUS_CI_TOKEN_RPC_TIMING_FILE" <<'JS'
+          import { lstatSync, readFileSync } from 'node:fs';
+          try {
+            const path = process.argv[2];
+            const stat = lstatSync(path);
+            if (!stat.isFile() || stat.size > 256) process.exit(1);
+            const { readyMs, authMs, familiesMs, familiesOk, ...extra } = JSON.parse(readFileSync(path, 'utf8'));
+            if (Object.keys(extra).length || typeof familiesOk !== 'boolean'
+                || ![readyMs, authMs, familiesMs].every(ms => Number.isSafeInteger(ms) && ms >= 0)) process.exit(1);
+            console.log(JSON.stringify({ readyMs, authMs, familiesMs, familiesOk }));
+          } catch {
+            process.exitCode = 1;
+          }
+          JS
+          then
+            printf '%s\n' '::warning::Token RPC timing report is missing or invalid'
+            if [ "$status" -eq 0 ]; then status=1; fi
+          fi
+          if [ "$status" -eq 0 ] && ! grep -Fxq 'running 1 test' "$log"; then
+            printf '%s\n' '::warning::Unexpected libtest test count for token RPC timing'
+            status=1
+          fi
+          exit "$status"
+        timeout-minutes: 5
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+          PLUR1BUS_CI_TOKEN_RPC_TIMING_FILE: ${{ runner.temp }}/token-rpc-timing-isolated.json
+      - name: Run all rpc_server tests with cold token RPC timing (macOS Engine)
+        if: ${{ !cancelled() && inputs.os == 'macos-15' && runner.os == 'macOS' && matrix.shard == 'engine' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          rm -f -- "$PLUR1BUS_CI_TOKEN_RPC_TIMING_FILE"
+          log=rust-build-diagnostics/token-rpc-suite.log
+          status=0
+          cargo test --locked "${args[@]}" --test rpc_server --no-fail-fast --timings > "$log" 2>&1 || status=$?
+          if ! node --input-type=module - "$PLUR1BUS_CI_TOKEN_RPC_TIMING_FILE" <<'JS'
+          import { lstatSync, readFileSync } from 'node:fs';
+          try {
+            const path = process.argv[2];
+            const stat = lstatSync(path);
+            if (!stat.isFile() || stat.size > 256) process.exit(1);
+            const { readyMs, authMs, familiesMs, familiesOk, ...extra } = JSON.parse(readFileSync(path, 'utf8'));
+            if (Object.keys(extra).length || typeof familiesOk !== 'boolean'
+                || ![readyMs, authMs, familiesMs].every(ms => Number.isSafeInteger(ms) && ms >= 0)) process.exit(1);
+            console.log(JSON.stringify({ readyMs, authMs, familiesMs, familiesOk }));
+          } catch {
+            process.exitCode = 1;
+          }
+          JS
+          then
+            printf '%s\n' '::warning::Token RPC timing report is missing or invalid'
+            if [ "$status" -eq 0 ]; then status=1; fi
+          fi
+          if [ "$status" -eq 0 ] && ! grep -Fxq 'running 60 tests' "$log"; then
+            printf '%s\n' '::warning::Unexpected libtest test count for token RPC timing'
+            status=1
+          fi
+          exit "$status"
+        timeout-minutes: 25
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+          PLUR1BUS_CI_TOKEN_RPC_TIMING_FILE: ${{ runner.temp }}/token-rpc-timing-suite.json
       - name: Run Rust package tests
-        if: ${{ !cancelled() && matrix.shard != 'doctests' && steps.mac-cli-plan.outputs.route != 'split' && !(runner.os == 'Windows' && matrix.shard == 'engine') }}
+        if: ${{ !cancelled() && matrix.shard != 'doctests' && steps.mac-cli-plan.outputs.route != 'split' && !(inputs.os == 'macos-15' && runner.os == 'macOS' && matrix.shard == 'engine') && !(runner.os == 'Windows' && matrix.shard == 'engine') }}
         shell: bash
         run: |
           read -r -a packages <<< "$SHARD_PACKAGES"
