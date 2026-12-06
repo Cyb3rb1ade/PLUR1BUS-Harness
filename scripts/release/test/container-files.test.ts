@@ -13,7 +13,7 @@ const instructions = (src: string): string[] =>
   src.replace(/\\\r?\n/g, " ").split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
 
 describe("Dockerfile", () => {
-  const dockerfile = read("Dockerfile");
+  const dockerfile = read("Dockerfile").replace(/\r\n/g, "\n");
   const lines = instructions(dockerfile);
   const froms = lines.filter((l) => /^FROM\s/i.test(l));
 
