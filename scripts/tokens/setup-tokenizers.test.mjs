@@ -195,7 +195,19 @@ test("CI verifies pinned tokenizer caches before every workspace Cargo test with
     assert.match(steps[setup], directory, `${name}: setup writes the verified files`);
     const cargoSteps = steps.filter((step) => /cargo (?:test|build) --locked/.test(step) &&
       !/name: (?:Linux media authenticated HTTPS redirect|Windows native document browser)/.test(step));
-    assert.equal(cargoSteps.length, 6, "package and doctest build and execution, including the isolated engine");
+    assert.deepEqual(cargoSteps.map((step) => /^      - name: (.+)$/m.exec(step)?.[1]).sort(), [
+      "Build Rust library tests",
+      "Build Rust tests and examples",
+      "Run Rust Remote FS and Tools binaries unit targets (macOS CLI)",
+      "Run Rust Remote FS and Tools libraries unit targets (macOS CLI)",
+      "Run Rust plur1bus CLI binary unit targets (macOS CLI)",
+      "Run Rust plur1bus sandbox binary unit targets (macOS CLI)",
+      "Run Rust integration targets (macOS CLI)",
+      "Run Rust package tests",
+      "Test the native engine on Windows",
+      "Build Rust libraries for doctests",
+      "Run Rust workspace doctests",
+    ].sort(), `${name}: expected Cargo steps`);
     for (const step of cargoSteps) {
       assert.ok(steps.indexOf(step) > setup, `${name}: setup precedes Cargo`);
       assert.match(step, directory, `${name}: Cargo reads verified tokenizer files`);
