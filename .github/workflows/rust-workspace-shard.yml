@@ -141,8 +141,76 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' && matrix.shard == 'wire' }}
         shell: pwsh
         run: ./scripts/ci/test-windows-wire.ps1
+      - name: Select complete macOS CLI test targets
+        id: mac-cli-plan
+        if: ${{ !cancelled() && inputs.os == 'macos-15' && runner.os == 'macOS' && matrix.shard == 'cli' }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          route=$(node scripts/ci/rust-workspace-shards.mjs --mac-cli-route)
+          printf 'route=%s\n' "$route" >> "$GITHUB_OUTPUT"
+      - name: Run Rust Remote FS and Tools binaries unit targets (macOS CLI)
+        if: ${{ !cancelled() && steps.mac-cli-plan.outputs.route == 'split' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --bin plur1bus-remote-fs --bin plur1bus-tools --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-other-bins.log
+        timeout-minutes: 1
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust Remote FS and Tools libraries unit targets (macOS CLI)
+        if: ${{ !cancelled() && steps.mac-cli-plan.outputs.route == 'split' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --lib --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-libraries.log
+        timeout-minutes: 3
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust plur1bus CLI binary unit targets (macOS CLI)
+        if: ${{ !cancelled() && steps.mac-cli-plan.outputs.route == 'split' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --bin plur1bus --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-cli-bin.log
+        timeout-minutes: 4
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust plur1bus sandbox binary unit targets (macOS CLI)
+        if: ${{ !cancelled() && steps.mac-cli-plan.outputs.route == 'split' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --bin plur1bus-sandbox-limits --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-unit-sandbox-bin.log
+        timeout-minutes: 2
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+      - name: Run Rust integration targets (macOS CLI)
+        if: ${{ !cancelled() && steps.mac-cli-plan.outputs.route == 'split' }}
+        shell: bash
+        run: |
+          read -r -a packages <<< "$SHARD_PACKAGES"
+          args=()
+          for package in "${packages[@]}"; do args+=(-p "$package"); done
+          mkdir -p rust-build-diagnostics
+          cargo test --locked "${args[@]}" --test '*' --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run-integration.log
+        timeout-minutes: 20
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
       - name: Run Rust package tests
-        if: ${{ !cancelled() && matrix.shard != 'doctests' && !(runner.os == 'Windows' && matrix.shard == 'engine') }}
+        if: ${{ !cancelled() && matrix.shard != 'doctests' && steps.mac-cli-plan.outputs.route != 'split' && !(runner.os == 'Windows' && matrix.shard == 'engine') }}
         shell: bash
         run: |
           read -r -a packages <<< "$SHARD_PACKAGES"

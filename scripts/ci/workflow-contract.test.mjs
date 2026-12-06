@@ -322,6 +322,23 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
     assert.match(step, /--no-fail-fast/);
   }
   assert.match(packages, /matrix\.shard != 'doctests'/);
+  const macPlan = find('Select complete macOS CLI test targets');
+  assert.match(macPlan, /inputs\.os == 'macos-15' && runner\.os == 'macOS' && matrix\.shard == 'cli'/);
+  assert.match(macPlan, /^        id: mac-cli-plan$/m);
+  assert.match(macPlan, /rust-workspace-shards\.mjs --mac-cli-route/);
+  assert.match(packages, /steps\.mac-cli-plan\.outputs\.route != 'split'/);
+  for (const [phase, targets, minutes] of [
+    ['Remote FS and Tools binaries unit targets', '--bin plur1bus-remote-fs --bin plur1bus-tools', 1],
+    ['Remote FS and Tools libraries unit targets', '--lib', 3],
+    ['plur1bus CLI binary unit targets', '--bin plur1bus', 4],
+    ['plur1bus sandbox binary unit targets', '--bin plur1bus-sandbox-limits', 2],
+    ['integration targets', "--test '*'", 20],
+  ]) {
+    const step = find(`Run Rust ${phase} (macOS CLI)`);
+    assert.match(step, /!cancelled\(\) && steps\.mac-cli-plan\.outputs\.route == 'split'/);
+    assert.ok(step.includes(`timeout-minutes: ${minutes}\n`));
+    assert.ok(step.includes(`cargo test --locked "\${args[@]}" ${targets} --no-fail-fast --timings`));
+  }
   assert.match(packages, /cargo test --locked "\$\{args\[@\]\}" --tests\b/);
   assert.match(docs, /matrix\.shard == 'doctests'/);
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
