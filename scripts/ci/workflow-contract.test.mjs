@@ -330,7 +330,8 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   for (const [phase, targets, minutes] of [
     ['Remote FS and Tools binaries unit targets', '--bin plur1bus-remote-fs --bin plur1bus-tools', 1],
     ['Remote FS and Tools libraries unit targets', '--lib', 3],
-    ['plur1bus CLI binary unit targets', '--bin plur1bus', 4],
+    ['plur1bus CLI binary audit fixtures', '--bin plur1bus', 1],
+    ['plur1bus CLI binary remaining unit tests', '--bin plur1bus', 3],
     ['plur1bus sandbox binary unit targets', '--bin plur1bus-sandbox-limits', 2],
     ['integration targets', "--test '*'", 20],
   ]) {
@@ -339,6 +340,14 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
     assert.ok(step.includes(`timeout-minutes: ${minutes}\n`));
     assert.ok(step.includes(`cargo test --locked "\${args[@]}" ${targets} --no-fail-fast --timings`));
   }
+  const audit = find('Run Rust plur1bus CLI binary audit fixtures (macOS CLI)');
+  const remaining = find('Run Rust plur1bus CLI binary remaining unit tests (macOS CLI)');
+  assert.match(audit, /--timings -- --exact "\$\{audit_tests\[@\]\}"/);
+  assert.match(remaining, /--timings -- --exact\b/);
+  const selected = [...audit.matchAll(/^ {12}'(audit::[^']+)'$/gm)].map(([, name]) => name);
+  const skipped = [...remaining.matchAll(/--skip '(audit::[^']+)'/g)].map(([, name]) => name);
+  assert.equal(new Set(selected).size, 2);
+  assert.deepEqual(skipped.sort(), selected.sort(), 'the audit and remaining CLI phases are complementary');
   assert.match(packages, /cargo test --locked "\$\{args\[@\]\}" --tests\b/);
   assert.match(docs, /matrix\.shard == 'doctests'/);
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
