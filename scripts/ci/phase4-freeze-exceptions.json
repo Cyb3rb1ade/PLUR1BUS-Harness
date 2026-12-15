@@ -42,7 +42,8 @@
       "packages/core/src/agents.ts",
       "packages/core/src/config-load.ts",
       "packages/core/src/config-source.ts",
-      "packages/core/src/engine-config.ts"
+      "packages/core/src/engine-config.ts",
+      "packages/core/src/licences/memory.ts"
     ]
   },
   {
