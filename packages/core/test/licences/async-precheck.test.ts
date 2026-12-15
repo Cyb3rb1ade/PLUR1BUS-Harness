@@ -5,7 +5,40 @@ import { LicenceLedger } from "../../src/licences/ledger.ts";
 import { memoryAuditSink } from "../../src/rbac/audit.ts";
 import { guardMethods } from "../../src/rbac/guard.ts";
 import { buildLicenceSurface } from "../../src/rpc/licence-surface.ts";
+import { buildMemoryModelsSurface } from "../../src/rpc/memory-models-surface.ts";
 import { NC_MODELS } from "../../src/licences/memory.ts";
+
+it("checks every original capture change before the CLI preview can inspect or fold settings", async () => {
+  let checks = 0, switches = 0;
+  const surface = buildMemoryModelsSurface({
+    check() {
+      checks++;
+      return { effect: "unchanged", current: { provider: "local", model: "fixture", dimensions: 2 }, target: null };
+    },
+    status: () => assert.fail("unrelated status call"),
+    canSwitch: () => { switches++; return true; },
+  });
+  const check = async (changes: { key: string; value: unknown }[]) =>
+    surface["admin.embedding.check"]!({ changes }, { requestId: "test", connectionId: "test", signal: new AbortController().signal });
+  const parent = "engine.captureChunkingJev";
+  const path = parent + ".apiKey";
+  const ref = { apiKeyEnv: "HARNESS_TEST_REFERENCE" };
+  const later = { key: parent, value: ref };
+  const replace = { key: "engine", value: { captureChunkingJev: ref } };
+  const expected = { error: "E_CONFIG_INVALID", message: "/engine/captureChunkingJev/apiKey" };
+  for (const changes of [
+    [{ key: path, value: null }, later],
+    [{ key: parent, value: { apiKey: {} } }, replace],
+    [{ key: "engine", value: { captureChunkingJev: { apiKey: false } } }, replace],
+    [later, { key: path + ".constructor", value: null }],
+    [{ key: "engine.embedding.local.model", value: "unknown" }, { key: path, value: {} }, replace],
+  ]) await assert.rejects(check(changes), expected);
+  assert.deepEqual([checks, switches], [0, 0]);
+  assert.deepEqual(await check([later]), {
+    effect: "unchanged", current: { provider: "local", model: "fixture", dimensions: 2 }, target: null, canSwitch: true,
+  });
+  assert.deepEqual([checks, switches], [1, 1]);
+});
 
 it("checks the whole web patch for a capture credential before looking up a licence", async () => {
   const ledger = new LicenceLedger(":memory:", memoryAuditSink(), () => 1);
