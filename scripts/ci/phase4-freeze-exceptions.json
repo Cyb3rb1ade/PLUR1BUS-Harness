@@ -39,6 +39,7 @@
     "decision": "Owner-Entscheidung 05.12.2026, Ü31, Ausnahme von D129",
     "paths": [
       "packages/config-schema/src/index.ts",
+      "packages/core/src/agents.ts",
       "packages/core/src/config-load.ts",
       "packages/core/src/config-source.ts",
       "packages/core/src/engine-config.ts"
@@ -53,6 +54,20 @@
       "packages/core/src/config-load.ts",
       "packages/core/src/config-source.ts",
       "packages/core/src/engine-config.ts"
+    ]
+  },
+  {
+    "id": "P4D-275",
+    "fix": "Check shared model destinations and apply the live policy to calls without private data provenance.",
+    "decision": "Owner-Entscheidung 15.12.2026, Trennung nach Agent und Datenherkunft, Ausnahme von D129",
+    "paths": [
+      "packages/core/src/composition/embedding-policy.ts",
+      "packages/core/src/core.ts",
+      "packages/core/src/engine-host-ports.ts",
+      "packages/core/src/engine/host-methods.ts",
+      "packages/core/src/host.ts",
+      "packages/core/src/tools/web/http.ts",
+      "packages/rpc-schema/src/engine-contract.mjs"
     ]
   }
 ]
