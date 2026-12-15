@@ -91,9 +91,9 @@ export function methodFixtures(): Array<[string, string, unknown]> {
 /** What one leg of G1 recorded: the transcript of requests and responses, and the fixtures that got no response (a
  *  timeout or a dropped connection). Those keep a placeholder line so the legs stay aligned, but they are counted apart
  *  and fail G1: a fixture that hangs or drops the connection on both legs is not parity (task review L7). */
-export interface FixtureRun { lines: TranscriptLine[]; unanswered: string[] }
+export interface FixtureRun { lines: TranscriptLine[]; unanswered: string[]; shadowReplies?: number }
 
-type FixtureConnection = Pick<RawConnection, "send" | "waitFor" | "close">;
+type FixtureConnection = Pick<RawConnection, "send" | "waitFor" | "close" | "received">;
 
 /** One owner session that sends every fixture in order; after a fixture without a response, or one that ends the
  *  session by contract (`G1_ENDS_SESSION`), it reconnects and goes on. */
@@ -105,6 +105,7 @@ export async function sendFixtures(
 ): Promise<FixtureRun> {
   const lines: TranscriptLine[] = [];
   const unanswered: string[] = [];
+  let shadow: { connection: FixtureConnection; id: string } | undefined;
   let seq = 0;
   let c = await connect();
   const auth = async () => {
@@ -116,6 +117,7 @@ export async function sendFixtures(
   for (const [stem, method, params] of fixtures) {
     if (G1_EXCLUDED[method]) continue;
     const mine = `${stem}#${++id}`;
+    if (method === SHADOW) shadow = { connection: c, id: mine };
     const msg = { jsonrpc: "2.0", id: mine, method, params };
     lines.push({ seq: ++seq, conn: 0, dir: "in", msg });
     c.send(msg);
@@ -136,6 +138,13 @@ export async function sendFixtures(
     }
   }
   await c.close();
+  // waitFor consumes only the first matching reply. Check the original connection after close,
+  // even if a later fixture forced a reconnect. Keep only the count, never the extra payload.
+  if (shadow) {
+    const { connection, id } = shadow;
+    const shadowReplies = connection.received.filter(frame => frame?.id === id && frame.method === undefined).length;
+    return { lines, unanswered, shadowReplies };
+  }
   return { lines, unanswered };
 }
 
@@ -231,6 +240,7 @@ function shadowRequests(run: FixtureRun): TranscriptLine[] {
 }
 
 function shadowRefused(run: FixtureRun, impl: CoreImpl): boolean {
+  if (run.shadowReplies !== undefined && run.shadowReplies !== 1) return false;
   const requests = shadowRequests(run);
   if (requests.length !== 1) return false;
   const { conn, msg } = requests[0]!;

@@ -15,6 +15,32 @@ describe("G1 checks the owner response to the private shadow method", () => {
   ] });
   const ts = run({ error: missing }), rust = run({ error: denied });
 
+  it("checks raw replies through connection close even when waitFor returns the first refusal", async () => {
+    const fixtures: Array<[string, string, object]> = [[method, method, {}], ["core.auth", "core.auth", {}], ["core.status", "core.status", {}]];
+    const collect = (error: typeof missing, duplicate = false) => sendFixtures(fixtures, async () => {
+      const received: any[] = [];
+      return {
+        received,
+        send(frame: any) {
+          received.push({ jsonrpc: "2.0", id: frame.id, ...(frame.method === method ? { error } : { result: {} }) });
+        },
+        waitFor: async pick => received.find(pick),
+        async close() {
+          if (duplicate && received.some(f => f.id === method + "#1")) {
+            received.push({ jsonrpc: "2.0", id: method + "#1", result: {} });
+          }
+        },
+      };
+    }, "fixture");
+    const first = await collect(missing);
+    const single = compareFixtureRuns(first, await collect(denied), ["ts", "rust"]);
+    assert.equal(single.shadowExpected.length, 4);
+    assert.deepEqual(single.contractFailures, []);
+    const doubled = compareFixtureRuns(first, await collect(denied, true), ["ts", "rust"]);
+    assert.equal(doubled.contractFailures.length, 1);
+    assert.deepEqual(doubled.shadowExpected, []);
+  });
+
   it("reports only the exact method-not-found and bridge-principal pair separately", () => {
     assert.equal(methodFixtures().filter(([, name]) => name === method && !G1_EXCLUDED[name]).length, 1);
     const pair = compareFixtureRuns(ts, rust, ["ts", "rust"]);
@@ -102,6 +128,7 @@ describe("G1's bookkeeping of fixtures without a response (task review L7)", () 
     const connect = async () => {
       connections++;
       return {
+        received: [],
         send: () => {},
         waitFor: async (_pick: (f: any) => boolean, what: string) => {
           if (lost.includes(what)) throw new Error(`timed out after 10 ms waiting for ${what}`);
@@ -131,6 +158,7 @@ describe("G1's bookkeeping of fixtures without a response (task review L7)", () 
       const mine = ++connections;
       let closedByServer = false;
       return {
+        received: [],
         send: () => {},
         waitFor: async (_pick: (f: any) => boolean, what: string) => {
           if (closedByServer) throw new Error(`connection ${mine} closed while waiting for ${what}`);
