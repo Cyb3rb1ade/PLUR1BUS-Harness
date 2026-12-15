@@ -81,7 +81,11 @@ test('a three-digit register entry requires approval for the exact id and frozen
   const entry = commit({ message: 'Ü31\n\nPhase4: defect P4D-273', files: [file] });
   assert.deepEqual(check([entry], approval), []);
   assert.match(check([entry])[0].reason, /defect not approved/);
+  assert.match(check([entry])[0].expected, /defect <P4D-NNN>/);
   assert.match(check([{ ...entry, files: [DEFECT_FILE] }], approval)[0].reason, /outside/);
+  for (const id of ['P4D-073', 'P4D-0273', 'P4D-2730']) {
+    assert.equal(validateTrailer(`defect ${id}`, new Map([[id, new Set([file])]])), false, id);
+  }
 });
 
 test('a defect trailer refuses every frozen source path outside its approval', () => {
@@ -355,6 +359,29 @@ test('the command line: exit 1 with a readable message on a violation, exit 0 ot
 });
 
 const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
+
+test('the capture approval covers exactly four source files and must already be on the base', () => {
+  const entries = JSON.parse(readFileSync(new URL('./phase4-freeze-exceptions.json', import.meta.url), 'utf8'));
+  const paths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
+    'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
+  const approved = entries.filter(e => e.id === 'P4D-273');
+  assert.equal(approved.length, 1);
+  assert.deepEqual([...approved[0].paths].sort(), paths);
+  const r = repo();
+  try {
+    r.put(EXCEPTION_FILE, JSON.stringify(entries.filter(e => e.id !== 'P4D-273')));
+    const before = r.save('base without the capture approval', AFTER);
+    r.put(EXCEPTION_FILE, JSON.stringify(entries));
+    const base = r.save('approve the capture paths', AFTER);
+    for (const file of paths) r.put(file, 'fixture');
+    const head = r.save('fix: fixture\n\nPhase4: defect P4D-273', AFTER);
+    const early = runGuard(r.dir, ['--base', before, '--head', head]);
+    assert.equal(early.code, 1, early.out);
+    assert.match(early.out, /defect not approved: P4D-273/);
+    const after = runGuard(r.dir, ['--base', base, '--head', head]);
+    assert.equal(after.code, 0, after.out);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
 
 test('the command line rejects a defect approved only on the PR branch', () => {
   const r = repo();

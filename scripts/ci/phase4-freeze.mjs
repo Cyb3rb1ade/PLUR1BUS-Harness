@@ -2,7 +2,7 @@
 // Phase 4 freeze guard (D129, ADR-019). The TypeScript core is frozen while it moves to Rust: a commit that changes
 // `src/` of a non-UI TypeScript package must say why with a `Phase4: <kind> <arg>` trailer. The PR base records approved TypeScript fixes.
 //
-//   Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN>
+//   Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN> | defect <P4D-NNN>
 //
 // <WP> is `P4-\d\d[a-z]?` or `RE-\d\d(/T\d+[a-z]?)?`. The range is BASE_SHA..HEAD_SHA (env, as `changes.mjs` gets it) or
 // `--base X --head Y`; without a range (push, schedule) there is nothing to judge and the script exits 0.
@@ -39,7 +39,7 @@ const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
 const NO_APPROVED_DEFECTS = new Map();
 const CORRECTION_FILE = 'scripts/ci/phase4-trailer-corrections.json';
 const NO_CORRECTIONS = new Map();
-export const EXPECTED = 'Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN>   (<WP> = P4-NN[a], RE-NN or RE-NN/TN[a]; defects must be approved in phase4-freeze-exceptions.json on the PR base)';
+export const EXPECTED = 'Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN> | defect <P4D-NNN>   (<WP> = P4-NN[a], RE-NN or RE-NN/TN[a]. Defects must be approved in phase4-freeze-exceptions.json on the PR base.)';
 
 export function frozenPackages(entries) {
   return entries.filter(e => e.isDirectory() && !UI_PACKAGES.includes(e.name)).map(e => e.name).sort();
