@@ -42,7 +42,8 @@
 // Three variants: the keyring (the in-memory stand-in of the test seam; no run reaches a real keyring), the file
 // backend (`secrets.fileFallback.enabled`, keyring off), and a home given with a trailing separator (the two processes
 // must still derive one keyring service name from it).
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -199,6 +200,35 @@ export function auditLine(text: string): unknown {
   if (typeof rec.at === "number") rec.at = "<at>";
   if (rec.detail && typeof rec.detail.leaseId === "string") rec.detail.leaseId = "<lease>";
   return rec;
+}
+
+interface AuditRow { ts: string; record: unknown }
+
+/** This scenario reads one complete audit file. Check the query against its own raw lines
+ *  before masking times and lease IDs. Only adjacent ties can change order between runs. */
+export function auditQueryInFileOrder(text: string, rows: readonly AuditRow[]): AuditRow[] {
+  const file = text.split(/\r?\n/).filter(line => line.trim()).map((line, index) => {
+    const record = JSON.parse(line);
+    const ts = new Date(record.at).toISOString();
+    const hash = createHash("sha1").update(line).digest("hex").slice(0, 16);
+    return { record, ts, hash, index };
+  });
+  if (!Array.isArray(rows) || !rows.length || rows.length !== file.length) throw new Error("audit query count differs from file or is empty");
+  const ordered: AuditRow[] = [];
+  for (let start = 0; start < file.length;) {
+    let end = start + 1;
+    while (end < file.length && file[end]!.ts === file[start]!.ts) end++;
+    const group = file.slice(start, end).sort((a, b) => a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0);
+    for (const [offset, expected] of group.entries()) {
+      const row = rows[start + offset]!;
+      if (row?.ts !== expected.ts || !isDeepStrictEqual(row.record, expected.record)) {
+        throw new Error(`audit query differs from file at position ${start + offset}`);
+      }
+      ordered[expected.index] = row;
+    }
+    start = end;
+  }
+  return ordered;
 }
 
 /** The audit lines of a leg, split into the scenario's own and the witness's. */
@@ -401,7 +431,11 @@ export async function scenario(leg: SecretLeg, variant: Variant, findings: strin
       await step("refused: revealing what was deleted", "secret.get", { name: NAME, reveal: true });
       await step("the list after the deletion", "secret.list");
       await step("status at the end", "secret.status");
-      await step("the audit stream, as logs.query shows it", "logs.query", { stream: "audit", order: "asc", limit: 200 });
+      const auditText = readFileSync(layout(at).logFile("audit"), "utf8");
+      const query = await call("logs.query", { stream: "audit", order: "asc", limit: 200 });
+      if (query?.error !== undefined) throw new Error(`${who}: audit query failed`);
+      const records = auditQueryInFileOrder(auditText, query?.result?.records);
+      steps.push(["the audit stream, as logs.query shows it", normalised({ result: { ...query.result, records } }, homes)]);
       const last = steps[steps.length - 1]![1] as any;
       if (typeof last?.result?.scanned?.bytes === "number") last.result.scanned.bytes = "<bytes>";
       for (const rec of last?.result?.records ?? []) if (rec?.record) rec.record = auditLine(JSON.stringify(rec.record));

@@ -2,7 +2,7 @@ diff --git a/apps/desktop/src-tauri/Cargo.toml b/apps/desktop/src-tauri/Cargo.to
 --- a/apps/desktop/src-tauri/Cargo.toml
 +++ b/apps/desktop/src-tauri/Cargo.toml
 @@ -18,3 +18,3 @@ name = "plur1bus_desktop"
- serde_json = "=1.0.150"
+ serde_json = "=1.0.157"
 -tauri-build = { version = "=2.7.0", features = [] }
 +tauri-build = { version = "=3.0.0-alpha.4", features = [] }
  

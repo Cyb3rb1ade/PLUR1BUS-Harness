@@ -267,14 +267,15 @@ except `packages/web` (the UI; `apps/desktop/ui` is not under `packages/` and is
 `BASE_SHA..HEAD_SHA`, merge commits skipped). Each commit that changes a frozen `src/` file needs a trailer line:
 
 ```text
-Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN>
+Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN> | defect <P4D-NNN>
 ```
 
 `<WP>` is `P4-NN` with an optional letter, or `RE-NN` with an optional `/TN` task (`P4-10`, `P4-12a`, `RE-10/T3`).
 `seam` is the TypeScript side of a cut, `cut` deletes code, `vectors` is test-only exporters and recorders,
 `running-work` is the work D129 names as running (TK, LP, RX, RY) and `generated` is regenerated code after a schema
-change. A defect commit has exactly one `Phase4:` trailer, written as `Phase4: defect P4D-NN` with a number
-from the [owner-approved exception list](../scripts/ci/phase4-freeze-exceptions.json). The commit must change at least one
+change. A defect commit has exactly one `Phase4:` trailer, such as `Phase4: defect P4D-273`. Its two- or three-digit ID
+must appear in the [owner-approved exception list](../scripts/ci/phase4-freeze-exceptions.json) on the PR base.
+Three-digit IDs start at 100. The commit must change at least one
 frozen source path, and every such path must be listed for the defect. A missing, malformed or unapproved trailer fails the check and the output
 lists the commit, files and expected form.
 

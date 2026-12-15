@@ -1017,15 +1017,48 @@ fn one_staid_check_reports_engine_process_store_and_runtime() {
     );
 }
 
+// The supervisor publishes each child separately. Check the absence of an engine even in partial snapshots.
+fn node_start_complete(st: &Value) -> bool {
+    assert!(
+        child(st, "engine").is_none(),
+        "unexpected engine slot: {st}"
+    );
+    state(child(st, "core")) == "ready"
+        && child(st, "tools").is_some()
+        && child(st, "api").is_some()
+}
+
+#[test]
+fn a_ready_node_core_can_precede_the_other_two_status_entries() {
+    let core = json!({"role": "core", "process": {"state": "ready"}});
+    let tools = json!({"role": "tools"});
+    let api = json!({"role": "api"});
+    assert!(!node_start_complete(&json!({"children": [core]})));
+    assert!(!node_start_complete(&json!({"children": [core, tools]})));
+    assert!(!node_start_complete(&json!({"children": [core, api]})));
+    let mut complete = json!({"children": [core, tools, api]});
+    assert!(node_start_complete(&complete));
+    complete["children"][0]["process"]["state"] = json!("starting");
+    assert!(!node_start_complete(&complete));
+}
+
+#[test]
+#[should_panic(expected = "unexpected engine slot")]
+fn a_partial_node_status_must_not_include_an_engine() {
+    node_start_complete(&json!({"children": [{"role": "core"}, {"role": "engine"}]}));
+}
+
 #[test]
 fn the_default_node_engine_has_no_engine_slot() {
     for config in [None, Some("node")] {
         let h = Home::new(config);
         let mut sup = start(&h, &[]);
         let mut c = client(&h.home);
-        let st = wait_status(&mut c, "core ready", |st| {
-            state(child(st, "core")) == "ready"
-        });
+        let st = wait_status(
+            &mut c,
+            "core ready and tools and API listed",
+            node_start_complete,
+        );
         assert_eq!(roles(&st), ["core", "tools", "api"], "{st}");
         let keys: Vec<Vec<String>> = st["children"]
             .as_array()
@@ -1062,9 +1095,11 @@ fn switching_engine_implementation_adds_and_removes_the_slot_on_core_restart() {
     let h = Home::new(Some("node"));
     let mut sup = start(&h, &[]);
     let mut c = client(&h.home);
-    let st = wait_status(&mut c, "core ready", |st| {
-        state(child(st, "core")) == "ready"
-    });
+    let st = wait_status(
+        &mut c,
+        "core ready and tools and API listed",
+        node_start_complete,
+    );
     assert!(child(&st, "engine").is_none(), "{st}");
     let core = child(&st, "core").unwrap()["pid"].clone();
     let r = c
