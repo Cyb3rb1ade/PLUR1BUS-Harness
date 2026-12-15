@@ -329,7 +329,7 @@ impl CargoLinkProbe {
         );
         write(
             "owner/Cargo.toml",
-            "[package]\nname = 'resource-owner'\nversion = '0.0.0'\nedition = '2021'\n[build-dependencies]\nserde_json = '=1.0.150'\n",
+            "[package]\nname = 'resource-owner'\nversion = '0.0.0'\nedition = '2021'\n[build-dependencies]\nserde_json = '=1.0.157'\n",
         );
         // Compile the real build script and helper against a dependency-free
         // stand-in for pinned Tauri's resource emission. Only this fixture uses
