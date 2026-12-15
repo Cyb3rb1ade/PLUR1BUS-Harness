@@ -363,7 +363,8 @@ const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
 const projectionPaths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
   'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
 for (const [id, name, paths] of [
-  ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts', 'packages/core/src/licences/memory.ts'].sort()],
+  ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts', 'packages/core/src/licences/memory.ts',
+    'packages/core/src/rpc/memory-models-surface.ts'].sort()],
   ['P4D-274', 'chat model agent name', projectionPaths],
   ['P4D-275', 'shared model privacy', [
     'packages/core/src/composition/embedding-policy.ts',
