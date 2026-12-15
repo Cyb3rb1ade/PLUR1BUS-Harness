@@ -784,9 +784,14 @@ fn poll_locked(
     }
     match parse(&bytes) {
         Err(errors) => {
+            let details = if cfg::field_only_errors(&errors) {
+                json!({ "errors": errors })
+            } else {
+                json!({ "errors": errors, "running": st.revision })
+            };
             shared.log.warn(
                 "config.json rejected; the running configuration stays",
-                json!({ "errors": errors, "running": st.revision }),
+                details,
             );
             st.rejected = Some(Rejected {
                 at: now_ms(),

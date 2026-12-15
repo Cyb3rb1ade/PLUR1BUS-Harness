@@ -338,8 +338,15 @@ pub(crate) fn apply(
                 [one] => json!({ "key": one }),
                 many => json!({ "keys": many }),
             };
-            let plan = cfg::set_many(&loaded.config, &changes)
-                .unwrap_or_else(|e| out.fail("E_CONFIG_INVALID", &e.to_string(), extra.clone()));
+            let plan = cfg::set_many(&loaded.config, &changes).unwrap_or_else(|e| {
+                let details = match &e {
+                    cfg::ConfigError::Invalid(errors) if cfg::field_only_errors(errors) => {
+                        json!({})
+                    }
+                    _ => extra.clone(),
+                };
+                out.fail("E_CONFIG_INVALID", &e.to_string(), details)
+            });
             let model_errors =
                 cfg::model_assignment_errors(&loaded.config, &plan.after, &layout.catalog_models());
             if !model_errors.is_empty() {

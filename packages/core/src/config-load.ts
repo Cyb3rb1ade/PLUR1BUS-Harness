@@ -6,7 +6,13 @@ import { defaults, inlineCaptureCredentialPath, migrate, validate, type HarnessC
 
 export class ConfigInvalid extends Error {
   errors: string[];
-  constructor(path: string | null, errors: string[]) { super(path === null ? errors.join("; ") : `${path}: ${errors.join("; ")}`); this.name = "ConfigInvalid"; this.errors = errors; }
+  readonly fieldOnly: boolean;
+  constructor(path: string | null, errors: string[]) {
+    super(path === null ? errors.join("; ") : `${path}: ${errors.join("; ")}`);
+    this.name = "ConfigInvalid";
+    this.errors = errors;
+    this.fieldOnly = path === null;
+  }
 }
 
 /** A real config.json is a few KB; anything beyond this is refused before it is read into memory. */

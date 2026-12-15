@@ -1,6 +1,7 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createCoreLog } from "../src/logs/bootstrap.ts";
 import { defaults, type HarnessConfig } from "@plur1bus/config-schema";
 import { startFakeSupervisor, type FakeSupervisor } from "../../module-api/test/helpers/fake-supervisor.ts";
 import { ConfigInvalid } from "../src/config-load.ts";
@@ -141,10 +142,33 @@ describe("config source (B7)", () => {
     writeFileSync(layout(home).configPath, JSON.stringify(updated));
     assert.deepEqual(source.current().engine.captureChunkingJev, initial.engine.captureChunkingJev);
     assert.equal(changes, 0);
-    const error = logger.records.find(r => r.msg === "config.json unreadable; the running configuration stays")?.fields?.err;
-    assert.ok(error instanceof ConfigInvalid);
-    assert.equal(error.message, "/engine/captureChunkingJev/apiKey");
-    assert.deepEqual(error.errors, ["/engine/captureChunkingJev/apiKey"]);
+    const fields = logger.records.find(r => r.msg === "config.json unreadable; the running configuration stays")?.fields;
+    assert.deepEqual(fields, { errors: ["/engine/captureChunkingJev/apiKey"] });
+  });
+
+  it("serializes only the field path in the Core log for a rejected capture credential", async () => {
+    const cfg = defaults(), l = layout(homeWith(cfg));
+    const logger = createCoreLog({
+      dir: l.logs, role: "core", source: { kind: "harness", id: "core", version: "0.1.0" },
+      levels: { defaultLevel: cfg.core.logLevel }, maxBytes: cfg.logs.maxBytes, keep: cfg.logs.keep,
+    });
+    try {
+      const source = await openConfigSource({ layout: l, supervised: false, logger });
+      try {
+        const previous = source.current();
+        cfg.engine.captureChunkingJev = { apiKey: { child: null } };
+        writeFileSync(l.configPath, JSON.stringify(cfg));
+        assert.equal(source.current(), previous);
+      } finally { await source.close(); }
+    } finally { await logger.close(); }
+    const diagnostics = readFileSync(l.logFile("core"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line)).filter(row => row.msg === "config.json unreadable; the running configuration stays");
+    assert.ok(diagnostics.length > 0);
+    for (const row of diagnostics) {
+      assert.deepEqual(row.errors, ["/engine/captureChunkingJev/apiKey"]);
+      assert.equal(row.err, undefined);
+      assert.doesNotMatch(JSON.stringify(row), /child|stack|config-load\.ts/);
+    }
   });
 
   it("rejects an inline capture credential in a push and accepts the next environment reference", async () => {

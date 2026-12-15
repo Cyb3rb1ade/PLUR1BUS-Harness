@@ -32,10 +32,18 @@ pub const SCHEMA_JSON: &str =
     include_str!("../../../packages/config-schema/schema/config.schema.json");
 pub type Config = Value;
 
+const INLINE_CAPTURE_PATH: &str = "/engine/captureChunkingJev/apiKey";
+
+/// This diagnostic must not be enriched with caller-supplied keys or revision metadata.
+pub fn field_only_errors(errors: &[String]) -> bool {
+    errors == [INLINE_CAPTURE_PATH]
+}
+
 /// Check for the member itself, including a JSON null, without walking its contents.
 pub fn inline_capture_credential_path(config: &Value) -> Option<&'static str> {
-    const FIELD: &str = "/engine/captureChunkingJev/apiKey";
-    config.pointer(FIELD).map(|_| FIELD)
+    config
+        .pointer(INLINE_CAPTURE_PATH)
+        .map(|_| INLINE_CAPTURE_PATH)
 }
 
 #[derive(Debug)]

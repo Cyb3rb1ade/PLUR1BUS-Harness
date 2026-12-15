@@ -162,7 +162,11 @@ export async function openConfigSource(o: ConfigSourceOptions): Promise<ConfigSo
   /** Applies config.json (never written here); an unreadable or invalid file keeps what runs. */
   const readFile = () => {
     try { apply(readConfigFile(o.layout.configPath), null); }
-    catch (err) { log?.warn("config.json unreadable; the running configuration stays", { err }); }
+    catch (err) {
+      // Passing an Error to the writer also emits its stack, including local paths.
+      const details = err instanceof ConfigInvalid && err.fieldOnly ? { errors: err.errors } : { err };
+      log?.warn("config.json unreadable; the running configuration stays", details);
+    }
   };
   const scheduleRetry = () => {
     if (closed || retryTimer || watch) return;
