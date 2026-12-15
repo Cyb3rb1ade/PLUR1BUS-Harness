@@ -1,6 +1,92 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { beyondFloor, compareFixtureRuns, diffPath, diffPlace, G1_ENDS_SESSION, G1_EXPECTED, G1_EXPECTED_AT, G1_UNSTABLE_AT, sendFixtures, withoutExpected, withoutUnstable } from "./p4-10-parity.ts";
+import { beyondFloor, compareFixtureRuns, diffPath, diffPlace, g1Floor, G1_ENDS_SESSION, G1_EXCLUDED, G1_EXPECTED, G1_EXPECTED_AT, G1_UNSTABLE_AT, methodFixtures, sendFixtures, withoutExpected, withoutUnstable } from "./p4-10-parity.ts";
+
+describe("G1 checks the owner response to the private shadow method", () => {
+  const method = "bridge.shadow.compare";
+  const id = method + "#104";
+  const missing = { code: -32601, message: "method not found: bridge.shadow.compare",
+    data: { error: "E_INTERNAL", reason: "method-not-found" } };
+  const denied = { code: -32000, message: "bridge methods are for the legacy core only",
+    data: { error: "E_DENIED", reason: "bridge-principal" } };
+  const run = (reply: object) => ({ unanswered: [], lines: [
+    { seq: 1, conn: 0, dir: "in" as const, msg: { jsonrpc: "2.0", id, method, params: {} } },
+    { seq: 2, conn: 0, dir: "out" as const, msg: { jsonrpc: "2.0", id, ...reply } },
+  ] });
+  const ts = run({ error: missing }), rust = run({ error: denied });
+
+  it("keeps the differences visible when the control violates the contract or drops a reply", () => {
+    const diffs = ["conn 0, response to #2 core.status: $.result.x: expected 1, got 2"];
+    const control = { ...compareFixtureRuns(ts, ts, ["ts", "ts"]), diffs };
+    assert.deepEqual(g1Floor(diffs, control).beyondFloor, []);
+    for (const failed of [
+      { ...control, unanswered: ["ts: core.status#2"] },
+      { ...control, contractFailures: ["ts: unexpected owner reply for " + method] },
+    ]) {
+      const result = g1Floor(diffs, failed);
+      assert.deepEqual(result.beyondFloor, diffs);
+      assert.deepEqual(result.controlUnanswered, failed.unanswered);
+      assert.deepEqual(result.controlContractFailures, failed.contractFailures);
+    }
+  });
+
+  it("checks raw replies through connection close even when waitFor returns the first refusal", async () => {
+    const fixtures: Array<[string, string, object]> = [[method, method, {}], ["core.auth", "core.auth", {}], ["core.status", "core.status", {}]];
+    const collect = (error: typeof missing, duplicate = false) => sendFixtures(fixtures, async () => {
+      const received: any[] = [];
+      return {
+        received,
+        send(frame: any) {
+          received.push({ jsonrpc: "2.0", id: frame.id, ...(frame.method === method ? { error } : { result: {} }) });
+        },
+        waitFor: async pick => received.find(pick),
+        async close() {
+          if (duplicate && received.some(f => f.id === method + "#1")) {
+            received.push({ jsonrpc: "2.0", id: method + "#1", result: {} });
+          }
+        },
+      };
+    }, "fixture");
+    const first = await collect(missing);
+    const single = compareFixtureRuns(first, await collect(denied), ["ts", "rust"]);
+    assert.equal(single.shadowExpected.length, 4);
+    assert.deepEqual(single.contractFailures, []);
+    const doubled = compareFixtureRuns(first, await collect(denied, true), ["ts", "rust"]);
+    assert.equal(doubled.contractFailures.length, 1);
+    assert.deepEqual(doubled.shadowExpected, []);
+  });
+
+  it("reports only the exact method-not-found and bridge-principal pair separately", () => {
+    assert.equal(methodFixtures().filter(([, name]) => name === method && !G1_EXCLUDED[name]).length, 1);
+    const pair = compareFixtureRuns(ts, rust, ["ts", "rust"]);
+    assert.equal(pair.diffs.length, 4);
+    assert.deepEqual(pair.shadowExpected, pair.diffs);
+    assert.deepEqual(pair.contractFailures, []);
+    assert.deepEqual(compareFixtureRuns(ts, ts, ["ts", "ts"]).contractFailures, []);
+    assert.deepEqual(withoutExpected(pair.diffs), pair.diffs, "no method-wide exemption");
+  });
+
+  it("fails on mismatched or equally wrong responses, including wrong reasons and extra fields", () => {
+    for (const reply of [
+      { result: {} }, { error: missing }, { error: { ...denied, message: "other" } },
+      { error: { ...denied, data: { ...denied.data, reason: "other" } } },
+      { error: { ...denied, code: -32601 } }, { error: denied, result: {} },
+    ]) {
+      const pair = compareFixtureRuns(ts, run(reply), ["ts", "rust"]);
+      assert.equal(pair.contractFailures.length, 1);
+      assert.deepEqual(pair.shadowExpected, []);
+      assert.equal(pair.passed, false);
+    }
+    const equal = compareFixtureRuns(rust, rust, ["ts", "rust"]);
+    assert.equal(equal.passed, false);
+    assert.equal(equal.contractFailures.length, 1);
+    const success = run({ result: {} });
+    assert.equal(compareFixtureRuns(success, success, ["ts", "rust"]).contractFailures.length, 2);
+    assert.equal(compareFixtureRuns(ts, { lines: [], unanswered: [] }, ["ts", "rust"]).contractFailures.length, 1);
+    const duplicate = { ...rust, lines: [...rust.lines, rust.lines[1]!] };
+    assert.equal(compareFixtureRuns(ts, duplicate, ["ts", "rust"]).contractFailures.length, 1);
+  });
+});
 
 describe("the noise floor of P4-10's comparison", () => {
   it("names where a difference is, without its values", () => {
@@ -57,6 +143,7 @@ describe("G1's bookkeeping of fixtures without a response (task review L7)", () 
     const connect = async () => {
       connections++;
       return {
+        received: [],
         send: () => {},
         waitFor: async (_pick: (f: any) => boolean, what: string) => {
           if (lost.includes(what)) throw new Error(`timed out after 10 ms waiting for ${what}`);
@@ -86,6 +173,7 @@ describe("G1's bookkeeping of fixtures without a response (task review L7)", () 
       const mine = ++connections;
       let closedByServer = false;
       return {
+        received: [],
         send: () => {},
         waitFor: async (_pick: (f: any) => boolean, what: string) => {
           if (closedByServer) throw new Error(`connection ${mine} closed while waiting for ${what}`);

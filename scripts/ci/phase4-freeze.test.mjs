@@ -75,6 +75,19 @@ test('the four owner-approved defect trailers pass on their respective paths', (
   }
 });
 
+test('a three-digit register entry requires approval for the exact id and frozen path', () => {
+  const file = 'packages/core/src/config-load.ts';
+  const approval = { approvedDefects: new Map([['P4D-273', new Set([file])]]) };
+  const entry = commit({ message: 'Ü31\n\nPhase4: defect P4D-273', files: [file] });
+  assert.deepEqual(check([entry], approval), []);
+  assert.match(check([entry])[0].reason, /defect not approved/);
+  assert.match(check([entry])[0].expected, /defect <P4D-NNN>/);
+  assert.match(check([{ ...entry, files: [DEFECT_FILE] }], approval)[0].reason, /outside/);
+  for (const id of ['P4D-073', 'P4D-0273', 'P4D-2730']) {
+    assert.equal(validateTrailer(`defect ${id}`, new Map([[id, new Set([file])]])), false, id);
+  }
+});
+
 test('a defect trailer refuses every frozen source path outside its approval', () => {
   for (const extra of [
     'packages/core/src/policy/paths-index.ts',
@@ -346,6 +359,72 @@ test('the command line: exit 1 with a readable message on a violation, exit 0 ot
 });
 
 const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
+
+const projectionPaths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
+  'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
+for (const [id, name, paths] of [
+  ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts', 'packages/core/src/licences/memory.ts'].sort()],
+  ['P4D-274', 'chat model agent name', projectionPaths],
+  ['P4D-275', 'shared model privacy', [
+    'packages/core/src/composition/embedding-policy.ts',
+    'packages/core/src/core.ts',
+    'packages/core/src/engine-host-ports.ts',
+    'packages/core/src/engine/host-methods.ts',
+    'packages/core/src/host.ts',
+    'packages/core/src/import/engine-ports.ts',
+    'packages/core/src/tools/web/http.ts',
+    'packages/rpc-schema/src/engine-contract.mjs',
+  ]],
+  ['P4D-276', 'direct source and private search', [
+    'packages/config-schema/src/index.ts',
+    'packages/core/src/composition/index.ts',
+    'packages/core/src/core.ts',
+    'packages/core/src/decision/client.ts',
+    'packages/core/src/decision/system-one.ts',
+    'packages/core/src/privacy/private-receipts.ts',
+    'packages/core/src/privacy/private-turn.ts',
+    'packages/core/src/privacy/private-vectors.ts',
+    'packages/core/src/privacy/turn-source.ts',
+    'packages/core/src/rpc/chat-surface.ts',
+    'packages/core/src/session/memory-port.ts',
+    'packages/core/src/session/methods.ts',
+    'packages/core/src/session/provider.ts',
+    'packages/core/src/session/turn-loop.ts',
+    'packages/core/src/user-jobs/index.ts',
+  ]],
+]) {
+  test(`the ${name} approval covers exactly ${paths.length} source files and must already be on the base`, () => {
+    const entries = JSON.parse(readFileSync(new URL('./phase4-freeze-exceptions.json', import.meta.url), 'utf8'));
+    const approved = entries.filter(e => e.id === id);
+    assert.equal(approved.length, 1);
+    assert.deepEqual([...approved[0].paths].sort(), paths);
+    const r = repo();
+    try {
+      r.put(EXCEPTION_FILE, JSON.stringify(entries.filter(e => e.id !== id)));
+      const before = r.save(`base without the ${name} approval`, AFTER);
+      r.put(EXCEPTION_FILE, JSON.stringify(entries.map(e => e.id === id ? { ...e, paths: paths.slice(1) } : e)));
+      const partial = r.save(`base with a narrower ${name} approval`, AFTER);
+      r.put(EXCEPTION_FILE, JSON.stringify(entries));
+      const base = r.save(`approve the ${name} paths`, AFTER);
+      for (const file of paths) r.put(file, 'fixture');
+      const head = r.save(`fix: fixture\n\nPhase4: defect ${id}`, AFTER);
+      const early = runGuard(r.dir, ['--base', before, '--head', head]);
+      assert.equal(early.code, 1, early.out);
+      assert.ok(early.out.includes(`defect not approved: ${id}`), early.out);
+      const narrow = runGuard(r.dir, ['--base', partial, '--head', head]);
+      assert.equal(narrow.code, 1, narrow.out);
+      assert.ok(narrow.out.includes(paths[0]), narrow.out);
+      const after = runGuard(r.dir, ['--base', base, '--head', head]);
+      assert.equal(after.code, 0, after.out);
+      const outside = id === 'P4D-273' ? 'packages/core/src/core.ts' : 'packages/core/src/agents.ts';
+      r.put(outside, 'unrelated');
+      const broad = r.save(`fix: out of scope\n\nPhase4: defect ${id}`, AFTER);
+      const rejected = runGuard(r.dir, ['--base', base, '--head', broad]);
+      assert.equal(rejected.code, 1, rejected.out);
+      assert.ok(rejected.out.includes(`defect ${id} changes frozen files outside its approved paths`), rejected.out);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+}
 
 test('the command line rejects a defect approved only on the PR branch', () => {
   const r = repo();
