@@ -285,6 +285,13 @@ fn confirm(out: &Out, preview: &Value, supervised: bool, yes: bool) {
     }
 }
 
+fn set_error_details(error: &cfg::ConfigError, extra: &Value) -> Value {
+    match error {
+        cfg::ConfigError::Invalid(errors) if cfg::field_only_errors(errors) => json!({}),
+        _ => extra.clone(),
+    }
+}
+
 /// Applies `changes` as one `config.set` (all or none): through the supervisor when it answers, previewing with
 /// `dryRun` first and applying against the previewed revision (a change in between is `E_CONFLICT`: "config.json
 /// changed meanwhile; re-run", exit 1); else directly to config.json. `expect` is the revision the caller read its
@@ -339,13 +346,11 @@ pub(crate) fn apply(
                 many => json!({ "keys": many }),
             };
             let plan = cfg::set_many(&loaded.config, &changes).unwrap_or_else(|e| {
-                let details = match &e {
-                    cfg::ConfigError::Invalid(errors) if cfg::field_only_errors(errors) => {
-                        json!({})
-                    }
-                    _ => extra.clone(),
-                };
-                out.fail("E_CONFIG_INVALID", &e.to_string(), details)
+                out.fail(
+                    "E_CONFIG_INVALID",
+                    &e.to_string(),
+                    set_error_details(&e, &extra),
+                )
             });
             let model_errors =
                 cfg::model_assignment_errors(&loaded.config, &plan.after, &layout.catalog_models());
@@ -531,18 +536,18 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
             background,
         } => {
             let changes = vec![(key, parse_value(&value))];
+            // Even a warning reads a supervisor snapshot. Refuse the field before
+            // any contact or default-file creation, including on a dry run.
+            if let Some(field) = changes
+                .iter()
+                .find_map(|(key, value)| cfg::inline_capture_change_path(key, value))
+            {
+                out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
+            }
             emit_reference_warnings(layout, Some(&changes));
             // The memory engine's models are checked by the running core first; a change that moves a store with data
             // runs the re-embedding migration, whose switch writes the new embedding (config_embedding.rs).
             if config_embedding::touches_memory_models(&changes) {
-                // A whole-engine replacement must be rejected before contacting the Core
-                // or warning that it cannot check a model move.
-                if let Some(field) = changes
-                    .iter()
-                    .find_map(|(key, value)| cfg::inline_capture_change_path(key, value))
-                {
-                    out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
-                }
                 if let Some(check) = config_embedding::check(out, layout, &changes) {
                     if check["effect"] == "move"
                         && config_embedding::move_store(
@@ -569,6 +574,16 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_credential_details_drop_edited_keys_only_for_the_fixed_path() {
+        let private = cfg::ConfigError::Invalid(vec!["/engine/captureChunkingJev/apiKey".into()]);
+        let ordinary = cfg::ConfigError::Invalid(vec!["/core/logLevel".into()]);
+        for extra in [json!({"key":"first"}), json!({"keys":["first", "second"]})] {
+            assert_eq!(set_error_details(&private, &extra), json!({}));
+            assert_eq!(set_error_details(&ordinary, &extra), extra);
+        }
+    }
 
     #[test]
     fn both_paths_say_changed_meanwhile_on_a_conflict() {

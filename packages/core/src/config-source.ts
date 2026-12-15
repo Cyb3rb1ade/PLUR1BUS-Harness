@@ -1,7 +1,8 @@
 import { statSync, watch as watchDirectory } from "node:fs";
 import { basename, dirname } from "node:path";
 import { assertSharedEnginePrivacy } from "./privacy/shared-engine.ts";
-import { configurationWarnings, inlineCaptureCredentialPath, restartPlan, type HarnessConfig } from "@plur1bus/config-schema";
+import { configurationWarnings, inlineCaptureChangePath, inlineCaptureCredentialPath, restartPlan, type HarnessConfig } from "@plur1bus/config-schema";
+import { RpcError } from "./rpc/errors.ts";
 import { watchSupervisorConfig, type ConfigWatch, type ImportRunControl } from "@plur1bus/module-api";
 import { ConfigInvalid, loadConfig, readConfigFile, validateConfig } from "./config-load.ts";
 import type { HarnessLogger } from "./logger.ts";
@@ -58,6 +59,14 @@ export const FILE_POLL_MS = 1000;
 
 /** The leaves of `patch` as `config.set` changes under `prefix`; arrays and non-objects are leaves. */
 export function flattenPatch(prefix: string, patch: Record<string, unknown>): { key: string; value: unknown }[] {
+  // Empty objects have no leaves. Check the whole patch before extracting any sibling.
+  const forbidden = inlineCaptureChangePath(prefix, patch);
+  if (forbidden) throw new RpcError("E_CONFIG_INVALID", forbidden);
+  for (const key of Object.keys(patch)) {
+    if (!key.includes(".")) continue;
+    const field = inlineCaptureChangePath(`${prefix}.${key}`, undefined);
+    if (field) throw new RpcError("E_CONFIG_INVALID", field);
+  }
   const out: { key: string; value: unknown }[] = [];
   const walk = (path: string, v: unknown, depth: number) => {
     if (depth > 32) throw new Error(`configuration patch under ${prefix} is nested too deeply (or cyclic)`);

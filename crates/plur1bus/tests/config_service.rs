@@ -82,6 +82,37 @@ fn level(config: &Value) -> &str {
 }
 
 #[test]
+fn refusing_a_capture_credential_never_initializes_a_missing_file() {
+    for key in [
+        "engine.captureChunkingJev",
+        "engine.captureChunkingJev.apiKey",
+        "engine.captureChunkingJev.apiKey.child",
+    ] {
+        for action in ["--dry-run", "--yes"] {
+            let dir = tempfile::tempdir().unwrap();
+            let value = if key == "engine.captureChunkingJev" {
+                r#"{"apiKey":null}"#
+            } else {
+                "null"
+            };
+            let result = std::process::Command::new(env!("CARGO_BIN_EXE_plur1bus"))
+                .env_remove("PLUR1BUS_CONTAINER")
+                .arg("--home")
+                .arg(dir.path())
+                .args(["--json", "config", "set", key, value, action])
+                .output()
+                .unwrap();
+            assert!(!result.status.success());
+            assert!(result.stderr.is_empty());
+            let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(doc["error"], "E_CONFIG_INVALID");
+            assert_eq!(doc["message"], "invalid: /engine/captureChunkingJev/apiKey");
+            assert!(!config_path(dir.path()).exists());
+        }
+    }
+}
+
+#[test]
 fn direct_capture_credential_error_omits_caller_keys() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

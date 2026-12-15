@@ -2021,6 +2021,55 @@ fn fake_hello(methods: &[&str]) -> serde_json::Value {
 
 #[cfg(unix)]
 #[test]
+fn capture_credential_does_not_contact_even_an_accepting_supervisor() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = fake_supervisor(
+        dir.path(),
+        fake_hello(&["supervisor.auth", "config.watch", "config.set"]),
+        |_, _| serde_json::json!({ "result": { "config": {"schemaVersion":1}, "revision":"r", "changed":[] } }),
+    );
+    for (key, value) in [
+        ("engine", r#"{"captureChunkingJev":{"apiKey":{}}}"#),
+        ("engine.captureChunkingJev", r#"{"apiKey":null}"#),
+        ("engine.captureChunkingJev.apiKey", "null"),
+        ("engine.captureChunkingJev.apiKey.child", "null"),
+    ] {
+        for action in ["--dry-run", "--yes"] {
+            let result = bin()
+                .arg("--home")
+                .arg(dir.path())
+                .args(["--json", "config", "set", key, value, action])
+                .output()
+                .unwrap();
+            assert!(
+                seen.try_iter().next().is_none(),
+                "the rejected write contacted the supervisor"
+            );
+            assert!(!result.status.success());
+            let doc: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(doc["error"], "E_CONFIG_INVALID");
+            assert_eq!(doc["message"], "invalid: /engine/captureChunkingJev/apiKey");
+        }
+    }
+    // The same endpoint must see a normal request. A broken fixture cannot prove absence.
+    let _result = bin()
+        .arg("--home")
+        .arg(dir.path())
+        .args([
+            "--json",
+            "config",
+            "set",
+            "core.logLevel",
+            "debug",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(seen.try_iter().any(|r| r["method"] == "config.set"));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_supervisor_without_config_methods_leaves_config_json_to_the_cli() {
     // I2: an H3a supervisor (RPC 1.2.0) never writes config.json; the CLI reads and writes it directly.
     let dir = tempfile::tempdir().unwrap();

@@ -353,6 +353,30 @@ describe("config source (B7)", () => {
     assert.ok(logger.records.some((r) => r.msg === "supervisor configuration re-watch failed"));
   });
 
+  it("refuses a capture credential before flattening any patch or sending sibling edits", () => {
+    const field = "/engine/captureChunkingJev/apiKey";
+    let sent = 0;
+    const apply = (prefix: string, patch: Record<string, unknown>) => {
+      const changes = flattenPatch(prefix, patch);
+      if (changes.length) sent++;
+    };
+    for (const apiKey of [{}, null, { "untrusted.child": false }, []]) {
+      for (const [prefix, patch] of [
+        ["engine", { recallMinScore: 0.42, captureChunkingJev: { apiKey } }],
+        ["engine.captureChunkingJev", { apiKey }],
+        ["engine.captureChunkingJev.apiKey", {}],
+        ["engine.captureChunkingJev.apiKey.child", {}],
+        ["engine", { "captureChunkingJev.apiKey.child": {} }],
+        ["engine.captureChunkingJev", { "apiKey.child": {} }],
+      ] as const) {
+        assert.throws(() => apply(prefix, patch), { error: "E_CONFIG_INVALID", message: field });
+      }
+    }
+    assert.equal(sent, 0);
+    assert.deepEqual(flattenPatch("engine", { captureChunkingJev: { apiKeyEnv: "CAPTURE_REFERENCE" } }),
+      [{ key: "engine.captureChunkingJev.apiKeyEnv", value: "CAPTURE_REFERENCE" }]);
+  });
+
   it("flattenPatch yields leaf keys", () => {
     assert.deepEqual(flattenPatch("engine", { recall: { x: 1 }, tags: ["a"] }), [{ key: "engine.recall.x", value: 1 }, { key: "engine.tags", value: ["a"] }]);
     assert.deepEqual(flattenPatch("engine", {}), []);

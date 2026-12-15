@@ -144,6 +144,17 @@ fn capture_credential_schema_accepts_the_reference_and_rejects_the_inline_field(
 }
 
 #[test]
+fn capture_credential_is_rejected_before_an_earlier_unrelated_unknown_key() {
+    let changes = [
+        ("core.logLevel.unexpected".to_owned(), Value::Null),
+        ("engine.captureChunkingJev.apiKey".to_owned(), Value::Null),
+    ];
+    assert!(
+        matches!(set_many(&defaults(), &changes), Err(ConfigError::Invalid(errors)) if errors == ["/engine/captureChunkingJev/apiKey"])
+    );
+}
+
+#[test]
 fn capture_credential_change_never_echoes_a_descendant_of_a_null_parent() {
     let mut current = defaults();
     current["engine"]["captureChunkingJev"] = Value::Null;

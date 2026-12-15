@@ -250,6 +250,15 @@ export function inlineCaptureCredentialPath(config: unknown): string | undefined
   }
 }
 
+/** Inspect the replacement key and its parents without visiting the rejected value. */
+export function inlineCaptureChangePath(key: string, value: unknown): string | undefined {
+  if (key === "engine") return inlineCaptureCredentialPath({ engine: value });
+  if (key === "engine.captureChunkingJev") return inlineCaptureCredentialPath({ engine: { captureChunkingJev: value } });
+  if (key === "engine.captureChunkingJev.apiKey" || key.startsWith("engine.captureChunkingJev.apiKey.")) {
+    return "/engine/captureChunkingJev/apiKey";
+  }
+}
+
 export function validate(value: unknown, options: { catalog?: unknown } = {}): { ok: true; config: HarnessConfig; warnings?: ConfigWarning[] } | { ok: false; errors: string[] } {
   const forbidden = inlineCaptureCredentialPath(value);
   if (forbidden) return { ok: false, errors: [forbidden] };

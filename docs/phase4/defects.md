@@ -1069,6 +1069,8 @@ under [ADR-019](../adr/ADR-019-rust-new-components-and-core-strangler.md).
 The P4-11 vectors `capture environment reference` and `capture inline field present` cover both verdicts.
 The configuration source tests check that an invalid initial snapshot stops startup, an invalid update
 keeps the current revision, and a later valid reference takes effect. The diagnostic identifies only the field.
+Patch and web preflight tests also cover empty objects, nested replacements and mixed edits. Rejection
+precedes both leaf extraction and licence evaluation, so sibling edits cannot be applied on their own.
 
 ## P4-K findings and decisions
 

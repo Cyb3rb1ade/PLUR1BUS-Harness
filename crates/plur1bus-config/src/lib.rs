@@ -944,11 +944,14 @@ fn put(into: &mut Value, key: &str, value: Value) -> Result<(), ConfigError> {
 /// Applies every change in order (a later change to the same key wins) and validates the result once: all changes
 /// or none (`config.set`, spec §6.1). `config` is never modified.
 pub fn set_many(config: &Config, changes: &[(String, Value)]) -> Result<Plan, ConfigError> {
+    if let Some(field) = changes
+        .iter()
+        .find_map(|(key, value)| inline_capture_change_path(key, value))
+    {
+        return Err(ConfigError::Invalid(vec![field.to_owned()]));
+    }
     let mut after = config.clone();
     for (key, value) in changes {
-        if let Some(field) = inline_capture_change_path(key, value) {
-            return Err(ConfigError::Invalid(vec![field.to_owned()]));
-        }
         put(&mut after, key, value.clone())?;
     }
     validate(&after).map_err(ConfigError::Invalid)?;
