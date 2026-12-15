@@ -3,6 +3,24 @@ use super::super::coordinator_ports::*;
 use super::*;
 use crate::contract::{EmbedKind, EngineError, VectorSpaceIdentity};
 use serde_json::Value;
+#[test]
+fn d139_readback_detects_changed_context_version_beyond_js_precision() {
+    let source =
+        parse_json(r#"{"id":"a","embeddingContextVersion":9007199254740993,"vector":[0]}"#)
+            .unwrap();
+    let exact =
+        parse_json(r#"{"id":"a","embeddingContextVersion":9007199254740993,"vector":[1,2]}"#)
+            .unwrap();
+    let rounded =
+        parse_json(r#"{"id":"a","embeddingContextVersion":9007199254740992,"vector":[1,2]}"#)
+            .unwrap();
+    let source = std::slice::from_ref(&source);
+    compare_readback(source, &[exact], 2).unwrap();
+    assert_eq!(
+        compare_readback(source, &[rounded], 2),
+        Err(invalid("target readback metadata mismatch"))
+    );
+}
 #[derive(Default)]
 struct Live {
     calls: Vec<String>,

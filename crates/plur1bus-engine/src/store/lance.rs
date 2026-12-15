@@ -1,7 +1,9 @@
 //! Synchronous store boundary over one dedicated Tokio runtime per store.
 use super::{
-    identity::canonical_identity, paths, row, schema_version, RowFilter, RowPatch, Scored,
-    StoreSchemaVersion,
+    identity::canonical_identity,
+    paths,
+    row::{self, arrow_schema},
+    schema_version, RowFilter, RowPatch, Scored, StoreSchemaVersion,
 };
 use crate::contract::{MemoryRow, StoreError, VectorSpaceIdentity};
 use arrow_schema::SchemaRef;
@@ -20,6 +22,18 @@ pub mod adopt_probe;
 
 #[path = "migration_table.rs"]
 pub(crate) mod migration_table;
+
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "this suite uses a subset of the shared physical fixtures"
+)]
+#[path = "../../tests/support/plugin_store.rs"]
+mod plugin_store;
+
+#[cfg(test)]
+#[path = "plugin_column_tests.rs"]
+mod plugin_column_tests;
 
 #[path = "capture_compare.rs"]
 mod capture_compare;
@@ -288,7 +302,7 @@ impl Store {
             env!("CARGO_PKG_VERSION"),
         )?;
         paths::secure_dir(path)?;
-        let schema = row::arrow_schema(dim)?;
+        let schema = arrow_schema(dim)?;
         let directory = super::directory::TrustedDirectory::open(path)?;
         let path_text = directory
             .lance_path()
@@ -487,7 +501,7 @@ impl Store {
             "{} AND {due} AND {binding} AND remindAt = {} AND COALESCE(dispatchCount, 0) = {} AND versionNumber = {} AND updatedAt = {}",
             scope.to_sql(), row.remind_at, row.dispatch_count, row.version_number, row.updated_at,
         );
-        self.patch_where(predicate, patch)
+        self.patch_where(predicate, patch, Some(row))
     }
 
     /// Read the pinned bounded page of unconfirmed criticals for an exact background owner.
@@ -639,7 +653,7 @@ impl Store {
             "{} AND {REFINE_PENDING} AND {binding} AND {status} AND versionNumber = {} AND updatedAt = {} AND importance = {}",
             scope.to_sql(), row.version_number, row.updated_at, row.importance,
         );
-        self.patch_where(predicate, patch)
+        self.patch_where(predicate, patch, Some(row))
     }
 
     pub(crate) fn gc_rows(
@@ -720,7 +734,7 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Option<MemoryRow>, StoreError> {
         self.trusted()?;
         let table = self.table.clone();
-        let filter = format!("id = '{}'", id.replace('\\', "\\\\").replace('\'', "''"));
+        let filter = format!("id = {}", super::filter::sql_string(id));
         self.executor.run(async move {
             let batches = table
                 .query()
@@ -757,7 +771,7 @@ impl Store {
             let table = self.table.clone();
             let list = chunk
                 .iter()
-                .map(|id| format!("'{}'", id.replace('\\', "\\\\").replace('\'', "''")))
+                .map(|id| super::filter::sql_string(id))
                 .collect::<Vec<_>>()
                 .join(", ");
             let filter = format!("id IN ({list})");
@@ -989,25 +1003,41 @@ impl Store {
     /// Patch selected columns without dropping the row's other persisted values.
     pub fn patch(&self, id: &str, patch: &RowPatch) -> Result<(), StoreError> {
         self.writable()?;
-        if patch.text.is_some() || patch.summary.is_some() {
-            if let Some(existing) = self.get(id)? {
-                super::tombstone::assert_patch_write_allowed(
-                    self.path.parent().ok_or(StoreError::InvalidInput)?,
-                    self.tombstone_context(&existing).as_ref(),
-                    patch,
-                )?;
-            }
+        let content = patch.text.is_some() || patch.summary.is_some();
+        let previous = if content { self.get(id)? } else { None };
+        if let Some(existing) = previous.as_ref() {
+            super::tombstone::assert_patch_write_allowed(
+                self.path.parent().ok_or(StoreError::InvalidInput)?,
+                self.tombstone_context(existing).as_ref(),
+                patch,
+            )?;
         }
         if let Some(vector) = &patch.vector {
             self.validate_vector(vector)?;
         }
-        self.patch_where(format!("id = {}", super::filter::sql_string(id)), patch)?;
+        let linked = content && self.schema.index_of("sourceMessageId").is_ok();
+        if linked && previous.is_none() {
+            return Ok(());
+        }
+        let written = self.patch_where(
+            format!("id = {}", super::filter::sql_string(id)),
+            patch,
+            previous.as_ref(),
+        )?;
+        if linked && written == 0 {
+            return Err(StoreError::Busy);
+        }
         Ok(())
     }
 
-    fn patch_where(&self, predicate: String, patch: &RowPatch) -> Result<usize, StoreError> {
+    fn patch_where(
+        &self,
+        mut predicate: String,
+        patch: &RowPatch,
+        previous: Option<&MemoryRow>,
+    ) -> Result<usize, StoreError> {
         let values = serde_json::to_value(patch).map_err(|_| StoreError::InvalidInput)?;
-        let values = values
+        let mut values = values
             .as_object()
             .ok_or(StoreError::InvalidInput)?
             .iter()
@@ -1015,6 +1045,35 @@ impl Store {
             .collect::<Result<Vec<_>, StoreError>>()?;
         if values.is_empty() {
             return Ok(0);
+        }
+        if self.schema.index_of("sourceMessageId").is_ok()
+            && (patch.text.is_some() || patch.summary.is_some())
+        {
+            let old = previous.ok_or(StoreError::InvalidInput)?;
+            // Lance applies column expressions in unspecified order. Compare
+            // against the old content in the filter and write only literals.
+            // A concurrent rewrite fails the predicate before either change.
+            predicate = format!(
+                "({predicate}) AND COALESCE(text, '') = {} AND COALESCE(summary, '') = {}",
+                super::filter::sql_string(&old.text),
+                super::filter::sql_string(&old.summary),
+            );
+            if patch.text.as_ref().is_some_and(|text| text != &old.text)
+                || patch
+                    .summary
+                    .as_ref()
+                    .is_some_and(|summary| summary != &old.summary)
+            {
+                values.push(("sourceMessageId".to_owned(), "''".to_owned()));
+            }
+        }
+        if patch.text.is_some() || patch.summary.is_some() {
+            return self.maintain_lexical(self.executor.run(super::plugin_columns::patch_content(
+                self.table.clone(),
+                self.schema.clone(),
+                predicate,
+                values,
+            )));
         }
         let table = self.table.clone();
         self.maintain_lexical(self.executor.run(async move {
@@ -1077,11 +1136,18 @@ impl Store {
             "id = {} AND storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
             quote(id), quote(agent), quote(run),
         );
-        let table = self.table.clone();
-        self.executor.run(async move {
-            table.delete(&filter).await.map_err(backend_error)?;
-            Ok(())
-        })?;
+        let mut filter = filter;
+        for column in self.schema.fields() {
+            if let Some(term) = super::plugin_columns::default_predicate(column.name()) {
+                filter.push_str(" AND ");
+                filter.push_str(&term);
+            }
+        }
+        self.executor.run(super::plugin_columns::delete_capture(
+            self.table.clone(),
+            self.schema.clone(),
+            filter,
+        ))?;
         self.maintain_lexical(Ok(()))?;
         if self.get(id)?.is_some() {
             return Err(StoreError::Corrupt);

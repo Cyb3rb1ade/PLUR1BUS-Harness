@@ -176,6 +176,14 @@ pub fn stable_non_vector_hash(row: &Json) -> Result<String, BackendError> {
 fn row_hash(row: &Value) -> Result<String, BackendError> {
     stable_non_vector_hash(&parse_json(&row.to_string()).map_err(|_| BackendError::Invalid)?)
 }
+// Keep the JS-compatible digest intact. It alone cannot distinguish adjacent
+// Int64 context versions on stores that acquired the column through an upgrade.
+fn same_metadata(left: &Value, right: &Value) -> Result<bool, BackendError> {
+    Ok(
+        left.get("embeddingContextVersion") == right.get("embeddingContextVersion")
+            && row_hash(left)? == row_hash(right)?,
+    )
+}
 fn dimensions(schema: &Schema) -> Result<usize, BackendError> {
     match schema
         .field_with_name("vector")
@@ -684,7 +692,7 @@ impl GenerationBackend {
         for row in &rows {
             let row_id = row["id"].as_str().ok_or(BackendError::Invalid)?;
             if let Some(prior) = by_id.get(row_id) {
-                if row_hash(prior)? != row_hash(row)? || vector(prior, dim)? != vector(row, dim)? {
+                if !same_metadata(prior, row)? || vector(prior, dim)? != vector(row, dim)? {
                     return Err(BackendError::Conflict);
                 }
             } else {
@@ -770,7 +778,7 @@ impl GenerationBackend {
                     let original = originals
                         .get(row["id"].as_str().ok_or(BackendError::Drift)?)
                         .ok_or(BackendError::Drift)?;
-                    if row_hash(original)? != row_hash(row)? {
+                    if !same_metadata(original, row)? {
                         return Err(BackendError::Drift);
                     }
                 }

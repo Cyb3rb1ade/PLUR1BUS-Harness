@@ -83,6 +83,72 @@ fn actual_node_metadata_hashes_preserve_unknown_nested_and_utf16_fields() {
     }
 }
 #[test]
+fn d139_reembedding_replay_preserves_exact_context_version() {
+    const VERSION: i64 = 9_007_199_254_740_993;
+    let root = root();
+    let config = config(root.path());
+    let cancel = Cancel::never();
+    let access = MigrationAccess::new().unwrap();
+    let mut fields = schema(false).fields().to_vec();
+    fields.push(Arc::new(Field::new(
+        "embeddingContextVersion",
+        DataType::Int64,
+        false,
+    )));
+    let table = access
+        .create(
+            &config.active_root.join("agent-a"),
+            "memories",
+            Arc::new(Schema::new(fields)),
+            &cancel,
+        )
+        .unwrap();
+    table
+        .add(
+            vec![json!({
+                "id":"11111111-1111-4111-8111-111111111111", "vector":[0.25,0.5,0.75],
+                "embeddingContextVersion":VERSION
+            })],
+            &cancel,
+        )
+        .unwrap();
+    let backend = GenerationBackend::new(config).unwrap();
+    let inventory = backend.inventory(&cancel).unwrap();
+    let id = "agent-a/memories";
+    let mut exact = backend.read_source(id, 0, 1, &cancel).unwrap();
+    assert_eq!(exact[0]["embeddingContextVersion"], VERSION);
+    exact[0]["vector"] = json!([0.25, 0.5]);
+    let mut rounded = exact.clone();
+    rounded[0]["embeddingContextVersion"] = json!(VERSION - 1);
+    assert_eq!(row_hash(&exact[0]).unwrap(), row_hash(&rounded[0]).unwrap());
+    for (name, batch) in [("exact", &exact), ("rounded", &rounded)] {
+        backend
+            .create_generation(
+                name,
+                Some("synthetic-fingerprint"),
+                2,
+                inventory[0]["tables"].as_array().unwrap(),
+                None,
+                &cancel,
+            )
+            .unwrap();
+        backend.write_target(name, id, batch, &cancel).unwrap();
+    }
+    assert_eq!(
+        backend.write_target("exact", id, &exact, &cancel).unwrap(),
+        json!({"added":0,"existing":1})
+    );
+    backend.validate("exact", &cancel).unwrap();
+    assert_eq!(
+        backend.write_target("exact", id, &rounded, &cancel),
+        Err(BackendError::Conflict),
+    );
+    assert_eq!(
+        backend.validate("rounded", &cancel),
+        Err(BackendError::Drift)
+    );
+}
+#[test]
 fn actual_lance_replay_repairs_float32_manifest_and_nested_metadata() {
     let fixture = fixture();
     let backend_cases: Value = serde_json::from_str(&write_json(

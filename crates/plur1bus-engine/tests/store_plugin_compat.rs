@@ -103,6 +103,158 @@ fn d139_existing_lance_layout_round_trips_updates_and_optimize() {
     }
 }
 
+#[test]
+fn d139_current_provenance_survives_metadata_and_detaches_only_on_content_change() {
+    use arrow_array::{Array, Float64Array, Int64Array, StringArray};
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for (form, shared) in [
+        (Form::Current, false),
+        (Form::Current, true),
+        (Form::CurrentNull, false),
+        (Form::UpgradedBase, false),
+        (Form::UpgradedBase, true),
+        (Form::UpgradedPrevious, false),
+        (Form::UpgradedPrevious, true),
+    ] {
+        let source = base.join(format!("original-{form:?}-{shared}"));
+        let copy = base.join(format!("copy-{form:?}-{shared}"));
+        rt.block_on(make_fixture(&source, form, shared));
+        let hash = copy_and_hash(&source, Some(&copy));
+        let before = rt.block_on(physical_row(&copy, ID));
+        assert_eq!(before.1.len(), if shared { 20 } else { 16 });
+        assert_eq!(before.1[10].is_null(0), form == Form::CurrentNull);
+        assert_eq!(before.1[15].is_null(0), form == Form::CurrentNull);
+        assert_eq!(adopt_probe::read(&copy, &Cancel::never()).unwrap().len(), 1);
+        let reader = Store::open(&copy, OpenMode::ReadOnly, None).unwrap();
+        let mut row = reader.get(ID).unwrap().unwrap();
+        let serialized = serde_json::to_value(&row).unwrap();
+        for name in plugin_store::NEW_FIELDS {
+            assert!(serialized.get(name).is_none(), "{name}");
+        }
+        drop(reader);
+        let store = Store::open(&copy, OpenMode::ReadWrite, None).unwrap();
+        let upsert = |row: &plur1bus_engine::contract::MemoryRow| {
+            if shared {
+                let sharing = store.get_record(ID).unwrap().unwrap().sharing.unwrap();
+                store
+                    .upsert_shared(&[(row.clone(), sharing)], &base)
+                    .unwrap();
+            } else {
+                store.upsert(std::slice::from_ref(row)).unwrap();
+            }
+        };
+        // Preserve edits that change no content, including a resubmitted body
+        // and a full-row upsert with a changed counter.
+        store
+            .patch(
+                ID,
+                &RowPatch {
+                    text: Some(row.text.clone()),
+                    summary: Some(row.summary.clone()),
+                    confirmed: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(rt.block_on(physical_row(&copy, ID)), before);
+        row.importance = serde_json::Number::from_f64(0.7).unwrap();
+        upsert(&row);
+        assert_eq!(rt.block_on(physical_row(&copy, ID)), before);
+        let mut new = row.clone();
+        new.id = NEW_ID.into();
+        upsert(&new);
+        let inserted = rt.block_on(physical_row(&copy, NEW_ID)).1;
+        for column in &inserted[10..15] {
+            assert!(!column.is_null(0));
+            assert_eq!(
+                column
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .unwrap()
+                    .value(0),
+                ""
+            );
+        }
+        let version = &inserted[15];
+        assert!(!version.is_null(0));
+        if matches!(form, Form::Current | Form::CurrentNull) {
+            assert_eq!(
+                version
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap()
+                    .value(0),
+                0.
+            );
+        } else {
+            assert_eq!(
+                version
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .value(0),
+                0
+            );
+        }
+        // Exercise text and summary independently on both write paths.
+        let replacement = "Synthetic owner's amended note";
+        let update_text = matches!(form, Form::Current | Form::CurrentNull) != shared;
+        if update_text {
+            row.text = replacement.into();
+        } else {
+            row.summary = replacement.into();
+        }
+        if shared {
+            upsert(&row);
+        } else {
+            store
+                .patch(
+                    ID,
+                    &RowPatch {
+                        text: update_text.then(|| replacement.into()),
+                        summary: (!update_text).then(|| replacement.into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let changed = store.get(ID).unwrap().unwrap();
+        assert_eq!(changed.text, row.text);
+        assert_eq!(changed.summary, row.summary);
+        let plan = OptimizePlan {
+            cleanup_ago_ms: 3_600_000,
+            timeout_ms: 20_000,
+            max_attempts: 1,
+            retry_delay_ms: 1,
+        };
+        assert_eq!(
+            store.optimize_fragments(&plan, &Cancel::never()),
+            OptimizeRun::Compacted
+        );
+        drop(store);
+        let (schema, after) = rt.block_on(physical_row(&copy, ID));
+        assert_eq!(schema, before.0);
+        for (index, column) in after.iter().enumerate() {
+            if index == 10 {
+                assert!(!column.is_null(0));
+                assert_eq!(
+                    column
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .unwrap()
+                        .value(0),
+                    ""
+                );
+            } else {
+                assert_eq!(column, &before.1[index], "{form:?} column {index}");
+            }
+        }
+        assert_eq!(copy_and_hash(&source, None), hash);
+    }
+}
+
 async fn fts_ids(path: &std::path::Path) -> Vec<String> {
     use futures::TryStreamExt;
     use lancedb::{
@@ -151,6 +303,14 @@ fn d139_unknown_and_malformed_schema_fail_identically_at_open_and_probe() {
         (Form::BadPluginType, "invalid persisted metadata"),
         (Form::BadPluginNullability, "invalid persisted metadata"),
         (Form::BadPluginOrder, "invalid persisted metadata"),
+        (Form::BadMessageOrder, "invalid persisted metadata"),
+        (Form::BadContextType, "invalid persisted metadata"),
+        (Form::BadAddressNullability, "invalid persisted metadata"),
+        (Form::BadMixed, "invalid persisted metadata"),
+        (Form::BadReminderType, "invalid persisted metadata"),
+        (Form::BadAppendedVersionType, "invalid persisted metadata"),
+        (Form::BadContextOrder, "invalid persisted metadata"),
+        (Form::BadReminderPair, "invalid persisted metadata"),
     ] {
         let path = base.join(format!("{form:?}"));
         rt.block_on(make_fixture(&path, form, false));

@@ -1005,7 +1005,9 @@ fn compare_readback(source: &[Json], target: &[Json], dim: u64) -> Result<(), Co
         let target = by_id
             .get(&text(row, "id")?)
             .ok_or(invalid("target readback missing row"))?;
-        if stable_non_vector_hash(row)? != stable_non_vector_hash(target)? {
+        if field(row, "embeddingContextVersion") != field(target, "embeddingContextVersion")
+            || stable_non_vector_hash(row)? != stable_non_vector_hash(target)?
+        {
             return Err(invalid("target readback metadata mismatch"));
         }
         let vectors = array(required(target, "vector")?)?;
