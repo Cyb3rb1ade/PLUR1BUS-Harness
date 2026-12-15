@@ -6,8 +6,8 @@ Regenerate on each native packaging target; optional native npm packages differ 
 
 ```
 pnpm-lock.yaml: e2c3255a258579683b86284c1dbea3b25299f3ecad63a19fde231ec78f2ac468
-Cargo.lock: 70ac7d75923d2d936099c85a71ee3149eb72f200792d2b99c00ed51df8e826d0
-apps/desktop/Cargo.lock: 5e436018324539c0f03ad0b98ab6086022cdc5486c1ed8340a28f7bfaf55b540
+Cargo.lock: 73611625a4ea2a275fffe1b013cdac0716e58918294d0886d73e531a0a7fbfd1
+apps/desktop/Cargo.lock: 6753b27bc88c6c980e62de8652f2c2b4b0fe94ce522df9970824161d51c689e5
 ```
 
 | Ecosystem | Dependency | Version | Licence | Attribution |
@@ -196,7 +196,6 @@ apps/desktop/Cargo.lock: 5e436018324539c0f03ad0b98ab6086022cdc5486c1ed8340a28f7b
 | cargo | crossterm_winapi | 0.9.1 | MIT | T. Post |
 | cargo | crunchy | 0.2.4 | MIT | Eira Fransham <jackefransham@gmail.com> |
 | cargo | crypto-bigint | 0.7.10 | Apache-2.0 OR MIT | RustCrypto Developers |
-| cargo | crypto-bigint | 0.7.6 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | crypto-common | 0.1.7 | MIT OR Apache-2.0 | RustCrypto Developers |
 | cargo | crypto-common | 0.2.2 | MIT OR Apache-2.0 | RustCrypto Developers |
 | cargo | cssparser-macros | 0.7.1 | MPL-2.0 | Simon Sapin <simon.sapin@exyr.org> |
@@ -206,7 +205,6 @@ apps/desktop/Cargo.lock: 5e436018324539c0f03ad0b98ab6086022cdc5486c1ed8340a28f7b
 | cargo | ct-codecs | 1.1.8 | MIT | Frank Denis <github@pureftpd.org> |
 | cargo | ctor | 1.0.13 | Apache-2.0 OR MIT | Matt Mastracci <matthew@mastracci.com> |
 | cargo | ctr | 0.10.1 | MIT OR Apache-2.0 | RustCrypto Developers |
-| cargo | ctutils | 0.4.5 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | ctutils | 0.4.6 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 |  |
 | cargo | curve25519-dalek | 5.1.0 | BSD-3-Clause | Isis Lovecruft <isis@patternsinthevoid.net>, Henry de Valence <hdevalence@hdevalence.ca> |
@@ -296,11 +294,10 @@ apps/desktop/Cargo.lock: 5e436018324539c0f03ad0b98ab6086022cdc5486c1ed8340a28f7b
 | cargo | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | Kornel <kornel@geekhood.net> |
 | cargo | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | David Tolnay <dtolnay@gmail.com> |
 | cargo | earcutr | 0.4.3 | ISC |  |
-| cargo | ecdsa | 0.17.0 | Apache-2.0 OR MIT | RustCrypto Developers |
+| cargo | ecdsa | 0.17.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | ed25519-dalek | 3.0.0 | BSD-3-Clause | isis lovecruft <isis@patternsinthevoid.net>, Tony Arcieri <bascule@gmail.com>, Michael Rosenberg <michael@mrosenberg.pub> |
 | cargo | ed25519 | 3.0.0 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | either | 1.19.0 | MIT OR Apache-2.0 |  |
-| cargo | elliptic-curve | 0.14.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | elliptic-curve | 0.14.3 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | email_address | 0.2.9 | MIT | Simon Johnston <johnstonskj@gmail.com> |
 | cargo | embed-resource | 3.0.11 | MIT | наб <nabijaczleweli@nabijaczleweli.xyz>, Cat Plus Plus <piotrlegnica@piotrl.pl>, Liigo <liigo@qq.com>, azyobuzin <azyobuzin@users.sourceforge.jp>, Peter Atashian <retep998@gmail.com>, pravic <ehysta@gmail.com>, Gabriel Majeri <gabriel.majeri6@gmail.com>, SonnyX, Johan Andersson <repi@repi.se>, Jordan Poles <jpdev.noreply@gmail.com>, MSxDOS <melcodos@gmail.com>, Jim McGrath <jimmc2@gmail.com>, roblabla <unfiltered@roblab.la>, Jasper Bekkers <jasper@traverseresearch.nl>, Richard Markiewicz <rmarkiewicz@devolutions.net>, Emerson de Freitas Barcelos <emersonfxbx@gmail.com>, Li Keqing <me@kaze.ai>, Alexis Bourget <alexis.bourget@gmail.com>, Michael Farrell <micolous+git@gmail.com>, Jacob Okamoto <oko@oko.io>, Marijn Suijten <marijn@traverseresearch.nl>, Lucas Nogueira <lucas@tauri.app>, CharlesChen0823 <yongchen0823@gmail.com>, Daniel Schaefer <dhs@frame.work>, Rene Leonhardt, ssrlive, Kan-Ru Chen <kanru@kanru.info>, Tony <legendmastertony@gmail.com>, Berrysoft <Strawberry_Str@hotmail.com>, Marcus Ahlberg <marcus.ahlberg@kvaser.com> |
@@ -668,7 +665,7 @@ apps/desktop/Cargo.lock: 5e436018324539c0f03ad0b98ab6086022cdc5486c1ed8340a28f7b
 | cargo | ownedbytes | 0.9.0 | MIT | Paul Masurel <paul@quickwit.io>, Pascal Seitz <pascal@quickwit.io> |
 | cargo | p256 | 0.14.0 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | p384 | 0.14.0 | Apache-2.0 OR MIT | RustCrypto Developers, Frank Denis <github@pureftpd.org> |
-| cargo | p521 | 0.14.0 | Apache-2.0 OR MIT | RustCrypto Developers |
+| cargo | p521 | 0.14.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cargo | pageant | 0.2.4 | Apache-2.0 | Eugene <inbox@null.page> |
 | cargo | pageant | 0.2.5 | Apache-2.0 | Eugene <inbox@null.page> |
 | cargo | palette | 0.7.7 | MIT OR Apache-2.0 | Erik Hedvall <hello@erikhedvall.nu> |
@@ -872,8 +869,7 @@ apps/desktop/Cargo.lock: 5e436018324539c0f03ad0b98ab6086022cdc5486c1ed8340a28f7b
 | cargo | serde_derive | 1.0.229 | MIT OR Apache-2.0 | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> |
 | cargo | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> |
 | cargo | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> |
-| cargo | serde_json | 1.0.150 | MIT OR Apache-2.0 | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> |
-| cargo | serde_json | 1.0.151 | MIT OR Apache-2.0 | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> |
+| cargo | serde_json | 1.0.157 | MIT OR Apache-2.0 |  |
 | cargo | serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | David Tolnay <dtolnay@gmail.com> |
 | cargo | serde_repr | 0.1.21 | MIT OR Apache-2.0 | David Tolnay <dtolnay@gmail.com> |
 | cargo | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |  |
