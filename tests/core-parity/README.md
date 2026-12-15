@@ -75,7 +75,11 @@ differ only by it: the stock TypeScript core in a child process (`node packages/
 core behind it (`startProcessTarget`). Both run on the real clock, one after the other in the same home path (so a result
 that names a path under the home is equal), and each replay starts once the engine's recall warm-up has answered
 (`settled`: the front door is ready later than a bare core, which otherwise races the warm-up differently). The two
-replays are compared; the recording is compared too, for information only. `--g1` sends every contract method fixture
+replays are compared. The recording is compared too, for information only. For `bridge.shadow.compare`, G1 checks
+both raw owner replies against the bridge contract. The TypeScript core must report a missing method and the front
+door must refuse the owner with `E_DENIED` and `bridge-principal`. A wrong reply on either side fails even if the
+other side gives the same answer. A control run with a wrong refusal or an unanswered request fails G1
+and cannot mask any differences. `--g1` sends every contract method fixture
 (`packages/rpc-schema/fixtures/methods`, except `core.shutdown`) in one owner session on both legs; `bridge.hello` answers
 differently by design (`G1_EXPECTED`: only the front door serves it, to the legacy core only) and is reported apart, as
 is the one place `G1_EXPECTED_AT` names: the size of the core's log file in `logs.query`, which is larger behind the front
@@ -166,7 +170,9 @@ that is none, no name, and once more after the script wrote another token to the
 the connection that is still open; one other method on that connection and the owner's own `host.secret.get` are
 refused by the TypeScript core on every leg. The answers must be equal, and so must the lines each leg wrote to
 `logs/audit.log`, in order, apart from the time and the lease ids; the same lines are read once more through
-`logs.query`. Who answered has a witness: each leg records the frames its TypeScript core reads and writes (the
+`logs.query`. Each query must match its own file before masking. Within a run of equal timestamps the query
+orders records by the first 16 hex digits of the raw line's SHA-1. After checking that order, the comparison
+matches the returned rows in append order across legs. Each leg records the frames its TypeScript core reads and writes (the
 parity recorder). On the leg where the front door answers, none of the six methods' calls and none of the engine's
 `host.secret.get` calls may reach the TypeScript core, which must have been told of each change instead
 (`legacy.secret.changed`, without its value in the recording); on the other legs every call reaches it and it is told
