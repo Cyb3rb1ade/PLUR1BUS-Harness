@@ -32,5 +32,27 @@
       "packages/core/src/auth/login.ts",
       "packages/core/src/openai-auth/loopback.ts"
     ]
+  },
+  {
+    "id": "P4D-273",
+    "fix": "Enforce the capture credential configuration contract before engine projection.",
+    "decision": "Owner-Entscheidung 05.12.2026, Ü31, Ausnahme von D129",
+    "paths": [
+      "packages/config-schema/src/index.ts",
+      "packages/core/src/config-load.ts",
+      "packages/core/src/config-source.ts",
+      "packages/core/src/engine-config.ts"
+    ]
+  },
+  {
+    "id": "P4D-274",
+    "fix": "Reject invalid chatModels agent names before engine projection.",
+    "decision": "Owner-Entscheidung 15.12.2026, Agentennamen für 7.29.2, Ausnahme von D129",
+    "paths": [
+      "packages/config-schema/src/index.ts",
+      "packages/core/src/config-load.ts",
+      "packages/core/src/config-source.ts",
+      "packages/core/src/engine-config.ts"
+    ]
   }
 ]
