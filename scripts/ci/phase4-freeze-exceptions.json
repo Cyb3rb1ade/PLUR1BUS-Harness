@@ -82,6 +82,7 @@
       "packages/core/src/agents/create.ts",
       "packages/core/src/agents/secrets.ts",
       "packages/core/src/composition/index.ts",
+      "packages/core/src/composition/provider.ts",
       "packages/core/src/core.ts",
       "packages/core/src/decision/client.ts",
       "packages/core/src/decision/system-one.ts",
