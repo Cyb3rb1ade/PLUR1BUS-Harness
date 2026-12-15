@@ -377,6 +377,8 @@ for (const [id, name, paths] of [
   ]],
   ['P4D-276', 'direct source and private search', [
     'packages/config-schema/src/index.ts',
+    'packages/core/src/agents/create.ts',
+    'packages/core/src/agents/secrets.ts',
     'packages/core/src/composition/index.ts',
     'packages/core/src/core.ts',
     'packages/core/src/decision/client.ts',

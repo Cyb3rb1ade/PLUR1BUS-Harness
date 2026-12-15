@@ -78,6 +78,8 @@
     "decision": "Owner-Entscheidung 15.12.2026, Trennung nach Agent und Datenherkunft, Ausnahme von D129",
     "paths": [
       "packages/config-schema/src/index.ts",
+      "packages/core/src/agents/create.ts",
+      "packages/core/src/agents/secrets.ts",
       "packages/core/src/composition/index.ts",
       "packages/core/src/core.ts",
       "packages/core/src/decision/client.ts",
