@@ -150,6 +150,11 @@ fn deleted_row_cannot_authorize_foreign_archive_or_cleanup_replay() {
 
 #[test]
 fn recovery_checks_both_the_original_receipt_and_the_deleted_row() {
+    // Either stamp can establish basic agent ACL. A rollback must still
+    // match the recorded writer on the surviving tombstone.
+    let mut unstamped: Value = serde_json::from_str(ARCHIVE).unwrap();
+    unstamped["storedBy"] = json!("");
+    refused(&unstamped.to_string(), false);
     for key in ["ownerUserId", "storedBy", "id"] {
         let mut swapped: Value = serde_json::from_str(ARCHIVE).unwrap();
         swapped[key] = json!("different");
@@ -173,6 +178,17 @@ fn recovery_checks_both_the_original_receipt_and_the_deleted_row() {
 
 #[test]
 fn absent_row_requires_an_authorized_archive_even_for_a_legacy_receipt() {
+    // The fallback storedBy still authorizes the same private scope.
+    // Only the digest on the original receipt proves the lost agent stamp.
+    let (f, path, _) = interrupted("afterTombstone", false);
+    let mut backup: Value = serde_json::from_str(ARCHIVE).unwrap();
+    let id = backup["id"].as_str().unwrap();
+    assert_eq!(f.routes.store.delete(&[id]).unwrap(), 1);
+    backup["agentId"] = json!("");
+    fs::write(path, backup.to_string()).unwrap();
+    assert_eq!(f.call()["value"]["cards"][0]["outcome"], "kept-modified");
+    assert_eq!(count(&f, RECEIPTS, "unimported"), 0);
+    assert_eq!(count(&f, SIDECAR, "done"), 0);
     for key in ["original", "agentId", "ownerUserId", "storedBy"] {
         let (f, path, expected) = interrupted("afterTombstone", false);
         let mut backup: Value = serde_json::from_str(ARCHIVE).unwrap();
