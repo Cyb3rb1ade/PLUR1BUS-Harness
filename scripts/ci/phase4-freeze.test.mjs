@@ -360,11 +360,23 @@ test('the command line: exit 1 with a readable message on a violation, exit 0 ot
 
 const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
 
-for (const [id, name] of [['P4D-273', 'capture'], ['P4D-274', 'chat model agent name']]) {
-  test(`the ${name} approval covers exactly four source files and must already be on the base`, () => {
+const projectionPaths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
+  'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
+for (const [id, name, paths] of [
+  ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts'].sort()],
+  ['P4D-274', 'chat model agent name', projectionPaths],
+  ['P4D-275', 'shared model privacy', [
+    'packages/core/src/composition/embedding-policy.ts',
+    'packages/core/src/core.ts',
+    'packages/core/src/engine-host-ports.ts',
+    'packages/core/src/engine/host-methods.ts',
+    'packages/core/src/host.ts',
+    'packages/core/src/tools/web/http.ts',
+    'packages/rpc-schema/src/engine-contract.mjs',
+  ]],
+]) {
+  test(`the ${name} approval covers exactly ${paths.length} source files and must already be on the base`, () => {
     const entries = JSON.parse(readFileSync(new URL('./phase4-freeze-exceptions.json', import.meta.url), 'utf8'));
-    const paths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
-      'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
     const approved = entries.filter(e => e.id === id);
     assert.equal(approved.length, 1);
     assert.deepEqual([...approved[0].paths].sort(), paths);
@@ -372,6 +384,8 @@ for (const [id, name] of [['P4D-273', 'capture'], ['P4D-274', 'chat model agent 
     try {
       r.put(EXCEPTION_FILE, JSON.stringify(entries.filter(e => e.id !== id)));
       const before = r.save(`base without the ${name} approval`, AFTER);
+      r.put(EXCEPTION_FILE, JSON.stringify(entries.map(e => e.id === id ? { ...e, paths: paths.slice(1) } : e)));
+      const partial = r.save(`base with a narrower ${name} approval`, AFTER);
       r.put(EXCEPTION_FILE, JSON.stringify(entries));
       const base = r.save(`approve the ${name} paths`, AFTER);
       for (const file of paths) r.put(file, 'fixture');
@@ -379,8 +393,17 @@ for (const [id, name] of [['P4D-273', 'capture'], ['P4D-274', 'chat model agent 
       const early = runGuard(r.dir, ['--base', before, '--head', head]);
       assert.equal(early.code, 1, early.out);
       assert.ok(early.out.includes(`defect not approved: ${id}`), early.out);
+      const narrow = runGuard(r.dir, ['--base', partial, '--head', head]);
+      assert.equal(narrow.code, 1, narrow.out);
+      assert.ok(narrow.out.includes(paths[0]), narrow.out);
       const after = runGuard(r.dir, ['--base', base, '--head', head]);
       assert.equal(after.code, 0, after.out);
+      const outside = id === 'P4D-273' ? 'packages/core/src/core.ts' : 'packages/core/src/agents.ts';
+      r.put(outside, 'unrelated');
+      const broad = r.save(`fix: out of scope\n\nPhase4: defect ${id}`, AFTER);
+      const rejected = runGuard(r.dir, ['--base', base, '--head', broad]);
+      assert.equal(rejected.code, 1, rejected.out);
+      assert.ok(rejected.out.includes(`defect ${id} changes frozen files outside its approved paths`), rejected.out);
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 }
