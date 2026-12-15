@@ -62,10 +62,21 @@ export function flattenPatch(prefix: string, patch: Record<string, unknown>): { 
   // Empty objects have no leaves. Check the whole patch before extracting any sibling.
   const forbidden = inlineCaptureChangePath(prefix, patch);
   if (forbidden) throw new RpcError("E_CONFIG_INVALID", forbidden);
-  for (const key of Object.keys(patch)) {
-    if (!key.includes(".")) continue;
-    const field = inlineCaptureChangePath(`${prefix}.${key}`, undefined);
-    if (field) throw new RpcError("E_CONFIG_INVALID", field);
+  // A dotted key is invalid at either level. Do not echo a descendant
+  // in the segment diagnostic when the host supplies the whole engine patch.
+  const checkDotted = (parent: string, object: object) => {
+    for (const key of Object.keys(object)) {
+      if (!key.includes(".")) continue;
+      const field = inlineCaptureChangePath(`${parent}.${key}`, undefined);
+      if (field) throw new RpcError("E_CONFIG_INVALID", field);
+    }
+  };
+  checkDotted(prefix, patch);
+  if (prefix === "engine") {
+    const options = patch.captureChunkingJev;
+    if (options && typeof options === "object" && !Array.isArray(options)) {
+      checkDotted("engine.captureChunkingJev", options);
+    }
   }
   const out: { key: string; value: unknown }[] = [];
   const walk = (path: string, v: unknown, depth: number) => {

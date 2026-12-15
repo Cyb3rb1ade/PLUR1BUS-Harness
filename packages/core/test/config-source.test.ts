@@ -368,11 +368,17 @@ describe("config source (B7)", () => {
         ["engine.captureChunkingJev.apiKey.child", {}],
         ["engine", { "captureChunkingJev.apiKey.child": {} }],
         ["engine.captureChunkingJev", { "apiKey.child": {} }],
+        ["engine", { captureChunkingJev: { "apiKey.child": apiKey } }],
+        ["engine", { "other.invalid": true, captureChunkingJev: { "apiKey.more.parts": apiKey } }],
       ] as const) {
         assert.throws(() => apply(prefix, patch), { error: "E_CONFIG_INVALID", message: field });
       }
     }
     assert.equal(sent, 0);
+    assert.throws(() => apply("engine", { captureChunkingJev: { "apiKeyEnv.child": {} } }),
+      /configuration patch key "apiKeyEnv.child" is not a valid key/);
+    assert.throws(() => apply("engine", { other: { "apiKey.child": {} } }),
+      /configuration patch key "apiKey.child" is not a valid key/);
     assert.deepEqual(flattenPatch("engine", { captureChunkingJev: { apiKeyEnv: "CAPTURE_REFERENCE" } }),
       [{ key: "engine.captureChunkingJev.apiKeyEnv", value: "CAPTURE_REFERENCE" }]);
   });

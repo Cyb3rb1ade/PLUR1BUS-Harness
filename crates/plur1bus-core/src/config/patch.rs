@@ -90,6 +90,20 @@ pub fn flatten_patch(
     if let Some(field) = forbidden {
         return Err(PatchError(field.to_owned()));
     }
+    // The host also submits the whole engine patch. Handle a literal dotted
+    // descendant before a generic segment error can include its suffix.
+    if prefix == "engine" {
+        if let Some(Value::Object(options)) = patch.get("captureChunkingJev") {
+            for child in options.keys().filter(|name| name.contains('.')) {
+                let path = format!("engine.captureChunkingJev.{child}");
+                if let Some(field) =
+                    plur1bus_config::inline_capture_change_path(&path, &Value::Null)
+                {
+                    return Err(PatchError(field.to_owned()));
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
     for (k, v) in patch {
         walk(prefix, format!("{prefix}.{}", segment(k)?), v, 0, &mut out)?;
@@ -125,12 +139,30 @@ mod tests {
                 ("engine.captureChunkingJev.apiKey.child", json!({})),
                 ("engine", json!({"captureChunkingJev.apiKey.child":{}})),
                 ("engine.captureChunkingJev", json!({"apiKey.child":{}})),
+                (
+                    "engine",
+                    json!({"captureChunkingJev":{"apiKey.child":api_key}}),
+                ),
+                (
+                    "engine",
+                    json!({"a.invalid":true,"captureChunkingJev":{"apiKey.more.parts":api_key}}),
+                ),
             ] {
                 assert_eq!(
                     flatten_patch(prefix, &map(patch)).unwrap_err().0,
                     "/engine/captureChunkingJev/apiKey"
                 );
             }
+        }
+        for (object, child) in [
+            ("captureChunkingJev", "apiKeyEnv.child"),
+            ("other", "apiKey.child"),
+        ] {
+            let patch = map(json!({ (object): {(child): {}} }));
+            assert_eq!(
+                flatten_patch("engine", &patch).unwrap_err().0,
+                format!("configuration patch key \"{child}\" is not a valid key")
+            );
         }
         assert_eq!(
             flatten_patch(
