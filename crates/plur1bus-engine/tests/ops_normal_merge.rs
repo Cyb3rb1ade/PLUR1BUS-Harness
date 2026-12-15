@@ -196,7 +196,7 @@ fn host_decision_and_embedding_commit_one_archived_merge() {
     let p = f.host.params.lock().unwrap();
     assert_eq!(p[0].model.as_deref(), Some("synthetic/model"));
     assert!(p[0].temperature.is_none());
-    assert_eq!(p[0].max_tokens.as_ref().unwrap().as_u64(), Some(300));
+    assert_eq!(p[0].max_tokens.as_ref().unwrap().as_u64(), Some(450));
     assert!(result.archive_path.is_file());
 }
 #[test]
