@@ -22,7 +22,7 @@ const MAX_DEPTH: usize = 64;
 pub enum ConfigLoadError {
     /// `ConfigInvalid`: the file (or value) is not an acceptable configuration. `errors` never quote file content.
     Invalid {
-        /// The path of the file.
+        /// The path of the file, empty for a field-only diagnostic.
         path: PathBuf,
         /// The error list.
         errors: Vec<String>,
@@ -32,6 +32,13 @@ pub enum ConfigLoadError {
 }
 
 impl ConfigLoadError {
+    pub(super) fn field_only(field: &str) -> Self {
+        Self::Invalid {
+            path: PathBuf::new(),
+            errors: vec![field.to_owned()],
+        }
+    }
+
     fn invalid(path: &Path, errors: Vec<String>) -> Self {
         Self::Invalid {
             path: path.to_path_buf(),
@@ -52,7 +59,10 @@ impl std::fmt::Display for ConfigLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid { path, errors } => {
-                write!(f, "{}: {}", path.display(), errors.join("; "))
+                if !path.as_os_str().is_empty() {
+                    write!(f, "{}: ", path.display())?;
+                }
+                f.write_str(&errors.join("; "))
             }
             Self::Io(e) => write!(f, "{e}"),
         }
@@ -118,6 +128,9 @@ pub struct Validated {
 /// `validateConfig` with the warnings of its `ok` result. Never panics: a value the schema walk cannot handle is reported
 /// as invalid.
 pub fn validate_config_with_warnings(value: &Value) -> Result<Validated, Vec<String>> {
+    if let Some(field) = plur1bus_config::inline_capture_credential_path(value) {
+        return Err(vec![field.to_owned()]);
+    }
     let bad = structure_errors(value);
     if !bad.is_empty() {
         return Err(bad);
@@ -243,6 +256,9 @@ fn migrate(value: &Value) -> Migrated {
 }
 
 fn migrate_checked(path: &Path, raw: &Value) -> Result<Migrated, ConfigLoadError> {
+    if let Some(field) = plur1bus_config::inline_capture_credential_path(raw) {
+        return Err(ConfigLoadError::field_only(field));
+    }
     let bad = structure_errors(raw);
     if !bad.is_empty() {
         return Err(ConfigLoadError::invalid(path, bad));
@@ -328,6 +344,25 @@ mod tests {
             Err(e @ ConfigLoadError::Invalid { .. }) => e.errors().to_vec(),
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn capture_credential_is_refused_before_scanning_or_migrating_the_file() {
+        let (_d, p) = file();
+        let raw = r#"{"engine":{"captureChunkingJev":{"apiKey":{"nested":{"__proto__":{}}}}}}"#;
+        fs::write(&p, raw).unwrap();
+        let field = "/engine/captureChunkingJev/apiKey";
+        let value = serde_json::from_str(raw).unwrap();
+        assert_eq!(validate_config(&value).unwrap_err(), [field]);
+        for error in [
+            load_config(&p).unwrap_err(),
+            read_config_file(&p).unwrap_err(),
+        ] {
+            assert_eq!(error.errors(), [field]);
+            assert_eq!(error.to_string(), field);
+        }
+        assert_eq!(fs::read_to_string(&p).unwrap(), raw);
+        assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

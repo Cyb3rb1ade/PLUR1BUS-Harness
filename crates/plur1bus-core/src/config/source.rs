@@ -408,10 +408,12 @@ impl Shared {
                 Some(valid)
             }
             Err(errors) => {
-                self.warn(
-                    &format!("{what} is invalid; ignored"),
-                    json!({ "revision": revision, "errors": errors }),
-                );
+                let details = if plur1bus_config::inline_capture_credential_path(config).is_some() {
+                    json!({ "errors": errors })
+                } else {
+                    json!({ "revision": revision, "errors": errors })
+                };
+                self.warn(&format!("{what} is invalid; ignored"), details);
                 None
             }
         }
@@ -856,10 +858,16 @@ impl ConfigSource {
                 );
             }
         }
-        let snapshot = first.as_ref().and_then(|watch| {
+        let snapshot = if let Some(watch) = &first {
             let (config, revision) = watch.snapshot();
+            if let Some(field) = plur1bus_config::inline_capture_credential_path(&config) {
+                watch.close();
+                return Err(ConfigLoadError::field_only(field));
+            }
             shared.accept(&config, &revision, "supervisor configuration", false)
-        });
+        } else {
+            None
+        };
         if snapshot.is_none() {
             if let Some(watch) = first.take() {
                 watch.close();
@@ -1388,6 +1396,44 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [["debug", "warn", "core.logLevel"]]);
         assert_eq!(source.revision(), Some(revision));
         assert_eq!(level(&source.current()), "warn");
+    }
+
+    #[test]
+    fn capture_credential_in_first_snapshot_closes_the_watch_without_file_fallback() {
+        let home = home_with(Some(&defaults()));
+        let log = Arc::new(Capture::default());
+        let mut bad = defaults();
+        bad["engine"]["captureChunkingJev"] = json!({"apiKey": null});
+        let watch = FakeWatch::new(bad);
+        let result = ConfigSource::open(options(&home, &Supervisor::offering(&watch), &log));
+        let Err(error) = result else {
+            panic!("an invalid capture credential must stop supervised startup");
+        };
+        let field = "/engine/captureChunkingJev/apiKey";
+        assert_eq!(error.errors(), [field]);
+        assert_eq!(error.to_string(), field);
+        assert!(watch.closed());
+    }
+
+    #[test]
+    fn capture_credential_push_preserves_revision_and_accepts_the_next_reference() {
+        let watch = FakeWatch::new(defaults());
+        let (_home, log, source) = supervised(&defaults(), &watch);
+        let before = source.revision();
+        let mut next = defaults();
+        next["engine"]["captureChunkingJev"] = json!({"apiKeyEnv": "CAPTURE_REFERENCE"});
+        let mut bad = next.clone();
+        bad["engine"]["captureChunkingJev"]["apiKey"] = json!({"nested": {"__proto__": {}}});
+        watch.push(bad);
+        assert_eq!(source.revision(), before);
+        assert_eq!(source.current(), defaults());
+        assert_eq!(
+            log.fields("pushed configuration is invalid; ignored"),
+            json!({"errors": ["/engine/captureChunkingJev/apiKey"]})
+        );
+        let revision = watch.push(next.clone());
+        assert_eq!(source.revision(), Some(revision));
+        assert_eq!(source.current(), next);
     }
 
     #[test]

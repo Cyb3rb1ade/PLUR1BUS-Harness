@@ -137,10 +137,36 @@ fn capture_credential_schema_accepts_the_reference_and_rejects_the_inline_field(
     config["engine"]["captureChunkingJev"] = json!({ "apiKeyEnv": "CAPTURE_REFERENCE" });
     validate(&config).unwrap();
     config["engine"]["captureChunkingJev"]["apiKey"] = Value::Null;
-    let errors = validate(&config).unwrap_err();
+    let errors = plur1bus_config::schema_errors(&config);
     assert!(errors
         .iter()
         .any(|e| e.starts_with("/engine/captureChunkingJev/apiKey ")));
+}
+
+#[test]
+fn capture_credential_errors_are_path_only_for_files_and_atomic_changes() {
+    let path = "/engine/captureChunkingJev/apiKey";
+    let config = defaults();
+    for value in [
+        Value::Null,
+        json!(false),
+        json!(0),
+        json!(""),
+        json!({"nested": []}),
+    ] {
+        let mut bad = config.clone();
+        bad["engine"]["captureChunkingJev"] = json!({"apiKey": value});
+        assert_eq!(validate(&bad).unwrap_err(), [path]);
+        let error = plur1bus_config::parse(&bad.to_string()).unwrap_err();
+        assert!(matches!(error, ConfigError::Invalid(errors) if errors == [path]));
+        let changes = [
+            ("core.logLevel".into(), json!("debug")),
+            ("engine.captureChunkingJev.apiKey".into(), value),
+        ];
+        let error = set_many(&config, &changes).unwrap_err();
+        assert!(matches!(error, ConfigError::Invalid(errors) if errors == [path]));
+        assert_eq!(config, defaults());
+    }
 }
 
 #[test]

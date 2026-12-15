@@ -32,6 +32,12 @@ pub const SCHEMA_JSON: &str =
     include_str!("../../../packages/config-schema/schema/config.schema.json");
 pub type Config = Value;
 
+/// Check for the member itself, including a JSON null, without walking its contents.
+pub fn inline_capture_credential_path(config: &Value) -> Option<&'static str> {
+    const FIELD: &str = "/engine/captureChunkingJev/apiKey";
+    config.pointer(FIELD).map(|_| FIELD)
+}
+
 #[derive(Debug)]
 pub enum ConfigError {
     NotJson(String),

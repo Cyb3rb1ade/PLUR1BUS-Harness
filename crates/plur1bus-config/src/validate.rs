@@ -191,6 +191,9 @@ fn voice_error(cfg: &Value) -> Option<String> {
 /// applies them: compaction ratios, recall budgets, break-glass reason lengths, the media and captioning privacy
 /// acknowledgments, the voice budget. Returns the configuration with the defaults filled in.
 pub fn validate_filled(value: &Value) -> Result<Value, Vec<String>> {
+    if let Some(field) = crate::inline_capture_credential_path(value) {
+        return Err(vec![field.to_owned()]);
+    }
     let apple = crate::model_context_errors(value, None);
     if !apple.is_empty() {
         return Err(apple);

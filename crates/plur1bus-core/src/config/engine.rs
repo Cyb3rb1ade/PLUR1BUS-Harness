@@ -119,6 +119,9 @@ pub fn build_engine_config(
     engine_schema: &Value,
     catalog: &dyn EngineCatalog,
 ) -> Result<Map<String, Value>, PolicyError> {
+    if let Some(field) = plur1bus_config::inline_capture_credential_path(cfg) {
+        return Err(PolicyError::new("E_INVALID_PARAMS", field, None));
+    }
     assert_shared_engine_privacy(cfg, None)?;
     let mut passthrough = obj(cfg.get("engine"));
     let override_path = passthrough.get("baseDbPathOverride").cloned();
@@ -519,6 +522,17 @@ mod tests {
 
     fn build(cfg: &Value) -> Result<Map<String, Value>, PolicyError> {
         build_engine_config(cfg, &layout(), &schema(), &NoCatalog)
+    }
+
+    #[test]
+    fn capture_credential_is_refused_before_projection_but_the_reference_is_preserved() {
+        let mut cfg = defaults();
+        let option = json!({"apiKeyEnv": "CAPTURE_REFERENCE"});
+        cfg["engine"]["captureChunkingJev"] = option.clone();
+        assert_eq!(build(&cfg).unwrap()["captureChunkingJev"], option);
+        cfg["engine"]["captureChunkingJev"]["apiKey"] = Value::Null;
+        let error = build(&cfg).unwrap_err();
+        assert_eq!(error.message, "/engine/captureChunkingJev/apiKey");
     }
 
     #[test]
