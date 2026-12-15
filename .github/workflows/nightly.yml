@@ -64,6 +64,11 @@ jobs:
         run: |
           cargo build --locked --release -p plur1bus-engine
           node --use-env-proxy scripts/release/onnx-runtime.mjs --target-directory target --output-directory target/release
+      # The native engine only reads local artifacts. Verify restored files and fill a cold cache before timing startup.
+      - name: prepare and verify pinned Rust model artifacts
+        if: matrix.engine == 'rust'
+        timeout-minutes: 11
+        run: node scripts/ci/prepare-real-models.mjs
       - name: system test (real models)
         run: node --experimental-strip-types --test --test-timeout=300000 tests/system/two-session-recall.test.ts
         timeout-minutes: 30
