@@ -171,22 +171,40 @@ pub(super) async fn patch_content(
         .get_mut()
         .await
         .map_err(|_| StoreError::Unavailable)?;
-    same_layout(&current, &schema)?;
-    let mut builder = lance::dataset::UpdateBuilder::new(Arc::new(current.clone()))
-        .conflict_retries(0)
-        .update_where(&predicate)
-        .map_err(|e| lance_error(&e))?;
-    for (name, value) in values {
-        builder = builder.set(name, &value).map_err(|e| lance_error(&e))?;
+    // A concurrent metadata edit can conflict even when the content is
+    // unchanged. Recheck the schema and keep the original content predicate
+    // on every fresh snapshot. A different body must never be rebound here.
+    for attempt in 0..3 {
+        if attempt != 0 {
+            current
+                .checkout_latest()
+                .await
+                .map_err(|e| lance_error(&e))?;
+        }
+        same_layout(&current, &schema)?;
+        let mut builder = lance::dataset::UpdateBuilder::new(Arc::new(current.clone()))
+            .conflict_retries(0)
+            .update_where(&predicate)
+            .map_err(|e| lance_error(&e))?;
+        for (name, value) in &values {
+            builder = builder.set(name, value).map_err(|e| lance_error(&e))?;
+        }
+        match builder
+            .build()
+            .map_err(|e| lance_error(&e))?
+            .execute()
+            .await
+            .map_err(|e| lance_error(&e))
+        {
+            Ok(result) => {
+                *current = result.new_dataset.as_ref().clone();
+                return usize::try_from(result.rows_updated).map_err(|_| StoreError::Corrupt);
+            }
+            Err(StoreError::Busy) => continue,
+            Err(error) => return Err(error),
+        }
     }
-    let result = builder
-        .build()
-        .map_err(|e| lance_error(&e))?
-        .execute()
-        .await
-        .map_err(|e| lance_error(&e))?;
-    *current = result.new_dataset.as_ref().clone();
-    usize::try_from(result.rows_updated).map_err(|_| StoreError::Corrupt)
+    Err(StoreError::Busy)
 }
 
 pub(super) async fn delete_capture(
