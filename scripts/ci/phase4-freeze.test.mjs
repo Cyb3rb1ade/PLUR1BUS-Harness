@@ -360,28 +360,30 @@ test('the command line: exit 1 with a readable message on a violation, exit 0 ot
 
 const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
 
-test('the capture approval covers exactly four source files and must already be on the base', () => {
-  const entries = JSON.parse(readFileSync(new URL('./phase4-freeze-exceptions.json', import.meta.url), 'utf8'));
-  const paths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
-    'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
-  const approved = entries.filter(e => e.id === 'P4D-273');
-  assert.equal(approved.length, 1);
-  assert.deepEqual([...approved[0].paths].sort(), paths);
-  const r = repo();
-  try {
-    r.put(EXCEPTION_FILE, JSON.stringify(entries.filter(e => e.id !== 'P4D-273')));
-    const before = r.save('base without the capture approval', AFTER);
-    r.put(EXCEPTION_FILE, JSON.stringify(entries));
-    const base = r.save('approve the capture paths', AFTER);
-    for (const file of paths) r.put(file, 'fixture');
-    const head = r.save('fix: fixture\n\nPhase4: defect P4D-273', AFTER);
-    const early = runGuard(r.dir, ['--base', before, '--head', head]);
-    assert.equal(early.code, 1, early.out);
-    assert.match(early.out, /defect not approved: P4D-273/);
-    const after = runGuard(r.dir, ['--base', base, '--head', head]);
-    assert.equal(after.code, 0, after.out);
-  } finally { rmSync(r.dir, { recursive: true, force: true }); }
-});
+for (const [id, name] of [['P4D-273', 'capture'], ['P4D-274', 'chat model agent name']]) {
+  test(`the ${name} approval covers exactly four source files and must already be on the base`, () => {
+    const entries = JSON.parse(readFileSync(new URL('./phase4-freeze-exceptions.json', import.meta.url), 'utf8'));
+    const paths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
+      'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
+    const approved = entries.filter(e => e.id === id);
+    assert.equal(approved.length, 1);
+    assert.deepEqual([...approved[0].paths].sort(), paths);
+    const r = repo();
+    try {
+      r.put(EXCEPTION_FILE, JSON.stringify(entries.filter(e => e.id !== id)));
+      const before = r.save(`base without the ${name} approval`, AFTER);
+      r.put(EXCEPTION_FILE, JSON.stringify(entries));
+      const base = r.save(`approve the ${name} paths`, AFTER);
+      for (const file of paths) r.put(file, 'fixture');
+      const head = r.save(`fix: fixture\n\nPhase4: defect ${id}`, AFTER);
+      const early = runGuard(r.dir, ['--base', before, '--head', head]);
+      assert.equal(early.code, 1, early.out);
+      assert.ok(early.out.includes(`defect not approved: ${id}`), early.out);
+      const after = runGuard(r.dir, ['--base', base, '--head', head]);
+      assert.equal(after.code, 0, after.out);
+    } finally { rmSync(r.dir, { recursive: true, force: true }); }
+  });
+}
 
 test('the command line rejects a defect approved only on the PR branch', () => {
   const r = repo();

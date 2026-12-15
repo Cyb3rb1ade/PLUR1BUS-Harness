@@ -36,7 +36,7 @@ On 2026-11-07 (D129) the owner tightened the path:
    - Each step is backed by parity gates (contract fixtures, transcripts, system runs).
    - There is no big-bang rewrite and no long dual implementation.
    - Phase 4 runs alongside the Rust engine programme. 0.1 waits for both the Phase 4 cut and RE-11.
-3. **No TypeScript fixes (D129).** The owner authorized four exceptions on 2026-11-18 and the capture configuration check (P4D-273) on 2026-12-05. The [Phase 4 freeze exception list](../../scripts/ci/phase4-freeze-exceptions.json) records their scope.
+3. **No TypeScript fixes (D129).** The owner authorized four exceptions on 2026-11-18, the capture configuration check (P4D-273) on 2026-12-05 and validation of agent names in `chatModels` (P4D-274) on 2026-12-15. The [Phase 4 freeze exception list](../../scripts/ci/phase4-freeze-exceptions.json) records their scope.
    - A defect commit must use one exact `Phase4: defect P4D-NN` or `Phase4: defect P4D-NNN` trailer and change at least one frozen source file. Every frozen source path it changes must appear in that defect's entry.
    - The freeze guard reads the exception list from the PR's base commit. A base commit without the file grants zero exceptions. Merge any owner-approved list additions or path changes separately before they can authorize a fix.
    - A defect found in TypeScript core code pulls the component's Phase 4 package forward.
