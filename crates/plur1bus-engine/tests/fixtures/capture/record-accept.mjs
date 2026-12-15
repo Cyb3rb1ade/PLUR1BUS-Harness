@@ -1,41 +1,23 @@
 /** Records public Engine.capture admission/results from verified Node sources (RE-05/T1). */
-import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { useInstalledEngine, engineSourceHashes } from "../helpers/installed-engine.mjs";
+import { hashEmbedder } from "../helpers/embeddings.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire, registerHooks } from "node:module";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const pin = "9f34008c143c5da87b2194b5a28442b407ff8ba7";
-const source = process.env.PLUR1BUS_ENGINE_SRC;
-const gitRoot = process.env.PLUR1BUS_ENGINE_GIT;
-if (!source || !gitRoot || process.version !== "v24.21.0") {
-  throw new Error("Node 24.21.0, PLUR1BUS_ENGINE_SRC and read-only PLUR1BUS_ENGINE_GIT are required");
-}
+const { pin, root: source, require: installed } = useInstalledEngine();
 const here = dirname(fileURLToPath(import.meta.url));
-const git = (...args) => execFileSync("git", ["-C", gitRoot, ...args], { maxBuffer: 16 * 1024 * 1024 });
-const sha = (value) => createHash("sha256").update(value).digest("hex");
-const marker = ["open", "claw"].join("");
-const files = git("ls-tree", "-r", "--name-only", pin, "engine", "lib", "package.json", `${marker}.plugin.json`)
-  .toString().trim().split("\n").filter((name) => /\.(js|json)$/.test(name));
-files.push("tests/helpers/hash-embedder.js");
-const hashes = [];
-for (const name of files) {
-  const expected = sha(git("show", `${pin}:${name}`));
-  if (sha(readFileSync(join(source, name))) !== expected) throw new Error("pinned source hash mismatch");
-  hashes.push({ pathParts: name.split(marker), sha256: expected });
-}
-const require = createRequire(resolve(here, "../../../../../packages/core/package.json"));
-const installed = createRequire(require.resolve("@cyb3rb1ade/plur1bus-memory/package.json"));
+const hashes = engineSourceHashes(source);
 const dependencies = new Map(["@lancedb/lancedb", "apache-arrow", "openai", "@huggingface/transformers"]
   .map((name) => [name, pathToFileURL(installed.resolve(name)).href]));
 registerHooks({ resolve(specifier, context, next) {
   return dependencies.has(specifier) ? { shortCircuit: true, url: dependencies.get(specifier) } : next(specifier, context);
 } });
 const load = (name) => import(pathToFileURL(join(source, name)));
-const [{ createEngine }, { createStubHost }, { hashEmbedder }] = await Promise.all([
-  load("engine/create-engine.js"), load("lib/host-services.js"), load("tests/helpers/hash-embedder.js"),
+const [{ createEngine }, { createStubHost }] = await Promise.all([
+  load("engine/create-engine.js"), load("lib/host-services.js"),
 ]);
 const cases = [
   { name: "incognito", patch: { incognito: true } },

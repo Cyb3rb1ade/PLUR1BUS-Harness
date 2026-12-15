@@ -19,6 +19,53 @@ export const groups = {
   ],
 };
 
+const macCliUnitTargets = [
+  ['plur1bus', 'bin', 'plur1bus'],
+  ['plur1bus', 'bin', 'plur1bus-sandbox-limits'],
+  ['plur1bus-remote-fs', 'bin', 'plur1bus-remote-fs'],
+  ['plur1bus-remote-fs', 'lib', 'plur1bus_remote_fs'],
+  ['plur1bus-tools', 'bin', 'plur1bus-tools'],
+  ['plur1bus-tools', 'lib', 'plur1bus_tools'],
+];
+const macCliBinaryNames = new Set(macCliUnitTargets.filter(([, kind]) => kind === 'bin').map(([, , name]) => name));
+
+export function macCliRoute(metadata, shardPackages) {
+  if (shardPackages !== undefined && shardPackages !== groups.cli.join(' ')) return 'full';
+  if (!Array.isArray(metadata?.packages) || !Array.isArray(metadata.workspace_members)) return 'full';
+  const members = new Set(metadata.workspace_members);
+  const packages = metadata.packages.filter(pkg => members.has(pkg.id) && groups.cli.includes(pkg.name));
+  if (packages.length !== groups.cli.length || new Set(packages.map(pkg => pkg.name)).size !== groups.cli.length) return 'full';
+
+  const remaining = new Set(macCliUnitTargets.map(target => target.join('/')));
+  const integrations = new Set();
+  for (const pkg of packages) {
+    if (!Array.isArray(pkg.targets)) return 'full';
+    for (const target of pkg.targets) {
+      if (!Array.isArray(target.kind) || target.kind.length !== 1 || typeof target.name !== 'string'
+          || typeof target.test !== 'boolean') return 'full';
+      const requiredFeatures = target['required-features'];
+      if (requiredFeatures !== undefined && (!Array.isArray(requiredFeatures) || requiredFeatures.length)) return 'full';
+
+      const [kind] = target.kind;
+      if (!target.test) {
+        // Explicit selectors can include targets Cargo would omit from --tests.
+        if (kind === 'bin' && !macCliBinaryNames.has(target.name)) continue;
+        if (['example', 'bench', 'custom-build'].includes(kind)) continue;
+        return 'full';
+      }
+
+      const key = [pkg.name, kind, target.name].join('/');
+      if (kind === 'test') {
+        if (integrations.has(key)) return 'full';
+        integrations.add(key);
+      } else if (!remaining.delete(key)) {
+        return 'full';
+      }
+    }
+  }
+  return remaining.size === 0 && integrations.size > 0 ? 'split' : 'full';
+}
+
 export function rustShardMatrix() {
   const include = Object.entries(groups).map(([shard, packages]) => ({ shard, packages: packages.join(' ') }));
   include.push({ shard: 'doctests', packages: '' });
@@ -48,8 +95,20 @@ export function verifyPartition(metadata, partition = groups) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cwd = fileURLToPath(new URL('../../', import.meta.url));
-  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', '--no-deps'],
-    { cwd, encoding: 'utf8' }));
-  const count = verifyPartition(metadata);
-  console.log(`Rust test shards cover all ${count} workspace packages exactly once; doctests run separately`);
+  const args = ['metadata', '--locked', '--format-version', '1', '--no-deps'];
+  if (process.argv[2] === '--mac-cli-route') {
+    let route = 'full';
+    try {
+      const metadata = JSON.parse(execFileSync('cargo', [...args, '--offline'],
+        { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 }));
+      route = macCliRoute(metadata, process.env.SHARD_PACKAGES);
+    } catch {
+      // The unfiltered Cargo invocation remains available if metadata cannot be read.
+    }
+    console.log(route);
+  } else {
+    const metadata = JSON.parse(execFileSync('cargo', args, { cwd, encoding: 'utf8' }));
+    const count = verifyPartition(metadata);
+    console.log(`Rust test shards cover all ${count} workspace packages exactly once; doctests run separately`);
+  }
 }
