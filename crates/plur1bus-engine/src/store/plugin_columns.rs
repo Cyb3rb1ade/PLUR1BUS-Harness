@@ -232,6 +232,7 @@ pub(super) async fn merge_preserving(
     schema: SchemaRef,
     rows: Vec<MemoryRow>,
     values: Vec<Value>,
+    predecessor: Option<MemoryRow>,
 ) -> Result<(), StoreError> {
     let columns = schema
         .fields()
@@ -247,7 +248,14 @@ pub(super) async fn merge_preserving(
             .await
             .map_err(|_| StoreError::Unavailable)?;
         same_layout(&current, &schema)?;
-        let values = with_existing(&current, &rows, values.clone(), &columns).await?;
+        let values = with_existing(
+            &current,
+            &rows,
+            values.clone(),
+            &columns,
+            predecessor.as_ref(),
+        )
+        .await?;
         let batch = row::values_to_batch(&rows, &values, schema.clone())?;
         let mut merge = MergeInsertBuilder::try_new(Arc::new(current.clone()), vec!["id".into()])
             .map_err(|error| lance_error(&error))?;
@@ -279,6 +287,7 @@ async fn with_existing(
     rows: &[MemoryRow],
     mut values: Vec<Value>,
     columns: &[&str],
+    predecessor: Option<&MemoryRow>,
 ) -> Result<Vec<Value>, StoreError> {
     let links = columns.contains(&"sourceMessageId");
     let projection = std::iter::once("id")
@@ -289,12 +298,15 @@ async fn with_existing(
     for group in rows.chunks(128) {
         let ids = group
             .iter()
+            .chain(predecessor)
             .map(|row| super::filter::sql_string(&row.id))
             .collect::<Vec<_>>()
             .join(", ");
         let mut scan = dataset.scan();
-        scan.project(&projection)
-            .map_err(|error| lance_error(&error))?;
+        if predecessor.is_none() {
+            scan.project(&projection)
+                .map_err(|error| lance_error(&error))?;
+        }
         scan.filter(&format!("id IN ({ids})"))
             .map_err(|error| lance_error(&error))?;
         let mut stream = scan
@@ -313,6 +325,21 @@ async fn with_existing(
                 }
             }
         }
+    }
+    if let Some(old) = predecessor {
+        // Never copy a stale or foreign row, or overwrite an occupied target.
+        // Both reads and the guarded merge use this same Lance snapshot.
+        let [next] = rows else {
+            return Err(StoreError::InvalidInput);
+        };
+        let source = existing.remove(&old.id).ok_or(StoreError::Busy)?;
+        let actual = row::decode_row(source.clone())?;
+        if !existing.is_empty()
+            || row::row_values(&[actual])? != row::row_values(std::slice::from_ref(old))?
+        {
+            return Err(StoreError::Busy);
+        }
+        existing.insert(next.id.clone(), source);
     }
     for (row, value) in rows.iter().zip(&mut values) {
         if let Some(previous) = existing.get(&row.id) {

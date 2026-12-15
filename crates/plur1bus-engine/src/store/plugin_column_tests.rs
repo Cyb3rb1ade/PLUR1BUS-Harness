@@ -2,6 +2,125 @@
 #![allow(clippy::unwrap_used, reason = "physical store assertions")]
 use super::{plugin_store, RowPatch, Store};
 #[test]
+fn d139_private_successor_uses_only_the_verified_original_and_same_owner() {
+    use super::OpenMode;
+    use plugin_store::{make_fixture, physical_row, Form, ID};
+    let temp = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for form in [Form::Current, Form::CurrentNull, Form::UpgradedBase] {
+        let base = temp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join(format!("{form:?}"));
+        rt.block_on(make_fixture(&base, form, false));
+        let store = Store::open(&base, OpenMode::ReadWrite, None).unwrap();
+        let old = store.get(ID).unwrap().unwrap();
+        let before = rt.block_on(physical_row(&base, ID));
+        let mut next = old.clone();
+        next.previous_version = ID.into();
+        next.id = "00000000-0000-4000-8000-000000000031".into();
+        next.version_number = 2.into();
+        store.upsert_successor(&old, &next).unwrap();
+        assert_eq!(rt.block_on(physical_row(&base, &next.id)), before);
+        for (index, field) in ["text", "summary"].into_iter().enumerate() {
+            let mut changed = next.clone();
+            changed.id = format!("00000000-0000-4000-8000-00000000004{index}");
+            if field == "text" {
+                changed.text = "revision".into();
+            } else {
+                changed.summary = "revision".into();
+            }
+            store.upsert_successor(&old, &changed).unwrap();
+            let after = rt.block_on(physical_row(&base, &changed.id));
+            assert_eq!(after.0, before.0);
+            for (i, (a, b)) in after.1.iter().zip(&before.1).enumerate() {
+                if i == 10 {
+                    assert_eq!(
+                        a.as_ref(),
+                        &arrow_array::StringArray::from(vec![""]) as &dyn arrow_array::Array
+                    );
+                } else {
+                    assert_eq!(a, b, "{form:?} column {i}");
+                }
+            }
+        }
+        // An ordinary insert carrying a previousVersion string has no authority.
+        let mut forged = next.clone();
+        forged.id = "00000000-0000-4000-8000-000000000032".into();
+        store.upsert(std::slice::from_ref(&forged)).unwrap();
+        let fresh = rt.block_on(physical_row(&base, &forged.id));
+        assert_ne!(fresh, before);
+        assert!(store.upsert_successor(&old, &forged).is_err());
+        assert_eq!(rt.block_on(physical_row(&base, &forged.id)), fresh);
+        assert_eq!(rt.block_on(physical_row(&base, ID)), before);
+    }
+}
+
+#[test]
+fn d139_private_successor_refuses_stale_content_and_foreign_bindings() {
+    use super::OpenMode;
+    use plugin_store::{make_fixture, Form, ID};
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(make_fixture(&base, Form::Current, false));
+    let store = Store::open(&base, OpenMode::ReadWrite, None).unwrap();
+    let old = store.get(ID).unwrap().unwrap();
+    let mut next = old.clone();
+    next.previous_version = ID.into();
+    next.id = "00000000-0000-4000-8000-000000000033".into();
+    for field in [
+        "scope",
+        "agentId",
+        "storedBy",
+        "workspaceId",
+        "workspaceKey",
+        "ownerUserId",
+        "previousVersion",
+    ] {
+        let mut foreign = serde_json::to_value(&next).unwrap();
+        foreign[field] = serde_json::json!("other");
+        assert!(
+            store
+                .upsert_successor(&old, &serde_json::from_value(foreign).unwrap())
+                .is_err(),
+            "{field}"
+        );
+        assert!(store.get(&next.id).unwrap().is_none());
+    }
+    let mut stale = old.clone();
+    stale.text = "older".into();
+    assert!(store.upsert_successor(&stale, &next).is_err());
+    assert!(store.get(&next.id).unwrap().is_none());
+    let mut cycle = next.clone();
+    cycle.id = ID.into();
+    assert_eq!(
+        store.upsert_successor(&old, &cycle),
+        Err(crate::contract::StoreError::InvalidInput)
+    );
+    let mut source = old.clone();
+    let mut target = next.clone();
+    source.scope = "workspace".into();
+    target.scope = source.scope.clone();
+    assert_eq!(
+        store.upsert_successor(&source, &target),
+        Err(crate::contract::StoreError::InvalidInput)
+    );
+    let shared = base.join("shared-fixture");
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(make_fixture(&shared, Form::Current, true));
+    let shared = Store::open_shared_write(&shared).unwrap();
+    assert_eq!(
+        shared.upsert_successor(&old, &next),
+        Err(crate::contract::StoreError::InvalidInput)
+    );
+    assert!(shared.get(&next.id).unwrap().is_none());
+}
+
+#[test]
 fn d139_a_stale_content_patch_cannot_detach_another_rows_source() {
     use super::OpenMode;
     use plugin_store::{make_fixture, physical_row, Form, ID};

@@ -956,6 +956,14 @@ impl Store {
     }
     /// Merge rows on their ID; success is returned only after Lance commits.
     pub fn upsert(&self, rows: &[MemoryRow]) -> Result<(), StoreError> {
+        self.upsert_checked(rows, None)
+    }
+
+    fn upsert_checked(
+        &self,
+        rows: &[MemoryRow],
+        predecessor: Option<&MemoryRow>,
+    ) -> Result<(), StoreError> {
         self.writable()?;
         if rows.is_empty() {
             return Ok(());
@@ -967,13 +975,45 @@ impl Store {
             )?;
             self.validate_vector(&row.vector)?;
         }
-        self.merge_rows(rows, row::row_values(rows)?)
+        self.merge_rows(rows, row::row_values(rows)?, predecessor)
+    }
+
+    pub(crate) fn upsert_successor(
+        &self,
+        old: &MemoryRow,
+        next: &MemoryRow,
+    ) -> Result<(), StoreError> {
+        // Only the versioning paths supply an authorized source snapshot.
+        // A row's previousVersion field alone never authorizes a transfer.
+        if !self
+            .schema
+            .fields()
+            .iter()
+            .any(|field| super::plugin_columns::contains(field.name()))
+        {
+            return self.upsert(std::slice::from_ref(next));
+        }
+        if old.id == next.id
+            || next.previous_version != old.id
+            || old.scope != "agent-private"
+            || next.scope != old.scope
+            || next.agent_id != old.agent_id
+            || next.stored_by != old.stored_by
+            || next.workspace_id != old.workspace_id
+            || next.workspace_key != old.workspace_key
+            || next.owner_user_id != old.owner_user_id
+            || self.schema.index_of("shareIdempotencyKey").is_ok()
+        {
+            return Err(StoreError::InvalidInput);
+        }
+        self.upsert_checked(std::slice::from_ref(next), Some(old))
     }
 
     fn merge_rows(
         &self,
         rows: &[MemoryRow],
         values: Vec<serde_json::Value>,
+        predecessor: Option<&MemoryRow>,
     ) -> Result<(), StoreError> {
         let table = self.table.clone();
         let schema = self.schema.clone();
@@ -983,7 +1023,13 @@ impl Store {
             .any(|field| super::plugin_columns::contains(field.name()))
         {
             return self.maintain_lexical(self.executor.run(
-                super::plugin_columns::merge_preserving(table, schema, rows.to_vec(), values),
+                super::plugin_columns::merge_preserving(
+                    table,
+                    schema,
+                    rows.to_vec(),
+                    values,
+                    predecessor.cloned(),
+                ),
             ));
         }
         let batch = row::values_to_batch(rows, &values, schema.clone())?;
