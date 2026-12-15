@@ -363,7 +363,7 @@ const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
 const projectionPaths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
   'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
 for (const [id, name, paths] of [
-  ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts'].sort()],
+  ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts', 'packages/core/src/licences/memory.ts'].sort()],
   ['P4D-274', 'chat model agent name', projectionPaths],
   ['P4D-275', 'shared model privacy', [
     'packages/core/src/composition/embedding-policy.ts',
@@ -371,8 +371,26 @@ for (const [id, name, paths] of [
     'packages/core/src/engine-host-ports.ts',
     'packages/core/src/engine/host-methods.ts',
     'packages/core/src/host.ts',
+    'packages/core/src/import/engine-ports.ts',
     'packages/core/src/tools/web/http.ts',
     'packages/rpc-schema/src/engine-contract.mjs',
+  ]],
+  ['P4D-276', 'direct source and private search', [
+    'packages/config-schema/src/index.ts',
+    'packages/core/src/composition/index.ts',
+    'packages/core/src/core.ts',
+    'packages/core/src/decision/client.ts',
+    'packages/core/src/decision/system-one.ts',
+    'packages/core/src/privacy/private-receipts.ts',
+    'packages/core/src/privacy/private-turn.ts',
+    'packages/core/src/privacy/private-vectors.ts',
+    'packages/core/src/privacy/turn-source.ts',
+    'packages/core/src/rpc/chat-surface.ts',
+    'packages/core/src/session/memory-port.ts',
+    'packages/core/src/session/methods.ts',
+    'packages/core/src/session/provider.ts',
+    'packages/core/src/session/turn-loop.ts',
+    'packages/core/src/user-jobs/index.ts',
   ]],
 ]) {
   test(`the ${name} approval covers exactly ${paths.length} source files and must already be on the base`, () => {
