@@ -14,6 +14,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { rawConnect, type RawConnection } from "./raw-client.ts";
 import { replayTranscript } from "./replay.ts";
 import { parityHome, startProcessTarget, type CoreImpl, type ParityTarget } from "./target.ts";
@@ -90,9 +91,9 @@ export function methodFixtures(): Array<[string, string, unknown]> {
 /** What one leg of G1 recorded: the transcript of requests and responses, and the fixtures that got no response (a
  *  timeout or a dropped connection). Those keep a placeholder line so the legs stay aligned, but they are counted apart
  *  and fail G1: a fixture that hangs or drops the connection on both legs is not parity (task review L7). */
-export interface FixtureRun { lines: TranscriptLine[]; unanswered: string[] }
+export interface FixtureRun { lines: TranscriptLine[]; unanswered: string[]; shadowReplies?: number }
 
-type FixtureConnection = Pick<RawConnection, "send" | "waitFor" | "close">;
+type FixtureConnection = Pick<RawConnection, "send" | "waitFor" | "close" | "received">;
 
 /** One owner session that sends every fixture in order; after a fixture without a response, or one that ends the
  *  session by contract (`G1_ENDS_SESSION`), it reconnects and goes on. */
@@ -104,6 +105,7 @@ export async function sendFixtures(
 ): Promise<FixtureRun> {
   const lines: TranscriptLine[] = [];
   const unanswered: string[] = [];
+  let shadow: { connection: FixtureConnection; id: string } | undefined;
   let seq = 0;
   let c = await connect();
   const auth = async () => {
@@ -115,6 +117,7 @@ export async function sendFixtures(
   for (const [stem, method, params] of fixtures) {
     if (G1_EXCLUDED[method]) continue;
     const mine = `${stem}#${++id}`;
+    if (method === SHADOW) shadow = { connection: c, id: mine };
     const msg = { jsonrpc: "2.0", id: mine, method, params };
     lines.push({ seq: ++seq, conn: 0, dir: "in", msg });
     c.send(msg);
@@ -135,6 +138,13 @@ export async function sendFixtures(
     }
   }
   await c.close();
+  // waitFor consumes only the first matching reply. Check the original connection after close,
+  // even if a later fixture forced a reconnect. Keep only the count, never the extra payload.
+  if (shadow) {
+    const { connection, id } = shadow;
+    const shadowReplies = connection.received.filter(frame => frame?.id === id && frame.method === undefined).length;
+    return { lines, unanswered, shadowReplies };
+  }
   return { lines, unanswered };
 }
 
@@ -218,20 +228,66 @@ export function beyondFloor(frontDoor: readonly string[], control: readonly stri
   return frontDoor.filter((d) => !floor.has(diffPath(d)));
 }
 
-export interface G1Result { sent: number; excluded: string[]; diffs: string[]; unanswered: string[]; passed: boolean }
+const SHADOW = "bridge.shadow.compare";
+// docs/phase4/bridge.md reserves the comparison for the legacy core. An owner never gets a result.
+const SHADOW_REFUSAL = {
+  ts: { code: -32601, message: `method not found: ${SHADOW}`, data: { error: "E_INTERNAL", reason: "method-not-found" } },
+  rust: { code: -32000, message: "bridge methods are for the legacy core only", data: { error: "E_DENIED", reason: "bridge-principal" } },
+};
+
+function shadowRequests(run: FixtureRun): TranscriptLine[] {
+  return run.lines.filter(l => l.dir === "in" && (l.msg as { method?: string })?.method === SHADOW);
+}
+
+function shadowRefused(run: FixtureRun, impl: CoreImpl): boolean {
+  if (run.shadowReplies !== undefined && run.shadowReplies !== 1) return false;
+  const requests = shadowRequests(run);
+  if (requests.length !== 1) return false;
+  const { conn, msg } = requests[0]!;
+  const id = (msg as { id?: unknown }).id;
+  const replies = run.lines.filter(l => l.dir === "out" && l.conn === conn && (l.msg as { id?: unknown })?.id === id);
+  return typeof id === "string" && replies.length === 1 &&
+    isDeepStrictEqual(replies[0]!.msg, { jsonrpc: "2.0", id, error: SHADOW_REFUSAL[impl] });
+}
+
+export interface G1Result {
+  sent: number; excluded: string[]; diffs: string[]; unanswered: string[]; passed: boolean;
+  shadowExpected: string[]; contractFailures: string[];
+}
 
 /** Compares the legs' transcripts; the fixtures either leg left unanswered are listed (`<leg>: <fixture>`) and fail G1
  *  whatever the comparison says. `passed` is before `G1_EXPECTED` and the noise floor are set aside. */
 export function compareFixtureRuns(first: FixtureRun, second: FixtureRun, legs: readonly [CoreImpl, CoreImpl]): G1Result {
   const diffs = compareTranscripts(first.lines, second.lines).diffs;
+  // Check each raw envelope even when both replies are identical. The noise floor cannot excuse a wrong refusal.
+  const contractFailures: string[] = [];
+  const hasShadow = shadowRequests(first).length > 0 || shadowRequests(second).length > 0;
+  if (hasShadow) {
+    for (const [run, impl] of [[first, legs[0]], [second, legs[1]]] as const) {
+      if (!shadowRefused(run, impl)) contractFailures.push(`${impl}: unexpected owner reply for ${SHADOW}`);
+    }
+  }
+  const shadowExpected = hasShadow && !contractFailures.length ? diffs.filter(d => {
+    const place = diffPlace(d);
+    return place?.method === SHADOW && /^\$\.error\.(?:code|message|data\.(?:error|reason))$/.test(place.path);
+  }) : [];
   const unanswered = [...first.unanswered.map((f) => `${legs[0]}: ${f}`), ...second.unanswered.map((f) => `${legs[1]}: ${f}`)];
   return {
     sent: first.lines.filter((l) => l.dir === "in").length,
     excluded: Object.keys(G1_EXCLUDED),
     diffs,
+    shadowExpected,
+    contractFailures,
     unanswered,
-    passed: diffs.length === 0 && unanswered.length === 0,
+    passed: diffs.length === 0 && unanswered.length === 0 && contractFailures.length === 0,
   };
+}
+
+export function g1Floor(diffs: readonly string[], control: G1Result) {
+  // A control with an unanswered call or a wrong owner reply cannot establish the noise floor.
+  const valid = !control.unanswered.length && !control.contractFailures.length;
+  return { control: control.diffs, controlUnanswered: control.unanswered, controlContractFailures: control.contractFailures,
+    beyondFloor: valid ? beyondFloor(diffs, control.diffs) : [...diffs] };
 }
 
 export async function g1(legs: readonly [CoreImpl, CoreImpl] = ["ts", "rust"]): Promise<G1Result> {
@@ -246,7 +302,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const out = args.includes("--json") ? args[args.indexOf("--json") + 1] : undefined;
   const files = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--json");
   type Floored = { control?: string[]; beyondFloor?: string[] };
-  const report: { transcripts: Array<PairResult & Floored>; g1?: Awaited<ReturnType<typeof g1>> & Floored & { expected: string[]; unstable: string[] } } = { transcripts: [] };
+  const report: { transcripts: Array<PairResult & Floored>; g1?: G1Result & Partial<ReturnType<typeof g1Floor>> & { expected: string[]; unstable: string[] } } = { transcripts: [] };
   let failed = 0;
   const control = args.includes("--control"), floor = args.includes("--floor");
   const legs: [CoreImpl, CoreImpl] = control ? ["ts", "ts"] : ["ts", "rust"];
@@ -268,18 +324,22 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   if (args.includes("--g1")) {
     const g = await g1(legs);
-    const kept = withoutExpected(g.diffs);
+    const kept = withoutExpected(g.diffs).filter(d => !g.shadowExpected.includes(d));
     const diffs = withoutUnstable(kept);
     const result: NonNullable<typeof report.g1> = { ...g, diffs, expected: g.diffs.filter((d) => !kept.includes(d)), unstable: kept.filter((d) => !diffs.includes(d)) };
-    if (floor && !control && diffs.length) { result.control = (await g1(["ts", "ts"])).diffs; result.beyondFloor = beyondFloor(diffs, result.control); }
+    if (floor && !control && diffs.length) Object.assign(result, g1Floor(diffs, await g1(["ts", "ts"])));
     report.g1 = result;
     const counted = result.beyondFloor ?? diffs;
     const noise = result.beyondFloor ? `, ${diffs.length - result.beyondFloor.length} at the noise floor` : "";
-    const expectedAt = [...Object.keys(G1_EXPECTED), ...G1_EXPECTED_AT.map((p) => `${p.method} ${p.path.source}`)].join(", ");
+    const expectedAt = [...Object.keys(G1_EXPECTED), SHADOW, ...G1_EXPECTED_AT.map((p) => `${p.method} ${p.path.source}`)].join(", ");
     console.log(`G1: ${g.sent} method fixtures through both legs, excluded ${g.excluded.join(", ")}; ${counted.length} diffs${noise}; ${g.unanswered.length} unanswered (timeouts or dropped connections); expected (${expectedAt}): ${result.expected.length}; at places unstable between runs: ${result.unstable.length}`);
     for (const d of counted) console.log(`       ${d}`);
     for (const u of g.unanswered) console.log(`       unanswered ${u}`);
-    if (counted.length || g.unanswered.length) failed++;
+    for (const failure of g.contractFailures) console.log(`       ${failure}`);
+    for (const u of result.controlUnanswered ?? []) console.log(`       control unanswered: ${u}`);
+    for (const failure of result.controlContractFailures ?? []) console.log(`       control: ${failure}`);
+    if (counted.length || g.unanswered.length || g.contractFailures.length ||
+        result.controlUnanswered?.length || result.controlContractFailures?.length) failed++;
   }
   if (out) writeFileSync(out, JSON.stringify(report, null, 2));
   process.exit(failed ? 1 : 0);
