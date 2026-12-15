@@ -206,6 +206,121 @@ fn archive_path(d: &Path) -> PathBuf {
 // ---------------------------------------------------------------------------------------------------------------------
 
 #[test]
+fn restore_refuses_the_inline_capture_field_before_planning_or_touching_the_home() {
+    let d = tempfile::tempdir().unwrap();
+    let a = archive_path(d.path());
+    let home = d.path().join("home");
+    live_home(&home);
+    let before = tree(&home);
+    for value in [
+        Value::Null,
+        json!(false),
+        json!(7),
+        json!("synthetic"),
+        json!(["nested"]),
+        json!({"private": true}),
+    ] {
+        let mut f = files();
+        let raw = json!({"engine":{"captureChunkingJev":{
+            "apiKeyEnv":"SAMPLE_CAPTURE", "apiKey":value
+        }}});
+        f[1].1 = serde_json::to_vec(&raw).unwrap();
+        write_tar(&a, &standard_entries(&manifest_for(&f), &f));
+        // Archive integrity and admission to this installation are separate decisions.
+        assert!(cli(&home)
+            .args(["backup", "verify"])
+            .arg(&a)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        for flags in [&[][..], &["--yes"], &["--yes", "--force"]] {
+            let result = cli(&home)
+                .args(["backup", "restore"])
+                .args(flags)
+                .arg(&a)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            assert_eq!(
+                doc(&result),
+                json!({
+                    "schema":"error/1", "error":"E_CONFIG_INVALID",
+                    "message":"/engine/captureChunkingJev/apiKey"
+                })
+            );
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(!stderr.contains("synthetic") && !stderr.contains("SAMPLE_CAPTURE"));
+            assert_eq!(tree(&home), before);
+        }
+    }
+}
+
+#[test]
+fn restore_recognizes_encoded_keys_even_after_non_object_legacy_values() {
+    let d = tempfile::tempdir().unwrap();
+    let a = archive_path(d.path());
+    let home = d.path().join("home");
+    live_home(&home);
+    let before = tree(&home);
+    for prefix in [
+        "null",
+        "false",
+        "0",
+        "-1",
+        "1.5",
+        r#""old""#,
+        r#"[{"nested":false}]"#,
+    ] {
+        let mut f = files();
+        f[1].1 = format!(
+            r#"{{"engine":{prefix},"eng\u0069ne":{{"captureChunkingJev":{prefix},"captureChunkingJev":{{"\u0061piKey":null}}}}}}"#
+        ).into_bytes();
+        let config: Value = serde_json::from_slice(&f[1].1).unwrap();
+        assert!(config
+            .pointer("/engine/captureChunkingJev/apiKey")
+            .is_some());
+        write_tar(&a, &standard_entries(&manifest_for(&f), &f));
+        let result = cli(&home)
+            .args(["backup", "restore", "--yes"])
+            .arg(&a)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(doc(&result)["message"], "/engine/captureChunkingJev/apiKey");
+        assert_eq!(tree(&home), before);
+    }
+}
+
+#[test]
+fn restore_preserves_reference_and_unrelated_configuration_bytes() {
+    let d = tempfile::tempdir().unwrap();
+    let a = archive_path(d.path());
+    let home = d.path().join("home");
+    live_home(&home);
+    let mut f = files();
+    f[1].1 = br#"{ "engine": {"captureChunkingJev":{"apiKeyEnv":"SAMPLE_CAPTURE"}}, "other":{"apiKey":null} }"#.to_vec();
+    write_tar(&a, &standard_entries(&manifest_for(&f), &f));
+    for flags in [&[][..], &["--yes"]] {
+        let result = cli(&home)
+            .args(["backup", "restore"])
+            .args(flags)
+            .arg(&a)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", doc(&result));
+        assert_eq!(doc(&result)["applied"], !flags.is_empty());
+    }
+    for (path, index) in [
+        ("config.json", 1),
+        ("agents/bernd/persona.md", 2),
+        ("state/lancedb/table.lance", 0),
+    ] {
+        assert_eq!(fs::read(home.join(path)).unwrap(), f[index].1);
+    }
+}
+
+#[test]
 fn the_good_archive_of_this_file_verifies_and_restores() {
     // The control for every refusal below: the same builders, nothing wrong.
     let d = tempfile::tempdir().unwrap();

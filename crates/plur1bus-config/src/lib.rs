@@ -32,7 +32,8 @@ pub const SCHEMA_JSON: &str =
     include_str!("../../../packages/config-schema/schema/config.schema.json");
 pub type Config = Value;
 
-const INLINE_CAPTURE_PATH: &str = "/engine/captureChunkingJev/apiKey";
+/// The single diagnostic and member path, including for streamed recovery checks.
+pub const INLINE_CAPTURE_PATH: &str = "/engine/captureChunkingJev/apiKey";
 
 /// Inspect the requested member before a dotted write traverses the current configuration.
 /// The value under the member and any caller-supplied suffix are never part of a diagnostic.
