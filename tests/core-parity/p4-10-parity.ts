@@ -283,6 +283,13 @@ export function compareFixtureRuns(first: FixtureRun, second: FixtureRun, legs: 
   };
 }
 
+export function g1Floor(diffs: readonly string[], control: G1Result) {
+  // A control with an unanswered call or a wrong owner reply cannot establish the noise floor.
+  const valid = !control.unanswered.length && !control.contractFailures.length;
+  return { control: control.diffs, controlUnanswered: control.unanswered, controlContractFailures: control.contractFailures,
+    beyondFloor: valid ? beyondFloor(diffs, control.diffs) : [...diffs] };
+}
+
 export async function g1(legs: readonly [CoreImpl, CoreImpl] = ["ts", "rust"]): Promise<G1Result> {
   const home = parityHome();
   const first = await fixturesOn(legs[0], home);
@@ -295,7 +302,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const out = args.includes("--json") ? args[args.indexOf("--json") + 1] : undefined;
   const files = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--json");
   type Floored = { control?: string[]; beyondFloor?: string[] };
-  const report: { transcripts: Array<PairResult & Floored>; g1?: Awaited<ReturnType<typeof g1>> & Floored & { expected: string[]; unstable: string[] } } = { transcripts: [] };
+  const report: { transcripts: Array<PairResult & Floored>; g1?: G1Result & Partial<ReturnType<typeof g1Floor>> & { expected: string[]; unstable: string[] } } = { transcripts: [] };
   let failed = 0;
   const control = args.includes("--control"), floor = args.includes("--floor");
   const legs: [CoreImpl, CoreImpl] = control ? ["ts", "ts"] : ["ts", "rust"];
@@ -320,7 +327,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const kept = withoutExpected(g.diffs).filter(d => !g.shadowExpected.includes(d));
     const diffs = withoutUnstable(kept);
     const result: NonNullable<typeof report.g1> = { ...g, diffs, expected: g.diffs.filter((d) => !kept.includes(d)), unstable: kept.filter((d) => !diffs.includes(d)) };
-    if (floor && !control && diffs.length) { result.control = (await g1(["ts", "ts"])).diffs; result.beyondFloor = beyondFloor(diffs, result.control); }
+    if (floor && !control && diffs.length) Object.assign(result, g1Floor(diffs, await g1(["ts", "ts"])));
     report.g1 = result;
     const counted = result.beyondFloor ?? diffs;
     const noise = result.beyondFloor ? `, ${diffs.length - result.beyondFloor.length} at the noise floor` : "";
@@ -329,7 +336,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     for (const d of counted) console.log(`       ${d}`);
     for (const u of g.unanswered) console.log(`       unanswered ${u}`);
     for (const failure of g.contractFailures) console.log(`       ${failure}`);
-    if (counted.length || g.unanswered.length || g.contractFailures.length) failed++;
+    for (const u of result.controlUnanswered ?? []) console.log(`       control unanswered: ${u}`);
+    for (const failure of result.controlContractFailures ?? []) console.log(`       control: ${failure}`);
+    if (counted.length || g.unanswered.length || g.contractFailures.length ||
+        result.controlUnanswered?.length || result.controlContractFailures?.length) failed++;
   }
   if (out) writeFileSync(out, JSON.stringify(report, null, 2));
   process.exit(failed ? 1 : 0);

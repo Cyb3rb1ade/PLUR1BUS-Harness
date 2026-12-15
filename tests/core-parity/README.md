@@ -78,7 +78,8 @@ that names a path under the home is equal), and each replay starts once the engi
 replays are compared. The recording is compared too, for information only. For `bridge.shadow.compare`, G1 checks
 both raw owner replies against the bridge contract. The TypeScript core must report a missing method and the front
 door must refuse the owner with `E_DENIED` and `bridge-principal`. A wrong reply on either side fails even if the
-other side gives the same answer. `--g1` sends every contract method fixture
+other side gives the same answer. A control run with a wrong refusal or an unanswered request fails G1
+and cannot mask any differences. `--g1` sends every contract method fixture
 (`packages/rpc-schema/fixtures/methods`, except `core.shutdown`) in one owner session on both legs; `bridge.hello` answers
 differently by design (`G1_EXPECTED`: only the front door serves it, to the legacy core only) and is reported apart, as
 is the one place `G1_EXPECTED_AT` names: the size of the core's log file in `logs.query`, which is larger behind the front

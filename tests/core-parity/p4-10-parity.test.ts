@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { beyondFloor, compareFixtureRuns, diffPath, diffPlace, G1_ENDS_SESSION, G1_EXCLUDED, G1_EXPECTED, G1_EXPECTED_AT, G1_UNSTABLE_AT, methodFixtures, sendFixtures, withoutExpected, withoutUnstable } from "./p4-10-parity.ts";
+import { beyondFloor, compareFixtureRuns, diffPath, diffPlace, g1Floor, G1_ENDS_SESSION, G1_EXCLUDED, G1_EXPECTED, G1_EXPECTED_AT, G1_UNSTABLE_AT, methodFixtures, sendFixtures, withoutExpected, withoutUnstable } from "./p4-10-parity.ts";
 
 describe("G1 checks the owner response to the private shadow method", () => {
   const method = "bridge.shadow.compare";
@@ -14,6 +14,21 @@ describe("G1 checks the owner response to the private shadow method", () => {
     { seq: 2, conn: 0, dir: "out" as const, msg: { jsonrpc: "2.0", id, ...reply } },
   ] });
   const ts = run({ error: missing }), rust = run({ error: denied });
+
+  it("keeps the differences visible when the control violates the contract or drops a reply", () => {
+    const diffs = ["conn 0, response to #2 core.status: $.result.x: expected 1, got 2"];
+    const control = { ...compareFixtureRuns(ts, ts, ["ts", "ts"]), diffs };
+    assert.deepEqual(g1Floor(diffs, control).beyondFloor, []);
+    for (const failed of [
+      { ...control, unanswered: ["ts: core.status#2"] },
+      { ...control, contractFailures: ["ts: unexpected owner reply for " + method] },
+    ]) {
+      const result = g1Floor(diffs, failed);
+      assert.deepEqual(result.beyondFloor, diffs);
+      assert.deepEqual(result.controlUnanswered, failed.unanswered);
+      assert.deepEqual(result.controlContractFailures, failed.contractFailures);
+    }
+  });
 
   it("checks raw replies through connection close even when waitFor returns the first refusal", async () => {
     const fixtures: Array<[string, string, object]> = [[method, method, {}], ["core.auth", "core.auth", {}], ["core.status", "core.status", {}]];
