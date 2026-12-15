@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { sep } from "node:path";
 import { test } from "node:test";
-import { API_PERSONS, auditLine, auditLines, BY_API, ENGINE_METHOD, FIRST, holding, LEGS, NATIVE_SECRET_METHODS, normalised, OTHER, recordingFacts, recordingFindings, REFUSED, SECOND, VARIANTS, WITNESS, witnessFindings, type Witness } from "./p4-20-secrets.ts";
+import { API_PERSONS, auditLine, auditLines, auditQueryInFileOrder, BY_API, ENGINE_METHOD, FIRST, holding, LEGS, NATIVE_SECRET_METHODS, normalised, OTHER, recordingFacts, recordingFindings, REFUSED, SECOND, VARIANTS, WITNESS, witnessFindings, type Witness } from "./p4-20-secrets.ts";
 
 type OneLeg = typeof LEGS[number];
 const [typescript, owning, relayed, kept] = LEGS as [OneLeg, OneLeg, OneLeg, OneLeg];
@@ -22,6 +22,31 @@ test("an audit line is compared without its time and its lease id, and with ever
   assert.deepEqual(auditLine(line), { at: "<at>", actor: { user: "core", host: "h" }, action: "secret.lease.revoke", target: null, detail: { leaseId: "<lease>" } });
   const other = JSON.stringify({ at: 2, actor: { user: "core", host: "h" }, action: "secret.lease", target: "n", detail: { purpose: "p", profileId: "core", ttlMs: 5000 } });
   assert.deepEqual(auditLine(other), { ...JSON.parse(other), at: "<at>" });
+});
+
+test("logs.query must order ties by the raw line hash before comparison in append order", () => {
+  const row = (at: number, action: string) => ({
+    ts: new Date(at).toISOString(), stream: "audit", component: "audit", level: null,
+    record: { at, action },
+  });
+  const list = row(100, "secret.list"), set = row(100, "secret.set"), end = row(101, "secret.revoke");
+  const file = [list, set, end].map(r => JSON.stringify(r.record)).join("\n") + "\n";
+  // The raw set line hashes to 7ea8… and list to 8ba5… at t=100.
+  const query = [set, list, end];
+  assert.deepEqual(auditQueryInFileOrder(file, query), [list, set, end]);
+  assert.deepEqual(query, [set, list, end]);
+  for (const bad of [
+    [list, set, end], [set, end, list], [set, set, end], [set, list], [...query, end],
+    [{ ...set, ts: end.ts }, list, end], [set, { ...list, record: { ...list.record, detail: {} } }, end],
+  ]) assert.throws(() => auditQueryInFileOrder(file, bad), /audit query/);
+});
+
+test("equal audit lines retain their multiplicity and each query row keeps its metadata", () => {
+  const record = { at: 200, action: "secret.list" };
+  const line = JSON.stringify(record);
+  const rows = [1, 2].map(page => ({ record, ts: new Date(200).toISOString(), page }));
+  assert.deepEqual(auditQueryInFileOrder(line + "\n" + line, rows), rows);
+  assert.throws(() => auditQueryInFileOrder(line, rows), /audit query/);
 });
 
 test("the witness's audit lines are counted, not compared", () => {

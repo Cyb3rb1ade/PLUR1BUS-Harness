@@ -1,6 +1,51 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { beyondFloor, compareFixtureRuns, diffPath, diffPlace, G1_ENDS_SESSION, G1_EXPECTED, G1_EXPECTED_AT, G1_UNSTABLE_AT, sendFixtures, withoutExpected, withoutUnstable } from "./p4-10-parity.ts";
+import { beyondFloor, compareFixtureRuns, diffPath, diffPlace, G1_ENDS_SESSION, G1_EXCLUDED, G1_EXPECTED, G1_EXPECTED_AT, G1_UNSTABLE_AT, methodFixtures, sendFixtures, withoutExpected, withoutUnstable } from "./p4-10-parity.ts";
+
+describe("G1 checks the owner response to the private shadow method", () => {
+  const method = "bridge.shadow.compare";
+  const id = method + "#104";
+  const missing = { code: -32601, message: "method not found: bridge.shadow.compare",
+    data: { error: "E_INTERNAL", reason: "method-not-found" } };
+  const denied = { code: -32000, message: "bridge methods are for the legacy core only",
+    data: { error: "E_DENIED", reason: "bridge-principal" } };
+  const run = (reply: object) => ({ unanswered: [], lines: [
+    { seq: 1, conn: 0, dir: "in" as const, msg: { jsonrpc: "2.0", id, method, params: {} } },
+    { seq: 2, conn: 0, dir: "out" as const, msg: { jsonrpc: "2.0", id, ...reply } },
+  ] });
+  const ts = run({ error: missing }), rust = run({ error: denied });
+
+  it("reports only the exact method-not-found and bridge-principal pair separately", () => {
+    assert.equal(methodFixtures().filter(([, name]) => name === method && !G1_EXCLUDED[name]).length, 1);
+    const pair = compareFixtureRuns(ts, rust, ["ts", "rust"]);
+    assert.equal(pair.diffs.length, 4);
+    assert.deepEqual(pair.shadowExpected, pair.diffs);
+    assert.deepEqual(pair.contractFailures, []);
+    assert.deepEqual(compareFixtureRuns(ts, ts, ["ts", "ts"]).contractFailures, []);
+    assert.deepEqual(withoutExpected(pair.diffs), pair.diffs, "no method-wide exemption");
+  });
+
+  it("fails on mismatched or equally wrong responses, including wrong reasons and extra fields", () => {
+    for (const reply of [
+      { result: {} }, { error: missing }, { error: { ...denied, message: "other" } },
+      { error: { ...denied, data: { ...denied.data, reason: "other" } } },
+      { error: { ...denied, code: -32601 } }, { error: denied, result: {} },
+    ]) {
+      const pair = compareFixtureRuns(ts, run(reply), ["ts", "rust"]);
+      assert.equal(pair.contractFailures.length, 1);
+      assert.deepEqual(pair.shadowExpected, []);
+      assert.equal(pair.passed, false);
+    }
+    const equal = compareFixtureRuns(rust, rust, ["ts", "rust"]);
+    assert.equal(equal.passed, false);
+    assert.equal(equal.contractFailures.length, 1);
+    const success = run({ result: {} });
+    assert.equal(compareFixtureRuns(success, success, ["ts", "rust"]).contractFailures.length, 2);
+    assert.equal(compareFixtureRuns(ts, { lines: [], unanswered: [] }, ["ts", "rust"]).contractFailures.length, 1);
+    const duplicate = { ...rust, lines: [...rust.lines, rust.lines[1]!] };
+    assert.equal(compareFixtureRuns(ts, duplicate, ["ts", "rust"]).contractFailures.length, 1);
+  });
+});
 
 describe("the noise floor of P4-10's comparison", () => {
   it("names where a difference is, without its values", () => {
