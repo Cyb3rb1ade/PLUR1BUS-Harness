@@ -387,6 +387,7 @@ for (const [id, name, paths] of [
     'packages/config-schema/src/index.ts',
     'packages/core/src/agents/create.ts',
     'packages/core/src/agents/secrets.ts',
+    'packages/core/src/composition/http.ts',
     'packages/core/src/composition/index.ts',
     'packages/core/src/core.ts',
     'packages/core/src/decision/client.ts',
