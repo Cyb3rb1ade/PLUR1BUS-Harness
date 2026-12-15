@@ -66,8 +66,31 @@
       "packages/core/src/engine-host-ports.ts",
       "packages/core/src/engine/host-methods.ts",
       "packages/core/src/host.ts",
+      "packages/core/src/import/engine-ports.ts",
       "packages/core/src/tools/web/http.ts",
       "packages/rpc-schema/src/engine-contract.mjs"
+    ]
+  },
+  {
+    "id": "P4D-276",
+    "fix": "Bind private calls, verified input history and personal text search to the current agent, person and source.",
+    "decision": "Owner-Entscheidung 15.12.2026, Trennung nach Agent und Datenherkunft, Ausnahme von D129",
+    "paths": [
+      "packages/config-schema/src/index.ts",
+      "packages/core/src/composition/index.ts",
+      "packages/core/src/core.ts",
+      "packages/core/src/decision/client.ts",
+      "packages/core/src/decision/system-one.ts",
+      "packages/core/src/privacy/private-receipts.ts",
+      "packages/core/src/privacy/private-turn.ts",
+      "packages/core/src/privacy/private-vectors.ts",
+      "packages/core/src/privacy/turn-source.ts",
+      "packages/core/src/rpc/chat-surface.ts",
+      "packages/core/src/session/memory-port.ts",
+      "packages/core/src/session/methods.ts",
+      "packages/core/src/session/provider.ts",
+      "packages/core/src/session/turn-loop.ts",
+      "packages/core/src/user-jobs/index.ts"
     ]
   }
 ]
