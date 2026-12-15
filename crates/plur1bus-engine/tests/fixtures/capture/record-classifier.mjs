@@ -1,37 +1,19 @@
 // Records actual pinned Node capture rows and chunk plans; never edit its output.
-// PLUR1BUS_ENGINE_SRC=/path/to/pin PLUR1BUS_ENGINE_GIT=/read-only/git node record-rows.mjs
-import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+// Use the frozen Harness install with Node 24.21.0.
+import { useInstalledEngine, engineSourceHashes } from "../helpers/installed-engine.mjs";
+import { hashEmbedder } from "../helpers/embeddings.mjs";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire, registerHooks } from "node:module";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const pin = "9f34008c143c5da87b2194b5a28442b407ff8ba7";
-const source = process.env.PLUR1BUS_ENGINE_SRC;
-const sourceGit = process.env.PLUR1BUS_ENGINE_GIT;
-if (!source || !sourceGit) throw new Error("pinned source and read-only Git source are required");
-if (process.version !== "v24.21.0") throw new Error("capture recorder requires Node 24.21.0");
-const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
-const git = (...args) => execFileSync("git", ["-C", sourceGit, ...args], { maxBuffer: 16 * 1024 * 1024 });
+const { pin, root: source, require: installed } = useInstalledEngine();
 const legacyMarker = ["open", "claw"].join("");
-const paths = git("ls-tree", "-r", "--name-only", pin, "engine", "lib", "tests/helpers", "package.json", `${legacyMarker}.plugin.json`)
-  .toString().trim().split("\n").filter((name) => /\.(?:js|json)$/.test(name));
-const hashes = [];
-for (const name of paths) {
-  const expected = sha(git("show", `${pin}:${name}`));
-  const actual = sha(readFileSync(join(source, name)));
-  if (actual !== expected) throw new Error("pinned source hash mismatch");
-  hashes.push({ pathParts: name.split(legacyMarker), sha256: actual });
-}
-
-// Dependencies resolve from this prepared Harness checkout; Node source still comes from the verified pin.
-const require = createRequire(resolve(here, "../../../../../packages/core/package.json"));
-const engineRequire = createRequire(require.resolve("@cyb3rb1ade/plur1bus-memory/package.json"));
+const hashes = engineSourceHashes(source);
 const dependencies = new Map(["@lancedb/lancedb", "apache-arrow", "openai", "@huggingface/transformers"]
-  .map((name) => [name, pathToFileURL(engineRequire.resolve(name)).href]));
+  .map((name) => [name, pathToFileURL(installed.resolve(name)).href]));
 registerHooks({
   resolve(specifier, context, nextResolve) {
     return dependencies.has(specifier)
@@ -40,14 +22,8 @@ registerHooks({
   },
 });
 const load = (name) => import(pathToFileURL(join(source, name)).href);
-// Verify the test helper before importing it, as for every engine source above.
-const helper = "tests/helpers/hash-embedder.js";
-const helperExpected = sha(git("show", `${pin}:${helper}`));
-if (sha(readFileSync(join(source, helper))) !== helperExpected) throw new Error("pinned helper hash mismatch");
-hashes.push({ pathParts: [helper], sha256: helperExpected });
-const [{ createEngine }, { internalsOf }, { createStubHost }, { hashEmbedder }] = await Promise.all([
+const [{ createEngine }, { internalsOf }, { createStubHost }] = await Promise.all([
   load("engine/create-engine.js"), load("engine/internals.js"), load("lib/host-services.js"),
-  load("tests/helpers/hash-embedder.js"),
 ]);
 const assert=(await import("node:assert/strict")).default;
 const fixedNow=1_710_000_000_000;

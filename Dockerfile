@@ -18,6 +18,7 @@ ARG DEBIAN_SNAPSHOT=20261001T000000Z
 FROM rust:1.96.1-slim-bookworm@sha256:e18a79fc84dfcfc3ab5ba72290398a644c135c97eaa881447fddc354ee4701a3 AS rust-build
 ARG SOURCE_DATE_EPOCH=0
 ARG DEBIAN_SNAPSHOT
+ARG TARGETARCH
 WORKDIR /src
 COPY . .
 # The image digest pins the build toolchain. Remove the workspace toolchain file so the image
@@ -28,9 +29,14 @@ RUN sed -i "s|http://deb.debian.org/debian-security|http://snapshot.debian.org/a
     && apt-get -o Acquire::Check-Valid-Until=false update \
     && apt-get -o Acquire::Retries=3 install -y --no-install-recommends cmake g++ make \
     && rm -rf /var/lib/apt/lists/* && rm -f rust-toolchain.toml
+# LLVM may vary local ThinLTO symbol names in lance-index on linux/amd64.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --release --locked -p plur1bus -p plur1bus-engine \
+    set -- \
+    && if [ "$TARGETARCH" = amd64 ]; then \
+        set -- --config 'profile.release.package.lance-index.codegen-units=1'; \
+    fi \
+    && cargo build --release --locked -p plur1bus -p plur1bus-engine "$@" \
     && install -D -m 0755 target/release/plur1bus /out/plur1bus \
     && install -D -m 0755 target/release/plur1bus-engine /out/plur1bus-engine \
     && touch -m -d "@${SOURCE_DATE_EPOCH}" /out/plur1bus /out/plur1bus-engine

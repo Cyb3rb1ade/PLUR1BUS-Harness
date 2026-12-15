@@ -137,6 +137,61 @@ test('workflow passes final helper hash before CLI build, including the universa
   for (const file of ['nfpm/nfpm.yaml.in', 'scoop/plur1bus.json.in', 'homebrew/plur1bus.rb.in']) assert.match(readFileSync(join(root, 'packaging', file), 'utf8'), /plur1bus-attest/);
 });
 
+test('installed helper evidence uses the same-run portable artifacts on an explicit dry run', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
+  const evidence = workflow.split('\n  installed-helper-evidence:\n')[1]?.split('\n  prepare:\n')[0];
+  assert.ok(evidence, 'installed helper evidence job exists');
+  assert.match(evidence, /if: github.event_name == 'workflow_dispatch' && inputs.helper-evidence/);
+  assert.match(evidence, /needs: \[meta, build, universal\]/);
+  for (const [platform, archive, helper] of [
+    ['ubuntu-24.04', 'release-linux-x64', 'attest-linux-x64'],
+    ['macos-15', 'release-universal', 'attest-darwin-universal'],
+    ['windows-2025', 'release-win-x64', 'attest-win-x64'],
+  ]) {
+    assert.ok(evidence.split('\n').some(line => [platform, archive, helper].every(value => line.includes(value))));
+  }
+  assert.ok(evidence.includes(
+    'node scripts/ci/installed-attest-archive.mjs "attest-archive/$BUNDLE" attest-build-pin/pins.json installed-helper-evidence.json',
+  ), 'the shared archive driver receives the archive and its pins from this run');
+  assert.doesNotMatch(evidence, /PLUR1BUS_ATTEST_(?:WIN_THUMBPRINT|TEAM_ID):|run-id:|gh release|--attest(?:\s|$)/);
+
+  const driver = readFileSync(join(root, 'scripts/ci/installed-attest-archive.mjs'), 'utf8');
+  assert.ok(driver.includes('scripts/ci/installed-attest-evidence.ts'));
+  assert.ok(driver.includes('installed_helper_probe_uses_pinned_process_host'));
+  assert.match(driver, /'--exact', '--ignored'/);
+  assert.ok(driver.includes('The required installed-helper probe did not run'));
+});
+
+test('Linux portable helper evidence is opt-in and builds from the same pin with the production packager', () => {
+  const smoke = readFileSync(join(root, '.github/workflows/release-smoke.yml'), 'utf8');
+  assert.match(smoke, /workflow_dispatch:\n    inputs:\n      linux-helper-evidence:[\s\S]*?default: false/);
+  assert.ok(smoke.includes("if: github.event_name != 'workflow_dispatch' || !inputs.linux-helper-evidence"));
+  const job = smoke.split('\n  linux-helper-evidence:\n')[1];
+  assert.ok(job.includes("github.event_name == 'workflow_dispatch' && inputs.linux-helper-evidence"));
+  assert.ok(job.includes("github.repository == 'Cyb3rb1ade/PLUR1BUS-Harness' && startsWith(github.ref, 'refs/heads/')"));
+  // Every entry point must be present in this order to connect final helper bytes to the installed probe.
+  const sequence = [
+    'cargo build --locked --release -p plur1bus-attest --target',
+    'scripts/release/attest.mjs helper/plur1bus-attest helper/pins.json',
+    'scripts/release/attest.mjs --load helper',
+    'pnpm install --frozen-lockfile',
+    'scripts/release/assemble-payload.mjs --target',
+    'cargo build --locked --release -p plur1bus -p plur1bus-tools -p plur1bus-engine --target',
+    'cp helper/plur1bus-attest "$native/"',
+    'scripts/release/onnx-runtime.mjs --target-directory',
+    'scripts/release/package.sh "$VERSION" "$TARGET" "$native/plur1bus" "$payload" "$RUNNER_TEMP/linux-helper-portable.tar.gz"',
+    'scripts/ci/installed-attest-archive.mjs "$RUNNER_TEMP/linux-helper-portable.tar.gz" helper/pins.json installed-helper-evidence.json',
+    'path: installed-helper-evidence.json',
+  ];
+  let previous = -1;
+  for (const step of sequence) {
+    const next = job.indexOf(step);
+    assert.ok(next > previous, step);
+    previous = next;
+  }
+  assert.doesNotMatch(job, /continue-on-error:|gh release|git push|--attest(?:\s|$)/);
+});
+
 test('downloaded helper hash reaches the real CLI build constant; altered bytes are rejected', () => fixture(async d => {
   const { prepareHelper } = await import('../attest.mjs');
   const helper = join(d, process.platform === 'win32' ? 'plur1bus-attest.exe' : 'plur1bus-attest');

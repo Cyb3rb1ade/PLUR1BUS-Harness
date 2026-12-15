@@ -80,12 +80,13 @@ test("pinned capture oracle exceptions cover only its verified stub import and p
   const golden = "crates/plur1bus-engine/tests/fixtures/capture/golden/accept.json";
   const stub = ["host", "services.js"].join("-");
   const runtime = ["control-ui", "plugin", "runtime.js"].join("-");
-  const line = `  load("engine/create-engine.js"), load("lib/${stub}"), load("tests/helpers/hash-embedder.js"),\n`;
+  const line = `  load("engine/create-engine.js"), load("lib/${stub}"),\n`;
   const valid = lintTree({ [recorder]: line, [golden]: `        "lib/${stub}"\n        "lib/setup/${runtime}"\n` });
   assert.equal(valid.status, 0, valid.stderr);
   for (const files of [
     { "packages/core/src/not-an-oracle.ts": line },
     { [recorder]: `load("lib/setup/${runtime}");\n` },
+    { [recorder]: `load("engine/create-engine.js"), load("lib/${stub}"), load("tests/helpers/hash-embedder.js"),\n` },
     { [golden]: `import "lib/${stub}";\n` },
     { [golden]: `"lib/setup/unapproved-${["plugin", "runtime.js"].join("-")}"\n` },
   ]) {
