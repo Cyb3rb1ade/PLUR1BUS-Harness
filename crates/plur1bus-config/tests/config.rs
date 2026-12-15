@@ -144,6 +144,45 @@ fn capture_credential_schema_accepts_the_reference_and_rejects_the_inline_field(
 }
 
 #[test]
+fn capture_credential_change_never_echoes_a_descendant_of_a_null_parent() {
+    let mut current = defaults();
+    current["engine"]["captureChunkingJev"] = Value::Null;
+    let field = "/engine/captureChunkingJev/apiKey";
+    for key in [
+        "engine.captureChunkingJev.apiKey.child",
+        "engine.captureChunkingJev.apiKey",
+    ] {
+        let result = set_many(&current, &[(key.into(), Value::Null)]);
+        assert!(matches!(result, Err(ConfigError::Invalid(errors)) if errors == [field]));
+    }
+    let ordinary = set_many(
+        &current,
+        &[("engine.captureChunkingJev.apiKeyEnv".into(), Value::Null)],
+    );
+    assert!(matches!(ordinary, Err(ConfigError::UnknownKey(_))));
+    for (key, value) in [
+        ("engine", json!({"captureChunkingJev":{"apiKey":null}})),
+        ("engine.captureChunkingJev", json!({"apiKey":null})),
+        ("engine.captureChunkingJev.apiKey", Value::Null),
+        ("engine.captureChunkingJev.apiKey.child", Value::Null),
+    ] {
+        assert_eq!(
+            plur1bus_config::inline_capture_change_path(key, &value),
+            Some(field)
+        );
+    }
+    for key in [
+        "engine.captureChunkingJev.apiKeyEnv",
+        "other.captureChunkingJev.apiKey",
+    ] {
+        assert_eq!(
+            plur1bus_config::inline_capture_change_path(key, &Value::Null),
+            None
+        );
+    }
+}
+
+#[test]
 fn capture_credential_errors_are_path_only_for_files_and_atomic_changes() {
     let path = "/engine/captureChunkingJev/apiKey";
     let config = defaults();

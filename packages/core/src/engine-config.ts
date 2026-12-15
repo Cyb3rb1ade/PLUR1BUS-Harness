@@ -25,7 +25,7 @@ const BGE_RERANKER = "woxpas-ai/bge-reranker-v2-m3-onnx";
  */
 export function buildEngineConfig(cfg: HarnessConfig, l: Layout, engineSchema: unknown = installedEngineSchema): Record<string, unknown> {
   const forbidden = inlineCaptureCredentialPath(cfg);
-  if (forbidden) throw new Error(forbidden);
+  if (forbidden) throw new RpcError("E_CONFIG_INVALID", forbidden);
   assertSharedEnginePrivacy(cfg);
   const user = plain(cfg.engine);
   const { implementation: _implementation, baseDbPathOverride, baseDbPath: _b, autoRecall: _r, autoCapture: _c, media: _media, ...rawPassthrough } = user;
@@ -76,6 +76,9 @@ const providerPolicy = (cfg: HarnessConfig): ProviderPolicy => ({ localOnly: loc
  * keeps its vector space; a chosen model without `dimensions` gets the width the engine pins for it.
  */
 export function engineEmbedding(cfg: HarnessConfig, l: Layout): Record<string, unknown> {
+  // A model-change preview can request the embedding before projecting the rest of the engine.
+  const field = inlineCaptureCredentialPath(cfg);
+  if (field) throw new RpcError("E_CONFIG_INVALID", field);
   const emb = plain(plain(cfg.engine).embedding);
   const plan = resolveEmbeddingProvider(emb, plain(plain(plain(cfg).memory).embedding).privacyAck, providerPolicy(cfg));
   if (plan.kind === "remote") return plan.block;

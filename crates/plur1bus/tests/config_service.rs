@@ -107,6 +107,7 @@ fn direct_capture_credential_error_omits_caller_keys() {
         ("engine.captureChunkingJev.apiKey.child", "null"),
         ("engine.captureChunkingJev.apiKey", "null"),
         ("engine.captureChunkingJev", r#"{"apiKey":{"child":false}}"#),
+        ("engine", r#"{"captureChunkingJev":{"apiKey":null}}"#),
     ] {
         for action in ["--dry-run", "--yes"] {
             let doc = run(key, input, action);
@@ -119,6 +120,34 @@ fn direct_capture_credential_error_omits_caller_keys() {
     assert_eq!(
         run("core.logLevel", "loud", "--dry-run")["key"],
         "core.logLevel"
+    );
+}
+
+#[test]
+fn supervisor_refuses_the_inline_capture_field_before_interpreting_a_dotted_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let initial = json!({"schemaVersion": 1});
+    write_config(home, &initial);
+    let _supervisor = start(home);
+    let mut c = client(home);
+    let (_, revision) = running(&mut c);
+    // The rejected member must be recognized even when an earlier change
+    // leaves a non-object at its parent. Do not echo the caller's suffix.
+    let result = set(
+        &mut c,
+        json!({"changes":[
+            {"key":"engine.captureChunkingJev","value":null},
+            {"key":"engine.captureChunkingJev.apiKey.child","value":false}
+        ]}),
+    );
+    let (error, _, detail, _) = call_error(result);
+    assert_eq!(error, ErrorCode::EConfigInvalid);
+    assert_eq!(detail.as_deref(), Some("/engine/captureChunkingJev/apiKey"));
+    assert_eq!(running(&mut c).1, revision);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(config_path(home)).unwrap()).unwrap(),
+        initial
     );
 }
 

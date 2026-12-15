@@ -34,6 +34,18 @@ pub type Config = Value;
 
 const INLINE_CAPTURE_PATH: &str = "/engine/captureChunkingJev/apiKey";
 
+/// Inspect the requested member before a dotted write traverses the current configuration.
+/// The value under the member and any caller-supplied suffix are never part of a diagnostic.
+pub fn inline_capture_change_path(key: &str, value: &Value) -> Option<&'static str> {
+    let present = match key {
+        "engine" => value.pointer("/captureChunkingJev/apiKey").is_some(),
+        "engine.captureChunkingJev" => value.get("apiKey").is_some(),
+        "engine.captureChunkingJev.apiKey" => true,
+        _ => key.starts_with("engine.captureChunkingJev.apiKey."),
+    };
+    present.then_some(INLINE_CAPTURE_PATH)
+}
+
 /// This diagnostic must not be enriched with caller-supplied keys or revision metadata.
 pub fn field_only_errors(errors: &[String]) -> bool {
     errors == [INLINE_CAPTURE_PATH]
@@ -934,6 +946,9 @@ fn put(into: &mut Value, key: &str, value: Value) -> Result<(), ConfigError> {
 pub fn set_many(config: &Config, changes: &[(String, Value)]) -> Result<Plan, ConfigError> {
     let mut after = config.clone();
     for (key, value) in changes {
+        if let Some(field) = inline_capture_change_path(key, value) {
+            return Err(ConfigError::Invalid(vec![field.to_owned()]));
+        }
         put(&mut after, key, value.clone())?;
     }
     validate(&after).map_err(ConfigError::Invalid)?;

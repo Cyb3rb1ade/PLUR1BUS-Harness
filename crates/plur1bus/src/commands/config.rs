@@ -535,6 +535,14 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
             // The memory engine's models are checked by the running core first; a change that moves a store with data
             // runs the re-embedding migration, whose switch writes the new embedding (config_embedding.rs).
             if config_embedding::touches_memory_models(&changes) {
+                // A whole-engine replacement must be rejected before contacting the Core
+                // or warning that it cannot check a model move.
+                if let Some(field) = changes
+                    .iter()
+                    .find_map(|(key, value)| cfg::inline_capture_change_path(key, value))
+                {
+                    out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
+                }
                 if let Some(check) = config_embedding::check(out, layout, &changes) {
                     if check["effect"] == "move"
                         && config_embedding::move_store(

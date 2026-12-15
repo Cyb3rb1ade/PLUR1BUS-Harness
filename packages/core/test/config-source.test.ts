@@ -1,6 +1,7 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { createAgentRegistry } from "../src/agents.ts";
 import { createCoreLog } from "../src/logs/bootstrap.ts";
 import { defaults, type HarnessConfig } from "@plur1bus/config-schema";
 import { startFakeSupervisor, type FakeSupervisor } from "../../module-api/test/helpers/fake-supervisor.ts";
@@ -169,6 +170,61 @@ describe("config source (B7)", () => {
       assert.equal(row.err, undefined);
       assert.doesNotMatch(JSON.stringify(row), /child|stack|config-load\.ts/);
     }
+  });
+
+  it("keeps the path-only diagnostic when the independent agent registry reloads the same file", async () => {
+    const cfg = defaults(), l = layout(homeWith(cfg));
+    const logger = createCoreLog({
+      dir: l.logs, role: "core", source: { kind: "harness", id: "core", version: "0.1.0" },
+      levels: { defaultLevel: cfg.core.logLevel }, maxBytes: cfg.logs.maxBytes, keep: cfg.logs.keep,
+    });
+    try {
+      const registry = createAgentRegistry({ path: l.configPath }, l, logger);
+      const previous = registry.list();
+      cfg.agents.changed = {};
+      cfg.engine.captureChunkingJev = { apiKey: null };
+      writeFileSync(l.configPath, JSON.stringify(cfg));
+      const later = new Date(Date.now() + 1000);
+      utimesSync(l.configPath, later, later);
+      assert.deepEqual(registry.list(), previous);
+      assert.equal(registry.has("changed"), false);
+    } finally { await logger.close(); }
+    const warnings = readFileSync(l.logFile("core"), "utf8").trim().split("\n")
+      .map(line => JSON.parse(line)).filter(row => row.msg === "config reload failed, keeping last good config");
+    assert.equal(warnings.length, 1);
+    assert.deepEqual(warnings[0].errors, ["/engine/captureChunkingJev/apiKey"]);
+    assert.equal(warnings[0].err, undefined);
+    assert.equal(warnings[0].path, undefined);
+    assert.doesNotMatch(JSON.stringify(warnings[0]), /stack|config-load\.ts/);
+  });
+
+  it("logs the accepted revision when a rejected capture credential arrives during re-watch preparation", async () => {
+    const home = homeWith(defaults()), logger = capture(), release = Promise.withResolvers<void>();
+    const sup = await startFakeSupervisor({ home, config: { ...withLevel("info") } });
+    cleanup.push(sup);
+    let preparing = false;
+    const source = await openConfigSource({ layout: layout(home), supervised: true, logger, attempts: 1, connectTimeoutMs: 500,
+      prepareChange: (_previous, next) => {
+        if (next.core.logLevel === "warn") { preparing = true; return release.promise; }
+      },
+    });
+    cleanup.push(source);
+    const first = source.revision();
+    const next = sup.handOver({ config: { ...withLevel("warn") } });
+    cleanup.push(next);
+    const revision = next.revision;
+    const pending = source.resubscribe();
+    try {
+      await until(() => preparing);
+      const bad = withLevel("error");
+      bad.engine.captureChunkingJev = { apiKey: null };
+      next.push({ ...bad });
+      await until(() => logger.records.some(row => row.msg === "pushed configuration is invalid; ignored"));
+    } finally { release.resolve(); await pending; }
+    assert.equal(source.revision(), revision);
+    assert.equal(source.current().core.logLevel, "warn");
+    assert.deepEqual(logger.records.find(row => row.msg === "configuration re-watched")?.fields,
+      { revision, previousRevision: first });
   });
 
   it("rejects an inline capture credential in a push and accepts the next environment reference", async () => {

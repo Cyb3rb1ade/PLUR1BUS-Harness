@@ -194,7 +194,7 @@ export async function openConfigSource(o: ConfigSourceOptions): Promise<ConfigSo
         const from = revision;
         if (!follow(w)) { await w.close(); if (!watch) scheduleRetry(); return; }
         await preparedChanges();
-        log?.info("configuration re-watched", { revision: w.revision, previousRevision: from });
+        log?.info("configuration re-watched", { revision, previousRevision: from });
         if (old && old !== w) await old.close().catch(() => {});
         return;
       }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { CONFIG_SCHEMA, type HarnessConfig } from "@plur1bus/config-schema";
 import { RpcError } from "./rpc/errors.ts";
 import type { Layout } from "./paths.ts";
-import { loadConfig, type ConfigInvalid } from "./config-load.ts";
+import { loadConfig, ConfigInvalid } from "./config-load.ts";
 import type { HarnessLogger } from "./logger.ts";
 
 const TEMPLATE_DIR = new URL("./agent-templates/", import.meta.url);
@@ -109,7 +109,8 @@ export function createAgentRegistry(configOrPath: AgentRegistryInput, l: Layout,
           if (e instanceof Error && e.name === "ConfigInvalid" && cached.config) {
             // Swallow the error, log once per distinct mtime, keep last good config
             if (lastWarnMtime !== stat.mtimeMs) {
-              logger?.warn("config reload failed, keeping last good config", { err: e, path: pathForm.path });
+              const details = e instanceof ConfigInvalid && e.fieldOnly ? { errors: e.errors } : { err: e, path: pathForm.path };
+              logger?.warn("config reload failed, keeping last good config", details);
               lastWarnMtime = stat.mtimeMs;
             }
             // Important: do NOT advance cached.mtimeMs, so we skip reloads until mtime changes

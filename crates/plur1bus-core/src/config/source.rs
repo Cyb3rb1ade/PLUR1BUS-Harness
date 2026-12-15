@@ -719,9 +719,10 @@ impl Shared {
                 return;
             }
             self.prepared_changes();
+            let accepted_revision = self.state().revision.clone();
             self.info(
                 "configuration re-watched",
-                json!({ "revision": watch.revision(), "previousRevision": from }),
+                json!({ "revision": accepted_revision, "previousRevision": from }),
             );
             if let Some(old) = old.filter(|old| !same(old, &watch)) {
                 old.close();
@@ -1413,6 +1414,48 @@ mod tests {
         assert_eq!(error.errors(), [field]);
         assert_eq!(error.to_string(), field);
         assert!(watch.closed());
+    }
+
+    #[test]
+    fn capture_credential_rewatch_reports_only_the_accepted_revision() {
+        let home = home_with(Some(&defaults()));
+        let log = Arc::new(Capture::default());
+        let a = FakeWatch::at(with_level("info"), "first");
+        let supervisor = Supervisor::offering(&a);
+        let b = FakeWatch::at(with_level("warn"), "accepted");
+        supervisor.offer(&b);
+        let (prepare, preparing, release) = gated();
+        let mut o = options(&home, &supervisor, &log);
+        o.prepare_change = Some(prepare);
+        let source = Arc::new(ConfigSource::open(o).unwrap());
+        let editing = {
+            let source = Arc::clone(&source);
+            std::thread::spawn(move || source.resubscribe())
+        };
+        preparing.recv_timeout(Duration::from_secs(3)).unwrap();
+        let mut bad = with_level("error");
+        bad["engine"]["captureChunkingJev"] = json!({"apiKey":null});
+        // The change listener waits for follow() to finish. The watch itself
+        // publishes its revision first, on the push thread.
+        let push = {
+            let b = Arc::clone(&b);
+            std::thread::spawn(move || b.push_as(bad, "rejected"))
+        };
+        let start = Instant::now();
+        while b.revision() != "rejected" && start.elapsed() < Duration::from_secs(3) {
+            std::thread::yield_now();
+        }
+        let arrived = b.revision() == "rejected";
+        release.send(()).unwrap();
+        editing.join().unwrap();
+        push.join().unwrap();
+        assert!(arrived);
+        assert_eq!(source.revision().as_deref(), Some("accepted"));
+        assert_eq!(level(&source.current()), "warn");
+        assert_eq!(
+            log.fields("configuration re-watched"),
+            json!({"revision":"accepted","previousRevision":"first"})
+        );
     }
 
     #[test]
