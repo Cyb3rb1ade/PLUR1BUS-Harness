@@ -24,6 +24,7 @@ import {
   type ConflictStrategy,
 } from "../ledger.ts";
 import { createTargetSnapshot } from "../snapshot-target.ts";
+import { checkTargetCapture } from "../target-config.ts";
 import { detectHermes } from "../sources/hermes.ts";
 import { newRunId } from "../skills-import.ts";
 import { withTargetLock } from "../single-writer.ts";
@@ -315,6 +316,7 @@ export async function importHermes(opts: HermesImportOptions): Promise<HermesImp
       rawConfig = defaults();
     }
 
+    checkTargetCapture(rawConfig);
     const originalConfig = structuredClone(rawConfig);
     rawConfig.agents = rawConfig.agents ?? {};
     const existingAgentIds = new Set(Object.keys(rawConfig.agents));

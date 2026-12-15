@@ -8,6 +8,7 @@ import { createEngineRebindPort, rebindLookupFromService } from "../../identity/
 import { createIdentityService } from "../../identity/service.ts";
 import { layout } from "../../paths.ts";
 import { ImportError } from "../types.ts";
+import { checkTargetCapture } from "../target-config.ts";
 import { createTempHost } from "./hermes-stores.ts";
 
 export interface BackfillOptions {
@@ -53,12 +54,6 @@ export async function importBackfill(opts: BackfillOptions): Promise<BackfillRes
     };
   }
 
-  const service = createIdentityService({
-    dbPath,
-    clock: () => Date.now(),
-    audit: () => {},
-  });
-
   let rawConfig: any;
   if (existsSync(l.configPath)) {
     try {
@@ -69,6 +64,13 @@ export async function importBackfill(opts: BackfillOptions): Promise<BackfillRes
   } else {
     rawConfig = defaults();
   }
+
+  checkTargetCapture(rawConfig);
+  const service = createIdentityService({
+    dbPath,
+    clock: () => Date.now(),
+    audit: () => {},
+  });
 
   const testInternals = opts.testInternals;
 

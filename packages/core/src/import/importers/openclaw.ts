@@ -25,6 +25,7 @@ import {
   type ConflictStrategy,
 } from "../ledger.ts";
 import { createTargetSnapshot } from "../snapshot-target.ts";
+import { checkTargetCapture, rethrowTargetRefusal } from "../target-config.ts";
 import { detectOpenclaw } from "../sources/openclaw.ts";
 import { newRunId } from "../skills-import.ts";
 import { withTargetLock } from "../single-writer.ts";
@@ -151,7 +152,10 @@ export interface OpenclawImportReport {
 /** The config the probe engine is built from: the validated target config, like `targetIdentity` reads it (the defaults
  *  when the file is missing or invalid, so the identity compared against is the one the report names). */
 function engineTargetConfig(configPath: string) {
-  try { return readConfigFile(configPath); } catch { return defaults(); }
+  try { return readConfigFile(configPath); } catch (error) {
+    rethrowTargetRefusal(error);
+    return defaults();
+  }
 }
 
 export async function importOpenclaw(opts: OpenclawImportOptions): Promise<OpenclawImportReport> {
@@ -230,6 +234,25 @@ export async function importOpenclaw(opts: OpenclawImportOptions): Promise<Openc
 
     const touchedAgentIds = sourceReport.agents.map((a) => a.agentId);
 
+    // Read target config.json if present, else defaults
+    checkImportAbort(opts.signal);
+    let configRevision = "";
+    let rawConfig: any;
+    if (opts.configPort) {
+      const current = await opts.configPort.get();
+      rawConfig = structuredClone(current.config);
+      configRevision = current.revision;
+    } else if (existsSync(l.configPath)) {
+      try {
+        rawConfig = JSON.parse(readFileSync(l.configPath, "utf8"));
+      } catch (e: any) {
+        throw new ImportError("E_CONFIG_INVALID", "target-config-corrupt", `target config is not valid JSON: ${e.message}`);
+      }
+    } else {
+      rawConfig = defaults();
+    }
+    checkTargetCapture(rawConfig);
+
     // Pre-apply snapshot of target state (taken after detect and validation, under lock)
     let snapshotResult: { path: string; existed: boolean; manifestSha256: string } | null = null;
     let ledger: ImportLedger | undefined = undefined;
@@ -257,24 +280,6 @@ export async function importOpenclaw(opts: OpenclawImportOptions): Promise<Openc
       ledgerPath = join(repDir, "ledger.jsonl");
       ledger = new ImportLedger(ledgerPath, runId);
       replacedBackupDir = join(repDir, "replaced");
-    }
-
-    // Read target config.json if present, else defaults
-    checkImportAbort(opts.signal);
-    let configRevision = "";
-    let rawConfig: any;
-    if (opts.configPort) {
-      const current = await opts.configPort.get();
-      rawConfig = structuredClone(current.config);
-      configRevision = current.revision;
-    } else if (existsSync(l.configPath)) {
-      try {
-        rawConfig = JSON.parse(readFileSync(l.configPath, "utf8"));
-      } catch (e: any) {
-        throw new ImportError("E_CONFIG_INVALID", "target-config-corrupt", `target config is not valid JSON: ${e.message}`);
-      }
-    } else {
-      rawConfig = defaults();
     }
 
     const originalConfig = structuredClone(rawConfig);
