@@ -113,5 +113,14 @@
       "packages/core/src/session/turn-loop.ts",
       "packages/core/src/user-jobs/index.ts"
     ]
+  },
+  {
+    "id": "P4D-278",
+    "fix": "Delegate MCP memory reads and writes for the authenticated person and bound agent within the permitted scope.",
+    "decision": "Owner-Entscheidung 16.12.2026, MCP-Lesen und -Speichern mit vorhandenen Berechtigungen, Ausnahme von D129",
+    "paths": [
+      "packages/api/src/mcp/tools/memory.ts",
+      "packages/api/src/request-core.ts"
+    ]
   }
 ]
