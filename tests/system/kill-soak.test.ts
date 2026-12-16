@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { journalDrain, slowCall } from "./soak-diagnostics.ts";
 import {
   ENGINE_IMPL, REAL, cli, coreChild, coreLegacyPid, corePid, daemonStatus, home, homePids, killPid, logWarnings, reapHome, restartSupervisor, sleep, startDaemon, stopDaemon, supervisorPid, waitFor,
 } from "./helpers.ts";
@@ -225,6 +226,7 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
         const out = cli(h, args);
         const ms = performance.now() - s;
         into.push(ms);
+        if (ms >= budgetMs) t.diagnostic(`slow call at turn ${into.length - 1}: ${JSON.stringify(slowCall(phase, out))}`);
         assert.ok(ms < budgetMs, `${args.join(" ")} took ${ms.toFixed(0)} ms (budget ${budgetMs} ms)`);
         return out;
       };
@@ -314,12 +316,13 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
       // `<agent>.jsonl.replaying-<pid>`, which `1staid check` counts too), the core ready, and `1staid check`'s
       // journal.backlog ok. `ready` alone no longer implies drained (B2: the replay runs in the background after
       // ready); journal.backlog is `warn` while `core.status.journalReplay` is replaying.
+      const drain = journalDrain(() => journalLines(h), () => Boolean(readyChild(h)),
+        () => firstAid(h).checks.find((c: any) => c.id === "journal.backlog")?.status);
       const drainWaitMs = Math.max(0, drainBudgetMs - (performance.now() - lastTurnAt));
       try {
-        await waitFor(`the journal to drain (${backlogAtEnd} line(s))`,
-          () => journalLines(h) === 0 && readyChild(h) && firstAid(h).checks.find((c: any) => c.id === "journal.backlog")?.status === "ok",
-          drainWaitMs, 100);
+        await waitFor(`the journal to drain (${backlogAtEnd} line(s))`, drain.check, drainWaitMs, 100);
       } catch (error) {
+        t.diagnostic(`last journal observations: ${JSON.stringify(drain.report())}`);
         t.diagnostic(`journal drain not verified ${(performance.now() - lastTurnAt).toFixed(0)} ms after the last turn: ${backlogAtEnd} line(s) backlogged, budget ${drainBudgetMs.toFixed(0)} ms, wait ${drainWaitMs.toFixed(0)} ms (restart backoff ${backoffMs.toFixed(0)} ms, supervisor restart ${restartWaitMs.toFixed(0)} ms)`);
         throw error;
       }
