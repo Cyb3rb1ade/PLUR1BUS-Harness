@@ -54,6 +54,27 @@ test("McpToolRegistry registers and builds tools selectively", () => {
   assert.equal(withUnknown.length, 0);
 });
 
+test("memory expand stays outside the MCP catalogue and dispatch until Ü29", async () => {
+  const agentId = "agent-x";
+  const group = new MemoryToolGroup({ includeStore: true });
+  const tools = [...group.buildTools({ agentId })];
+  const server = new McpServerCore({ tools, agentId });
+  const names = server.getTools().map(tool => tool.name);
+  assert.ok(names.includes("memory_recall"));
+  assert.ok(!names.includes("memory_expand"));
+  const id = "00000000-0000-4000-8000-000000000001";
+  for (const params of [
+    { id }, { id, mode: "full" }, { id, mode: "neighbors", limit: 2 },
+    { id, mode: "reply" }, { id, mode: "full", offset: 1 },
+    { id: "sample-record", mode: "full" },
+    { id: "sample-record", mode: "neighbors", limit: 1 },
+    { id: "sample-record", mode: "reply" },
+    { id: "sample-record", mode: "full", offset: 1 },
+  ]) {
+    await assert.rejects(server.executeTool("memory_expand", params), { code: -32601 });
+  }
+});
+
 test("MemoryToolGroup provides memory_recall with secret redaction and optional memory_store", async () => {
   const calls: Array<{ method: string; params: any }> = [];
   const fakeCore = {
