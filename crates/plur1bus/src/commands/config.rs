@@ -154,6 +154,16 @@ fn fail_message(e: &RpcError) -> String {
     }
 }
 
+// A supervisor from an earlier release can return a snapshot which the
+// current reader would reject on disk. Check it before deriving a new write.
+fn watch_config(out: &Out, reply: &Value) -> Value {
+    let config = &reply["config"];
+    if let Some(field) = cfg::inline_capture_credential_path(config) {
+        out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
+    }
+    config.clone()
+}
+
 /// The private running snapshot and its revision: the supervisor's `config.watch` when it answers, else config.json
 /// (created with the defaults when missing). Never use a public masked view for write-back operations.
 pub(crate) fn running(out: &Out, layout: &Layout) -> (Value, String) {
@@ -161,7 +171,7 @@ pub(crate) fn running(out: &Out, layout: &Layout) -> (Value, String) {
         Ok(Route::Supervisor(mut c)) => match call(&mut c, "config.watch", json!({})) {
             Ok(v) => {
                 return (
-                    v["config"].clone(),
+                    watch_config(out, &v),
                     v["revision"].as_str().unwrap_or_default().to_string(),
                 )
             }
@@ -184,7 +194,7 @@ pub(crate) fn running(out: &Out, layout: &Layout) -> (Value, String) {
 pub(crate) fn running_read_only(out: &Out, layout: &Layout) -> Value {
     match route(layout) {
         Ok(Route::Supervisor(mut c)) => match call(&mut c, "config.watch", json!({})) {
-            Ok(v) => return v["config"].clone(),
+            Ok(v) => return watch_config(out, &v),
             Err(e) if reason_of(&e) == Some("config-unavailable") => {}
             Err(e) => fail_rpc(out, &e),
         },
@@ -430,12 +440,12 @@ pub(crate) fn apply(
     }
 }
 
-// Guidance is read-only and advisory: failure to obtain a warning snapshot must not change a config command's result.
-fn emit_reference_warnings(layout: &Layout, changes: Option<&[(String, Value)]>) {
+// Missing guidance is advisory. An actual snapshot still has to pass admission.
+fn emit_reference_warnings(out: &Out, layout: &Layout, changes: Option<&[(String, Value)]>) {
     let snapshot = match route(layout) {
         Ok(Route::Supervisor(mut client)) => call(&mut client, "config.watch", json!({}))
             .ok()
-            .map(|value| value["config"].clone()),
+            .map(|value| watch_config(out, &value)),
         Ok(Route::Direct) => cfg::read(&layout.config_path()).ok(),
         Err(_) => None,
     };
@@ -517,7 +527,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
                         )
                     })
             });
-            emit_reference_warnings(layout, None);
+            emit_reference_warnings(out, layout, None);
             out.ok("config.get/1", &v, || match v["key"].as_str() {
                 Some(k) => format!(
                     "{k} = {}  [{}, {}]",
@@ -544,7 +554,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
             {
                 out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
             }
-            emit_reference_warnings(layout, Some(&changes));
+            emit_reference_warnings(out, layout, Some(&changes));
             // The memory engine's models are checked by the running core first; a change that moves a store with data
             // runs the re-embedding migration, whose switch writes the new embedding (config_embedding.rs).
             if config_embedding::touches_memory_models(&changes) {

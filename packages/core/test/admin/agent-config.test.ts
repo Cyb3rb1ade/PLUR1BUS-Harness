@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { defaults, redactConfig } from "@plur1bus/config-schema";
 import { validateParams } from "@plur1bus/rpc-schema";
 import { LineDecoder, encodeLine, supervisorAddress } from "@plur1bus/module-api";
-import { registerAgentConfig } from "../../src/agents/config.ts";
+import { registerAgentConfig, unregisterAgentConfig } from "../../src/agents/config.ts";
 import { layout } from "../../src/paths.ts";
 import { RpcError } from "../../src/rpc/errors.ts";
 
@@ -46,4 +46,18 @@ test("supervisor create uses private config.watch.config and config.set.ifRevisi
   await assert.rejects(registerAgentConfig(l, "beta", { model: "removed" }), (e: any) => e instanceof RpcError && e.error === "E_INVALID_PARAMS" && e.detail === "model");
   refuse = true;
   await assert.rejects(registerAgentConfig(l, "beta", {}), (e: any) => e instanceof RpcError && e.error === "E_CONFLICT" && e.reason === "revision-mismatch");
+  refuse = false;
+  const field = "/engine/captureChunkingJev/apiKey";
+  const invalid = (e: unknown) => e instanceof RpcError && e.error === "E_CONFIG_INVALID" && e.message === field;
+  for (const apiKey of [null, { nested: true }]) {
+    config.engine = { captureChunkingJev: { apiKeyEnv: "ENV", apiKey } };
+    const before = calls.length;
+    await assert.rejects(registerAgentConfig(l, "beta", {}), invalid);
+    await assert.rejects(unregisterAgentConfig(l, "alpha", {}), invalid);
+    assert.deepEqual(calls.slice(before).map(call => call.method), ["config.watch", "config.watch"]);
+  }
+  config.engine = { captureChunkingJev: { apiKeyEnv: "ENV" } };
+  await registerAgentConfig(l, "beta", {});
+  await unregisterAgentConfig(l, "alpha", {});
+  assert.deepEqual(calls.slice(-4).map(call => call.method), ["config.watch", "config.set", "config.watch", "config.set"]);
 });

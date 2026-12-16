@@ -2021,6 +2021,71 @@ fn fake_hello(methods: &[&str]) -> serde_json::Value {
 
 #[cfg(unix)]
 #[test]
+fn capture_credential_in_a_running_snapshot_stops_before_projection_or_writes() {
+    for (name, capture) in [
+        ("null", serde_json::json!({"apiKey":null})),
+        (
+            "object",
+            serde_json::json!({"apiKey":{"nested":true},"apiKeyEnv":"ENV"}),
+        ),
+        ("reference", serde_json::json!({"apiKeyEnv":"ENV"})),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_supervisor(
+            dir.path(),
+            fake_hello(&["supervisor.auth", "config.watch", "config.set"]),
+            move |method, _| match method {
+                "config.watch" => serde_json::json!({"result":{"config":{
+                    "schemaVersion":1, "agents":{}, "engine":{"captureChunkingJev":capture}
+                },"revision":"r"}}),
+                "config.set" => {
+                    serde_json::json!({"result":{"revision":"r","applied":true,"changed":[]}})
+                }
+                _ => panic!("unexpected method"),
+            },
+        );
+        for args in [
+            &["agent", "create", "example"][..],
+            &["config", "set", "core.logLevel", "warn", "--yes"],
+            &["admin", "obsidian", "detect", "--agent", "missing"],
+        ] {
+            let output = bin()
+                .arg("--home")
+                .arg(dir.path())
+                .arg("--json")
+                .args(args)
+                .output()
+                .unwrap();
+            let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let methods: Vec<_> = seen
+                .try_iter()
+                .filter_map(|req| req["method"].as_str().map(str::to_owned))
+                .collect();
+            assert!(
+                methods.iter().any(|m| m == "config.watch"),
+                "{name} {args:?}"
+            );
+            let writes = methods.iter().filter(|m| *m == "config.set").count();
+            if name == "reference" {
+                if args[0] == "admin" {
+                    assert_ne!(doc["error"], "E_CONFIG_INVALID");
+                } else {
+                    assert!(output.status.success(), "{args:?}");
+                    assert_eq!(writes, 2);
+                }
+            } else {
+                assert_eq!(writes, 0, "{name} {args:?}");
+                assert!(!dir.path().join("agents/example").exists());
+                assert!(!output.status.success());
+                assert_eq!(doc["error"], "E_CONFIG_INVALID");
+                assert_eq!(doc["message"], "invalid: /engine/captureChunkingJev/apiKey");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn capture_credential_does_not_contact_even_an_accepting_supervisor() {
     let dir = tempfile::tempdir().unwrap();
     let seen = fake_supervisor(
