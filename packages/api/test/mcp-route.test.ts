@@ -348,9 +348,16 @@ for (const version of ["2026-07-28", "2025-11-25"]) {
     const names = list.result.tools.map((tool: { name: string }) => tool.name);
     assert.ok(names.includes("memory_recall"));
     assert.ok(!names.includes("memory_expand"));
+    // setupMcp uses a Core double. This control checks forwarding at the HTTP
+    // boundary. The double bypasses Core RPC validation and storage.
+    const forwarded = h.core.calls.length;
     const recall = await send("memory_recall", { query: "garden" });
     assert.equal(recall.result.isError, false);
-    assert.ok(h.core.calls.some(call => call.method === "memory.recall"));
+    const calls = h.core.calls.slice(forwarded);
+    assert.deepEqual(calls.map(call => call.method), ["memory.recall"]);
+    const params = calls[0]!.params as { agentId: string; query: string };
+    assert.equal(params.agentId, "main");
+    assert.equal(params.query, "garden");
 
     const id = "00000000-0000-4000-8000-000000000001";
     const before = h.core.calls.length;
