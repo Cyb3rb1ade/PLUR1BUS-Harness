@@ -70,7 +70,7 @@ test("incognito has no durable chat/transcript and concurrent idempotent create 
   const warm=await h.call(cookie,`/api/v1/chats/${ids[0]}/messages`,"POST",{text:"Prepare persistent baseline",wait:true});assert.equal(warm.status,200);await warm.text();
   // A completed turn may have skipped a slow recall while the stores still open in the background.
   // Finish initialization for every fixture agent before counting files, including the one outside this chat.
-  const local = await connect({ address: h.core.address, token: h.core.token });
+  const local = await connect({ address: h.core.address, token: h.core.token, expectedServerPid: process.pid });
   try {
     for (const agentId of h.agentIds) {
       const opened = await local.call<{ agentId: string; open: boolean }>("agent.open", { agentId });
