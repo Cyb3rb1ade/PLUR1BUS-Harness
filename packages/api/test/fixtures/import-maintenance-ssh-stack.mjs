@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { assertCoreRestarted } from "./core-restart.ts";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { access, lstat, readFile, readdir } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -12,6 +12,7 @@ import { createCoreLink } from "../../src/core-link.ts";
 import { createImportRecords } from "../../../core/src/import/maintenance-records.ts";
 import { verifySourceSnapshot } from "../../../core/src/import/snapshot-source.ts";
 import { createSshSources } from "./import-ssh-source-tree.ts";
+import { inspectFinalLogs, scanFiles } from "./import-ssh-inspection.ts";
 
 const [home, remoteRoot, mode, serverPath] = process.argv.slice(2);
 if (
@@ -23,6 +24,8 @@ if (
   process.env.PLUR1BUS_ALLOW_TEST_INTERNALS !== "1"
 )
   throw new Error("SSH maintenance fixture arguments and gate required");
+const cli = process.env.PLUR1BUS_BIN;
+assert.ok(cli && isAbsolute(cli), "absolute path to the tested CLI required");
 const deadline = Date.now() + 105_000;
 const fixture = await createSshSources(remoteRoot);
 const selected = fixture.sources[mode === "source-a" ? 0 : 1];
@@ -135,22 +138,6 @@ async function rpc(cookie, method, params = {}) {
     `actual ${method} succeeds (${reply.error?.data?.error ?? "none"}/${reply.error?.data?.reason ?? "none"})`,
   );
   return reply.result;
-}
-async function scanFiles(root, check, maxBytes = 16 * 1024 * 1024) {
-  let bytes = 0;
-  const visit = async (path) => {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
-      const file = join(path, entry.name);
-      if (entry.isDirectory()) await visit(file);
-      else if (entry.isFile()) {
-        const info = await lstat(file);
-        bytes += info.size;
-        assert.ok(bytes <= maxBytes, "bounded source/log leak scan");
-        check((await readFile(file)).toString("utf8"));
-      }
-    }
-  };
-  await visit(root);
 }
 const noPrivateMaterial = (text) => {
   assert.ok(!text.includes(fixture.canary), "source credential canary never crosses a metadata or log boundary");
@@ -331,25 +318,28 @@ try {
     !inspectionMetadata.includes(home) && !inspectionMetadata.includes(remoteRoot),
     "inspection metadata never exposes private local source staging paths",
   );
-  await scanFiles(join(home, "logs"), noPrivateMaterial);
   noPrivateMaterial(server.diagnostic());
-  process.stdout.write(
-    JSON.stringify({
-      ssh: true,
-      bothFamiliesDiscovered: true,
-      sourceSelected: true,
-      snapshotSealed: true,
-      pluginsClassified: true,
-      mcpDisabled: true,
-      importedCards: true,
-      disabledSkill: true,
-      coreRestarted: true,
-      offlineStatus: true,
-      noLeaks: true,
-    }) + "\n",
-  );
 } finally {
   await server?.close();
   await api.close();
   await link.close();
 }
+
+// Wait for the writers to finish before listing any of the log files.
+const stoppedBeforeInspection = await inspectFinalLogs(cli, home, noPrivateMaterial);
+process.stdout.write(
+  JSON.stringify({
+    ssh: true,
+    bothFamiliesDiscovered: true,
+    sourceSelected: true,
+    snapshotSealed: true,
+    pluginsClassified: true,
+    mcpDisabled: true,
+    importedCards: true,
+    disabledSkill: true,
+    coreRestarted: true,
+    offlineStatus: true,
+    stoppedBeforeInspection,
+    noLeaks: true,
+  }) + "\n",
+);
