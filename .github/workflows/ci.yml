@@ -108,8 +108,9 @@ jobs:
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true && echo "bwrap ok"
       # The workspace test build (every integration test executable of the engine links the whole store stack) does
@@ -280,8 +281,9 @@ jobs:
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true && echo "bwrap ok"
       # The workspace test build (every integration test executable of the engine links the whole store stack) does
@@ -467,8 +469,9 @@ jobs:
       - run: pnpm gen && pnpm build
       - name: install bubblewrap for the same Linux sandbox assertions
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true
       - name: build native sandbox launcher for Core assertions
@@ -1582,8 +1585,9 @@ jobs:
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true && echo "bwrap ok"
       - name: Install sandbox source dependencies
