@@ -29,7 +29,11 @@ const FRONT_DOOR = [
   /^crates\/plur1bus\/tests\/fixtures\/fake-(?:core|legacy-hang)\.mjs$/, // fakes the front door's tests start
   /^packages\/module-api\//,
   /^packages\/core\/(?:src\/(?:core|bin|lock)\.ts|test\/(?:core-front-door|bin-entry)\.test\.ts)$/,
-  /^packages\/core\/src\/(?:shadow\/(?:compare|policy)|tools-service\/pipe-peer)\.ts$/,
+  // Egress and policy comparisons, the Windows peer lookup, and their counters.
+  /^packages\/core\/src\/(?:shadow\/(?:compare|policy)|policy\/(?:decide|paths-index))\.ts$/,
+  /^packages\/core\/src\/(?:tools-service\/(?:pipe-peer|environment)|attestation\/helper)\.ts$/,
+  /^packages\/core\/src\/(?:composition\/index|rpc\/code-surface|coding\/sessions|egress\/service)\.ts$/,
+  /^packages\/core\/src\/metrics\/(?:metrics|registry)\.ts$/,
   /^tests\/(?:system\/flip1-1-shadow\.test|core-parity\/target)\.ts$/,
 ];
 const documentary = file => (file.startsWith('docs/') && !testRead(file)) ||

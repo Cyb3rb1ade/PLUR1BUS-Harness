@@ -30,13 +30,16 @@ function shadowCounts(body: string, kind: ShadowClass): ShadowCounts {
   const counts: ShadowCounts = { same: 0, different: 0, unavailable: 0 };
   const seen = new Set<string>();
   for (const line of body.split(/\r?\n/u)) {
-    const match = /^plur1bus_shadow_decisions_total\{class="(egress|policy)",outcome="(same|different|unavailable)"\} (\d+)$/u.exec(line);
-    if (!match || match[1] !== kind) continue;
-    const key = match[2] as keyof ShadowCounts;
-    assert.ok(!seen.has(key), "duplicate shadow counter");
-    seen.add(key);
+    if (!/^[ \t]*plur1bus_shadow_decisions_total(?![a-zA-Z0-9_:])/u.test(line)) continue;
+    const match = /^plur1bus_shadow_decisions_total\{class="(egress|policy)",outcome="(same|different|unavailable)"\} (0|[1-9]\d*)$/u.exec(line);
+    assert.ok(match, "invalid shadow series");
+    const id = match[1] + "/" + match[2];
+    assert.ok(!seen.has(id), "duplicate shadow counter");
+    seen.add(id);
     const value = Number(match[3]);
     assert.ok(Number.isSafeInteger(value), "invalid shadow counter");
+    if (match[1] !== kind) continue;
+    const key = match[2] as keyof ShadowCounts;
     counts[key] = value;
   }
   return counts;
@@ -46,22 +49,42 @@ function shadowSummary(kind: ShadowClass, counts: ShadowCounts): string {
   return kind + " same=" + counts.same + " different=" + counts.different + " unavailable=" + counts.unavailable;
 }
 
-async function until<T>(probe: () => T | undefined | Promise<T | undefined>, observation: () => string): Promise<T> {
-  const deadline = performance.now() + 8_000;
-  do {
-    const found = await probe();
-    if (found !== undefined) return found;
-    await delay(50);
-  } while (performance.now() < deadline);
-  throw new Error("expected shadow observation did not arrive (" + observation() + ")");
+async function until<T>(probe: (signal: AbortSignal) => T | undefined | Promise<T | undefined>, observation: () => string): Promise<T> {
+  const budget = 8_000;
+  const deadline = performance.now() + budget;
+  const controller = new AbortController();
+  const expired = () => new Error("expected shadow observation did not arrive (" + observation() + ")");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = expired();
+      reject(error);
+      controller.abort(error);
+    }, budget);
+  });
+  try {
+    do {
+      const found = await Promise.race([probe(controller.signal), limit]);
+      // A delayed timer must not turn a late response into a success.
+      if (performance.now() >= deadline) break;
+      if (found !== undefined) return found;
+      await Promise.race([delay(50, undefined, { signal: controller.signal }), limit]);
+    } while (performance.now() < deadline);
+    throw expired();
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
 
-async function waitForMatches(scrape: () => Promise<string>, kind: ShadowClass, expected: number): Promise<void> {
-  let latest: ShadowCounts;
-  await until(async () => {
-    latest = shadowCounts(await scrape(), kind);
+async function waitForMatches(scrape: (signal: AbortSignal) => Promise<string>, kind: ShadowClass, expected: number): Promise<void> {
+  let latest: ShadowCounts | undefined;
+  await until(async signal => {
+    latest = shadowCounts(await scrape(signal), kind);
     return latest.same === expected && latest.different === 0 && latest.unavailable === 0 ? true : undefined;
-  }, () => "expected " + expected + " matches, observed " + shadowSummary(kind, latest));
+  }, () => "expected " + expected + " matches, " + (latest
+    ? "observed " + shadowSummary(kind, latest)
+    : "no completed " + kind + " scrape"));
 }
 
 test("shadow observations require exact counts for the requested class", () => {
@@ -79,8 +102,14 @@ test("shadow observations require exact counts for the requested class", () => {
   assert.throws(() => shadowCounts(valid + "\n" + valid, "policy"), /duplicate shadow counter/u);
   assert.throws(() => shadowCounts(line("same", 1e20), "policy"), /invalid shadow counter/u);
   assert.equal(shadowCounts("other_" + valid, "policy").same, 0);
-  assert.equal(shadowCounts(valid + "0.2", "policy").same, 0);
-  assert.equal(shadowCounts(valid + " trailing", "policy").same, 0);
+  assert.equal(shadowCounts(valid.replace("_total", "_total_extra"), "policy").same, 0);
+  for (const invalid of [
+    valid + "0.2", valid + " trailing", line("unavailable", 1) + ".0",
+    line("other", 1), line("same", -1), " " + valid, valid.replace("policy", "other"),
+    valid.replace("} 2", ',extra="private-field"} 1'),
+  ]) {
+    assert.throws(() => shadowCounts(valid + "\n" + invalid, "policy"), { message: "invalid shadow series" });
+  }
   assert.deepEqual(shadowCounts([line("same", 1), line("different", 1), line("unavailable", 3)].join("\n"), "policy"),
     { same: 1, different: 1, unavailable: 3 });
 });
@@ -90,7 +119,7 @@ test("policy timeout diagnostics retain only bounded outcome counts", () => {
     "unrelated_metric 99",
     'plur1bus_shadow_decisions_total{class="policy",outcome="unavailable"} 1',
     'plur1bus_shadow_decisions_total{class="policy",outcome="same"} 1',
-    'plur1bus_shadow_decisions_total{class="policy",outcome="extra"} 8',
+    'unrelated_metric{class="policy",outcome="extra"} 8',
   ].join("\n");
   assert.equal(shadowSummary("policy", shadowCounts(body, "policy")), "policy same=1 different=0 unavailable=1");
 });
@@ -100,11 +129,11 @@ test("a missing policy match reports unavailable comparisons without extending t
   const clock = t.mock.method(performance, "now", () => elapsed);
   try {
     let reads = 0;
-    await waitForMatches(async () => {
+    await assert.doesNotReject(waitForMatches(async () => {
       if (++reads === 1) { elapsed = 7_999; return ""; }
       assert.equal(reads, 2);
       return 'plur1bus_shadow_decisions_total{class="policy",outcome="same"} 2';
-    }, "policy", 2);
+    }, "policy", 2));
     assert.equal(reads, 2);
     for (const [same, different, unavailable] of [[1, 0, 1], [1, 1, 0], [2, 0, 1], [2, 1, 0], [20, 0, 0]]) {
       let scrapes = 0;
@@ -126,6 +155,41 @@ test("a missing policy match reports unavailable comparisons without extending t
   } finally {
     clock.mock.restore();
   }
+});
+
+test("a last policy response must finish before the deadline", async t => {
+  let elapsed = 0;
+  const clock = t.mock.method(performance, "now", () => elapsed);
+  try {
+    const answer = async (duration: number) => {
+      elapsed += duration;
+      return 'plur1bus_shadow_decisions_total{class="policy",outcome="same"} 2';
+    };
+    await waitForMatches(() => answer(7_999), "policy", 2);
+    for (const late of [8_000, 8_200]) {
+      await assert.rejects(waitForMatches(() => answer(late), "policy", 2), /expected shadow observation did not arrive/u);
+    }
+  } finally {
+    clock.mock.restore();
+  }
+});
+
+test("a stalled metrics body is aborted at the observation deadline", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let observed: AbortSignal | undefined;
+  const pending = waitForMatches(async signal => {
+    observed = signal;
+    return new Promise<string>(() => {});
+  }, "policy", 2);
+  assert.ok(observed);
+  const rejected = assert.rejects(pending, {
+    message: "expected shadow observation did not arrive (expected 2 matches, no completed policy scrape)",
+  });
+  t.mock.timers.tick(7_999);
+  assert.equal(observed.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(observed.aborted, true);
+  await rejected;
 });
 
 for (const enabled of [false, true]) {
@@ -172,8 +236,9 @@ for (const enabled of [false, true]) {
         }
 
         const metricsToken = readFileSync(join(l.state, "metrics.token"), "utf8").trim();
-        const scrape = async () => {
+        const scrape = async (signal: AbortSignal = AbortSignal.timeout(8_000)) => {
           const response = await fetch("http://127.0.0.1:" + port + "/metrics", {
+            signal,
             headers: { authorization: "Bearer " + metricsToken },
           });
           assert.equal(response.status, 200, "shadow metrics endpoint");
