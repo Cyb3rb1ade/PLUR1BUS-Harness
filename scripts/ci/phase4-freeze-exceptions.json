@@ -43,6 +43,13 @@
       "packages/core/src/config-load.ts",
       "packages/core/src/config-source.ts",
       "packages/core/src/engine-config.ts",
+      "packages/core/src/import/identity.ts",
+      "packages/core/src/import/importers/backfill.ts",
+      "packages/core/src/import/importers/hermes.ts",
+      "packages/core/src/import/importers/openclaw.ts",
+      "packages/core/src/import/rollback.ts",
+      "packages/core/src/import/snapshot-target.ts",
+      "packages/core/src/import/target-config.ts",
       "packages/core/src/licences/memory.ts",
       "packages/core/src/rpc/memory-models-surface.ts"
     ]
@@ -81,7 +88,9 @@
       "packages/config-schema/src/index.ts",
       "packages/core/src/agents/create.ts",
       "packages/core/src/agents/secrets.ts",
+      "packages/core/src/composition/http.ts",
       "packages/core/src/composition/index.ts",
+      "packages/core/src/composition/provider.ts",
       "packages/core/src/core.ts",
       "packages/core/src/decision/client.ts",
       "packages/core/src/decision/system-one.ts",

@@ -364,6 +364,13 @@ const projectionPaths = ['packages/config-schema/src/index.ts', 'packages/core/s
   'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
 for (const [id, name, paths] of [
   ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts', 'packages/core/src/licences/memory.ts',
+    'packages/core/src/import/identity.ts',
+    'packages/core/src/import/importers/backfill.ts',
+    'packages/core/src/import/importers/hermes.ts',
+    'packages/core/src/import/importers/openclaw.ts',
+    'packages/core/src/import/rollback.ts',
+    'packages/core/src/import/snapshot-target.ts',
+    'packages/core/src/import/target-config.ts',
     'packages/core/src/rpc/memory-models-surface.ts'].sort()],
   ['P4D-274', 'chat model agent name', projectionPaths],
   ['P4D-275', 'shared model privacy', [
@@ -380,7 +387,9 @@ for (const [id, name, paths] of [
     'packages/config-schema/src/index.ts',
     'packages/core/src/agents/create.ts',
     'packages/core/src/agents/secrets.ts',
+    'packages/core/src/composition/http.ts',
     'packages/core/src/composition/index.ts',
+    'packages/core/src/composition/provider.ts',
     'packages/core/src/core.ts',
     'packages/core/src/decision/client.ts',
     'packages/core/src/decision/system-one.ts',
@@ -425,6 +434,14 @@ for (const [id, name, paths] of [
       const rejected = runGuard(r.dir, ['--base', base, '--head', broad]);
       assert.equal(rejected.code, 1, rejected.out);
       assert.ok(rejected.out.includes(`defect ${id} changes frozen files outside its approved paths`), rejected.out);
+      if (id === 'P4D-276') {
+        const sibling = 'packages/core/src/triage/runtime.ts';
+        r.put(sibling, 'unrelated');
+        const drift = r.save(`fix: change task rules\n\nPhase4: defect ${id}`, AFTER);
+        const result = runGuard(r.dir, ['--base', broad, '--head', drift]);
+        assert.equal(result.code, 1, result.out);
+        assert.ok(result.out.includes(sibling), result.out);
+      }
     } finally { rmSync(r.dir, { recursive: true, force: true }); }
   });
 }

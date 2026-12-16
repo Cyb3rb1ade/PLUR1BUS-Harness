@@ -105,6 +105,9 @@ const ALLOW_FILES = new Set([
 const ALLOW_DIRS = ["packages/core/src/import/", "packages/core/test/import/"];
 // Path -> regexes; a matching line is allowed only if it also matches one of these.
 const ALLOW = new Map([
+  // Exact path metadata for the existing importer. No code or other file is covered.
+  ["scripts/ci/phase4-freeze-exceptions.json", [/^      "packages\/core\/src\/import\/importers\/openclaw\.ts",$/]],
+  ["scripts/ci/phase4-freeze.test.mjs", [/^    'packages\/core\/src\/import\/importers\/openclaw\.ts',$/]],
   // RE-05/T1's hash-verified Node oracle constructs the pinned public engine with its stub host.
   // Only this exact recorder import and the golden's source-path metadata are exempt; runtime
   // Harness imports and other adapter imports in the recorder remain forbidden.
