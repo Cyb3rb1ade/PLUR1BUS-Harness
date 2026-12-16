@@ -144,6 +144,8 @@ export async function restoreColdSnapshot(options: ColdRestoreOptions): Promise<
     await verifyCopies(base, manifest);
     const current: ColdRoot[] = [];
     for (const root of roots) current.push(await scanMutationRoot(root));
+    // Only the offline writer secures the run directory, after validating the baseline.
+    maintenanceRunDirectory(options.home, options.runId, { create: true });
     for (let index = 0; index < roots.length; index++) await restoreRoot(base, manifest.roots[index]!, current[index]!);
     await options.restoreConfig(manifest.config.sha256);
   } catch {

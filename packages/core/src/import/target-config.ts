@@ -121,7 +121,7 @@ export async function loadColdManifest(base: string, runId: string, roots: reado
 /** Use the journal's authenticated baseline at preflight and again after Core stops. */
 export async function inspectColdRestore(options: ColdBaseline) {
   const roots = boundRoots(options.home, options.runId, options.roots);
-  const base = join(maintenanceRunDirectory(options.home, options.runId), "cold-snapshot");
+  const base = join(maintenanceRunDirectory(options.home, options.runId, { create: false }), "cold-snapshot");
   const { manifest } = await loadColdManifest(base, options.runId, roots, options.sha256);
   return { base, roots, manifest };
 }

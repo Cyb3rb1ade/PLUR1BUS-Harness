@@ -2,7 +2,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { join, posix, relative, sep } from "node:path";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { defaults } from "@plur1bus/config-schema";
 import { RpcError } from "@plur1bus/module-api";
 import { ImportError } from "../../src/import/types.ts";
@@ -250,11 +250,21 @@ describe("live Core import service", () => {
       journal.advance("snapshot-complete", { snapshotSha256 });
       journal.advance("applying");
       journal.advance("committed", { targetSha256: await fingerprintImportTarget(f.home, record.roots) });
-      const result = await f.service.preflight({ planId: plan.planId, operation: "rollback" }, OWNER);
-      assert.equal(result.ok, false);
-      assert.equal(Object.hasOwn(result, "preflightId"), false);
-      assert.deepEqual(result.issues, [{ code: "E_CONFIG_INVALID", reason: "config-invalid" }]);
-      assert.equal(journal.read().phase, "committed");
+      const parents = [join(f.home, "imports"), join(f.home, "imports", runId)];
+      const modes = () => parents.map(path => statSync(path).mode & 0o777);
+      const original = modes();
+      try {
+        if (process.platform !== "win32") for (const path of parents) chmodSync(path, 0o500);
+        const before = modes();
+        const result = await f.service.preflight({ planId: plan.planId, operation: "rollback" }, OWNER);
+        assert.equal(result.ok, false);
+        assert.equal(Object.hasOwn(result, "preflightId"), false);
+        assert.deepEqual(result.issues, [{ code: "E_CONFIG_INVALID", reason: "config-invalid" }]);
+        assert.equal(journal.read().phase, "committed");
+        assert.deepEqual(modes(), before, "preflight leaves read-only import directories untouched");
+      } finally {
+        if (process.platform !== "win32") parents.forEach((path, i) => chmodSync(path, original[i]!));
+      }
     } finally { f.service.close(); }
   });
 
