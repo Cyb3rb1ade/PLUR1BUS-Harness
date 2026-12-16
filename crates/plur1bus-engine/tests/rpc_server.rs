@@ -14,18 +14,66 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 const INSTANCE: &str = "00000000-0000-4000-8000-000000000081";
 
 #[test]
+fn token_rpc_requires_the_pinned_file_only_when_requested() {
+    let _serial = process_test();
+    let empty = tempfile::tempdir().unwrap();
+    let run = |required: &str| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "token_rpc_counts_two_hundred_items_and_reserves_observations_for_core",
+                "--nocapture",
+            ])
+            .env("PLUR1BUS_TOKENIZER_DIR", empty.path())
+            .env("PLUR1BUS_TOKENIZER_FILES_REQUIRED", required)
+            .output()
+            .unwrap()
+    };
+    let optional = run("0");
+    let log = String::from_utf8_lossy(&optional.stderr);
+    assert!(optional.status.success(), "{log}");
+    assert!(
+        log.contains("200 token counts over the warm native RPC"),
+        "{log}"
+    );
+
+    let required = run("1");
+    let log = String::from_utf8_lossy(&required.stderr);
+    assert!(
+        !required.status.success(),
+        "required RPC accepted a missing tokenizer"
+    );
+    assert!(
+        log.contains("the native token RPC must use the verified o200k file in CI"),
+        "{log}"
+    );
+}
+
+#[test]
 fn token_rpc_counts_two_hundred_items_and_reserves_observations_for_core() {
     let _serial = process_test();
     let home = home();
     let engine = EngineProcess::start(home.path(), Some(INSTANCE));
     let mut client = engine.connect();
-    let families = client.call("engine.tokens.families", json!({})).unwrap();
+    let started = Instant::now();
+    let families = client.call("engine.tokens.families", json!({}));
+    eprintln!(
+        "First token family RPC in a fresh engine: {} us",
+        started.elapsed().as_micros()
+    );
+    let families = families.unwrap();
     let family = families
         .as_array()
         .unwrap()
         .iter()
         .find(|entry| entry["family"] == "o200k")
         .unwrap();
+    if std::env::var("PLUR1BUS_TOKENIZER_FILES_REQUIRED").as_deref() == Ok("1") {
+        assert_eq!(
+            family["artifactState"], "present",
+            "the native token RPC must use the verified o200k file in CI"
+        );
+    }
     let expected = if family["artifactState"] == "present" {
         "exact"
     } else {
