@@ -106,6 +106,27 @@ pub(super) fn foreign_turn_is_stored(
     assert_eq!(result["stored"], 2, "{case}: {result}");
 }
 
+/// This checks coverage of the probe, without making assertions about speed.
+#[test]
+fn reports_neo_attempts_and_the_checks_inside_the_hold() {
+    let _serial = serial();
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = engine_on(patient(neo_host(root)));
+    let probe = crate::capture::isolation_probe::Probe::start(root);
+    let result = capture(&engine, user_turn(root, "owner-a", "run-trace"));
+    recovery_settled(&engine);
+    engine.close(None).unwrap();
+    assert_eq!(result["stored"], 2);
+    let report = probe.report();
+    assert!(report.contains("Neo write lock acquired"));
+    for phase in ["Attempt", "Held", "Check"] {
+        assert!(report.contains(&format!("Neo {phase} count=")), "{phase}");
+    }
+    assert!(!report.contains(root.to_str().unwrap()));
+    assert!(!report.contains("owner-a"));
+}
+
 /// Leave durable admissions for `turns`, as workers killed after admission would.
 fn retain(root: &Path, host: Arc<FakeHost>, turns: &[TurnRecord]) {
     let engine = engine_on(host);

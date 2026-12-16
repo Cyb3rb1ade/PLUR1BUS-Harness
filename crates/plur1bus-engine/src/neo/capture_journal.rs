@@ -431,7 +431,7 @@ impl CaptureJournal {
         // up the turn's rows or ends the turn as aborted.
         let wait = cancel.limited_to(Instant::now() + neo_budget(self.host.as_ref()));
         #[cfg(test)]
-        use crate::capture::isolation_probe::{budget, event};
+        use crate::capture::isolation_probe::{budget, event, Phase, Span};
         #[cfg(test)]
         event(
             directory.path(),
@@ -453,6 +453,8 @@ impl CaptureJournal {
             budget(wait.remaining()),
         );
         let neo: LockGuard = loop {
+            #[cfg(test)]
+            let attempt = Span::start(directory.path(), Phase::Attempt);
             self.check(binding, principal, agent, &wait)?;
             directory.assert_unchanged()?;
             if let Some(guard) = Lock::try_acquire_neo(
@@ -461,6 +463,8 @@ impl CaptureJournal {
             )? {
                 break guard;
             }
+            #[cfg(test)]
+            drop(attempt);
             std::thread::sleep(Duration::from_millis(5));
         };
         #[cfg(test)]
@@ -469,7 +473,11 @@ impl CaptureJournal {
             "Neo write lock acquired",
             budget(wait.remaining()),
         );
+        #[cfg(test)]
+        let _held = Span::start(directory.path(), Phase::Held);
         let check = || -> Result<(), EngineError> {
+            #[cfg(test)]
+            let _checking = Span::start(directory.path(), Phase::Check);
             self.check(binding, principal, agent, &cancel)?;
             directory.assert_unchanged()?;
             locks.assert_unchanged()?;
