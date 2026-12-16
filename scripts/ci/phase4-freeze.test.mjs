@@ -368,6 +368,7 @@ for (const [id, name, paths] of [
     'packages/core/src/import/importers/backfill.ts',
     'packages/core/src/import/importers/hermes.ts',
     'packages/core/src/import/importers/openclaw.ts',
+    'packages/core/src/import/maintenance-snapshot.ts',
     'packages/core/src/import/rollback.ts',
     'packages/core/src/import/snapshot-target.ts',
     'packages/core/src/import/target-config.ts',
@@ -434,6 +435,14 @@ for (const [id, name, paths] of [
       const rejected = runGuard(r.dir, ['--base', base, '--head', broad]);
       assert.equal(rejected.code, 1, rejected.out);
       assert.ok(rejected.out.includes(`defect ${id} changes frozen files outside its approved paths`), rejected.out);
+      if (id === 'P4D-273') {
+        const sibling = 'packages/core/src/import/maintenance-worker.ts';
+        r.put(sibling, 'unrelated');
+        const drift = r.save(`fix: change maintenance flow\n\nPhase4: defect ${id}`, AFTER);
+        const result = runGuard(r.dir, ['--base', broad, '--head', drift]);
+        assert.equal(result.code, 1, result.out);
+        assert.ok(result.out.includes(sibling), result.out);
+      }
       if (id === 'P4D-276') {
         const sibling = 'packages/core/src/triage/runtime.ts';
         r.put(sibling, 'unrelated');
