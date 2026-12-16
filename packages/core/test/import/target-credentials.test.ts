@@ -55,7 +55,7 @@ function legacy(kind: "hermes" | "openclaw", capture: unknown, original = config
 it("checks every occurrence of the exact path in raw configuration bytes", () => {
   const rows = JSON.parse(readFileSync(new URL("../../../../tests/fixtures/capture-config-bytes.json", import.meta.url),
     "utf8")) as { name: string; input: string; blocked: boolean }[];
-  assert.equal(rows.length, 28);
+  assert.equal(rows.length, 30);
   const differences: string[] = [];
   for (const row of rows) {
     JSON.parse(row.input); // This table contains valid JSON, including values outside the native numeric range.

@@ -374,7 +374,7 @@ mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), raw);
             checked += 1;
         }
-        assert_eq!(checked, 12);
+        assert_eq!(checked, 14);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 

@@ -93,7 +93,7 @@ fn capture_config_bytes_include_every_exact_member() {
         "../../../../tests/fixtures/capture-config-bytes.json"
     ))
     .unwrap();
-    assert_eq!(cases.len(), 28);
+    assert_eq!(cases.len(), 30);
     let mut differences = Vec::new();
     for case in &cases {
         let raw = case["input"].as_str().unwrap().as_bytes();
