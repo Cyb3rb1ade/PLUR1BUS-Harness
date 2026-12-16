@@ -136,17 +136,27 @@ test("a missing policy match reports unavailable comparisons without extending t
     }, "policy", 2));
     assert.equal(reads, 2);
     for (const [same, different, unavailable] of [[1, 0, 1], [1, 1, 0], [2, 0, 1], [2, 1, 0], [20, 0, 0]]) {
+      const body = [
+        "unrelated_metric 99",
+        'plur1bus_shadow_decisions_total{class="policy",outcome="same"} ' + same,
+        'plur1bus_shadow_decisions_total{class="policy",outcome="different"} ' + different,
+        'plur1bus_shadow_decisions_total{class="policy",outcome="unavailable"} ' + unavailable,
+      ].join("\n");
+      // First observe an invalid count well inside the window, then a matching pair.
+      let attempts = 0;
+      await assert.doesNotReject(waitForMatches(async () => {
+        if (++attempts === 1) return body;
+        assert.equal(attempts, 2);
+        return 'plur1bus_shadow_decisions_total{class="policy",outcome="same"} 2';
+      }, "policy", 2));
+      assert.equal(attempts, 2);
+
       let scrapes = 0;
       const expected = "policy same=" + same + " different=" + different + " unavailable=" + unavailable;
       await assert.rejects(waitForMatches(async () => {
         assert.equal(++scrapes, 1, "no additional scrape after the deadline");
         elapsed += 8_000;
-        return [
-          "unrelated_metric 99",
-          'plur1bus_shadow_decisions_total{class="policy",outcome="same"} ' + same,
-          'plur1bus_shadow_decisions_total{class="policy",outcome="different"} ' + different,
-          'plur1bus_shadow_decisions_total{class="policy",outcome="unavailable"} ' + unavailable,
-        ].join("\n");
+        return body;
       }, "policy", 2), {
         message: "expected shadow observation did not arrive (expected 2 matches, observed " + expected + ")",
       });
