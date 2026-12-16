@@ -63,6 +63,103 @@ fn ticket_path(layout: &Layout, ticket: &Ticket) -> PathBuf {
         .join(format!("{}.json", ticket.id))
 }
 
+// Simulate a still-current rollback ticket issued before the configuration
+// check was introduced. The import scheduler must never receive such a job.
+fn old_rollback(config: Option<&[u8]>, change: &str) -> Result<Ticket, ExtError> {
+    let (_home, layout, plan, digest, mut ticket) = fixture();
+    ticket.operation = "rollback".into();
+    write(&layout, &ticket_path(&layout, &ticket), &ticket).unwrap();
+    let run = directory(&layout, &["imports", &plan.run_id]).unwrap();
+    let base = directory(&layout, &["imports", &plan.run_id, "cold-snapshot"]).unwrap();
+    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let mut manifest = serde_json::json!({
+        "schema":"import.cold-snapshot/1", "runId":plan.run_id,
+        "config":{"existed":config.is_some(),"size":config.map_or(0, |b| b.len()),"sha256":config.map(hash)}
+    });
+    match change {
+        "schema" => manifest["schema"] = "unknown".into(),
+        "id" => manifest["runId"] = ticket.id.clone().into(),
+        "existed" => manifest["config"]["existed"] = config.is_none().into(),
+        "size" => manifest["config"]["size"] = 1.into(),
+        "digest" => manifest["config"]["sha256"] = hash(b"other").into(),
+        _ => {}
+    }
+    let raw = serde_json::to_vec(&manifest).unwrap();
+    write_bytes(&layout, &base.join("manifest.json"), &raw).unwrap();
+    if let Some(bytes) = config {
+        write_bytes(&layout, &base.join("config.json"), bytes).unwrap();
+    }
+    let mut journal = serde_json::json!({
+        "schema":"import.maintenance/1", "runId":plan.run_id,
+        "phase":if change == "phase" { "applying" } else { "committed" },
+        "snapshotSha256":if change == "manifest" { hash(b"other") } else { hash(&raw) }
+    });
+    match change {
+        "journal-id" => journal["runId"] = ticket.id.clone().into(),
+        "journal-schema" => journal["schema"] = "unknown".into(),
+        _ => {}
+    }
+    write(&layout, &run.join("maintenance.json"), &journal).unwrap();
+    if change == "file" {
+        write_bytes(&layout, &base.join("config.json"), b"[]").unwrap();
+    }
+    let result = claim(
+        &layout, &ticket.id, &plan, &digest, "owner", "rollback", NOW,
+    );
+    assert!(!run.join("maintenance-run.json").exists());
+    assert!(!layout.config_path().exists());
+    assert!(
+        !ticket_path(&layout, &ticket).exists(),
+        "the submitted ticket is single-use"
+    );
+    result
+}
+
+#[test]
+fn older_preflight_cannot_queue_a_forbidden_rollback() {
+    for raw in [
+        r#"{"engine":{"captureChunkingJev":{"apiKey":null}}}"#,
+        r#"{"engine":{"captureChunkingJev":{"apiKey":{"nested":false}}},"engine":{}}"#,
+        r#"{"engine":1e400,"engine":{"captureChunkingJev":{"apiKey":null}}}"#,
+    ] {
+        let e = old_rollback(Some(raw.as_bytes()), "")
+            .expect_err("invalid ticket must not be dispatched");
+        assert_eq!(e.code, "E_CONFIG_INVALID");
+        assert_eq!(e.message, plur1bus_config::INLINE_CAPTURE_PATH);
+        assert_eq!(e.reason, Some("config-invalid"));
+    }
+    assert!(old_rollback(
+        Some(br#"{"engine":{"captureChunkingJev":{"apiKeyEnv":"ENV"}}}"#),
+        ""
+    )
+    .is_ok());
+    assert!(old_rollback(None, "").is_ok());
+}
+
+#[test]
+fn even_a_live_rollback_ticket_has_to_match_the_committed_baseline() {
+    for change in [
+        "phase",
+        "manifest",
+        "file",
+        "schema",
+        "id",
+        "existed",
+        "size",
+        "digest",
+        "journal-id",
+        "journal-schema",
+    ] {
+        assert!(old_rollback(Some(b"{}"), change).is_err(), "{change}");
+    }
+    for change in ["existed", "size", "digest"] {
+        assert!(
+            old_rollback(None, change).is_err(),
+            "absent config: {change}"
+        );
+    }
+}
+
 #[test]
 fn simultaneous_claims_consume_exactly_one_private_ticket() {
     let (_home, layout, plan, digest, ticket) = fixture();

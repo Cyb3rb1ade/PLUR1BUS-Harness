@@ -378,7 +378,88 @@ pub fn claim(
     fs::rename(&path, &claimed).map_err(|_| unavailable())?;
     let result = read(layout, &claimed, 8192).and_then(|bytes| validate(&bytes));
     let _ = fs::remove_file(&claimed);
-    result
+    let ticket = result?;
+    if operation == "rollback" {
+        // A still-valid ticket may have come from a previous Core. Refuse a
+        // prohibited baseline before queuing the job and stopping any writers.
+        let saved = snapshot_config(layout, &ticket.run_id, "committed")?;
+        if let Some(bytes) = saved.bytes {
+            if plur1bus_config::has_inline_capture(bytes.as_slice()).map_err(|_| unavailable())? {
+                return Err(ExtError::new(
+                    "E_CONFIG_INVALID",
+                    "config-invalid",
+                    plur1bus_config::INLINE_CAPTURE_PATH,
+                ));
+            }
+        }
+    }
+    Ok(ticket)
+}
+
+pub(super) struct SnapshotConfig {
+    pub digest: Value,
+    pub bytes: Option<Vec<u8>>,
+}
+
+/// Only the journal for this run binds the original configuration. Both
+/// admission and the later worker request re-read and authenticate the bytes.
+pub(super) fn snapshot_config(
+    layout: &Layout,
+    run_id: &str,
+    phase: &str,
+) -> Result<SnapshotConfig, ExtError> {
+    if !uuid(run_id) {
+        return Err(unavailable());
+    }
+    let base = layout.home.join("imports").join(run_id);
+    let journal: Value =
+        serde_json::from_slice(&read(layout, &base.join("maintenance.json"), 256 * 1024)?)
+            .map_err(|_| unavailable())?;
+    let raw = read(
+        layout,
+        &base.join("cold-snapshot/manifest.json"),
+        32 * 1024 * 1024,
+    )?;
+    if journal["schema"] != "import.maintenance/1"
+        || journal["runId"] != run_id
+        || journal["phase"] != phase
+        || journal["snapshotSha256"] != format!("{:x}", Sha256::digest(&raw))
+    {
+        return Err(unavailable());
+    }
+    let manifest: Value = serde_json::from_slice(&raw).map_err(|_| unavailable())?;
+    if manifest["schema"] != "import.cold-snapshot/1" || manifest["runId"] != run_id {
+        return Err(unavailable());
+    }
+    let config = &manifest["config"];
+    if config["existed"] == false
+        && config.get("sha256") == Some(&Value::Null)
+        && config["size"] == 0
+    {
+        return Ok(SnapshotConfig {
+            digest: Value::Null,
+            bytes: None,
+        });
+    }
+    let digest = config["sha256"]
+        .as_str()
+        .filter(|value| hash(value))
+        .ok_or_else(unavailable)?;
+    let bytes = read(
+        layout,
+        &base.join("cold-snapshot/config.json"),
+        4 * 1024 * 1024,
+    )?;
+    if config["existed"] != true
+        || config["size"] != bytes.len()
+        || format!("{:x}", Sha256::digest(&bytes)) != digest
+    {
+        return Err(unavailable());
+    }
+    Ok(SnapshotConfig {
+        digest: Value::String(digest.to_owned()),
+        bytes: Some(bytes),
+    })
 }
 
 #[cfg(test)]
