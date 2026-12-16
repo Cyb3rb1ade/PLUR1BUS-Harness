@@ -52,6 +52,9 @@ test('soak failure aggregates only fixed journal outcomes since the last Core st
   const expected = { starts: 2, handled: 1, incomplete: 1, busy: 0, other: 0, threw: 0,
     skippedFile: 0, invalidLine: 0, result: { state: 'done', replayed: 1, kept: 1, passes: 1 } };
   assert.deepEqual(lastReplay(home), expected);
+  // A new ready event still delimits the Core if its start message was missing.
+  write(ready, entry, finish, ready, entry);
+  assert.deepEqual(lastReplay(home), { ...expected, starts: 1, handled: 0, incomplete: 0, result: null });
   rows.push(entry, unhandled('engine-busy'), unhandled('private reason'),
     msg('journal: capture threw, line kept', { err: 'private details' }),
     msg('journal: torn tail kept'), msg('journal: file skipped this start'));
