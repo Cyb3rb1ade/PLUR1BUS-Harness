@@ -113,9 +113,31 @@ impl<R: Read> Read for Probe<R> {
 /// Check the source bytes rather than the last value for each member. The
 /// decoder owns JSON syntax. Preserve support for opaque historical files.
 pub fn has_inline_capture(input: impl Read) -> io::Result<bool> {
+    inspect(input, 0)
+}
+
+/// A CLI parent edit is a standalone JSON value. Begin at the exact member
+/// depth of that edit, without wrapping the argument in a larger document.
+pub fn inline_capture_parent_path(key: &str, raw: &str) -> Option<&'static str> {
+    let parents = match key {
+        "engine" => 1,
+        "engine.captureChunkingJev" => 2,
+        _ => return None,
+    };
+    // Reading from a slice cannot fail with an I/O error.
+    inspect(raw.as_bytes(), parents)
+        .unwrap_or(true)
+        .then_some(crate::INLINE_CAPTURE_PATH)
+}
+
+fn inspect(input: impl Read, parents: usize) -> io::Result<bool> {
     let mut probe = Probe {
         input,
-        path: Path::default(),
+        path: Path {
+            depth: parents,
+            parents,
+            ..Path::default()
+        },
     };
     match serde_json::from_reader::<_, IgnoredAny>(BufReader::new(&mut probe)) {
         Ok(_) => Ok(probe.path.found),

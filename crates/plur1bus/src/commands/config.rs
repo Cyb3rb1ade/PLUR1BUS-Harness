@@ -545,6 +545,11 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
             dry_run,
             background,
         } => {
+            // A repeated object member may disappear during conversion. Valid
+            // JSON outside Value's range can also fall back to a plain string.
+            if let Some(field) = cfg::inline_capture_parent_path(&key, &value) {
+                out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
+            }
             let changes = vec![(key, parse_value(&value))];
             // Even a warning reads a supervisor snapshot. Refuse the field before
             // any contact or default-file creation, including on a dry run.

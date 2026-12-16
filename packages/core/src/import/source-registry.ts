@@ -157,9 +157,9 @@ export function createSourceRegistry(options: SourceRegistryOptions) {
   };
   const descriptor = (source: ImportSource, ownerId: string) => createHash("sha256")
     .update(JSON.stringify([ownerId, Object.entries(source).sort(([a], [b]) => a.localeCompare(b))])).digest("hex");
-  const file = (id: string) => {
+  const file = (id: string, create: boolean) => {
     if (!UUID.test(id)) throw unavailable();
-    return join(maintenanceRunDirectory(options.home, "sources"), id + ".json");
+    return join(maintenanceRunDirectory(options.home, "sources", { create }), id + ".json");
   };
   const openAuthority = async (source: SourceAuthority, principal: Principal, signal?: AbortSignal): Promise<OpenSource> => {
     if (source.kind === "local-discovery") {
@@ -232,7 +232,7 @@ export function createSourceRegistry(options: SourceRegistryOptions) {
   };
   const get = async (id: string, principal: Principal, allowExpired = false) => {
     person(principal);
-    return resolveRecord(await readColdBytes(file(id), 64 * 1024), id, principal, allowExpired);
+    return resolveRecord(await readColdBytes(file(id, false), 64 * 1024), id, principal, allowExpired);
   };
   // The target can change while a snapshot is being sealed. Validate the exact
   // serialized record and compare the source with the target before publishing it.
@@ -240,7 +240,7 @@ export function createSourceRegistry(options: SourceRegistryOptions) {
     person(principal);
     const bytes = Buffer.from(JSON.stringify(saved) + "\n");
     const source = await resolveRecord(bytes, saved.id, principal, false);
-    const path = file(saved.id);
+    const path = file(saved.id, true);
     await privateBytes(path, bytes);
     if (!(await readColdBytes(path, 64 * 1024)).equals(bytes)) throw unavailable();
     return source;

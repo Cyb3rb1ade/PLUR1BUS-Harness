@@ -155,6 +155,72 @@ fn direct_capture_credential_error_omits_caller_keys() {
 }
 
 #[test]
+fn capture_parent_edits_are_checked_before_lossy_json_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = config_path(dir.path());
+    let deep = format!("{}0{}", "[".repeat(150), "]".repeat(150));
+    let run = |key: &str, input: &str, action: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_plur1bus"))
+            .env_remove("PLUR1BUS_CONTAINER")
+            .arg("--home")
+            .arg(dir.path())
+            .args(["--json", "config", "set", key, input, action])
+            .output()
+            .unwrap()
+    };
+    for driver in ["node", "rust"] {
+        let initial = json!({"schemaVersion":1, "engine":{"implementation":driver}}).to_string();
+        std::fs::write(&path, &initial).unwrap();
+        let nested = format!(r#"{{"apiKey":null,"else":{deep}}}"#);
+        for (key, raw) in [
+            (
+                "engine",
+                r#"{"captureChunkingJev":{"apiKey":null},"captur\u0065ChunkingJev":{"apiKeyEnv":"REFERENCE"}}"#,
+            ),
+            (
+                "engine",
+                r#"{"other":1e410,"captureChunkingJev":{"apiKey":null}}"#,
+            ),
+            ("engine.captureChunkingJev", r#"{"apiKey":1e410}"#),
+            (
+                "engine.captureChunkingJev",
+                r#"{"api\u004bey":{"child":null},"other":-1e410}"#,
+            ),
+            (
+                "engine.captureChunkingJev",
+                r#"{"other":"\ud800","apiKey":null}"#,
+            ),
+            ("engine.captureChunkingJev", nested.as_str()),
+        ] {
+            for action in ["--dry-run", "--yes"] {
+                let output = run(key, raw, action);
+                assert!(!output.status.success());
+                assert!(output.stderr.is_empty());
+                let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(doc["error"], "E_CONFIG_INVALID");
+                assert_eq!(doc["message"], "invalid: /engine/captureChunkingJev/apiKey");
+                assert!(doc.get("key").is_none() && doc.get("keys").is_none());
+                assert!(!doc.to_string().contains("child"));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+            }
+        }
+        for value in [
+            json!({"apiKeyEnv":"REFERENCE"}),
+            json!({"other":{"apiKey":null}}),
+            json!({"apiKey.child":null}),
+            json!(r#"{"apiKey":null}"#),
+        ] {
+            let output = run("engine.captureChunkingJev", &value.to_string(), "--yes");
+            assert!(output.status.success());
+            assert_eq!(
+                file_config(dir.path())["engine"]["captureChunkingJev"],
+                value
+            );
+        }
+    }
+}
+
+#[test]
 fn supervisor_refuses_the_inline_capture_field_before_interpreting_a_dotted_change() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

@@ -19,7 +19,7 @@ mod disclosure;
 mod references;
 mod resolution;
 mod sensitive;
-pub use capture_path::has_inline_capture;
+pub use capture_path::{has_inline_capture, inline_capture_parent_path};
 pub use diagnostics::validation_constraint;
 pub use disclosure::supports_config_disclosure_policy;
 pub use references::{looks_like_pasted_key, reference_safety, reference_schema};

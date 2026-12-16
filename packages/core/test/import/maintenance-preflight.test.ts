@@ -79,6 +79,28 @@ describe("live Core import preflight", () => {
     assert.deepEqual(result.issues, [{ code: "E_CONFIG_INVALID", reason: "config-invalid" }]);
   });
 
+  it("distinguishes a target refusal during secret staging from a store failure", async () => {
+    const api = await factory();
+    const input = { ...plan(), migrateSecrets: true };
+    const refusal = { code: "E_CONFIG_INVALID", reason: "config-invalid" };
+    const unavailable = { code: "E_NOT_AVAILABLE", reason: "secret-store-unavailable" };
+    for (const [error, issue] of [
+      [new ImportError("E_CONFIG_INVALID", "config-invalid", MARKER), refusal],
+      [new ImportError("E_CONFIG_INVALID", "other", MARKER), unavailable],
+      [new ImportError("E_IMPORT_FAILED", "config-invalid", MARKER), unavailable],
+      [refusal, unavailable], [new Error(MARKER), unavailable],
+    ] as const) {
+      let attempts = 0;
+      const result = await api.preflightImport(input, {
+        ...ports(), secrets: async () => { attempts++; throw error; },
+      });
+      assert.equal(attempts, 1);
+      assert.equal(result.ok, false);
+      assert.deepEqual(result.issues, [issue]);
+      assert.equal(JSON.stringify(result).includes(MARKER), false);
+    }
+  });
+
   it("collects source, conflict, parse, config, disk, lock, schema, model, licence and secret refusals", async () => {
     const api = await factory();
     const result = await api.preflightImport({ ...plan(), unresolvedConflicts: 2, migrateSecrets: true,

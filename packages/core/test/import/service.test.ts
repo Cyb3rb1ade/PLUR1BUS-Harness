@@ -47,6 +47,8 @@ async function fixture(now: () => number = Date.now,
   const sourceSecrets = createImportSourceSecrets();
   const changes: { dryRun: boolean }[] = [];
   const audit = memoryAuditSink();
+  const secrets = { status: async () => ({ backend: "file" as const, degraded: true, keyring: { available: false },
+    file: { enabled: true, available: true }, count: 0, activeLeases: 0, secrets: [] }) };
   let revision = "rev";
   const service = module!.createImportService({ home, sources, sourceSecrets, now,
     audit,
@@ -58,10 +60,9 @@ async function fixture(now: () => number = Date.now,
       preserve: ["core.lock"] }], coldBytes: 4096, availableBytes: 1024 ** 3, writable: true,
     foreignLock: false, completeCoverage: true, exclusiveWriter: true }),
     store: async () => ({ supported: true }), model: async () => ({ present: true, licenceAccepted: true }),
-    secrets: { status: async () => ({ backend: "file" as const, degraded: true, keyring: { available: false },
-      file: { enabled: true, available: true }, count: 0, activeLeases: 0, secrets: [] }) },
+    secrets,
   });
-  return { home, source, changes, service, sourceSecrets, sources, audit, cfg, setRevision: (value: string) => { revision = value; } };
+  return { home, source, changes, service, sourceSecrets, sources, secrets, audit, cfg, setRevision: (value: string) => { revision = value; } };
 }
 
 const invalidTarget = String.raw`{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKey":null}},"eng\u0069ne":{}}`;
@@ -141,6 +142,85 @@ describe("current import target", () => {
         writeFileSync(join(f.home, "config.json"), JSON.stringify(f.cfg));
         assert.equal((await f.service.preflight({ planId }, OWNER)).ok, true);
         assert.ok(calls > 0);
+      } finally { f.service.close(); }
+    });
+
+    it(`reports a target edit during secret status without a ticket (${family})`, async () => {
+      const f = await fixture();
+      try {
+        const configPath = join(f.home, "config.json");
+        f.cfg.engine.captureChunkingJev = { apiKeyEnv: "CAPTURE_REFERENCE" };
+        const good = JSON.stringify(f.cfg);
+        writeFileSync(configPath, good);
+        // Only a live source can supply secrets. Uploaded snapshots omit them.
+        const source = family === "hermes" ? temp() : f.source;
+        if (family === "hermes") {
+          writeFileSync(join(source, "config.yaml"), "_config_version: 45\n");
+          writeFileSync(join(source, "SOUL.md"), "Personal notebook");
+        }
+        const { sourceId } = await f.service.detect({ kind: "path", family, path: source }, OWNER);
+        const { planId } = await f.service.plan({ sourceId, options: { migrateSecrets: true } }, OWNER);
+        const path = join(f.home, "imports", "sources", sourceId + ".json");
+        const original = readFileSync(path);
+        const status = f.secrets.status;
+        const collect = f.sources.collectSecrets;
+        let calls = 0;
+        f.sources.collectSecrets = (...args) => { calls++; return collect(...args); };
+        for (const raw of [invalidTarget, '{"engine":{"captureChunkingJev":{"apiKey":null}}}']) {
+          writeFileSync(configPath, good);
+          calls = 0;
+          f.secrets.status = async () => { writeFileSync(configPath, raw); return status(); };
+          const result = await f.service.preflight({ planId }, OWNER);
+          assert.equal(calls, 1);
+          assert.equal(validateResult("admin.import.preflight", result).ok, true);
+          assert.equal(result.ok, false);
+          assert.deepEqual(result.issues, [targetRefusal]);
+          assert.equal(Object.hasOwn(result, "preflightId"), false);
+          assert.deepEqual(names(join(f.home, "imports", "preflight")), []);
+          assert.deepEqual(readFileSync(path), original);
+          assert.equal(readFileSync(configPath, "utf8"), raw);
+          assert.ok(f.changes.every(change => change.dryRun));
+        }
+        f.secrets.status = status;
+        writeFileSync(configPath, good);
+        const corrected = await f.service.preflight({ planId }, OWNER);
+        assert.ok(corrected.ok && corrected.preflightId, JSON.stringify(corrected.issues));
+        const upload = await f.service.detect(publishUpload(f.home, family).input, OWNER);
+        const plan = await f.service.plan({ sourceId: upload.sourceId, options: { migrateSecrets: true } }, OWNER);
+        const omitted = await f.service.preflight({ planId: plan.planId }, OWNER);
+        assert.deepEqual(omitted.issues, [{ code: "E_NOT_AVAILABLE", reason: "secret-store-unavailable" }]);
+        assert.equal(Object.hasOwn(omitted, "preflightId"), false);
+      } finally { f.service.close(); }
+    });
+
+    it(`keeps source directories read-only on rejected preflight (${family})`, async () => {
+      const f = await fixture();
+      const imports = join(f.home, "imports");
+      const sources = join(imports, "sources");
+      try {
+        const { sourceId } = await f.service.detect(publishUpload(f.home, family).input, OWNER);
+        const { planId } = await f.service.plan({ sourceId }, OWNER);
+        const get = f.sources.get;
+        f.sources.get = (...args) => {
+          writeFileSync(join(f.home, "config.json"), invalidTarget);
+          return get(...args);
+        };
+        const dirs = process.platform === "win32" ? [] : [imports, sources];
+        try {
+          for (const dir of dirs) chmodSync(dir, 0o500);
+          const result = await f.service.preflight({ planId }, OWNER);
+          assert.deepEqual(result.issues, [targetRefusal]);
+          assert.equal(Object.hasOwn(result, "preflightId"), false);
+          for (const dir of dirs) assert.equal(statSync(dir).mode & 0o777, 0o500);
+        } finally { for (const dir of dirs) chmodSync(dir, 0o700); }
+        f.sources.get = get;
+        writeFileSync(join(f.home, "config.json"), JSON.stringify(f.cfg));
+        rmSync(sources, { recursive: true });
+        const missing = await f.service.preflight({ planId }, OWNER);
+        assert.deepEqual(missing.issues.map(issue => issue.reason), ["source-unreadable", "source-parse-failed"]);
+        assert.equal(Object.hasOwn(missing, "preflightId"), false);
+        assert.equal(existsSync(sources), false);
+        assert.deepEqual(names(join(imports, "preflight")), []);
       } finally { f.service.close(); }
     });
   }

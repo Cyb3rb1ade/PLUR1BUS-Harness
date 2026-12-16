@@ -214,6 +214,43 @@ fn capture_credential_change_never_echoes_a_descendant_of_a_null_parent() {
 }
 
 #[test]
+fn capture_parent_probe_is_scoped_to_one_json_value_at_the_requested_depth() {
+    use plur1bus_config::{inline_capture_parent_path, INLINE_CAPTURE_PATH};
+    let nested = "engine.captureChunkingJev";
+    for (key, raw) in [
+        (
+            "engine",
+            r#"{"captureChunkingJev":{"apiKey":null},"captureChunkingJev":{}}"#,
+        ),
+        (nested, r#"{"other":1e410,"api\u004bey":false}"#),
+        (nested, r#"{"other":{"apiKey":null},"apiKey":1e410}"#),
+    ] {
+        assert_eq!(
+            inline_capture_parent_path(key, raw),
+            Some(INLINE_CAPTURE_PATH)
+        );
+    }
+    for (key, raw) in [
+        ("engine", r#"{"apiKey":null}"#),
+        (
+            "engine",
+            r#"{"other":{"captureChunkingJev":{"apiKey":null}}}"#,
+        ),
+        ("engine.other", r#"{"apiKey":null}"#),
+        ("other.captureChunkingJev", r#"{"apiKey":null}"#),
+        ("engine.captureChunkingJev.apiKeyEnv", r#"{"apiKey":null}"#),
+        (nested, r#"{"apiKeyEnv":"REFERENCE","other":1e410}"#),
+        (nested, r#"{"captureChunkingJev":{"apiKey":null}}"#),
+        (nested, r#"[{"apiKey":null}]"#),
+        (nested, r#""{\"apiKey\":null}""#),
+        (nested, r#"{"apiKey":null},{}"#),
+        (nested, "ordinary text"),
+    ] {
+        assert_eq!(inline_capture_parent_path(key, raw), None);
+    }
+}
+
+#[test]
 fn capture_credential_errors_are_path_only_for_files_and_atomic_changes() {
     let path = "/engine/captureChunkingJev/apiKey";
     let config = defaults();

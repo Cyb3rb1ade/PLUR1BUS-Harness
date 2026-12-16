@@ -2095,6 +2095,14 @@ fn capture_credential_does_not_contact_even_an_accepting_supervisor() {
     );
     for (key, value) in [
         ("engine", r#"{"captureChunkingJev":{"apiKey":{}}}"#),
+        (
+            "engine",
+            r#"{"captureChunkingJev":{"apiKey":null},"captureChunkingJev":{}}"#,
+        ),
+        (
+            "engine.captureChunkingJev",
+            r#"{"apiKey":null,"other":1e410}"#,
+        ),
         ("engine.captureChunkingJev", r#"{"apiKey":null}"#),
         ("engine.captureChunkingJev.apiKey", "null"),
         ("engine.captureChunkingJev.apiKey.child", "null"),
