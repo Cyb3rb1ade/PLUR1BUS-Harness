@@ -92,11 +92,20 @@ export async function preflightImport(plan: ImportPreflightPlan,
   const [source, dryRun, storage, store] = await Promise.allSettled([
     stage(ports.sourceFingerprint), stage(ports.dryRun), stage(ports.storage), stage(ports.store),
   ]);
-  if (source.status === "rejected") issue("source-unreadable");
+  // Both source probes compare the source to the live target. A refusal while
+  // reading the latter must not be attributed to an unreadable source.
+  let targetRefused = false;
+  const probeFailure = (error: unknown, fallback: string) => {
+    if (error instanceof ImportError && error.code === "E_CONFIG_INVALID" && error.reason === "config-invalid") {
+      targetRefused = true;
+      issue("config-invalid", "E_CONFIG_INVALID");
+    } else issue(fallback);
+  };
+  if (source.status === "rejected") probeFailure(source.reason, "source-unreadable");
   else if (source.value !== plan.sourceSha256) issue("source-changed", "E_CONFLICT");
   if (plan.unresolvedConflicts) issue("unanswered-conflicts", "E_CONFLICT");
   if (dryRun.status === "rejected") {
-    issue("source-parse-failed");
+    probeFailure(dryRun.reason, "source-parse-failed");
   } else {
     if (!dryRun.value.readable) issue("source-unreadable");
     if (!dryRun.value.parsed) issue("source-parse-failed");
@@ -123,7 +132,8 @@ export async function preflightImport(plan: ImportPreflightPlan,
       issue("model-licence-required", "E_DENIED");
     }
   }
-  if (plan.migrateSecrets) {
+  // Secret staging depends on the source and must not reopen it after this refusal.
+  if (plan.migrateSecrets && !targetRefused) {
     try {
       if (!(await stage(ports.secrets)).available) issue("secret-store-unavailable", "E_NOT_AVAILABLE");
     } catch {

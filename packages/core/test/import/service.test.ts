@@ -1,11 +1,14 @@
 /** The live Core prepares immutable plans and tickets without stopping Core or exposing imported content. */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { join, posix, relative, sep } from "node:path";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { defaults } from "@plur1bus/config-schema";
 import { RpcError } from "@plur1bus/module-api";
-import { ImportError } from "../../src/import/types.ts";
+import { ImportError, SOURCE_CATALOG, type SourceType } from "../../src/import/types.ts";
+import { packTarBuffer } from "../../src/import/snapshot.ts";
 import { validateResult } from "@plur1bus/rpc-schema";
 import { priorColdConfig, useTempDirs } from "./helpers.ts";
 import { createColdSnapshot } from "../../src/import/maintenance-snapshot.ts";
@@ -60,6 +63,167 @@ async function fixture(now: () => number = Date.now,
   });
   return { home, source, changes, service, sourceSecrets, sources, audit, cfg, setRevision: (value: string) => { revision = value; } };
 }
+
+const invalidTarget = String.raw`{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKey":null}},"eng\u0069ne":{}}`;
+const targetRefusal = { code: "E_CONFIG_INVALID", reason: "config-invalid" };
+const names = (dir: string) => existsSync(dir) ? readdirSync(dir).sort() : [];
+
+function publishUpload(home: string, family: SourceType) {
+  const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const entries = family === "hermes"
+    ? [{ path: "config.yaml", content: Buffer.from("_config_version: 45\n") },
+       { path: "SOUL.md", content: Buffer.from("Personal notebook") }]
+    : [{ path: family + ".json", content: Buffer.from(JSON.stringify({ meta: { lastTouchedVersion: "2026.9.5" },
+         agents: { list: [{ id: "sample", workspace: "./workspace" }] } })) },
+       { path: "workspace/SOUL.md", content: Buffer.from("Personal notebook") }];
+  const manifest = { version: 1, source: family, sourceRoot: "/fixture", origin: "native", flavour: "posix",
+    timestamp: "2026-10-28T12:00:00Z", sqlite: {}, envKeys: {},
+    files: entries.map(({ path, content }) => ({ path, sha256: hash(content), size: content.length })) };
+  const data = gzipSync(packTarBuffer([{ path: "snapshot.json", content: JSON.stringify(manifest) }, ...entries]));
+  const snapshotId = randomBytes(32).toString("base64url");
+  const dir = join(home, "run", "import-snapshots");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const path = join(dir, snapshotId);
+  const receipt = JSON.stringify({ version: 1, userId: OWNER.userId, expiresAt: Date.now() + 600_000,
+    sha256: hash(data), size: data.length });
+  writeFileSync(path, data, { mode: 0o600 });
+  writeFileSync(path + ".json", receipt, { mode: 0o600 });
+  return { input: { kind: "snapshot" as const, family, snapshotId }, path, data, receipt };
+}
+
+describe("current import target", () => {
+  for (const { id: family } of SOURCE_CATALOG) {
+    it(`preserves an unclaimed upload when the target is refused (${family})`, async () => {
+      const f = await fixture();
+      try {
+        const { input, path, data, receipt } = publishUpload(f.home, family);
+        const detect = () => f.service.detect(input, OWNER);
+        const configPath = join(f.home, "config.json");
+        const bindings = join(f.home, "imports", "sources");
+        const before = names(bindings);
+        for (const raw of [invalidTarget, '{"engine":{"captureChunkingJev":{"apiKey":null}}}']) {
+          writeFileSync(configPath, raw);
+          await assert.rejects(detect(), targetRefusal);
+          assert.deepEqual(names(bindings), before);
+          assert.deepEqual(readFileSync(path), data);
+          assert.equal(readFileSync(path + ".json", "utf8"), receipt);
+          assert.equal(existsSync(join(f.home, "import", input.snapshotId)), false);
+        }
+        writeFileSync(configPath, JSON.stringify(f.cfg));
+        assert.equal((await detect()).sourceType, family);
+        assert.equal(names(bindings).length, before.length + 1);
+        await assert.rejects(detect(), { reason: "snapshot-unavailable" });
+        assert.equal(names(bindings).length, before.length + 1);
+      } finally { f.service.close(); }
+    });
+
+    it(`reports the edited target before inspecting an unchanged source (${family})`, async () => {
+      const f = await fixture();
+      try {
+        const detected = await f.service.detect(publishUpload(f.home, family).input, OWNER);
+        const { planId } = await f.service.plan({ sourceId: detected.sourceId }, OWNER);
+        const valid = await f.service.preflight({ planId }, OWNER);
+        assert.equal(valid.ok, true, JSON.stringify(valid.issues));
+        const get = f.sources.get;
+        let calls = 0;
+        f.sources.get = (...args) => { calls++; return get(...args); };
+        for (const text of [invalidTarget, '{"engine":{"captureChunkingJev":{"apiKey":{}}}}']) {
+          writeFileSync(join(f.home, "config.json"), text);
+          const result = await f.service.preflight({ planId }, OWNER);
+          assert.equal(validateResult("admin.import.preflight", result).ok, true);
+          assert.equal(result.ok, false);
+          assert.deepEqual(result.issues, [targetRefusal]);
+          assert.equal(result.requiredBytes, valid.requiredBytes);
+          assert.equal(result.estimatedDowntimeMs, valid.estimatedDowntimeMs);
+          assert.equal(Object.hasOwn(result, "preflightId"), false);
+          assert.equal(calls, 0);
+        }
+        writeFileSync(join(f.home, "config.json"), JSON.stringify(f.cfg));
+        assert.equal((await f.service.preflight({ planId }, OWNER)).ok, true);
+        assert.ok(calls > 0);
+      } finally { f.service.close(); }
+    });
+  }
+
+  it("leaves no source record if the target changes while sealing the copy", async () => {
+    const f = await fixture();
+    try {
+      const copies = join(f.home, "import");
+      let changed = false;
+      const registry = createSourceRegistry({ home: f.home, now: () => {
+        if (!changed && names(copies).length > 0) {
+          changed = true;
+          writeFileSync(join(f.home, "config.json"), invalidTarget);
+        }
+        return Date.now();
+      } });
+      await assert.rejects(registry.detect({ kind: "path", family: "openclaw", path: f.source }, OWNER), targetRefusal);
+      assert.equal(changed, true);
+      assert.deepEqual(names(join(f.home, "imports", "sources")), []);
+      assert.deepEqual(names(copies), []);
+    } finally { f.service.close(); }
+  });
+
+  it("keeps the original source when the target changes during a mapped copy", async () => {
+    const f = await fixture();
+    const external = temp();
+    writeFileSync(join(external, "SOUL.md"), "additional notes");
+    try {
+      const detected = await f.service.detect({ kind: "path", family: "openclaw", path: f.source }, OWNER);
+      const copies = join(f.home, "import");
+      const bindings = join(f.home, "imports", "sources");
+      const prior = { copies: names(copies), bindings: names(bindings) };
+      let changed = false;
+      const registry = createSourceRegistry({ home: f.home, now: () => {
+        if (!changed && names(copies).length > prior.copies.length) {
+          changed = true;
+          writeFileSync(join(f.home, "config.json"), invalidTarget);
+        }
+        return Date.now();
+      } });
+      await assert.rejects(registry.map(detected.sourceId, [{ from: "/additional", to: external }], OWNER), targetRefusal);
+      assert.equal(changed, true);
+      assert.deepEqual({ copies: names(copies), bindings: names(bindings) }, prior);
+      writeFileSync(join(f.home, "config.json"), JSON.stringify(f.cfg));
+      assert.equal((await registry.get(detected.sourceId, OWNER)).record.sourceSha256, detected.sourceSha256);
+    } finally { f.service.close(); }
+  });
+
+  it("checks the serialized byte limit before making a source record visible", async () => {
+    const f = await fixture();
+    try {
+      const input = { kind: "path" as const, family: "openclaw" as const, path: f.source };
+      const bindings = join(f.home, "imports", "sources");
+      await assert.rejects(f.sources.detect(input, { ...OWNER, userId: "ü".repeat(32 * 1024) }));
+      assert.deepEqual(names(bindings), []);
+      assert.deepEqual(names(join(f.home, "import")), []);
+      const accepted = await f.sources.detect(input, OWNER);
+      assert.deepEqual(names(bindings), [accepted.sourceId + ".json"]);
+    } finally { f.service.close(); }
+  });
+
+  it("issues no ticket when the target changes during the last optional preflight stage", async () => {
+    const f = await fixture();
+    try {
+      const { sourceId } = await f.service.detect({ kind: "path", family: "openclaw", path: f.source }, OWNER);
+      const { planId } = await f.service.plan({ sourceId, options: { migrateSecrets: true } }, OWNER);
+      const collect = f.sources.collectSecrets;
+      let completed = false;
+      f.sources.collectSecrets = async (...args) => {
+        const values = await collect(...args);
+        writeFileSync(join(f.home, "config.json"), invalidTarget);
+        completed = true;
+        return values;
+      };
+      const result = await f.service.preflight({ planId }, OWNER);
+      assert.equal(completed, true);
+      assert.equal(result.ok, false);
+      assert.deepEqual(result.issues, [targetRefusal]);
+      assert.deepEqual(names(join(f.home, "imports", "preflight")), []);
+      assert.equal(Object.hasOwn(result, "preflightId"), false);
+    } finally { f.service.close(); }
+  });
+});
 
 describe("live Core import service", () => {
   it("persists an Owner-bound plan and source-secret ticket with no target mutation or public values", async () => {

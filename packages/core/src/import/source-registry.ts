@@ -213,15 +213,15 @@ export function createSourceRegistry(options: SourceRegistryOptions) {
       return { ...opened, source: physicalSelection(opened, view, prior.authority, selected) };
     } catch (error) { await opened.close(); throw error; }
   };
-  const get = async (id: string, principal: Principal, allowExpired = false) => {
-    person(principal);
-    const saved = record(JSON.parse((await readColdBytes(file(id), 64 * 1024)).toString("utf8")), id, principal);
+  const resolveRecord = async (bytes: Buffer, id: string, principal: Principal, allowExpired: boolean) => {
+    if (bytes.length > 64 * 1024) throw unavailable();
+    const saved = record(JSON.parse(bytes.toString("utf8")), id, principal);
     if (!allowExpired && Date.parse(saved.expiresAt) <= now()) throw unavailable();
     const root = join(options.home, "import", saved.snapshotId, "snapshot");
     if (!verifySourceSnapshot(root, options.home)) throw unavailable();
-    const bytes = await readColdBytes(join(root, "snapshot.json"), 8 * 1024 * 1024);
-    if (createHash("sha256").update(bytes).digest("hex") !== saved.sourceSha256) throw unavailable();
-    const metadata = JSON.parse(bytes.toString("utf8")) as SnapshotMetadata;
+    const manifest = await readColdBytes(join(root, "snapshot.json"), 8 * 1024 * 1024);
+    if (createHash("sha256").update(manifest).digest("hex") !== saved.sourceSha256) throw unavailable();
+    const metadata = JSON.parse(manifest.toString("utf8")) as SnapshotMetadata;
     const reader = await localReader(root);
     const read = await readSource({ sourceType: saved.sourceType, source: root, home: options.home, reader,
       ...(saved.maps ? { maps: saved.maps.map(mapping => ({ from: mapping.from, to: join(root, mapping.to) })) } : {}),
@@ -229,6 +229,21 @@ export function createSourceRegistry(options: SourceRegistryOptions) {
     const view = sourceView({ sourceId: id, sourceType: saved.sourceType, sourceSha256: saved.sourceSha256,
       expiresAt: saved.expiresAt, root, read, metadata, channels: await channels(read, new SourceReader(reader)) });
     return { record: saved, root, read, metadata, view, reader };
+  };
+  const get = async (id: string, principal: Principal, allowExpired = false) => {
+    person(principal);
+    return resolveRecord(await readColdBytes(file(id), 64 * 1024), id, principal, allowExpired);
+  };
+  // The target can change while a snapshot is being sealed. Validate the exact
+  // serialized record and compare the source with the target before publishing it.
+  const publish = async (saved: SourceRecord, principal: Principal) => {
+    person(principal);
+    const bytes = Buffer.from(JSON.stringify(saved) + "\n");
+    const source = await resolveRecord(bytes, saved.id, principal, false);
+    const path = file(saved.id);
+    await privateBytes(path, bytes);
+    if (!(await readColdBytes(path, 64 * 1024)).equals(bytes)) throw unavailable();
+    return source;
   };
   return {
     get,
@@ -258,8 +273,7 @@ export function createSourceRegistry(options: SourceRegistryOptions) {
           sourceSnapshots: [...source.record.sourceSnapshots ?? [], { id: source.record.snapshotId, sha256: source.record.sourceSha256 }],
           sourceSha256: mapped.sha256, maps: mapped.maps, createdAt: new Date(now()).toISOString(),
           expiresAt: new Date(now() + TTL_MS).toISOString() };
-        await privateBytes(file(saved.id), Buffer.from(JSON.stringify(saved) + "\n"));
-        const captured = await get(saved.id, principal);
+        const captured = await publish(saved, principal);
         kept = true;
         return { source: captured, maps: mapped.maps.map(mapping => ({ from: mapping.from, to: join(mapped.root, mapping.to) })) };
       } finally {
@@ -379,8 +393,7 @@ export function createSourceRegistry(options: SourceRegistryOptions) {
         const saved: SourceRecord = { schema: "import.source/1", id: randomUUID(), ownerId: principal.userId, sourceType,
           snapshotId, sourceSha256: createHash("sha256").update(bytes).digest("hex"), selection: structuredClone(source),
           createdAt: new Date(now()).toISOString(), expiresAt: new Date(now() + TTL_MS).toISOString() };
-        await privateBytes(file(saved.id), Buffer.from(JSON.stringify(saved) + "\n"));
-        const result = await get(saved.id, principal);
+        const result = await publish(saved, principal);
         owned = false;
         return result.view;
       } catch (error) {

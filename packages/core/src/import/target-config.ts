@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { join, relative, sep } from "node:path";
 import { inlineCaptureCredentialPath, inlineCaptureJsonPath } from "@plur1bus/config-schema";
-import { ConfigInvalid } from "../config-load.ts";
+import { ConfigInvalid, readConfigFile } from "../config-load.ts";
 import { maintenanceRunDirectory } from "./maintenance-journal.ts";
 import {
   checkedEntry, checkToolsSpelling, coldUnavailable, normalizedRoots, preservedPaths, readColdBytes,
@@ -31,6 +31,16 @@ export function checkTargetBytes(bytes: Buffer): void {
 /** Keep ordinary target discovery fallback, without turning a refusal into a default engine. */
 export function rethrowTargetRefusal(error: unknown): void {
   if (error instanceof ConfigInvalid && error.fieldOnly) invalid(error.message);
+}
+
+/** A rejected hand edit can differ from the last accepted Supervisor snapshot. Check
+ * the file before claiming source data. Ordinary discovery fallback stays in targetIdentity. */
+export function checkCurrentTarget(home: string): void {
+  try { readConfigFile(join(home, "config.json")); }
+  catch (error) {
+    if (!(error instanceof ConfigInvalid)) throw error;
+    rethrowTargetRefusal(error);
+  }
 }
 
 // The running Core and the offline worker must agree on the exact baseline.
