@@ -661,6 +661,32 @@ test('native installation and served-stack acceptance carry the required CLI and
   assert.match(release, /name: signed-darwin-arm64\n\s+path: \|\n\s+out\/plur1bus-darwin-arm64\n\s+out\/plur1bus-tools-darwin-arm64/);
 });
 
+test('the Windows prebuild covers the exact front door package set inside the existing budgets', () => {
+  const job = jobBlocks(workflow())['front-door-windows'];
+  assert.match(job, /^    timeout-minutes: 75$/m);
+  const steps = stepsOf(job).split(/(?=^      - )/m);
+  const index = steps.findIndex(step => step.startsWith('      - name: build the Rust test binaries\n'));
+  assert.ok(index >= 0);
+  // Additional packages can change Cargo's unified features. The last build
+  // has to match the actual test command, including the selected packages.
+  const command = 'cargo test --locked --no-fail-fast -p plur1bus-core -p plur1bus-audit -p plur1bus-rpc';
+  const lines = step => step.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  assert.deepEqual(lines(steps[index]).slice(1), [
+    'timeout-minutes: 30',
+    'shell: bash',
+    'run: |',
+    'set -euo pipefail',
+    'cargo test --locked -p plur1bus-core -p plur1bus-audit -p plur1bus-tools -p plur1bus-rpc -p plur1bus --no-run',
+    `${command} --no-run`,
+  ]);
+  assert.deepEqual(lines(steps[index + 1]), [
+    '- name: front door, lock and transport (Rust)',
+    'if: ${{ !cancelled() }}',
+    'timeout-minutes: 20',
+    `run: ${command}`,
+  ]);
+});
+
 test('the front door Windows leg runs the front door suites on windows-2025 under its own selection (P4-10 A1)', () => {
   const job = jobBlocks(workflow())['front-door-windows'];
   assert.match(job, /^    runs-on: windows-2025$/m);
