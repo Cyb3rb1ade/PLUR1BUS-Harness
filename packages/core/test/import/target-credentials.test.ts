@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { defaults } from "@plur1bus/config-schema";
 import type { Engine } from "@cyb3rb1ade/plur1bus-memory/types/engine.js";
 import { createIdentityService } from "../../src/identity/service.ts";
 import { runImport } from "../../src/import/cli.ts";
 import { targetIdentity } from "../../src/import/identity.ts";
+import { importBackfill } from "../../src/import/importers/backfill.ts";
 import { importHermes } from "../../src/import/importers/hermes.ts";
 import { importOpenclaw } from "../../src/import/importers/openclaw.ts";
 import { rollbackImport } from "../../src/import/rollback.ts";
@@ -229,3 +231,36 @@ it("checks backfill before opening the identity database or projecting an engine
     }
   }
 });
+
+for (const path of ["rejected", "apply", "preview", "setup failure"] as const) {
+  it("releases the identity database during backfill " + path, async t => {
+    const home = temp(), l = layout(home);
+    const dbPath = join(l.state, "identity.sqlite");
+    createIdentityService({ dbPath, clock: () => 1, audit() {} }).close();
+    writeFileSync(l.configPath, config(path === "rejected" ? { apiKey: null } : reference));
+
+    // Keep real handles alive so a garbage collection cannot mask a missing close.
+    const handles = new Set<DatabaseSync>();
+    const exec = DatabaseSync.prototype.exec;
+    t.mock.method(DatabaseSync.prototype, "exec", function(this: DatabaseSync, sql: string) {
+      if (basename(this.location() ?? "") === "identity.sqlite") handles.add(this);
+      return exec.call(this, sql);
+    });
+    try {
+      if (path === "setup failure") {
+        const failure = new Error("test engine unavailable");
+        await assert.rejects(importBackfill({
+          home, agentId: "sample", get testInternals(): never { throw failure; },
+        }), error => error === failure);
+      } else {
+        const result = await call(home, ["backfill", "--agent", "sample", ...(path === "preview" ? [] : ["--apply"])]);
+        if (path === "rejected") assert.deepEqual(result, refusal);
+        else assert.ok(result.ok, JSON.stringify(result));
+      }
+      assert.equal(handles.size, path === "rejected" ? 0 : 1);
+      for (const db of handles) assert.equal(db.isOpen, false, "identity connection still open after backfill");
+    } finally {
+      for (const db of handles) if (db.isOpen) db.close();
+    }
+  });
+}

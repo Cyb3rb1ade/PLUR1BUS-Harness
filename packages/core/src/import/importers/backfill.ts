@@ -75,36 +75,36 @@ export async function importBackfill(opts: BackfillOptions): Promise<BackfillRes
     audit: () => {},
   });
 
-  const testInternals = opts.testInternals;
-
-  const engineDefaults = defaults().engine;
-  const engineConfigTarget = {
-    ...defaults(),
-    ...rawConfig,
-    core: {
-      ...defaults().core,
-      ...(rawConfig.core ?? {}),
-      recall: {
-        ...defaults().core.recall,
-        ...(rawConfig.core?.recall ?? {}),
-      },
-    },
-    engine: {
-      ...engineDefaults,
-      ...(rawConfig.engine?.baseDbPathOverride ? { baseDbPathOverride: rawConfig.engine.baseDbPathOverride } : {}),
-      ...(rawConfig.engine?.embedding ? { embedding: rawConfig.engine.embedding } : {}),
-      ...(rawConfig.engine?.reranker ? { reranker: rawConfig.engine.reranker } : {}),
-      ...(rawConfig.engine?.recall ? { recall: rawConfig.engine.recall } : {}),
-    },
-  };
-
-  const engine = createEngine(
-    createTempHost(l.state, async (id: string) => l.workspaceDir(id)),
-    buildEngineConfig(engineConfigTarget, l) as any,
-    testInternals ? { internals: testInternals } : undefined,
-  );
-
+  let engine: ReturnType<typeof createEngine> | undefined;
   try {
+    const testInternals = opts.testInternals;
+
+    const engineDefaults = defaults().engine;
+    const engineConfigTarget = {
+      ...defaults(),
+      ...rawConfig,
+      core: {
+        ...defaults().core,
+        ...(rawConfig.core ?? {}),
+        recall: {
+          ...defaults().core.recall,
+          ...(rawConfig.core?.recall ?? {}),
+        },
+      },
+      engine: {
+        ...engineDefaults,
+        ...(rawConfig.engine?.baseDbPathOverride ? { baseDbPathOverride: rawConfig.engine.baseDbPathOverride } : {}),
+        ...(rawConfig.engine?.embedding ? { embedding: rawConfig.engine.embedding } : {}),
+        ...(rawConfig.engine?.reranker ? { reranker: rawConfig.engine.reranker } : {}),
+        ...(rawConfig.engine?.recall ? { recall: rawConfig.engine.recall } : {}),
+      },
+    };
+
+    engine = createEngine(
+      createTempHost(l.state, async (id: string) => l.workspaceDir(id)),
+      buildEngineConfig(engineConfigTarget, l) as any,
+      testInternals ? { internals: testInternals } : undefined,
+    );
     const lookup = rebindLookupFromService(service);
     const rebindPort = createEngineRebindPort({
       engine,
@@ -155,8 +155,9 @@ export async function importBackfill(opts: BackfillOptions): Promise<BackfillRes
     };
   } finally {
     try {
-      await (engine as any).close?.({ budgetMs: 1_000 });
+      await engine?.close?.({ budgetMs: 1_000 });
     } catch {}
+    service.close();
   }
 }
 
