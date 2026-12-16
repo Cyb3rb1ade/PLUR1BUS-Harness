@@ -96,7 +96,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 
 | Package | src files | test files | other files | src `port` | src `fold` | src `drop` | src `engine` | src `stays-TS` | src `unassigned` |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `packages/api` | 85 | 123 | 0 | 0 | 0 | 0 | 0 | 85 | 0 |
+| `packages/api` | 85 | 125 | 0 | 0 | 0 | 0 | 0 | 85 | 0 |
 | `packages/channels-buzz` | 4 | 3 | 0 | 4 | 0 | 0 | 0 | 0 | 0 |
 | `packages/channels-discord` | 15 | 16 | 0 | 15 | 0 | 0 | 0 | 0 | 0 |
 | `packages/channels-email` | 18 | 17 | 0 | 18 | 0 | 0 | 0 | 0 | 0 |
@@ -125,13 +125,13 @@ A test file with no mode carries a reason instead (test support, a package that 
 | Mode | Test files |
 |---|---:|
 | `V` | 556 |
-| `T` | 919 |
+| `T` | 921 |
 | `S` | 0 |
 | `W` | 399 |
 | `B` | 168 |
 | no mode, with a reason | 121 |
 | unassigned owner | 0 |
-| **all** | **1647** |
+| **all** | **1649** |
 
 Test files for mode S are the suites of `tests/system/` (32, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
 
@@ -3163,6 +3163,7 @@ Columns: file · mode · reason (the reason names why a test has no mode, or wha
 | `packages/api/test/fixtures/import-maintenance-native-stack.mjs` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/fixtures/import-maintenance-recovery.mjs` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/fixtures/import-maintenance-ssh-stack.mjs` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
+| `packages/api/test/fixtures/import-ssh-inspection.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/fixtures/import-ssh-source-tree.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/gap-fixes.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/hardening-audit.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
@@ -3183,6 +3184,7 @@ Columns: file · mode · reason (the reason names why a test has no mode, or wha
 | `packages/api/test/import-maintenance-restart.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/import-run-credential.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/import-snapshot-upload.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
+| `packages/api/test/import-ssh-inspection.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/import-ssh-source-fixture.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/log-marker.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
 | `packages/api/test/login.test.ts` | T | HTTP request/response pairs against a fake core, applies if P4-80 ports the API (Q1); stays TypeScript for 0.1 |
