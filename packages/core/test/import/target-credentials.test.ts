@@ -12,6 +12,7 @@ import { importOpenclaw } from "../../src/import/importers/openclaw.ts";
 import { rollbackImport } from "../../src/import/rollback.ts";
 import { createTargetSnapshot } from "../../src/import/snapshot-target.ts";
 import { ImportError } from "../../src/import/types.ts";
+import { checkTargetBytes } from "../../src/import/target-config.ts";
 import { layout } from "../../src/paths.ts";
 import { flatTestInternals } from "../helpers/flat-embedder.ts";
 import { buildRollbackFixture, snapshotTree, useTempDirs } from "./helpers.ts";
@@ -40,9 +41,9 @@ function fixture(kind: "hermes" | "openclaw") {
   return { home, source, agent, path: join(home, "config.json") };
 }
 
-function legacy(kind: "hermes" | "openclaw", capture: unknown) {
+function legacy(kind: "hermes" | "openclaw", capture: unknown, original = config(capture)) {
   const fx = buildRollbackFixture(temp, {
-    sourceType: kind, pre: { "config.json": config(capture) },
+    sourceType: kind, pre: { "config.json": original },
     modified: { "config.json": config({ apiKeyEnv: "CURRENT_CAPTURE" }) },
     created: { "agents/sample/SOUL.md": "Keep until restoration.\n" },
   });
@@ -51,8 +52,41 @@ function legacy(kind: "hermes" | "openclaw", capture: unknown) {
   return fx;
 }
 
+it("checks every occurrence of the exact path in raw configuration bytes", () => {
+  const rows = JSON.parse(readFileSync(new URL("../../../../tests/fixtures/capture-config-bytes.json", import.meta.url),
+    "utf8")) as { name: string; input: string; blocked: boolean }[];
+  assert.equal(rows.length, 28);
+  const differences: string[] = [];
+  for (const row of rows) {
+    JSON.parse(row.input); // This table contains valid JSON, including values outside the native numeric range.
+    let rejected = false;
+    try { checkTargetBytes(Buffer.from(row.input)); }
+    catch (e) { assert.ok(blocked(e)); rejected = true; }
+    if (rejected !== row.blocked) differences.push(row.name);
+  }
+  assert.deepEqual(differences, []);
+});
+
 for (const kind of ["hermes", "openclaw"] as const) {
   describe(kind + " import capture admission", () => {
+    it("refuses hidden earlier settings in the original target and the rollback copy", async () => {
+      const { home, path, source } = fixture(kind);
+      const raw = '{"schemaVersion":1,"agents":{},"engine":{"captureChunkingJev":{"apiKey":null}},'
+        + '"engine":{"captureChunkingJev":{"apiKeyEnv":"ENV"}}}';
+      writeFileSync(path, raw);
+      for (const flags of [["--detect"], [], ["--apply"]]) {
+        assert.deepEqual(await call(home, [kind, "--source", source, ...flags]), refusal);
+        assert.equal(readFileSync(path, "utf8"), raw);
+        assert.equal(existsSync(join(home, "imports")), false);
+      }
+      const fx = legacy(kind, reference, raw);
+      for (const flags of [[], ["--apply", "--force"]]) {
+        assert.deepEqual(await call(fx.home, [kind, "--rollback", fx.reportPath, ...flags]), refusal);
+        assert.equal(readFileSync(fx.abs("config.json"), "utf8"), config({ apiKeyEnv: "CURRENT_CAPTURE" }));
+        assert.equal(readFileSync(fx.abs("agents/sample/SOUL.md"), "utf8"), "Keep until restoration.\n");
+      }
+    });
+
     it("rejects the target before detection, snapshot or agent writes", async () => {
       for (const existing of [false, true]) {
         const { home, path, agent, source } = fixture(kind);

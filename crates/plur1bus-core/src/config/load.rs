@@ -207,6 +207,11 @@ fn read_json(path: &Path) -> Result<Value, ConfigLoadError> {
         return Err(too_large());
     }
     let text = String::from_utf8_lossy(&bytes);
+    if let Some(field) =
+        plur1bus_config::inline_capture_json_path(&text).map_err(|e| unreadable(&e))?
+    {
+        return Err(ConfigLoadError::field_only(field));
+    }
     serde_json::from_str::<Value>(&text).map_err(|e| {
         if e.to_string().contains("recursion limit") {
             // serde_json refuses nesting beyond 128 levels itself; TypeScript parses it and the structure scan reports it.
@@ -256,9 +261,6 @@ fn migrate(value: &Value) -> Migrated {
 }
 
 fn migrate_checked(path: &Path, raw: &Value) -> Result<Migrated, ConfigLoadError> {
-    if let Some(field) = plur1bus_config::inline_capture_credential_path(raw) {
-        return Err(ConfigLoadError::field_only(field));
-    }
     let bad = structure_errors(raw);
     if !bad.is_empty() {
         return Err(ConfigLoadError::invalid(path, bad));
@@ -344,6 +346,36 @@ mod tests {
             Err(e @ ConfigLoadError::Invalid { .. }) => e.errors().to_vec(),
             other => panic!("expected Invalid, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn capture_field_is_checked_on_the_original_json_before_decoding_or_migration() {
+        let (_dir, path) = file();
+        let cases: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/capture-config-bytes.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for case in cases.iter().filter(|row| row["blocked"] == true) {
+            let raw = case["input"].as_str().unwrap();
+            fs::write(&path, raw).unwrap();
+            for result in [
+                load_config(&path).map(|(cfg, _)| cfg),
+                read_config_file(&path),
+            ] {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "/engine/captureChunkingJev/apiKey",
+                    "{}",
+                    case["name"]
+                );
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+            checked += 1;
+        }
+        assert_eq!(checked, 12);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

@@ -250,6 +250,40 @@ export function inlineCaptureCredentialPath(config: unknown): string | undefined
   }
 }
 
+/**
+ * Inspect a successfully parsed JSON file before reusing its bytes. JSON.parse
+ * keeps only the last occurrence of a key. Track just the two object parents,
+ * including repeated or escaped names, without recursing into arbitrary values.
+ */
+export function inlineCaptureJsonPath(text: string): string | undefined {
+  if (!text.includes('"apiKey"') && !text.includes("\\u")) return;
+  const names = ["engine", "captureChunkingJev", "apiKey"];
+  let depth = 0, matched = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === "{" || char === "[") { depth++; continue; }
+    if (char === "}" || char === "]") {
+      if (matched && depth === matched + 1) matched--;
+      depth--;
+      continue;
+    }
+    if (char !== '"') continue;
+    const start = i;
+    while (++i < text.length && text[i] !== '"') {
+      if (text[i] === "\\") i++;
+    }
+    if (depth !== matched + 1) continue;
+    const name = names[matched]!;
+    if (i - start - 1 > 6 * name.length) continue;
+    let next = i + 1;
+    while (next < text.length && /\s/.test(text[next]!)) next++;
+    if (text[next] !== ":" || JSON.parse(text.slice(start, i + 1)) !== name) continue;
+    if (matched === names.length - 1) return "/engine/captureChunkingJev/apiKey";
+    while (++next < text.length && /\s/.test(text[next]!)) { /* skip JSON whitespace */ }
+    if (text[next] === "{") matched++;
+  }
+}
+
 /** Inspect the replacement key and its parents without visiting the rejected value. */
 export function inlineCaptureChangePath(key: string, value: unknown): string | undefined {
   if (key === "engine") return inlineCaptureCredentialPath({ engine: value });

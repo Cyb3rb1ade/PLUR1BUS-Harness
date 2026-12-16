@@ -77,88 +77,30 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice::<UniqueValue>(bytes).map(|value| value.0)
 }
 
-// Restore accepts opaque historical files. Inspect just the forbidden member,
-// including escaped names, without building values or printing parser errors.
-// visit() drains and hashes the remainder of each entry even on an early match.
-struct CapturePath<'a> {
-    remaining: &'static str,
-    found: &'a mut bool,
-}
-
-impl<'de> de::DeserializeSeed<'de> for CapturePath<'_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, de: D) -> Result<(), D::Error> {
-        de.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for CapturePath<'_> {
-    type Value = ();
-
-    fn expecting(&self, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt.write_str("configuration object")
-    }
-
-    // A legacy value can have a different shape from the next occurrence of
-    // the same member. Consume it without ending inspection of the parent.
-    fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_str<E: de::Error>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        while seq.next_element::<de::IgnoredAny>()?.is_some() {}
-        Ok(())
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let (name, tail) = self
-            .remaining
-            .split_once('/')
-            .unwrap_or((self.remaining, ""));
-        while let Some(key) = map.next_key::<String>()? {
-            if key != name {
-                map.next_value::<de::IgnoredAny>()?;
-            } else if tail.is_empty() {
-                *self.found = true;
-                return Err(de::Error::custom("inline capture field"));
-            } else {
-                map.next_value_seed(CapturePath {
-                    remaining: tail,
-                    found: self.found,
-                })?;
-            }
-        }
-        Ok(())
-    }
-}
-
 pub(super) fn check_restore(input: impl std::io::Read) -> Result<(), super::BackupError> {
-    let path = plur1bus_config::INLINE_CAPTURE_PATH;
-    let mut found = false;
-    // This probe is not a general schema or syntax gate for legacy backups.
-    let mut decoder = serde_json::Deserializer::from_reader(input);
-    let _ = decoder.deserialize_map(CapturePath {
-        remaining: &path[1..],
-        found: &mut found,
-    });
-    if found {
-        return Err(super::BackupError::new("capture-config-invalid", path));
+    if plur1bus_config::has_inline_capture(input)? {
+        return Err(super::BackupError::new(
+            "capture-config-invalid",
+            plur1bus_config::INLINE_CAPTURE_PATH,
+        ));
     }
     Ok(())
+}
+
+#[test]
+fn capture_config_bytes_include_every_exact_member() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/capture-config-bytes.json"
+    ))
+    .unwrap();
+    assert_eq!(cases.len(), 28);
+    let mut differences = Vec::new();
+    for case in &cases {
+        let raw = case["input"].as_str().unwrap().as_bytes();
+        let blocked = check_restore(raw).is_err();
+        if blocked != case["blocked"].as_bool().unwrap() {
+            differences.push(case["name"].as_str().unwrap());
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
 }

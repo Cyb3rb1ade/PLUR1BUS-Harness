@@ -9,6 +9,7 @@ pub use model_context::errors as model_context_errors;
 use serde_json::{Map, Value};
 use std::{fs, io, path::Path};
 
+mod capture_path;
 mod diagnostics;
 pub mod js_date;
 pub mod privacy_ack;
@@ -18,6 +19,7 @@ mod disclosure;
 mod references;
 mod resolution;
 mod sensitive;
+pub use capture_path::has_inline_capture;
 pub use diagnostics::validation_constraint;
 pub use disclosure::supports_config_disclosure_policy;
 pub use references::{looks_like_pasted_key, reference_safety, reference_schema};
@@ -358,7 +360,11 @@ pub fn read_unvalidated(path: &Path) -> Result<Config, ConfigError> {
 /// The one cross-field rule is applied when both `/core/recall/softBudgetMs` and `/core/recall/hardBudgetMs` are listed.
 /// Callers must use nothing but what they listed. The supervisor and the core validate the file they run on.
 pub fn read_for_lookup(path: &Path, keys: &[&str]) -> Result<Config, ConfigError> {
-    let v = read_unvalidated(path)?;
+    let v = match fs::read_to_string(path) {
+        Ok(text) => parse_source(&text)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => defaults(),
+        Err(e) => return Err(e.into()),
+    };
     if lookup_shape_ok(&v, keys) {
         return Ok(v);
     }
@@ -437,12 +443,27 @@ pub fn parse_unvalidated(text: &str) -> Result<Config, ConfigError> {
     Ok(v)
 }
 
+/// Source check shared by the native file readers before either projects the JSON.
+pub fn inline_capture_json_path(text: &str) -> io::Result<Option<&'static str>> {
+    if !text.contains("\"apiKey\"") && !text.contains("\\u") {
+        return Ok(None);
+    }
+    Ok(has_inline_capture(text.as_bytes())?.then_some(INLINE_CAPTURE_PATH))
+}
+
+// A last-member-wins parse can hide an earlier field. Keep this check on
+// admitted sources and leave the explicitly unvalidated diagnostic path alone.
+fn parse_source(text: &str) -> Result<Config, ConfigError> {
+    if let Some(field) = inline_capture_json_path(text)? {
+        return Err(ConfigError::Invalid(vec![field.to_owned()]));
+    }
+    parse_unvalidated(text)
+}
+
 /// Parses config.json's text, fills the schema defaults and validates the result: what [`load`] does after reading
 /// the file. The supervisor's watcher uses it on the bytes it read.
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
-    let mut v: Value =
-        serde_json::from_str(text).map_err(|e| ConfigError::NotJson(e.to_string()))?;
-    fill_defaults(schema(), &mut v); // the TS loader fills defaults through ajv useDefaults; do the same so both sides see one shape
+    let v = parse_source(text)?;
     validate(&v).map_err(ConfigError::Invalid)?;
     Ok(v)
 }

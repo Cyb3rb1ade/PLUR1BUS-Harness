@@ -238,20 +238,23 @@ export async function importOpenclaw(opts: OpenclawImportOptions): Promise<Openc
     checkImportAbort(opts.signal);
     let configRevision = "";
     let rawConfig: any;
+    let parsedText: string | undefined;
     if (opts.configPort) {
       const current = await opts.configPort.get();
       rawConfig = structuredClone(current.config);
       configRevision = current.revision;
     } else if (existsSync(l.configPath)) {
       try {
-        rawConfig = JSON.parse(readFileSync(l.configPath, "utf8"));
+        const text = readFileSync(l.configPath, "utf8");
+        rawConfig = JSON.parse(text);
+        parsedText = text;
       } catch (e: any) {
         throw new ImportError("E_CONFIG_INVALID", "target-config-corrupt", `target config is not valid JSON: ${e.message}`);
       }
     } else {
       rawConfig = defaults();
     }
-    checkTargetCapture(rawConfig);
+    checkTargetCapture(rawConfig, parsedText);
 
     // Pre-apply snapshot of target state (taken after detect and validation, under lock)
     let snapshotResult: { path: string; existed: boolean; manifestSha256: string } | null = null;

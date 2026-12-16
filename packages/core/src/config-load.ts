@@ -2,7 +2,7 @@ import { assertSharedEnginePrivacy } from "./privacy/shared-engine.ts";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { defaults, inlineCaptureCredentialPath, migrate, validate, type HarnessConfig } from "@plur1bus/config-schema";
+import { defaults, inlineCaptureCredentialPath, inlineCaptureJsonPath, migrate, validate, type HarnessConfig } from "@plur1bus/config-schema";
 
 export class ConfigInvalid extends Error {
   errors: string[];
@@ -61,15 +61,17 @@ function readJson(path: string): unknown {
     throw new ConfigInvalid(path, [`not readable: ${(e as NodeJS.ErrnoException).code ?? "error"}`]);
   }
   if (text.length > MAX_CONFIG_BYTES) throw new ConfigInvalid(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
-  try { return JSON.parse(text); } catch (e) {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch (e) {
     const at = /position (\d+)/.exec((e as Error).message)?.[1];
     throw new ConfigInvalid(path, [`not JSON${at ? ` (syntax error at position ${at})` : ""}`]);
   }
+  const forbidden = inlineCaptureCredentialPath(parsed) ?? inlineCaptureJsonPath(text);
+  if (forbidden) throw new ConfigInvalid(null, [forbidden]);
+  return parsed;
 }
 
 function migrateChecked(path: string, raw: unknown): ReturnType<typeof migrate> {
-  const forbidden = inlineCaptureCredentialPath(raw);
-  if (forbidden) throw new ConfigInvalid(null, [forbidden]);
   const bad = structureErrors(raw);
   if (bad.length > 0) throw new ConfigInvalid(path, bad);
   try { return migrate(raw); } catch { throw new ConfigInvalid(path, ["/ could not be processed"]); }

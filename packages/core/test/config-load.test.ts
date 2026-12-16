@@ -6,6 +6,15 @@ import { ConfigInvalid, loadConfig, readConfigFile } from "../src/config-load.ts
 import { tempDir } from "./helpers/temp-dir.ts";
 
 describe("config-load", () => {
+  it("refuses an earlier capture setting before a later parent can hide it", () => {
+    const path = join(tempDir("p1b-cfg-"), "config.json");
+    const raw = '{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKey":null}},"engine":{}}';
+    writeFileSync(path, raw);
+    for (const read of [loadConfig, readConfigFile]) {
+      assert.throws(() => read(path), { name: "ConfigInvalid", message: "/engine/captureChunkingJev/apiKey" });
+      assert.equal(readFileSync(path, "utf8"), raw);
+    }
+  });
   it("creates defaults when missing and loads them back", () => {
     const p = join(tempDir("p1b-cfg-"), "config.json");
     const first = loadConfig(p); assert.equal(first.created, true); assert.equal(first.config.schemaVersion, 1);

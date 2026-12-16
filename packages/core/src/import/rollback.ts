@@ -167,12 +167,17 @@ const UNIMPORT_KEY_LIMIT = 500;
 /** The engine on the target home, configured like the importer's (target config.json over the defaults). */
 function openTargetEngine(l: ReturnType<typeof layout>, testInternals?: Record<string, unknown>): Engine {
   let rawConfig: any;
+  let parsedText: string | undefined;
   try {
-    rawConfig = existsSync(l.configPath) ? JSON.parse(readFileSync(l.configPath, "utf8")) : defaults();
+    if (existsSync(l.configPath)) {
+      const text = readFileSync(l.configPath, "utf8");
+      rawConfig = JSON.parse(text);
+      parsedText = text;
+    } else rawConfig = defaults();
   } catch {
     rawConfig = defaults();
   }
-  checkTargetCapture(rawConfig);
+  checkTargetCapture(rawConfig, parsedText);
   const base = defaults();
   const target = {
     ...base,

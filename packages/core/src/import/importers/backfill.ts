@@ -55,9 +55,12 @@ export async function importBackfill(opts: BackfillOptions): Promise<BackfillRes
   }
 
   let rawConfig: any;
+  let parsedText: string | undefined;
   if (existsSync(l.configPath)) {
     try {
-      rawConfig = JSON.parse(readFileSync(l.configPath, "utf8"));
+      const text = readFileSync(l.configPath, "utf8");
+      rawConfig = JSON.parse(text);
+      parsedText = text;
     } catch {
       rawConfig = defaults();
     }
@@ -65,7 +68,7 @@ export async function importBackfill(opts: BackfillOptions): Promise<BackfillRes
     rawConfig = defaults();
   }
 
-  checkTargetCapture(rawConfig);
+  checkTargetCapture(rawConfig, parsedText);
   const service = createIdentityService({
     dbPath,
     clock: () => Date.now(),

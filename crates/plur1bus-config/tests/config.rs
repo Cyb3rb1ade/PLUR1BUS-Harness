@@ -132,6 +132,26 @@ fn set_produces_a_plan_and_refuses_bad_values() {
 }
 
 #[test]
+fn repeated_capture_parents_do_not_hide_a_credential_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let raw = r#"{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKey":null}},"engine":{}}"#;
+    fs::write(&path, raw).unwrap();
+    for result in [
+        plur1bus_config::parse(raw),
+        plur1bus_config::read(&path),
+        plur1bus_config::read_for_lookup(&path, &[]),
+        load(&path).map(|l| l.config),
+    ] {
+        assert!(
+            matches!(result, Err(ConfigError::Invalid(errors)) if errors == ["/engine/captureChunkingJev/apiKey"])
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    }
+    assert!(plur1bus_config::parse(r#"{"schemaVersion":1,"engine":{},"engine":{}}"#).is_ok());
+}
+
+#[test]
 fn capture_credential_schema_accepts_the_reference_and_rejects_the_inline_field() {
     let mut config = defaults();
     config["engine"]["captureChunkingJev"] = json!({ "apiKeyEnv": "CAPTURE_REFERENCE" });
