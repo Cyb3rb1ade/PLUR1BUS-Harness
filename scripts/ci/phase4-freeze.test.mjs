@@ -423,6 +423,7 @@ for (const [id, name, paths, unrelated] of [
     'packages/core/src/import/snapshot-upload.ts',
   ]],
   ['P4D-279', 'MCP engine principal', [
+    'packages/core/src/core.ts',
     'packages/core/src/rpc/methods.ts',
   ], [
     'packages/api/src/mcp/tools/memory.ts',
@@ -432,7 +433,7 @@ for (const [id, name, paths, unrelated] of [
     'packages/core/src/engine/client.ts',
   ]],
 ]) {
-  test(`the ${name} approval covers exactly ${paths.length} source file${paths.length === 1 ? '' : 's'} and must already be on the base`, () => {
+  test(`the ${name} approval covers exactly ${paths.length} source files and must already be on the base`, () => {
     const entries = JSON.parse(readFileSync(new URL('./phase4-freeze-exceptions.json', import.meta.url), 'utf8'));
     const approved = entries.filter(e => e.id === id);
     assert.equal(approved.length, 1);
