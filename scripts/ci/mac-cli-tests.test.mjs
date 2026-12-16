@@ -94,3 +94,90 @@ test('a successful process with a missing selected case still fails the step', a
   const launch = (_, args) => cargoProcess(args.includes('--list') ? list() : report.replace('test repair::settings ... ok', ''));
   await assert.rejects(runGroup('repair', [], { launch, output: { write() {} } }), /unexpected CLI test coverage/);
 });
+
+const lock = 'engine_process::tests::only_a_missing_or_free_engine_lock_is_free';
+const writer = 'engine_process::tests::a_cold_import_fence_excludes_engine_writers_until_released';
+const remaining = [...ordinary, writer, lock + '_extra'];
+const inventory = [...names, writer, lock, lock + '_extra'];
+const cargoArgs = ['test', '--locked', '-p', 'plur1bus', '--bin', 'plur1bus', '--no-fail-fast', '--timings'];
+
+function success(batch) {
+  const count = batch.length;
+  return [
+    'running ' + count + (count === 1 ? ' test' : ' tests'),
+    ...batch.map(name => 'test ' + name + ' ... ok'),
+    '',
+    'test result: ok. ' + count + ' passed; 0 failed; 0 ignored; 0 measured; '
+      + (inventory.length - count) + ' filtered out; finished in 0.04s',
+    '',
+  ].join('\n');
+}
+
+function generalRun(rows = inventory, reports = [success([lock]), success(remaining)], codes = [0, 0]) {
+  const calls = [];
+  let active = false;
+  const output = { text: '', write(chunk) { this.text += chunk; } };
+  const launch = (program, args) => {
+    assert.equal(active, false, 'a previous Cargo process is still active');
+    const step = calls.length;
+    calls.push([program, ...args]);
+    active = true;
+    const child = step === 0 ? cargoProcess(list(rows)) : cargoProcess(reports[step - 1], codes[step - 1]);
+    child.once('close', () => { active = false; });
+    return child;
+  };
+  return { calls, output, done: runGroup('general', cargoArgs, { launch, output }) };
+}
+
+test('the raw lock fixture runs alone before the other exact general names including the import writer', async () => {
+  const { calls, output, done } = generalRun();
+  await done;
+  assert.deepEqual(calls, [
+    ['cargo', ...cargoArgs, '--', '--list'],
+    ['cargo', ...cargoArgs, '--', '--exact', lock],
+    ['cargo', ...cargoArgs, '--', '--exact', ...remaining],
+  ]);
+  assert.equal(output.text, `macOS CLI general selected ${remaining.length + 1} of ${inventory.length} tests\n`
+    + success([lock]) + success(remaining));
+});
+
+test('general requires the exact lock fixture and a nonempty remainder before execution', async () => {
+  for (const rows of [inventory.filter(name => name !== lock), [...auditCases, ...repair, ...supervisor, lock]]) {
+    const { calls, done } = generalRun(rows);
+    await assert.rejects(done, /missing lock fixture|empty general remainder/);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('both general reports must match their own names and counts and the lock fixture must pass', async () => {
+  const single = success([lock]);
+  const rest = success(remaining);
+  const ignored = single.replace(' ... ok', ' ... ignored').replace('1 passed', '0 passed').replace('0 ignored', '1 ignored');
+  for (const reports of [
+    [ignored, rest], [ignored.replace('... ignored', '... ignored, unavailable'), rest],
+    [success([writer]), rest], [single + single, rest], [single.replace(/\d+ filtered/, '0 filtered'), rest],
+    [single, rest.replace(writer, lock)], [single, rest.replace(writer, ordinary[0])],
+    [single, rest.replace('test ' + writer + ' ... ok\n', '')], [single, rest + 'test ' + lock + ' ... ok\n'],
+    [single, rest.replace(/\d+ filtered/, '0 filtered')],
+  ]) {
+    const { calls, done } = generalRun(inventory, reports);
+    await assert.rejects(done, { code: 'ERR_ASSERTION' });
+    assert.equal(calls.length, 3);
+  }
+});
+
+test('general preserves failures and signals from either run and still attempts both batches', async () => {
+  for (const code of [23, null]) for (const codes of [[code, 0], [0, code]]) {
+    const { calls, done } = generalRun(inventory, undefined, codes);
+    await assert.rejects(done, /CLI tests failed with (23|SIGTERM)/);
+    assert.equal(calls.length, 3);
+  }
+  const { done } = generalRun(inventory, undefined, [17, null]);
+  await assert.rejects(done, error => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.errors.length, 2);
+    assert.match(error.errors[0].message, /CLI tests failed with 17/);
+    assert.match(error.errors[1].message, /CLI tests failed with SIGTERM/);
+    return true;
+  });
+});

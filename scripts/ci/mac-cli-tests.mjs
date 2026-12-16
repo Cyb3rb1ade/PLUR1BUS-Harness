@@ -10,6 +10,8 @@ export const auditCases = [
   'audit::chain::tests::mixed_typescript_and_rust_processes_share_one_intact_chain',
 ];
 
+const lockFixture = 'engine_process::tests::only_a_missing_or_free_engine_lock_is_free';
+
 export function selectCases(listing, group) {
   const rows = listing.trimEnd().split(/\r?\n/);
   const summary = rows.pop();
@@ -38,6 +40,9 @@ export function checkRun(output, { total, names }) {
   assert.doesNotMatch(output, /^test (?:\S+ \.\.\. FAILED|result: FAILED)/m);
   const actual = [...output.matchAll(/^test (\S+) \.\.\. (ok|ignored(?:, .*)?)$/gm)];
   assert.deepEqual(actual.map(m => m[1]).sort(), [...names].sort(), 'unexpected CLI test coverage');
+  for (const [, name, outcome] of actual) {
+    if (name === lockFixture) assert.equal(outcome, 'ok', 'lock fixture must run');
+  }
   const ignored = actual.filter(m => m[2] !== 'ok').length;
   const count = names.length;
   assert.deepEqual([...output.matchAll(/^running (\d+) tests?$/gm)].map(m => Number(m[1])), [count]);
@@ -62,7 +67,26 @@ export async function runGroup(group, args, { launch = spawn, output = process.s
 
   const plan = selectCases(await runCargo(['--list'], false), group);
   output.write(`macOS CLI ${group} selected ${plan.names.length} of ${plan.total} tests\n`);
-  checkRun(await runCargo(['--exact', ...plan.names], true), plan);
+  // A concurrent fork can retain this fixture's raw file descriptor past
+  // drop(holder). Keep the import writer and all other tests in the normal run.
+  let batches = [plan.names];
+  if (group === 'general') {
+    assert.ok(plan.names.includes(lockFixture), 'missing lock fixture ' + lockFixture);
+    const rest = plan.names.filter(name => name !== lockFixture);
+    assert.ok(rest.length, 'empty general remainder');
+    batches = [[lockFixture], rest];
+  }
+  const errors = [];
+  for (const names of batches) {
+    try {
+      const report = await runCargo(['--exact', ...names], true);
+      checkRun(report, { total: plan.total, names });
+    } catch (error) {
+      errors.push(error); // Preserve --no-fail-fast across the two invocations.
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, 'both CLI test runs failed');
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
