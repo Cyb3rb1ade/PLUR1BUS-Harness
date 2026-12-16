@@ -18,7 +18,7 @@ const MODES = {
   failure: ["failed", "restored", "baselineExact", "entityAppliedThenUndone", "offlineStatus", "coreRestarted"],
 } as const;
 const SSH_PROOFS = ["ssh", "bothFamiliesDiscovered", "sourceSelected", "snapshotSealed", "pluginsClassified",
-  "mcpDisabled", "importedCards", "disabledSkill", "coreRestarted", "offlineStatus", "noLeaks"] as const;
+  "mcpDisabled", "importedCards", "disabledSkill", "coreRestarted", "offlineStatus", "stoppedBeforeInspection", "noLeaks"] as const;
 
 for (const mode of Object.keys(MODES) as (keyof typeof MODES)[]) {
   it(`release supervisor HTTP import: ${mode}`, { timeout: 180_000 }, async () => {
@@ -68,7 +68,7 @@ for (const selector of ["source-a", "source-b"] as const) {
       const { stdout } = await execute(process.execPath,
         ["--experimental-strip-types", "--conditions=source", "--no-warnings=ExperimentalWarning",
           resolve("packages/api/test/fixtures/import-maintenance-ssh-stack.mjs"), home, join(base, "remote"), selector, server],
-        { env, timeout: 120_000, maxBuffer: 1024 * 1024 });
+        { env: { ...env, PLUR1BUS_BIN: BIN }, timeout: 120_000, maxBuffer: 1024 * 1024 });
       const result = JSON.parse(stdout) as Record<string, unknown>;
       for (const proof of SSH_PROOFS) assert.equal(result[proof], true, `missing actual ${selector} SSH proof: ${proof}`);
     } finally {

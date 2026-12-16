@@ -59,6 +59,7 @@ fn run_source(selector: &str) {
         .arg(directory.join("remote"))
         .arg(selector)
         .arg(server)
+        .env("PLUR1BUS_BIN", bin)
         .env("PLUR1BUS_ALLOW_TEST_INTERNALS", "1")
         .output()
         .unwrap();
@@ -80,14 +81,12 @@ fn run_source(selector: &str) {
         "disabledSkill",
         "coreRestarted",
         "offlineStatus",
+        "stoppedBeforeInspection",
         "noLeaks",
     ] {
         assert_eq!(result[proof], true, "missing actual SSH proof {proof}");
     }
     eprintln!("actual HTTP SSH {selector}: {result}");
-    supervisor
-        .call("daemon.stop", json!({"budgetMs":5000}))
-        .unwrap();
 }
 
 #[test]
