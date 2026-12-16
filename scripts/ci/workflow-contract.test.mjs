@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { classify } from './changes.mjs';
+import { auditCases } from './mac-cli-tests.mjs';
 import { selections, evaluateGate, UNGATED } from './gate.mjs';
 import { listTestFiles, selectShard } from './test-shards.mjs';
 import { fileURLToPath } from 'node:url';
@@ -351,7 +352,9 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
     ['Remote FS and Tools binaries unit targets', '--bin plur1bus-remote-fs --bin plur1bus-tools', 1],
     ['Remote FS and Tools libraries unit targets', '--lib', 3],
     ['plur1bus CLI binary audit fixtures', '--bin plur1bus', 1],
-    ['plur1bus CLI binary remaining unit tests', '--bin plur1bus', 3],
+    ['plur1bus CLI binary general unit tests', '--bin plur1bus', 1],
+    ['plur1bus CLI binary repair unit tests', '--bin plur1bus', 1],
+    ['plur1bus CLI binary supervisor unit tests', '--bin plur1bus', 1],
     ['plur1bus sandbox binary unit targets', '--bin plur1bus-sandbox-limits', 2],
     ['integration targets', "--test '*'", 20],
   ]) {
@@ -361,13 +364,18 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
     assert.ok(step.includes(`cargo test --locked "\${args[@]}" ${targets} --no-fail-fast --timings`));
   }
   const audit = find('Run Rust plur1bus CLI binary audit fixtures (macOS CLI)');
-  const remaining = find('Run Rust plur1bus CLI binary remaining unit tests (macOS CLI)');
   assert.match(audit, /--timings -- --exact "\$\{audit_tests\[@\]\}"/);
-  assert.match(remaining, /--timings -- --exact\b/);
   const selected = [...audit.matchAll(/^ {12}'(audit::[^']+)'$/gm)].map(([, name]) => name);
-  const skipped = [...remaining.matchAll(/--skip '(audit::[^']+)'/g)].map(([, name]) => name);
   assert.equal(new Set(selected).size, 2);
-  assert.deepEqual(skipped.sort(), selected.sort(), 'the audit and remaining CLI phases are complementary');
+  assert.deepEqual(selected.sort(), [...auditCases].sort(), 'only the two separately run cases leave the inventory');
+  for (const group of ['general', 'repair', 'supervisor']) {
+    const step = find(`Run Rust plur1bus CLI binary ${group} unit tests (macOS CLI)`);
+    assert.ok(step.includes('read -r -a packages <<< "$SHARD_PACKAGES"'));
+    assert.ok(step.includes('for package in "${packages[@]}"; do args+=(-p "$package"); done'));
+    assert.ok(step.includes(`node scripts/ci/mac-cli-tests.mjs ${group} cargo test --locked "\${args[@]}" --bin plur1bus --no-fail-fast --timings \\`));
+    assert.match(step, /set -euo pipefail/);
+    assert.ok(step.includes(`test-run-unit-cli-${group}.log`));
+  }
   assert.match(packages, /cargo test --locked "\$\{args\[@\]\}" --tests\b/);
   assert.match(docs, /matrix\.shard == 'doctests'/);
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
