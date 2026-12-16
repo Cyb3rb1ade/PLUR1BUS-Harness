@@ -694,11 +694,15 @@ test('core-parity checks the module map and suite owners on pull requests', () =
     const flags = classify({ event: 'pull_request', files: [file] });
     assert.equal(condition(expression, { proceed: 'true', 'ts-core': String(flags['ts-core']) }), true, file);
   }
-  const steps = stepsOf(job).split(/(?=^      - )/m);
+  // A step may start with any property, including run or if. Match the whole
+  // check, allowing a display name and comments in either order.
+  const steps = stepsOf(job).split(/(?=^      - )/m).map(step =>
+    step.replace(/^      - +/, '        ').split('\n').filter(line => !/^\s*(?:#|$)/.test(line)));
   for (const command of ['node scripts/parity/module-map.mjs --check', 'node --test scripts/parity/module-map.test.mjs']) {
-    const matches = steps.filter(step => step.split('\n').includes('        run: ' + command));
+    const matches = steps.filter(lines => lines.some(line => line.includes(command)));
     assert.equal(matches.length, 1, command);
-    assert.doesNotMatch(matches[0], /^        (?:if|continue-on-error):/m);
+    const execution = matches[0].filter(line => !line.startsWith('        name: '));
+    assert.deepEqual(execution, ['        run: ' + command], command);
   }
 });
 
