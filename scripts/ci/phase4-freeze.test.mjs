@@ -364,12 +364,14 @@ const projectionPaths = ['packages/config-schema/src/index.ts', 'packages/core/s
   'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
 for (const [id, name, paths] of [
   ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts', 'packages/core/src/licences/memory.ts',
+    'packages/core/src/agents/config.ts',
     'packages/core/src/import/identity.ts',
     'packages/core/src/import/importers/backfill.ts',
     'packages/core/src/import/importers/hermes.ts',
     'packages/core/src/import/importers/openclaw.ts',
     'packages/core/src/import/maintenance-snapshot.ts',
     'packages/core/src/import/rollback.ts',
+    'packages/core/src/import/service.ts',
     'packages/core/src/import/snapshot-target.ts',
     'packages/core/src/import/target-config.ts',
     'packages/core/src/rpc/memory-models-surface.ts'].sort()],
