@@ -3544,7 +3544,7 @@ Neither `src` nor tests; kept visible so nothing hides.
 | `tests/system/desktop-attach.test.ts` | P4-80c |  |
 | `tests/system/dreams.test.ts` | P4-51 |  |
 | `tests/system/extensions.test.ts` | P4-70 |  |
-| `tests/system/flip1-1-shadow.test.ts` | unassigned | no entry in SYSTEM_SUITES |
+| `tests/system/flip1-1-shadow.test.ts` | P4-21 | front door comparison of egress and policy decisions |
 | `tests/system/flip1-2-audit.test.ts` | P4-21 | owner verification, writer lock, marker and relay audience |
 | `tests/system/flip1-3-attestation.test.ts` | P4-21 | bound approval, helper process identity, audience and audit-before-helper |
 | `tests/system/help-isolation.test.ts` | P4-10 | named in the P4-10 PR |

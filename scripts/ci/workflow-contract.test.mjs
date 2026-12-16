@@ -687,6 +687,25 @@ test('the front door Windows leg runs the front door suites on windows-2025 unde
   assert.equal(classify({ event: 'pull_request', files: ['packages/web/src/app.tsx'] })['front-door'], false);
 });
 
+test('core-parity checks the module map and suite owners on pull requests', () => {
+  const job = jobBlocks(workflow())['core-parity'];
+  const expression = /^    if: (.+)$/m.exec(job)[1];
+  for (const file of ['tests/system/flip1-1-shadow.test.ts', 'scripts/parity/module-map.mjs']) {
+    const flags = classify({ event: 'pull_request', files: [file] });
+    assert.equal(condition(expression, { proceed: 'true', 'ts-core': String(flags['ts-core']) }), true, file);
+  }
+  // A step may start with any property, including run or if. Match the whole
+  // check, allowing a display name and comments in either order.
+  const steps = stepsOf(job).split(/(?=^      - )/m).map(step =>
+    step.replace(/^      - +/, '        ').split('\n').filter(line => !/^\s*(?:#|$)/.test(line)));
+  for (const command of ['node scripts/parity/module-map.mjs --check', 'node --test scripts/parity/module-map.test.mjs']) {
+    const matches = steps.filter(lines => lines.some(line => line.includes(command)));
+    assert.equal(matches.length, 1, command);
+    const execution = matches[0].filter(line => !line.startsWith('        name: '));
+    assert.deepEqual(execution, ['        run: ' + command], command);
+  }
+});
+
 test('the P4-10 parity run is advisory and nightly or manual only, never on a pull request (P4-10 A3)', () => {
   const jobs = jobBlocks(workflow());
   const job = jobs['core-parity'];
