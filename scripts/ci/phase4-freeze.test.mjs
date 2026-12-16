@@ -412,6 +412,10 @@ for (const [id, name, paths] of [
     'packages/core/src/session/turn-loop.ts',
     'packages/core/src/user-jobs/index.ts',
   ]],
+  ['P4D-278', 'MCP memory delegation', [
+    'packages/api/src/mcp/tools/memory.ts',
+    'packages/api/src/request-core.ts',
+  ]],
 ]) {
   test(`the ${name} approval covers exactly ${paths.length} source files and must already be on the base`, () => {
     const entries = JSON.parse(readFileSync(new URL('./phase4-freeze-exceptions.json', import.meta.url), 'utf8'));
@@ -461,6 +465,20 @@ for (const [id, name, paths] of [
         const denied = runGuard(r.dir, ['--base', transfer, '--head', effects]);
         assert.equal(denied.code, 1, denied.out);
         for (const file of unrelated) assert.ok(denied.out.includes(file), denied.out);
+      }
+      if (id === 'P4D-278') {
+        const unrelated = [
+          'packages/api/src/mcp/tools/agent.ts',
+          'packages/api/src/mcp/routes.ts',
+          'packages/api/src/delegated-link.ts',
+          'packages/core/src/rpc/methods.ts',
+          'packages/core/src/import/snapshot-upload.ts',
+        ];
+        for (const file of unrelated) r.put(file, 'unrelated');
+        const drift = r.save(`fix: change unrelated handlers\n\nPhase4: defect ${id}`, AFTER);
+        const result = runGuard(r.dir, ['--base', broad, '--head', drift]);
+        assert.equal(result.code, 1, result.out);
+        for (const file of unrelated) assert.ok(result.out.includes(file), result.out);
       }
       if (id === 'P4D-276') {
         const sibling = 'packages/core/src/triage/runtime.ts';
