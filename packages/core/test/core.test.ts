@@ -114,6 +114,21 @@ describe("core", () => {
     await assert.rejects(c.call("core.adopt", { nonce: "f".repeat(64) }), (e: any) => e.error === "E_UNAUTHORIZED" && e.reason === "adopt-nonce");
   });
 
+  it("keeps memory expansion out of the authenticated Core RPC until Ü29", async () => {
+    const methods = c.hello.capabilities?.methods;
+    assert.ok(methods?.["memory.recall"]);
+    const id = lineId(1);
+    for (const name of ["memory.expand", "engine.memory.expand", "memory_expand"]) {
+      assert.equal(Object.hasOwn(methods, name), false, name);
+      for (const params of [
+        { id }, { id, mode: "full" }, { id, mode: "neighbors", limit: 2 },
+        { id, mode: "reply" }, { id, mode: "full", offset: 1 },
+      ]) {
+        await assert.rejects(c.call(name, params), { code: -32601, reason: "method-not-found" });
+      }
+    }
+  });
+
   it("core.auth features include events.harness", () => {
     assert.ok(c.hello.capabilities?.features.includes("events.harness"), c.hello.capabilities?.features.join(","));
   });

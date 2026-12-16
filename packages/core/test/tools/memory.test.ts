@@ -107,6 +107,28 @@ it("rejects agent selectors and refuses a tool instance dispatched for another a
   assert.equal(r.calls.recalls.length, 0);
 });
 
+it("keeps memory expansion out of turn tools and their dispatcher until Ü29", async () => {
+  const r = rig();
+  const names = r.tools.map(tool => tool.name);
+  assert.ok(names.includes("memory.recall"));
+  assert.ok(names.includes("memory.capture"));
+  const id = "00000000-0000-4000-8000-000000000001";
+  for (const name of ["memory.expand", "engine.memory.expand", "memory_expand"]) {
+    assert.ok(!names.includes(name), name);
+    for (const args of [
+      { id }, { id, mode: "full" }, { id, mode: "neighbors", limit: 2 },
+      { id, mode: "reply" }, { id, mode: "full", offset: 1 },
+    ]) {
+      const result = await r.call(name, args);
+      assert.ok(result.isError);
+      assert.equal(result.error.code, "tool-unknown");
+    }
+  }
+  assert.equal(r.calls.recalls.length, 0);
+  assert.equal(r.calls.captures.length, 0);
+  assert.equal(r.approvals(), 0);
+});
+
 it("incognito and reviewer read-only turns refuse capture while recall remains available", async () => {
   for (const over of [{ incognito: true }, { readOnlyWorktree: "/review" }]) {
     const r = rig(over);
