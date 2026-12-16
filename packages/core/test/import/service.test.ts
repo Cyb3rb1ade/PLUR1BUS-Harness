@@ -10,12 +10,15 @@ import { RpcError } from "@plur1bus/module-api";
 import { ImportError, SOURCE_CATALOG, type SourceType } from "../../src/import/types.ts";
 import { packTarBuffer } from "../../src/import/snapshot.ts";
 import { validateResult } from "@plur1bus/rpc-schema";
+import { startFakeSupervisor } from "../../../module-api/test/helpers/fake-supervisor.ts";
+import { MAX_CONFIG_BYTES } from "../../src/config-load.ts";
 import { priorColdConfig, useTempDirs } from "./helpers.ts";
 import { createColdSnapshot } from "../../src/import/maintenance-snapshot.ts";
 import { createSourceRegistry } from "../../src/import/source-registry.ts";
 import { createImportSourceSecrets } from "../../src/import/source-secrets.ts";
 import type { Principal } from "../../src/rbac/types.ts";
 import { createImportRecords } from "../../src/import/maintenance-records.ts";
+import { checkCurrentTarget } from "../../src/import/target-config.ts";
 import { importOpenclaw } from "../../src/import/importers/openclaw.ts";
 import { resolveImportOptions } from "../../src/import/plan-options.ts";
 import { memoryAuditSink } from "../../src/rbac/audit.ts";
@@ -93,7 +96,93 @@ function publishUpload(home: string, family: SourceType) {
 }
 
 describe("current import target", () => {
+  it("checks only the live Supervisor field refusal for an unreadable target", async () => {
+    const home = temp();
+    const file = join(home, "config.json");
+    const field = "/engine/captureChunkingJev/apiKey";
+    let errors: unknown = [field];
+    let calls = 0;
+    const supervisor = await startFakeSupervisor({ home, config: { ...defaults() },
+      daemonStatus: () => { calls++; return { config: { rejected: { errors } } }; },
+    });
+    try {
+      await checkCurrentTarget(home);
+      writeFileSync(file, "{not json");
+      await checkCurrentTarget(home);
+      assert.equal(calls, 0);
+      rmSync(file);
+      mkdirSync(file);
+      await assert.rejects(checkCurrentTarget(home), { ...targetRefusal, message: field });
+      assert.equal(calls, 1);
+      for (errors of [null, field, [], [field, MARKER], [field + "Env"], { 0: field, length: 1 }]) {
+        await checkCurrentTarget(home);
+      }
+      assert.equal(calls, 7);
+      assert.equal(supervisor.sets.length + supervisor.watches.length, 0);
+    } finally { await supervisor.close(); }
+  });
+
+  it("does not claim the upload if a Supervisor status check is cancelled", async () => {
+    const f = await fixture();
+    const controller = new AbortController();
+    let calls = 0;
+    const supervisor = await startFakeSupervisor({ home: f.home, config: { ...f.cfg },
+      daemonStatus: () => { calls++; controller.abort(); return { config: { rejected: null } }; },
+    });
+    try {
+      const { input, path, data, receipt } = publishUpload(f.home, "hermes");
+      writeFileSync(join(f.home, "config.json"), invalidTarget.padEnd(MAX_CONFIG_BYTES + 1));
+      await assert.rejects(f.service.detect(input, OWNER, controller.signal), { name: "AbortError" });
+      assert.equal(calls, 1);
+      assert.deepEqual(readFileSync(path), data);
+      assert.equal(readFileSync(path + ".json", "utf8"), receipt);
+      assert.deepEqual(names(join(f.home, "imports", "sources")), []);
+    } finally { f.service.close(); await supervisor.close(); }
+  });
+
   for (const { id: family } of SOURCE_CATALOG) {
+    it(`honours a known Supervisor refusal beyond the Core read limit (${family})`, async () => {
+      const f = await fixture();
+      const field = "/engine/captureChunkingJev/apiKey";
+      let checks = 0;
+      const supervisor = await startFakeSupervisor({ home: f.home, config: { ...f.cfg },
+        daemonStatus: () => { checks++; return { config: { rejected: { errors: [field] } } }; },
+      });
+      try {
+        const config = join(f.home, "config.json");
+        const bindings = join(f.home, "imports", "sources");
+        const { input, path, data, receipt } = publishUpload(f.home, family);
+        const detect = () => f.service.detect(input, OWNER);
+        const refusal = { ...targetRefusal, message: field };
+        assert.equal(MAX_CONFIG_BYTES, 8 * 1024 * 1024);
+        writeFileSync(config, invalidTarget.padEnd(MAX_CONFIG_BYTES));
+        await assert.rejects(detect(), refusal);
+        assert.equal(checks, 0);
+        writeFileSync(config, invalidTarget.padEnd(MAX_CONFIG_BYTES + 1));
+        await assert.rejects(f.service.detect(input, null), { code: "E_DENIED" });
+        assert.equal(checks, 0);
+        await assert.rejects(detect(), refusal);
+        assert.equal(checks, 1);
+        assert.deepEqual(names(bindings), []);
+        assert.deepEqual(readFileSync(path), data);
+        assert.equal(readFileSync(path + ".json", "utf8"), receipt);
+        assert.equal(existsSync(join(f.home, "import", input.snapshotId)), false);
+        writeFileSync(config, JSON.stringify(f.cfg));
+        const detected = await detect();
+        assert.equal(detected.sourceType, family);
+        assert.equal(checks, 1);
+        assert.equal(names(bindings).length, 1);
+        await assert.rejects(detect(), { reason: "snapshot-unavailable" });
+        const { planId } = await f.service.plan({ sourceId: detected.sourceId }, OWNER);
+        writeFileSync(config, invalidTarget.padEnd(MAX_CONFIG_BYTES + 1));
+        const result = await f.service.preflight({ planId }, OWNER);
+        assert.deepEqual(result.issues, [targetRefusal]);
+        assert.equal(Object.hasOwn(result, "preflightId"), false);
+        assert.equal(checks, 3);
+        assert.equal(supervisor.sets.length, 0);
+      } finally { f.service.close(); await supervisor.close(); }
+    });
+
     it(`preserves an unclaimed upload when the target is refused (${family})`, async () => {
       const f = await fixture();
       try {

@@ -2,8 +2,10 @@
 // admission rule to the source object first, including the local rollback path.
 import { createHash } from "node:crypto";
 import { join, relative, sep } from "node:path";
-import { inlineCaptureCredentialPath, inlineCaptureJsonPath } from "@plur1bus/config-schema";
-import { ConfigInvalid, readConfigFile } from "../config-load.ts";
+import { INLINE_CAPTURE_PATH, inlineCaptureCredentialPath, inlineCaptureJsonPath } from "@plur1bus/config-schema";
+import { connect, readRecordedPid, readRunToken, supervisorAddress, supervisorPidPath, supervisorTokenPath } from "@plur1bus/module-api";
+import type { DaemonStatusResult } from "@plur1bus/rpc-schema";
+import { ConfigInvalid, ConfigReadUnavailable, readConfigFile } from "../config-load.ts";
 import { maintenanceRunDirectory } from "./maintenance-journal.ts";
 import {
   checkedEntry, checkToolsSpelling, coldUnavailable, normalizedRoots, preservedPaths, readColdBytes,
@@ -33,13 +35,34 @@ export function rethrowTargetRefusal(error: unknown): void {
   if (error instanceof ConfigInvalid && error.fieldOnly) invalid(error.message);
 }
 
-/** A rejected hand edit can differ from the last accepted Supervisor snapshot. Check
- * the file before claiming source data. Ordinary discovery fallback stays in targetIdentity. */
-export function checkCurrentTarget(home: string): void {
+// The Supervisor may have rejected an edit too large for the Core reader.
+// Check its decision over the authenticated local connection without reading
+// the file again or exposing unrelated status diagnostics.
+async function supervisorRefusedCapture(home: string, signal?: AbortSignal): Promise<boolean> {
+  const token = readRunToken(home, supervisorTokenPath(home));
+  const pid = readRecordedPid(supervisorPidPath(home));
+  const client = await connect({ endpoint: "supervisor", address: supervisorAddress(home), token,
+    connectTimeoutMs: 1000, callTimeoutMs: 10000, ...(signal ? { signal } : {}),
+    ...(pid === undefined ? {} : { expectedServerPid: pid }) });
+  try {
+    const status = await client.call<DaemonStatusResult>("daemon.status", {});
+    const errors = status.config?.rejected?.errors;
+    return Array.isArray(errors) && errors.length === 1 && errors[0] === INLINE_CAPTURE_PATH;
+  } finally { await client.close(); }
+}
+
+/** Check the current file before claiming source data. Ordinary discovery
+ * fallback stays in targetIdentity if no field refusal was established. */
+export async function checkCurrentTarget(home: string, signal?: AbortSignal): Promise<void> {
   try { readConfigFile(join(home, "config.json")); }
   catch (error) {
     if (!(error instanceof ConfigInvalid)) throw error;
     rethrowTargetRefusal(error);
+    if (error instanceof ConfigReadUnavailable) {
+      const refused = await supervisorRefusedCapture(home, signal).catch(() => false);
+      signal?.throwIfAborted();
+      if (refused) invalid(INLINE_CAPTURE_PATH);
+    }
   }
 }
 

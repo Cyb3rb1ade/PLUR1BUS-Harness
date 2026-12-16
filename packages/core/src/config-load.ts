@@ -15,6 +15,9 @@ export class ConfigInvalid extends Error {
   }
 }
 
+/** No complete input was available for the field checks. */
+export class ConfigReadUnavailable extends ConfigInvalid {}
+
 /** A real config.json is a few KB; anything beyond this is refused before it is read into memory. */
 export const MAX_CONFIG_BYTES = 8 * 1024 * 1024;
 const MAX_DEPTH = 64;
@@ -54,13 +57,13 @@ export function validateConfig(value: unknown): ReturnType<typeof validate> {
 function readJson(path: string): unknown {
   let text: string;
   try {
-    if (statSync(path).size > MAX_CONFIG_BYTES) throw new ConfigInvalid(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
+    if (statSync(path).size > MAX_CONFIG_BYTES) throw new ConfigReadUnavailable(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
     text = readFileSync(path, "utf8");
   } catch (e) {
     if (e instanceof ConfigInvalid) throw e;
-    throw new ConfigInvalid(path, [`not readable: ${(e as NodeJS.ErrnoException).code ?? "error"}`]);
+    throw new ConfigReadUnavailable(path, [`not readable: ${(e as NodeJS.ErrnoException).code ?? "error"}`]);
   }
-  if (text.length > MAX_CONFIG_BYTES) throw new ConfigInvalid(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
+  if (text.length > MAX_CONFIG_BYTES) throw new ConfigReadUnavailable(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch (e) {
     const at = /position (\d+)/.exec((e as Error).message)?.[1];

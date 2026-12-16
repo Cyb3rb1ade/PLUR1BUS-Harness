@@ -242,11 +242,13 @@ export function defaults(): HarnessConfig {
   return r.config;
 }
 
+export const INLINE_CAPTURE_PATH = "/engine/captureChunkingJev/apiKey";
+
 /** Report the forbidden member before any validator or diagnostic traverses its value. */
 export function inlineCaptureCredentialPath(config: unknown): string | undefined {
   const options = (config as { engine?: { captureChunkingJev?: unknown } } | null)?.engine?.captureChunkingJev;
   if (options !== null && typeof options === "object" && Object.hasOwn(options, "apiKey")) {
-    return "/engine/captureChunkingJev/apiKey";
+    return INLINE_CAPTURE_PATH;
   }
 }
 
@@ -278,7 +280,7 @@ export function inlineCaptureJsonPath(text: string): string | undefined {
     let next = i + 1;
     while (next < text.length && /\s/.test(text[next]!)) next++;
     if (text[next] !== ":" || JSON.parse(text.slice(start, i + 1)) !== name) continue;
-    if (matched === names.length - 1) return "/engine/captureChunkingJev/apiKey";
+    if (matched === names.length - 1) return INLINE_CAPTURE_PATH;
     while (++next < text.length && /\s/.test(text[next]!)) { /* skip JSON whitespace */ }
     if (text[next] === "{") matched++;
   }
@@ -289,7 +291,7 @@ export function inlineCaptureChangePath(key: string, value: unknown): string | u
   if (key === "engine") return inlineCaptureCredentialPath({ engine: value });
   if (key === "engine.captureChunkingJev") return inlineCaptureCredentialPath({ engine: { captureChunkingJev: value } });
   if (key === "engine.captureChunkingJev.apiKey" || key.startsWith("engine.captureChunkingJev.apiKey.")) {
-    return "/engine/captureChunkingJev/apiKey";
+    return INLINE_CAPTURE_PATH;
   }
 }
 

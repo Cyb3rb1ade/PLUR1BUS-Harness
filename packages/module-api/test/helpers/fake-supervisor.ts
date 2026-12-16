@@ -35,7 +35,7 @@ export interface FakeSupervisor {
    * while B listens" is only reachable there through one listener. A's `close()` then closes only A's connections;
    * B's closes the listener.
    */
-  handOver(o: { config: Record<string, unknown>; revision?: string; token?: string; onWatch?: () => void }): FakeSupervisor;
+  handOver(o: SupervisorOptions): FakeSupervisor;
   close(): Promise<void>;
 }
 
@@ -56,23 +56,30 @@ async function listenWithRetry(server: Server, address: string): Promise<void> {
 
 /** `onWatch` runs right after a `config.watch` reply is written, synchronously: a `push()` in it lands on the socket
  *  directly behind the reply (the I1 race). */
+interface SupervisorOptions {
+  config: Record<string, unknown>; revision?: string; token?: string; onWatch?: () => void;
+  daemonStatus?: () => unknown;
+}
+
 interface Persona {
+  daemonStatus?: () => unknown;
   token: string; config: Record<string, unknown>; revision: string; n: number; onWatch?: () => void;
   sets: FakeSupervisor["sets"]; runtimeSets: FakeSupervisor["runtimeSets"]; watches: string[]; watchers: Set<Socket>; sockets: Set<Socket>;
 }
 
-function persona(home: string, o: { config: Record<string, unknown>; revision?: string; token?: string; onWatch?: () => void }): Persona {
+function persona(home: string, o: SupervisorOptions): Persona {
   const token = o.token ?? randomBytes(32).toString("hex");
   mkdirSync(runDir(home), { recursive: true });
   writeFileSync(supervisorTokenPath(home), token, { mode: 0o600 });
   // On Windows the client refuses a pipe whose expected server pid is unknown; the fake is served by this process.
   writeFileSync(supervisorPidPath(home), `${process.pid} fake-supervisor`, { mode: 0o600 });
-  return { token, config: o.config, revision: o.revision ?? "r1", n: 1, ...(o.onWatch ? { onWatch: o.onWatch } : {}), sets: [], runtimeSets: [], watches: [], watchers: new Set(), sockets: new Set() };
+  return { token, config: o.config, revision: o.revision ?? "r1", n: 1, ...(o.onWatch ? { onWatch: o.onWatch } : {}),
+    ...(o.daemonStatus ? { daemonStatus: o.daemonStatus } : {}), sets: [], runtimeSets: [], watches: [], watchers: new Set(), sockets: new Set() };
 }
 
 /** `onWatch` runs right after a `config.watch` reply is written, synchronously: a `push()` in it lands on the socket
  *  directly behind the reply (the I1 race). */
-export async function startFakeSupervisor(o: { home: string; config: Record<string, unknown>; revision?: string; token?: string; onWatch?: () => void }): Promise<FakeSupervisor> {
+export async function startFakeSupervisor(o: SupervisorOptions & { home: string }): Promise<FakeSupervisor> {
   const address = supervisorAddress(o.home);
   if (process.platform !== "win32") rmSync(address, { force: true });
   // The persona new connections are served as; `handOver` replaces it, connections keep the one they were accepted by.
@@ -95,6 +102,10 @@ export async function startFakeSupervisor(o: { home: string; config: Record<stri
           continue;
         }
         if (!authed) { fail("E_UNAUTHORIZED", "auth-required"); continue; }
+        if (msg.method === "daemon.status" && p.daemonStatus) {
+          reply(p.daemonStatus());
+          continue;
+        }
         if (msg.method === "config.watch") {
           p.watchers.add(sock); p.watches.push(p.token);
           // Corked: the reply and whatever onWatch pushes go out in one write, so the peer reads them in one chunk.

@@ -158,7 +158,7 @@ export function createImportService(options: ImportServiceOptions) {
       gate(principal, "imports.read");
       if (["path", "wsl", "ssh"].includes(source.kind) && principal.role !== "owner" && !freePaths
         && !options.sources.approves(source, principal)) throw denied();
-      checkCurrentTarget(options.home);
+      await checkCurrentTarget(options.home, signal);
       return options.sources.detect(source, principal, signal);
     },
     async discover(source: ImportSource, principal: Principal | null, signal?: AbortSignal, freePaths = false) {
@@ -246,8 +246,8 @@ export function createImportService(options: ImportServiceOptions) {
       const { record: plan, sha256 } = await records.readPlan(input.planId, principal.userId, undefined, rollback);
       const preflightSignal = AbortSignal.any([AbortSignal.timeout(600_000), ...(signal ? [signal] : [])]);
       ownerSecrets(principal, plan.options.migrateSecrets);
-      const checkedSource = () => {
-        checkCurrentTarget(options.home);
+      const checkedSource = async () => {
+        await checkCurrentTarget(options.home, preflightSignal);
         return sourceFor(plan, principal);
       };
       let source: Source | undefined;
@@ -323,7 +323,7 @@ export function createImportService(options: ImportServiceOptions) {
           }), () => {}, preflightSignal);
         } else {
           // The source probes and optional stages can outlive a hand edit.
-          checkCurrentTarget(options.home);
+          await checkCurrentTarget(options.home, preflightSignal);
         }
       } catch (error) {
         if (!(error instanceof ImportError && error.code === "E_CONFIG_INVALID")) throw error;
