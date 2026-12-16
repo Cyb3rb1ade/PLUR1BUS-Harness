@@ -1072,6 +1072,12 @@ keeps the current revision, and a later valid reference takes effect. The diagno
 Patch and web preflight tests also cover empty objects, nested replacements and mixed edits. Rejection
 precedes both leaf extraction and licence evaluation, so sibling edits cannot be applied on their own.
 
+[Import preflight](../import.md#133-live-preflight-before-downtime) also checks the current file
+and the authenticated rollback baseline. The Core reads the baseline without creating or changing
+directories. The stopped worker verifies it again before restoring the first target. Tests cover
+both source families, upload ownership, refusal of an older ticket after a rejected hand edit,
+and recovery with a valid reference.
+
 ## P4-K findings and decisions
 
 K12 assigns the identifiers below to the package's library findings and documented decisions. A Rust status describes the
