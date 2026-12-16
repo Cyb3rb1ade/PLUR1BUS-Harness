@@ -1,6 +1,10 @@
 //! Direct callers must obey maintenance admission even after bypassing the RPC pre-dispatch check.
 use super::*;
 
+// Independent homes still share the process-wide extension writer. Only the
+// fixtures entering queue() need to agree on who owns it during each test.
+static QUEUE_TEST: Mutex<()> = Mutex::new(());
+
 fn fixture() -> (tempfile::TempDir, Layout, Arc<Shared>) {
     let temp = tempfile::tempdir().unwrap();
     let layout = Layout::new(temp.path().to_path_buf());
@@ -113,30 +117,41 @@ fn late_module_control_cannot_enqueue_behind_an_import_reservation() {
 /// A Rust engine slot does not replace the same live preflight proof required on either engine.
 #[test]
 fn an_engine_slot_does_not_bypass_the_import_preflight() {
+    let _serial = relock(&QUEUE_TEST);
     let (_temp, layout, shared) = fixture();
     {
         let mut state = shared.lock();
         state.no_core = false;
         state.slots.push(Slot::new(Role::engine(), 1.0));
     }
-    let error = import_admission::queue(
-        &shared,
-        &layout,
-        "admin.import.apply",
-        &json!({
-            "planId": "00000000-0000-4000-8000-000000000001",
-            "preflightId": "00000000-0000-4000-8000-000000000002",
-        }),
-        None,
-        None,
-    )
-    .expect_err("no maintenance without a genuine preflight");
+    let attempt = || {
+        import_admission::queue(
+            &shared,
+            &layout,
+            "admin.import.apply",
+            &json!({
+                "planId": "00000000-0000-4000-8000-000000000001",
+                "preflightId": "00000000-0000-4000-8000-000000000002",
+            }),
+            None,
+            None,
+        )
+    };
+    {
+        let _writer = crate::ext::try_mutation().unwrap();
+        let busy = attempt().expect_err("an active extension writer must block admission");
+        assert_eq!(busy.code, "E_CONFLICT");
+        assert_eq!(busy.reason, Some("busy"));
+        assert!(!imports::busy(&shared));
+    }
+    let error = attempt().expect_err("no maintenance without a genuine preflight");
     assert_eq!(error.code, "E_NOT_FOUND");
     assert!(!imports::busy(&shared), "nothing was reserved");
 }
 
 #[test]
 fn an_issued_import_ticket_cannot_stop_core_after_a_rejected_capture_edit() {
+    let _serial = relock(&QUEUE_TEST);
     use super::import_records as records;
     let catalog: std::collections::BTreeMap<String, Value> = serde_json::from_str(include_str!(
         "../../../../packages/core/src/import/source-catalog.json"
