@@ -13,8 +13,10 @@ test("H: resolved spike graph pins russh/ring and excludes vulnerable RSA and aw
   function visit(id) { if (reached.has(id)) return; reached.add(id); for (const d of nodes.get(id).dependencies) visit(d); }
   visit(spike.id);
   const resolved = [...reached].map(id => packages.get(id));
-  const russh = resolved.find(p => p.name === "russh");
-  assert.equal(russh.version, "0.64.1");
+  const transports = resolved.filter(p => p.name === "russh");
+  assert.equal(transports.length, 1, "the spike must resolve exactly one russh package");
+  const [russh] = transports;
+  assert.equal(russh.version, "0.65.1");
   assert.ok(nodes.get(russh.id).features.includes("ring"));
   assert.ok(!nodes.get(russh.id).features.includes("rsa"));
   for (const name of ["rsa", "aws-lc-rs", "aws-lc-sys", "russh-keys"]) assert.ok(!resolved.some(p => p.name === name), name);
