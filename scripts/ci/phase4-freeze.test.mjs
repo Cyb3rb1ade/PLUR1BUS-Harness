@@ -365,16 +365,19 @@ const projectionPaths = ['packages/config-schema/src/index.ts', 'packages/core/s
 for (const [id, name, paths] of [
   ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts', 'packages/core/src/licences/memory.ts',
     'packages/core/src/agents/config.ts',
+    'packages/core/src/import/detect.ts',
     'packages/core/src/import/identity.ts',
     'packages/core/src/import/importers/backfill.ts',
     'packages/core/src/import/importers/hermes.ts',
     'packages/core/src/import/importers/openclaw.ts',
     'packages/core/src/import/maintenance-preflight.ts',
     'packages/core/src/import/maintenance-snapshot.ts',
+    'packages/core/src/import/preview.ts',
     'packages/core/src/import/rollback.ts',
     'packages/core/src/import/service.ts',
     'packages/core/src/import/snapshot-target.ts',
     'packages/core/src/import/source-registry.ts',
+    'packages/core/src/import/source.ts',
     'packages/core/src/import/target-config.ts',
     'packages/core/src/rpc/memory-models-surface.ts'].sort()],
   ['P4D-274', 'chat model agent name', projectionPaths],
@@ -452,6 +455,12 @@ for (const [id, name, paths] of [
         const response = runGuard(r.dir, ['--base', drift, '--head', transfer]);
         assert.equal(response.code, 1, response.out);
         assert.ok(response.out.includes(upload), response.out);
+        const unrelated = ['packages/core/src/import/source-discovery.ts', 'packages/core/src/import/skills-import.ts'];
+        for (const file of unrelated) r.put(file, 'unrelated');
+        const effects = r.save(`fix: change discovery and skill installation\n\nPhase4: defect ${id}`, AFTER);
+        const denied = runGuard(r.dir, ['--base', transfer, '--head', effects]);
+        assert.equal(denied.code, 1, denied.out);
+        for (const file of unrelated) assert.ok(denied.out.includes(file), denied.out);
       }
       if (id === 'P4D-276') {
         const sibling = 'packages/core/src/triage/runtime.ts';
