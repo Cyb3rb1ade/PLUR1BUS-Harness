@@ -38,7 +38,7 @@ async function setup(t: import("node:test").TestContext) {
     let csrf:string|undefined;if(method!=="GET"){const r=await fetch(url+"/api/v1/csrf",{headers:{cookie}});csrf=(await r.json() as {token:string}).token;}
     return fetch(url+path,{method,headers:{cookie,...(csrf?{"x-csrf-token":csrf}:{}),...(body?{"content-type":"application/json"}:{}),...extra},...(body?{body:JSON.stringify(body)}:{})});
   };
-  return {home,url,core,audit,users,api,login,call,setConnectionLimit: (limited: boolean) => { refuseNewConnections = limited; }};
+  return {home,url,core,agentIds:Object.keys(cfg.agents),audit,users,api,login,call,setConnectionLimit: (limited: boolean) => { refuseNewConnections = limited; }};
 }
 test("real HTTP/core chat lifecycle, streaming, isolation, scopes and archive-first identity-bound delete",{timeout:30000},async t=>{
   const h=await setup(t),alice=await h.login("alice"),bob=await h.login("bob"),viewer=await h.login("viewer");
@@ -68,6 +68,16 @@ test("incognito has no durable chat/transcript and concurrent idempotent create 
   const created=await Promise.all([h.call(cookie,"/api/v1/chats","POST",{agentId:"bernd"},{"idempotency-key":key}),h.call(cookie,"/api/v1/chats","POST",{agentId:"bernd"},{"idempotency-key":key})]);
   const ids=await Promise.all(created.map(async r=>{assert.equal(r.status,201);return (await r.json() as any).session.id;}));assert.equal(ids[0],ids[1]);
   const warm=await h.call(cookie,`/api/v1/chats/${ids[0]}/messages`,"POST",{text:"Prepare persistent baseline",wait:true});assert.equal(warm.status,200);await warm.text();
+  // A completed turn may have skipped a slow recall while the stores still open in the background.
+  // Finish initialization for every fixture agent before counting files, including the one outside this chat.
+  const local = await connect({ address: h.core.address, token: h.core.token, expectedServerPid: process.pid });
+  try {
+    for (const agentId of h.agentIds) {
+      const opened = await local.call<{ agentId: string; open: boolean }>("agent.open", { agentId });
+      assert.equal(opened.agentId, agentId);
+      assert.equal(opened.open, true);
+    }
+  } finally { await local.close(); }
   const walk=(dir:string):string[]=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(join(dir,e.name)):e.isFile()?[join(dir,e.name)]:[]);
   const before=walk(h.home).sort();
   const marker="redact-probe-incognito-alpha";
