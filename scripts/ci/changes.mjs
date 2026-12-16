@@ -29,6 +29,8 @@ const FRONT_DOOR = [
   /^crates\/plur1bus\/tests\/fixtures\/fake-(?:core|legacy-hang)\.mjs$/, // fakes the front door's tests start
   /^packages\/module-api\//,
   /^packages\/core\/(?:src\/(?:core|bin|lock)\.ts|test\/(?:core-front-door|bin-entry)\.test\.ts)$/,
+  /^packages\/core\/src\/(?:shadow\/(?:compare|policy)|tools-service\/pipe-peer)\.ts$/,
+  /^tests\/(?:system\/flip1-1-shadow\.test|core-parity\/target)\.ts$/,
 ];
 const documentary = file => (file.startsWith('docs/') && !testRead(file)) ||
   /^(?:README|AGENTS|THIRD_PARTY|CONTRIBUTING|SECURITY|CHANGELOG|CODE_OF_CONDUCT|LICENSE|NOTICE)\.(?:md|markdown)$/i.test(file) ||
