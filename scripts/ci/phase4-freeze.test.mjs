@@ -369,10 +369,12 @@ for (const [id, name, paths] of [
     'packages/core/src/import/importers/backfill.ts',
     'packages/core/src/import/importers/hermes.ts',
     'packages/core/src/import/importers/openclaw.ts',
+    'packages/core/src/import/maintenance-preflight.ts',
     'packages/core/src/import/maintenance-snapshot.ts',
     'packages/core/src/import/rollback.ts',
     'packages/core/src/import/service.ts',
     'packages/core/src/import/snapshot-target.ts',
+    'packages/core/src/import/source-registry.ts',
     'packages/core/src/import/target-config.ts',
     'packages/core/src/rpc/memory-models-surface.ts'].sort()],
   ['P4D-274', 'chat model agent name', projectionPaths],
@@ -444,6 +446,12 @@ for (const [id, name, paths] of [
         const result = runGuard(r.dir, ['--base', broad, '--head', drift]);
         assert.equal(result.code, 1, result.out);
         assert.ok(result.out.includes(sibling), result.out);
+        const upload = 'packages/core/src/import/snapshot-upload.ts';
+        r.put(upload, 'unrelated');
+        const transfer = r.save(`fix: change upload handling\n\nPhase4: defect ${id}`, AFTER);
+        const response = runGuard(r.dir, ['--base', drift, '--head', transfer]);
+        assert.equal(response.code, 1, response.out);
+        assert.ok(response.out.includes(upload), response.out);
       }
       if (id === 'P4D-276') {
         const sibling = 'packages/core/src/triage/runtime.ts';
