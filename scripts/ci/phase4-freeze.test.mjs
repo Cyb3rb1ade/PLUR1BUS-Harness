@@ -362,7 +362,7 @@ const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
 
 const projectionPaths = ['packages/config-schema/src/index.ts', 'packages/core/src/config-load.ts',
   'packages/core/src/config-source.ts', 'packages/core/src/engine-config.ts'];
-for (const [id, name, paths] of [
+for (const [id, name, paths, unrelated] of [
   ['P4D-273', 'capture', [...projectionPaths, 'packages/core/src/agents.ts', 'packages/core/src/licences/memory.ts',
     'packages/core/src/agents/config.ts',
     'packages/core/src/import/detect.ts',
@@ -415,9 +415,24 @@ for (const [id, name, paths] of [
   ['P4D-278', 'MCP memory delegation', [
     'packages/api/src/mcp/tools/memory.ts',
     'packages/api/src/request-core.ts',
+  ], [
+    'packages/api/src/mcp/tools/agent.ts',
+    'packages/api/src/mcp/routes.ts',
+    'packages/api/src/delegated-link.ts',
+    'packages/core/src/rpc/methods.ts',
+    'packages/core/src/import/snapshot-upload.ts',
+  ]],
+  ['P4D-279', 'MCP engine principal', [
+    'packages/core/src/rpc/methods.ts',
+  ], [
+    'packages/api/src/mcp/tools/memory.ts',
+    'packages/api/src/request-core.ts',
+    'packages/core/src/rbac/guard.ts',
+    'packages/core/src/memory-exposure/resolve.ts',
+    'packages/core/src/engine/client.ts',
   ]],
 ]) {
-  test(`the ${name} approval covers exactly ${paths.length} source files and must already be on the base`, () => {
+  test(`the ${name} approval covers exactly ${paths.length} source file${paths.length === 1 ? '' : 's'} and must already be on the base`, () => {
     const entries = JSON.parse(readFileSync(new URL('./phase4-freeze-exceptions.json', import.meta.url), 'utf8'));
     const approved = entries.filter(e => e.id === id);
     assert.equal(approved.length, 1);
@@ -466,14 +481,7 @@ for (const [id, name, paths] of [
         assert.equal(denied.code, 1, denied.out);
         for (const file of unrelated) assert.ok(denied.out.includes(file), denied.out);
       }
-      if (id === 'P4D-278') {
-        const unrelated = [
-          'packages/api/src/mcp/tools/agent.ts',
-          'packages/api/src/mcp/routes.ts',
-          'packages/api/src/delegated-link.ts',
-          'packages/core/src/rpc/methods.ts',
-          'packages/core/src/import/snapshot-upload.ts',
-        ];
+      if (unrelated) {
         for (const file of unrelated) r.put(file, 'unrelated');
         const drift = r.save(`fix: change unrelated handlers\n\nPhase4: defect ${id}`, AFTER);
         const result = runGuard(r.dir, ['--base', broad, '--head', drift]);
