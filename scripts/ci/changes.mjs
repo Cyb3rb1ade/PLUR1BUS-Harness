@@ -29,12 +29,15 @@ const FRONT_DOOR = [
   /^crates\/plur1bus\/tests\/fixtures\/fake-(?:core|legacy-hang)\.mjs$/, // fakes the front door's tests start
   /^packages\/module-api\//,
   /^packages\/core\/(?:src\/(?:core|bin|lock)\.ts|test\/(?:core-front-door|bin-entry)\.test\.ts)$/,
-  // Egress and policy comparisons, the Windows peer lookup, and their counters.
-  /^packages\/core\/src\/(?:shadow\/(?:compare|policy)|policy\/(?:decide|paths-index))\.ts$/,
-  /^packages\/core\/src\/(?:tools-service\/(?:pipe-peer|environment)|attestation\/helper)\.ts$/,
-  /^packages\/core\/src\/(?:composition\/index|rpc\/code-surface|coding\/sessions|egress\/service)\.ts$/,
-  /^packages\/core\/src\/metrics\/(?:metrics|registry)\.ts$/,
+  // Shadow system test and launcher. Select the specific decision, peer and measurement paths they exercise.
   /^tests\/(?:system\/flip1-1-shadow\.test|core-parity\/target)\.ts$/,
+  /^crates\/plur1bus\/src\/(?:main|cli)\.rs$/, // Windows pipe helper registration and dispatch
+  /^packages\/core\/src\/shadow\/(?:compare|policy)\.ts$/,
+  /^packages\/core\/src\/(?:tools-service\/(?:pipe-peer|environment)|attestation\/helper)\.ts$/,
+  /^packages\/core\/src\/(?:composition\/index|rpc\/code-surface|coding\/sessions)\.ts$/,
+  /^packages\/core\/src\/policy\/(?:decide|capabilities|effects|paths|paths-index)\.ts$/,
+  /^packages\/core\/src\/(?:egress\/(?:index|service|gate|policy)|tools\/web\/guard)\.ts$/,
+  /^packages\/core\/src\/metrics\/(?:index|http|token|metrics|registry)\.ts$/,
 ];
 const documentary = file => (file.startsWith('docs/') && !testRead(file)) ||
   /^(?:README|AGENTS|THIRD_PARTY|CONTRIBUTING|SECURITY|CHANGELOG|CODE_OF_CONDUCT|LICENSE|NOTICE)\.(?:md|markdown)$/i.test(file) ||

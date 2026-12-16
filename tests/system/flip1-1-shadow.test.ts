@@ -26,8 +26,11 @@ type ShadowClass = "egress" | "policy";
 type ShadowCounts = { same: number; different: number; unavailable: number };
 
 // Only these counters may enter a failure message. Never print the response body.
-function shadowCounts(body: string, kind: ShadowClass): ShadowCounts {
-  const counts: ShadowCounts = { same: 0, different: 0, unavailable: 0 };
+function shadowCounts(body: string): Record<ShadowClass, ShadowCounts> {
+  const counts = {
+    policy: { same: 0, different: 0, unavailable: 0 },
+    egress: { same: 0, different: 0, unavailable: 0 },
+  };
   const seen = new Set<string>();
   for (const line of body.split(/\r?\n/u)) {
     if (!/^[ \t]*plur1bus_shadow_decisions_total(?![a-zA-Z0-9_:])/u.test(line)) continue;
@@ -38,9 +41,9 @@ function shadowCounts(body: string, kind: ShadowClass): ShadowCounts {
     seen.add(id);
     const value = Number(match[3]);
     assert.ok(Number.isSafeInteger(value), "invalid shadow counter");
-    if (match[1] !== kind) continue;
+    const kind = match[1] as ShadowClass;
     const key = match[2] as keyof ShadowCounts;
-    counts[key] = value;
+    counts[kind][key] = value;
   }
   return counts;
 }
@@ -77,10 +80,21 @@ async function until<T>(probe: (signal: AbortSignal) => T | undefined | Promise<
   }
 }
 
-async function waitForMatches(scrape: (signal: AbortSignal) => Promise<string>, kind: ShadowClass, expected: number): Promise<void> {
+async function waitForMatches(
+  scrape: (signal: AbortSignal) => Promise<string>,
+  kind: ShadowClass,
+  expected: number,
+  stable?: ShadowCounts,
+): Promise<void> {
   let latest: ShadowCounts | undefined;
   await until(async signal => {
-    latest = shadowCounts(await scrape(signal), kind);
+    const all = shadowCounts(await scrape(signal));
+    if (stable) assert.deepEqual(all[kind === "policy" ? "egress" : "policy"], stable);
+    const next = all[kind];
+    if (latest && (next.same < latest.same || next.different < latest.different || next.unavailable < latest.unavailable)) {
+      throw new Error("shadow counter decreased");
+    }
+    latest = next;
     return latest.same === expected && latest.different === 0 && latest.unavailable === 0 ? true : undefined;
   }, () => "expected " + expected + " matches, " + (latest
     ? "observed " + shadowSummary(kind, latest)
@@ -95,22 +109,22 @@ test("shadow observations require exact counts for the requested class", () => {
     'plur1bus_shadow_decisions_total{class="egress",outcome="same"} 1',
     "unrelated_metric 9",
   ].join("\r\n");
-  assert.deepEqual(shadowCounts(data, "policy"), { same: 2, different: 0, unavailable: 0 });
-  assert.deepEqual(shadowCounts(data, "egress"), { same: 1, different: 0, unavailable: 0 });
-  assert.deepEqual(shadowCounts("", "policy"), { same: 0, different: 0, unavailable: 0 });
-  assert.equal(shadowCounts(line("same", 20), "policy").same, 20);
-  assert.throws(() => shadowCounts(valid + "\n" + valid, "policy"), /duplicate shadow counter/u);
-  assert.throws(() => shadowCounts(line("same", 1e20), "policy"), /invalid shadow counter/u);
-  assert.equal(shadowCounts("other_" + valid, "policy").same, 0);
-  assert.equal(shadowCounts(valid.replace("_total", "_total_extra"), "policy").same, 0);
+  assert.deepEqual(shadowCounts(data).policy, { same: 2, different: 0, unavailable: 0 });
+  assert.deepEqual(shadowCounts(data).egress, { same: 1, different: 0, unavailable: 0 });
+  assert.deepEqual(shadowCounts("").policy, { same: 0, different: 0, unavailable: 0 });
+  assert.equal(shadowCounts(line("same", 20)).policy.same, 20);
+  assert.throws(() => shadowCounts(valid + "\n" + valid), /duplicate shadow counter/u);
+  assert.throws(() => shadowCounts(line("same", 1e20)), /invalid shadow counter/u);
+  assert.equal(shadowCounts("other_" + valid).policy.same, 0);
+  assert.equal(shadowCounts(valid.replace("_total", "_total_extra")).policy.same, 0);
   for (const invalid of [
     valid + "0.2", valid + " trailing", line("unavailable", 1) + ".0",
     line("other", 1), line("same", -1), " " + valid, valid.replace("policy", "other"),
     valid.replace("} 2", ',extra="private-field"} 1'),
   ]) {
-    assert.throws(() => shadowCounts(valid + "\n" + invalid, "policy"), { message: "invalid shadow series" });
+    assert.throws(() => shadowCounts(valid + "\n" + invalid), { message: "invalid shadow series" });
   }
-  assert.deepEqual(shadowCounts([line("same", 1), line("different", 1), line("unavailable", 3)].join("\n"), "policy"),
+  assert.deepEqual(shadowCounts([line("same", 1), line("different", 1), line("unavailable", 3)].join("\n")).policy,
     { same: 1, different: 1, unavailable: 3 });
 });
 
@@ -121,7 +135,7 @@ test("policy timeout diagnostics retain only bounded outcome counts", () => {
     'plur1bus_shadow_decisions_total{class="policy",outcome="same"} 1',
     'unrelated_metric{class="policy",outcome="extra"} 8',
   ].join("\n");
-  assert.equal(shadowSummary("policy", shadowCounts(body, "policy")), "policy same=1 different=0 unavailable=1");
+  assert.equal(shadowSummary("policy", shadowCounts(body).policy), "policy same=1 different=0 unavailable=1");
 });
 
 test("a missing policy match reports unavailable comparisons without extending the deadline", async t => {
@@ -142,29 +156,37 @@ test("a missing policy match reports unavailable comparisons without extending t
         'plur1bus_shadow_decisions_total{class="policy",outcome="different"} ' + different,
         'plur1bus_shadow_decisions_total{class="policy",outcome="unavailable"} ' + unavailable,
       ].join("\n");
-      // First observe an invalid count well inside the window, then a matching pair.
-      let attempts = 0;
-      await assert.doesNotReject(waitForMatches(async () => {
-        if (++attempts === 1) return body;
-        assert.equal(attempts, 2);
-        return 'plur1bus_shadow_decisions_total{class="policy",outcome="same"} 2';
-      }, "policy", 2));
-      assert.equal(attempts, 2);
-
-      let scrapes = 0;
       const expected = "policy same=" + same + " different=" + different + " unavailable=" + unavailable;
-      await assert.rejects(waitForMatches(async () => {
-        assert.equal(++scrapes, 1, "no additional scrape after the deadline");
-        elapsed += 8_000;
-        return body;
-      }, "policy", 2), {
-        message: "expected shadow observation did not arrive (expected 2 matches, observed " + expected + ")",
-      });
-      assert.equal(scrapes, 1);
+      // Check the same count within the window and exactly on expiry.
+      for (const limit of [1, 2]) {
+        let scrapes = 0;
+        await assert.rejects(waitForMatches(async () => {
+          assert.ok(++scrapes <= limit, "no additional scrape after the deadline");
+          if (scrapes === limit) elapsed += 8_000;
+          return body;
+        }, "policy", 2), {
+          message: "expected shadow observation did not arrive (expected 2 matches, observed " + expected + ")",
+        });
+        assert.equal(scrapes, limit);
+      }
     }
   } finally {
     clock.mock.restore();
   }
+});
+
+test("shadow counts cannot regress or change in the other class", async () => {
+  const value = (name: string, n: number) => 'plur1bus_shadow_decisions_total{class="policy",outcome="' + name + '"} ' + n;
+  const valid = value("same", 2);
+  for (const first of [value("same", 20), value("different", 1), value("unavailable", 1)]) {
+    let reads = 0;
+    await assert.rejects(waitForMatches(async () => ++reads === 1 ? first : valid, "policy", 2),
+      { message: "shadow counter decreased" });
+    assert.equal(reads, 2);
+  }
+  const mixed = valid + '\nplur1bus_shadow_decisions_total{class="egress",outcome="different"} 1';
+  await assert.rejects(waitForMatches(async () => mixed, "policy", 2,
+    { same: 1, different: 0, unavailable: 0 }), { code: "ERR_ASSERTION" });
 });
 
 test("a last policy response must finish before the deadline", async t => {
@@ -246,7 +268,7 @@ for (const enabled of [false, true]) {
         }
 
         const metricsToken = readFileSync(join(l.state, "metrics.token"), "utf8").trim();
-        const scrape = async (signal: AbortSignal = AbortSignal.timeout(8_000)) => {
+        const scrape = async (signal: AbortSignal) => {
           const response = await fetch("http://127.0.0.1:" + port + "/metrics", {
             signal,
             headers: { authorization: "Bearer " + metricsToken },
@@ -254,15 +276,18 @@ for (const enabled of [false, true]) {
           assert.equal(response.status, 200, "shadow metrics endpoint");
           return response.text();
         };
+        const readOnce = () => until(scrape, () => "single metrics scrape");
         const decide = () => engine.call("host.egress.decide", { scheme: "https", host: "127.0.0.1.", port: 443 });
         const allowed = { allowed: true, host: "127.0.0.1", port: 443, address: "127.0.0.1", family: 4 };
         assert.deepEqual(await decide(), allowed);
         if (!enabled) {
           await delay(150);
-          assert.equal((await scrape()).includes("plur1bus_shadow_decisions_total"), false);
+          assert.equal((await readOnce()).includes("plur1bus_shadow_decisions_total"), false);
           return;
         }
-        await waitForMatches(scrape, "egress", 1);
+        const oneEgress = { same: 1, different: 0, unavailable: 0 };
+        const twoPolicies = { same: 2, different: 0, unavailable: 0 };
+        await waitForMatches(scrape, "egress", 1, { same: 0, different: 0, unavailable: 0 });
 
         const workspace = join(home, "agents", "bernd", "workspace");
         mkdirSync(workspace, { recursive: true });
@@ -272,14 +297,14 @@ for (const enabled of [false, true]) {
           caller: { channel: "cli", accountId: "fixture", userId: "owner" },
         });
         assert.ok(await code());
-        await waitForMatches(scrape, "policy", 2);
+        await waitForMatches(scrape, "policy", 2, oneEgress);
         const people = new AdminStore({ path: join(l.state, "admin.sqlite"), ownerId: "local-owner" });
         try {
           people.setRole("fixture-second-owner", "owner", () => {});
           people.setDisabled("local-owner", true, "fixture-second-owner", Date.now(), () => {});
           await assert.rejects(code, { error: "E_UNAUTHORIZED", reason: "no-principal" });
           await delay(150);
-          assert.deepEqual(shadowCounts(await scrape(), "policy"), { same: 2, different: 0, unavailable: 0 });
+          assert.deepEqual(shadowCounts(await readOnce()), { policy: twoPolicies, egress: oneEgress });
         } finally {
           people.close();
         }
@@ -303,7 +328,9 @@ for (const enabled of [false, true]) {
           assert.match(line, /"class":"egress".*"rule":"allowed"/u);
           assert.doesNotMatch(line, /127\.0\.0\.1|xn--a\.example|local-owner/u);
         });
-        assert.deepEqual(shadowCounts(await scrape(), "egress"), { same: 1, different: 1, unavailable: 0 });
+        assert.deepEqual(shadowCounts(await readOnce()), {
+          policy: twoPolicies, egress: { same: 1, different: 1, unavailable: 0 },
+        });
         t.diagnostic("3 authoritative egress decisions across both legs, 1 divergence, 2 policy matches and live owner refusal");
       } finally {
         await Promise.all([link.close(), owner.close(), engine.close()]);
