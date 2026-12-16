@@ -26,6 +26,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[path = "buffered_reply.rs"]
+mod buffered_reply;
+pub(super) use buffered_reply::delivers_final_reply;
+
 type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 type Subs = Mutex<HashMap<u64, (Writer, Option<Vec<String>>)>>;
 type Closer = Arc<dyn Fn() + Send + Sync>;
@@ -426,9 +430,16 @@ fn serve(l: &Arc<Legacy>, conn: Accepted, mode: &str, control: bool) {
         reader,
         writer,
         closer,
+        mut drain,
         ..
     } = conn;
     let writer: Writer = Arc::new(Mutex::new(writer));
+    // A Windows pipe can still hold a reply after Write::flush. Finish
+    // delivery before disconnecting, using the transport's bounded drain.
+    let mut refuse = |id: &Value, reason: &str| {
+        send(&writer, &error(id, "E_UNAUTHORIZED", reason));
+        drain();
+    };
     l.closers.lock().unwrap().push(closer.clone());
     let mut reader = BufReader::new(reader);
     let mut caller: Option<&'static str> = None;
@@ -470,13 +481,13 @@ fn serve(l: &Arc<Legacy>, conn: Accepted, mode: &str, control: bool) {
                 std::thread::sleep(Duration::from_millis(1000));
             }
             if msg["params"]["frontDoor"]["token"].as_str() != Some(l.link.as_str()) {
-                send(&writer, &error(&id, "E_UNAUTHORIZED", "front-door-link"));
+                refuse(&id, "front-door-link");
                 break;
             }
             let who = match proved(l, &msg) {
                 Ok(who) => who,
                 Err(reason) => {
-                    send(&writer, &error(&id, "E_UNAUTHORIZED", reason));
+                    refuse(&id, reason);
                     break;
                 }
             };
@@ -489,7 +500,7 @@ fn serve(l: &Arc<Legacy>, conn: Accepted, mode: &str, control: bool) {
                 named == Some(who)
             };
             if !name_proved || (caller.is_some() && named_control != as_control) {
-                send(&writer, &error(&id, "E_UNAUTHORIZED", "front-door-link"));
+                refuse(&id, "front-door-link");
                 break;
             }
             named_control = as_control;

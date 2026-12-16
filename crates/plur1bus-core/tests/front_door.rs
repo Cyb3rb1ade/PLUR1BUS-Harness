@@ -53,6 +53,10 @@ fn main() {
             owner_handshake_and_a_byte_exact_relay,
         ),
         (
+            "fake_legacy_delivers_the_last_reply_before_disconnect",
+            fake_legacy::delivers_final_reply,
+        ),
+        (
             "before_the_handshake_the_front_door_answers",
             before_the_handshake_the_front_door_answers,
         ),

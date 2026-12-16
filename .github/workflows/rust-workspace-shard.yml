@@ -59,8 +59,9 @@ jobs:
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true && echo "bwrap ok"
       - name: free runner disk space (Linux)
