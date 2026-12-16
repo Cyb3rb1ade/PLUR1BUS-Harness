@@ -4,6 +4,7 @@ import { lstat, mkdir, rename, rm, rmdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { createSecurePath } from "@plur1bus/module-api";
 import { maintenanceRunDirectory } from "./maintenance-journal.ts";
+import { checkTargetBytes } from "./target-config.ts";
 import {
   checkedEntry, checkToolsSpelling, coldUnavailable, noLinkedSegments, normalizedRoots, preservedPaths, privateBytes, readColdBytes,
   scanMutationRoot, streamRegular, syncDirectory, type ColdEntry, type ColdRoot, type MutationRoot,
@@ -93,9 +94,15 @@ async function loadManifest(base: string, runId: string, roots: readonly Mutatio
   }
   if (manifest.config.existed) {
     if (typeof manifest.config.sha256 !== "string") throw coldUnavailable();
-    await streamRegular(join(base, "config.json"), { expected: {
+    const path = join(base, "config.json");
+    await streamRegular(path, { maximum: 4 * 1024 * 1024, expected: {
       sha256: manifest.config.sha256, size: manifest.config.size,
     } });
+    // The Supervisor validates these bytes again at config.restore. Refuse an
+    // inadmissible baseline before reusing it or replacing the first root.
+    const config = await readColdBytes(path, 4 * 1024 * 1024);
+    if (config.length !== manifest.config.size || digest(config) !== manifest.config.sha256) throw coldUnavailable();
+    checkTargetBytes(config);
   } else if (manifest.config.sha256 !== null || manifest.config.size !== 0) {
     throw coldUnavailable();
   }
@@ -134,6 +141,8 @@ export async function createColdSnapshot(options: ColdSnapshotOptions) {
       return { sha256: result.sha256, bytes: result.bytes };
     }
     if (options.expectedSha256) throw coldUnavailable();
+    const config = options.config === null ? null : Buffer.from(options.config);
+    if (config) checkTargetBytes(config);
     await noLinkedSegments(pending, true);
     await rm(pending, { recursive: true, force: true });
     await mkdir(pending, { mode: 0o700 });
@@ -142,9 +151,9 @@ export async function createColdSnapshot(options: ColdSnapshotOptions) {
     await mkdir(join(pending, "roots"), { mode: 0o700 });
     const maximum = options.maxBytes ?? Number.MAX_SAFE_INTEGER;
     if (!Number.isSafeInteger(maximum) || maximum < 0) throw coldUnavailable();
-    let bytes = options.config?.length ?? 0;
+    let bytes = config?.length ?? 0;
     if (bytes > maximum) throw coldUnavailable();
-    if (options.config) await privateBytes(join(pending, "config.json"), options.config);
+    if (config) await privateBytes(join(pending, "config.json"), config);
     const copied: ColdRoot[] = [];
     for (const root of roots) {
       if (root.kind === "directory") await mkdir(join(pending, "roots", root.id), { mode: 0o700 });
@@ -160,8 +169,8 @@ export async function createColdSnapshot(options: ColdSnapshotOptions) {
       }
     }
     const manifest: ColdManifest = { schema: "import.cold-snapshot/1", runId: options.runId, roots: copied,
-      config: { existed: options.config !== null, sha256: options.config ? digest(options.config) : null,
-        size: options.config?.length ?? 0 }, bytes };
+      config: { existed: config !== null, sha256: config ? digest(config) : null,
+        size: config?.length ?? 0 }, bytes };
     const raw = Buffer.from(JSON.stringify(manifest) + "\n");
     if (raw.length > 32 * 1024 * 1024) throw coldUnavailable();
     await privateBytes(join(pending, "manifest.json"), raw);
@@ -206,12 +215,18 @@ async function restoreRoot(base: string, before: ColdRoot, current: ColdRoot): P
   }
 }
 
+/** Use the journal's authenticated baseline at preflight and again after Core stops. */
+export async function inspectColdRestore(options: Omit<ColdRestoreOptions, "restoreConfig">) {
+  const roots = boundRoots(options.home, options.runId, options.roots);
+  const base = join(maintenanceRunDirectory(options.home, options.runId), "cold-snapshot");
+  const { manifest } = await loadManifest(base, options.runId, roots, options.sha256);
+  return { base, roots, manifest };
+}
+
 /** All backup hashes and current target path types are verified before the first restorative mutation. */
 export async function restoreColdSnapshot(options: ColdRestoreOptions): Promise<void> {
   try {
-    const roots = boundRoots(options.home, options.runId, options.roots);
-    const base = join(maintenanceRunDirectory(options.home, options.runId), "cold-snapshot");
-    const { manifest } = await loadManifest(base, options.runId, roots, options.sha256);
+    const { base, roots, manifest } = await inspectColdRestore(options);
     await verifyCopies(base, manifest);
     const current: ColdRoot[] = [];
     for (const root of roots) current.push(await scanMutationRoot(root));

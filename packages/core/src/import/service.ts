@@ -20,6 +20,7 @@ import { createImportRecords, type ImportPlanRecord } from "./maintenance-record
 import { preflightImport } from "./maintenance-preflight.ts";
 import { fingerprintImportTarget } from "./target-fingerprint.ts";
 import { readMaintenanceJournal } from "./maintenance-journal.ts";
+import { inspectColdRestore } from "./maintenance-snapshot.ts";
 import { normalizedRoots, type MutationRoot } from "./maintenance-files.ts";
 import type { ImportProgress } from "./maintenance-types.ts";
 import { importSkills } from "./skills-import.ts";
@@ -308,6 +309,16 @@ export function createImportService(options: ImportServiceOptions) {
         const journal = readMaintenanceJournal(options.home, plan.runId);
         if (journal.phase !== "committed" || journal.targetSha256 !== targetSha256) {
           return { ...result, ok: false, issues: [{ code: "E_CONFLICT", reason: "target-changed" }] };
+        }
+        const baseline = journal.snapshotSha256;
+        if (!baseline) throw conflict("target-changed");
+        try {
+          await acquireLease(() => inspectColdRestore({
+            home: options.home, runId: plan.runId, roots: plan.roots, sha256: baseline,
+          }), () => {}, preflightSignal);
+        } catch (error) {
+          if (!(error instanceof ImportError && error.code === "E_CONFIG_INVALID")) throw error;
+          return { ...result, ok: false, issues: [{ code: "E_CONFIG_INVALID", reason: "config-invalid" }] };
         }
       }
       const ticket = await records.putPreflight({ ownerId: principal.userId, planId: plan.id, runId: plan.runId,

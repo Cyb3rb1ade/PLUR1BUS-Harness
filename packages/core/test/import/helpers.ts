@@ -227,6 +227,19 @@ export function snapshotTree(dir: string): string[] {
 
 export const sha256Hex = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
 
+// Emulate the exact bytes of an authenticated baseline made before this check existed.
+export function priorColdConfig(home: string, runId: string, text: string): string {
+  const base = path.join(home, "imports", runId, "cold-snapshot");
+  const manifest = JSON.parse(readFileSync(path.join(base, "manifest.json"), "utf8"));
+  const bytes = Buffer.from(text);
+  manifest.bytes += bytes.length - manifest.config.size;
+  manifest.config = { existed: true, sha256: sha256Hex(bytes), size: bytes.length };
+  const raw = Buffer.from(JSON.stringify(manifest) + "\n");
+  writeFileSync(path.join(base, "config.json"), bytes);
+  writeFileSync(path.join(base, "manifest.json"), raw);
+  return sha256Hex(raw);
+}
+
 export interface RollbackFixtureOptions {
   runId?: string;
   sourceType?: "openclaw" | "hermes";

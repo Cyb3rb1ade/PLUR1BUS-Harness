@@ -7,7 +7,8 @@ import { defaults } from "@plur1bus/config-schema";
 import { RpcError } from "@plur1bus/module-api";
 import { ImportError } from "../../src/import/types.ts";
 import { validateResult } from "@plur1bus/rpc-schema";
-import { useTempDirs } from "./helpers.ts";
+import { priorColdConfig, useTempDirs } from "./helpers.ts";
+import { createColdSnapshot } from "../../src/import/maintenance-snapshot.ts";
 import { createSourceRegistry } from "../../src/import/source-registry.ts";
 import { createImportSourceSecrets } from "../../src/import/source-secrets.ts";
 import type { Principal } from "../../src/rbac/types.ts";
@@ -235,17 +236,41 @@ describe("live Core import service", () => {
     } finally { f.service.close(); }
   });
 
+  it("refuses a rollback ticket for a historical inline setting before maintenance", async () => {
+    const f = await fixture();
+    try {
+      const detected = await f.service.detect({ kind: "path", family: "openclaw", path: f.source }, OWNER);
+      const plan = await f.service.plan({ sourceId: detected.sourceId }, OWNER);
+      const { record } = await createImportRecords(f.home).readPlan(plan.planId, OWNER.userId);
+      const runId = plan.runId;
+      const journal = openMaintenanceJournal(f.home, runId);
+      journal.advance("snapshotting");
+      await createColdSnapshot({ home: f.home, runId, roots: record.roots, config: Buffer.from("{}") });
+      const snapshotSha256 = priorColdConfig(f.home, runId, '{"engine":{"captureChunkingJev":{"apiKey":null}}}');
+      journal.advance("snapshot-complete", { snapshotSha256 });
+      journal.advance("applying");
+      journal.advance("committed", { targetSha256: await fingerprintImportTarget(f.home, record.roots) });
+      const result = await f.service.preflight({ planId: plan.planId, operation: "rollback" }, OWNER);
+      assert.equal(result.ok, false);
+      assert.equal(Object.hasOwn(result, "preflightId"), false);
+      assert.deepEqual(result.issues, [{ code: "E_CONFIG_INVALID", reason: "config-invalid" }]);
+      assert.equal(journal.read().phase, "committed");
+    } finally { f.service.close(); }
+  });
+
   it("admits fresh rollback after the import changed configuration and still refuses later target changes", async () => {
     const f = await fixture();
     try {
       const detected = await f.service.detect({ kind: "path", family: "openclaw", path: f.source }, OWNER);
       const planned = await f.service.plan({ sourceId: detected.sourceId }, OWNER);
       const { record } = await createImportRecords(f.home).readPlan(planned.planId, OWNER.userId);
+      const old = readFileSync(join(f.home, "config.json"));
+      const snapshot = await createColdSnapshot({ home: f.home, runId: planned.runId, roots: record.roots, config: old });
       f.cfg.agents.main = {};
       writeFileSync(join(f.home, "config.json"), JSON.stringify(f.cfg));
       f.setRevision("after-import");
       const journal = openMaintenanceJournal(f.home, planned.runId);
-      journal.advance("snapshotting"); journal.advance("snapshot-complete", { snapshotSha256: "a".repeat(64) });
+      journal.advance("snapshotting"); journal.advance("snapshot-complete", { snapshotSha256: snapshot.sha256 });
       journal.advance("applying");
       journal.advance("committed", { targetSha256: await fingerprintImportTarget(f.home, record.roots) });
       assert.equal((await f.service.preflight({ planId: planned.planId }, OWNER)).ok, false, "apply still checks original config revision");
