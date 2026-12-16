@@ -20,7 +20,7 @@ import { createImportRecords, type ImportPlanRecord } from "./maintenance-record
 import { preflightImport } from "./maintenance-preflight.ts";
 import { fingerprintImportTarget } from "./target-fingerprint.ts";
 import { readMaintenanceJournal } from "./maintenance-journal.ts";
-import { inspectColdRestore } from "./maintenance-snapshot.ts";
+import { inspectColdRestore } from "./target-config.ts";
 import { normalizedRoots, type MutationRoot } from "./maintenance-files.ts";
 import type { ImportProgress } from "./maintenance-types.ts";
 import { importSkills } from "./skills-import.ts";
