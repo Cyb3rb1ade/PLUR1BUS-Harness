@@ -60,4 +60,16 @@ test("supervisor create uses private config.watch.config and config.set.ifRevisi
   await registerAgentConfig(l, "beta", {});
   await unregisterAgentConfig(l, "alpha", {});
   assert.deepEqual(calls.slice(-4).map(call => call.method), ["config.watch", "config.set", "config.watch", "config.set"]);
+  if (process.platform === "win32") {
+    // Re-read on every connection, including compensation after a supervisor restart.
+    const before = calls.length;
+    const unavailable = (e: unknown) => e instanceof RpcError && e.error === "E_STORAGE";
+    for (const pid of [undefined, process.pid + 1]) {
+      if (pid === undefined) rmSync(l.supervisorPid);
+      else writeFileSync(l.supervisorPid, `${pid} other-instance`, { mode: 0o600 });
+      await assert.rejects(registerAgentConfig(l, "beta", {}), unavailable);
+      await assert.rejects(unregisterAgentConfig(l, "alpha", {}), unavailable);
+    }
+    assert.equal(calls.length, before, "neither an unknown nor a mismatched supervisor may receive a config call");
+  }
 });

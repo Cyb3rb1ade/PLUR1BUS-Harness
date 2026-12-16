@@ -11,15 +11,22 @@ function checkSnapshot(config: HarnessConfig): void {
   if (field) throw new RpcError("E_CONFIG_INVALID", field);
 }
 
+// Both provisioning and compensation use the current supervisor's recorded PID.
+async function configClient(l: Layout) {
+  try {
+    const pid = readRecordedPid(l.supervisorPid);
+    return await connect({
+      address: supervisorAddress(l.home), token: readRunToken(l.home, l.supervisorToken),
+      endpoint: "supervisor", connectTimeoutMs: 1000, callTimeoutMs: 120000,
+      ...(pid === undefined ? {} : { expectedServerPid: pid }),
+    });
+  } catch { throw unavailable(); }
+}
+
 export async function registerAgentConfig(l: Layout, id: string, agent: HarnessConfig["agents"][string]): Promise<void> {
   // The id is spliced into a dotted config key: anything but a plain agent name could address another subtree.
   if (typeof id !== "string" || !new RegExp(CONFIG_SCHEMA.properties.agents.propertyNames.pattern).test(id)) throw new RpcError("E_INVALID_PARAMS", "invalid agent name", { detail: "name" });
-  // Raw connection/IO errors carry local paths and socket addresses; they never leave this function.
-  let client: Awaited<ReturnType<typeof connect>>;
-  try {
-    const pid = readRecordedPid(l.supervisorPid);
-    client = await connect({ address: supervisorAddress(l.home), token: readRunToken(l.home, l.supervisorToken), endpoint: "supervisor", connectTimeoutMs: 1000, callTimeoutMs: 120000, ...(pid === undefined ? {} : { expectedServerPid: pid }) });
-  } catch { throw unavailable(); }
+  const client = await configClient(l);
   try {
     const current = await client.call<{ config: HarnessConfig; revision: string }>("config.watch", {});
     checkSnapshot(current.config);
@@ -37,9 +44,7 @@ export async function registerAgentConfig(l: Layout, id: string, agent: HarnessC
 /** Compensation removes only this reserved agent, using the Config owner's revision. */
 export async function unregisterAgentConfig(l: Layout, id: string, expected: HarnessConfig["agents"][string]): Promise<void> {
   if (!new RegExp(CONFIG_SCHEMA.properties.agents.propertyNames.pattern).test(id)) throw new RpcError("E_INVALID_PARAMS", "invalid agent name");
-  let client: Awaited<ReturnType<typeof connect>>;
-  try { client = await connect({ address: supervisorAddress(l.home), token: readRunToken(l.home, l.supervisorToken), endpoint: "supervisor", connectTimeoutMs: 1000, callTimeoutMs: 120000 }); }
-  catch { throw unavailable(); }
+  const client = await configClient(l);
   try {
     const current = await client.call<{ config: HarnessConfig; revision: string }>("config.watch", {});
     checkSnapshot(current.config);
