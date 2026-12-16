@@ -949,9 +949,15 @@ jobs:
           unset GH_ENGINE_READ_TOKEN base
           pnpm install --frozen-lockfile
       - run: pnpm gen && pnpm build
+      # The five-package build can unify different Cargo features. Compile the exact
+      # front-door selection here too, so its test step can reuse those binaries.
       - name: build the Rust test binaries
         timeout-minutes: 30
-        run: cargo test --locked -p plur1bus-core -p plur1bus-audit -p plur1bus-tools -p plur1bus-rpc -p plur1bus --no-run
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p plur1bus-core -p plur1bus-audit -p plur1bus-tools -p plur1bus-rpc -p plur1bus --no-run
+          cargo test --locked --no-fail-fast -p plur1bus-core -p plur1bus-audit -p plur1bus-rpc --no-run
       # front_door in full (every scenario, the F5 handshake and both F7 stopping-order tests among them; the T-M4 squat
       # scenario is Unix only, a named gap), the job object and the console handler, LockFileEx, the transport.
       # Every test step runs even when an earlier one failed (`!cancelled()`), so each Windows proof reports; the job still
