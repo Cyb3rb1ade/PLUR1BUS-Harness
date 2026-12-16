@@ -38,6 +38,9 @@ const FRONT_DOOR = [
   /^packages\/core\/src\/policy\/(?:decide|capabilities|effects|paths|paths-index)\.ts$/,
   /^packages\/core\/src\/(?:egress\/(?:index|service|gate|policy)|tools\/web\/guard)\.ts$/,
   /^packages\/core\/src\/metrics\/(?:index|http|token|metrics|registry)\.ts$/,
+  /^packages\/core\/src\/(?:engine\/(?:host-methods|engine-principal)|tools\/web\/ip)\.ts$/,
+  /^packages\/core\/src\/(?:coding\/(?:root|git)|host-tools\/(?:denylist|types|index))\.ts$/,
+  /^packages\/core\/src\/(?:identity\/admin-store|rbac\/guard|paths|config-source)\.ts$/,
 ];
 const documentary = file => (file.startsWith('docs/') && !testRead(file)) ||
   /^(?:README|AGENTS|THIRD_PARTY|CONTRIBUTING|SECURITY|CHANGELOG|CODE_OF_CONDUCT|LICENSE|NOTICE)\.(?:md|markdown)$/i.test(file) ||
