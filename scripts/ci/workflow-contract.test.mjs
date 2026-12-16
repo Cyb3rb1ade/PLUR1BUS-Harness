@@ -106,6 +106,26 @@ test('release smoke prepares the verified real-model cache before the unchanged 
   assert(yaml.includes('--test-timeout=300000 tests/system/two-session-recall.test.ts'));
 });
 
+test('nightly verifies the Rust model cache after restore and before timed startup, even on a cache hit', () => {
+  const yaml = readFileSync(new URL('../../.github/workflows/nightly.yml', import.meta.url), 'utf8');
+  const job = jobBlocks(yaml)['system-real-models'];
+  assert.match(job, /^        engine: \[node, rust\]$/m);
+  assert.match(job, /^      PLUR1BUS_MODELS_CACHE: \$\{\{ github.workspace \}\}\/\.models-cache$/m);
+  const steps = stepsOf(job).split(/(?=^      - )/m);
+  const restore = steps.findIndex(s => s.includes('uses: actions/cache/restore@'));
+  const install = steps.findIndex(s => s.includes('pnpm install --frozen-lockfile'));
+  const prepare = steps.findIndex(s => /^        run: node scripts\/ci\/prepare-real-models\.mjs$/m.test(s));
+  const recall = steps.findIndex(s => s.includes('tests/system/two-session-recall.test.ts'));
+  assert.ok(restore >= 0 && install >= 0 && prepare > Math.max(restore, install) && prepare < recall,
+    'the native reader needs verified artifacts in the restored cache before startup');
+  assert.match(steps[restore], /path: \$\{\{ github.workspace \}\}\/\.models-cache/);
+  assert.match(steps[prepare], /^        if: matrix\.engine == 'rust'$/m);
+  assert.doesNotMatch(steps[prepare], /continue-on-error|cache-hit/);
+  assert.doesNotMatch(steps[prepare] + steps[recall], /PLUR1BUS_MODELS_CACHE/);
+  assert.match(steps[recall], /--test-timeout=300000 tests\/system\/two-session-recall\.test\.ts/);
+  assert.match(steps[recall], /PLUR1BUS_REAL_MODELS: "1", PLUR1BUS_CI_RECALL_HARD_MS: "2000"/);
+});
+
 test('every workflow job is either in the gate or deliberately ungated, and job conditions match the skip policy', () => {
   const jobs = jobBlocks(workflow());
   const gated = Object.keys(selections({})).sort();

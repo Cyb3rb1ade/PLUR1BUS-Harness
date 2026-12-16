@@ -267,14 +267,15 @@ except `packages/web` (the UI; `apps/desktop/ui` is not under `packages/` and is
 `BASE_SHA..HEAD_SHA`, merge commits skipped). Each commit that changes a frozen `src/` file needs a trailer line:
 
 ```text
-Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN>
+Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN> | defect <P4D-NNN>
 ```
 
 `<WP>` is `P4-NN` with an optional letter, or `RE-NN` with an optional `/TN` task (`P4-10`, `P4-12a`, `RE-10/T3`).
 `seam` is the TypeScript side of a cut, `cut` deletes code, `vectors` is test-only exporters and recorders,
 `running-work` is the work D129 names as running (TK, LP, RX, RY) and `generated` is regenerated code after a schema
-change. A defect commit has exactly one `Phase4:` trailer, written as `Phase4: defect P4D-NN` with a number
-from the [owner-approved exception list](../scripts/ci/phase4-freeze-exceptions.json). The commit must change at least one
+change. A defect commit has exactly one `Phase4:` trailer, such as `Phase4: defect P4D-273`. Its two- or three-digit ID
+must appear in the [owner-approved exception list](../scripts/ci/phase4-freeze-exceptions.json) on the PR base.
+Three-digit IDs start at 100. The commit must change at least one
 frozen source path, and every such path must be listed for the defect. A missing, malformed or unapproved trailer fails the check and the output
 lists the commit, files and expected form.
 
@@ -329,7 +330,7 @@ so on) would stay pending on a PR that skips it; migrate to the aggregate `ci-ga
 | `perf-startup`, `perf-budgets` | Not gated. Advisory timings and budget catalogue; the macOS, Windows and Windows ARM legs follow the full-platform policy |
 | `ci-gate` | THE gate: the required jobs above |
 | `engine-tests-windows` | The separate native engine verdict for RY-B2 (D135). Runs on `windows-2025` with verified tokenizer inputs, a 55-minute build allowance and a 50-minute test allowance. Its check is currently advisory. |
-| nightly `system-real-models` | Real models on Node and Rust, with capture/recall/rerank medians per engine; full kill soak on Node. May fetch model weights. |
+| nightly `system-real-models` | Real models on Node and Rust, with capture/recall/rerank medians per engine and full kill soak on Node. The Rust job verifies the pinned E5 and BGE artifacts after cache restore and fetches missing or invalid files before timing startup. |
 | nightly `ext-fuzz` | Seeded extension inspect fuzzing |
 
 CI/nightly actions are pinned to full commit SHAs; comments record their versions. `node scripts/lint-hygiene.mjs` (rule HYG-016) rejects any workflow `uses:` that is not a full SHA, a local `./` action or a `docker://` image with a `@sha256:` digest. It also rejects known annotated tag-object SHAs from the small offline denylist in `scripts/workflow-pin-gate.mjs`. That list cannot establish the type of an arbitrary Git object: when updating a pin, verify it through the Git API or `git ls-remote <repository> 'refs/tags/<tag>' 'refs/tags/<tag>^{}'` and use the peeled commit, with a version comment. Add newly discovered tag objects to the list with verification evidence and a regression test. Dependabot (`.github/dependabot.yml`) proposes action updates once a week in one group, and only releases that are at least 14 days old (`cooldown.default-days: 14`, owner decision 2026-10-28), so a compromised release has time to be noticed before it reaches a workflow that holds credentials. Workflow default is `contents: read`. PR concurrency cancels superseded runs. No new third-party retry action is introduced.
