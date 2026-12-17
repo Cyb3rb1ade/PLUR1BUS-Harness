@@ -257,6 +257,29 @@ fn recovery_selects_the_archive_of_its_own_checkpoint_among_older_backups() {
     }
 }
 
+/// The same, with the later file names: a newer backup of another generation of
+/// the card and a newer card projection sort after the matching archive, and
+/// "take the newest" would pick either of them. The checkpoint decides.
+#[test]
+fn recovery_ignores_a_newer_backup_that_does_not_match_its_checkpoint() {
+    for stage in ["afterTombstone", "afterLedger"] {
+        let (f, path, expected, archive) = interrupted(stage, false);
+        let mut later: Value = serde_json::from_str(&archive).unwrap();
+        let id = later["id"].as_str().unwrap().to_owned();
+        later["text"] = json!("A later generation of the synthetic fact.");
+        later["summary"] = json!("A later generation of the synthetic fact.");
+        let newer = path.with_file_name(format!("9998-01-01T00-00-00-000Z-{id}.json"));
+        fs::write(&newer, later.to_string()).unwrap();
+        let projection = path.with_file_name(format!("9999-01-01T00-00-00-000Z-{id}.json"));
+        fs::write(&projection, json!({"id": id, "title": "card"}).to_string()).unwrap();
+        same(f.call(), expected, stage);
+        assert_eq!(count(&f, RECEIPTS, "unimported"), 1);
+        assert_eq!(count(&f, SIDECAR, "done"), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), archive);
+        assert_eq!(fs::read_to_string(&newer).unwrap(), later.to_string());
+    }
+}
+
 /// Two backups that both match the checkpoint cannot be told apart.
 #[test]
 fn two_backups_matching_the_checkpoint_fail_closed() {
