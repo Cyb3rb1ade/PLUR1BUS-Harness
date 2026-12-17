@@ -28,9 +28,10 @@ pub trait MutationStores: Send + Sync {
     /// R-Ü9-8: whether a store this caller's jobs read carries the newer plugin
     /// columns. The default checks the private store; nothing is created.
     fn origin_unverified(&self, context: &RequestContext) -> Result<bool, StoreError> {
-        Ok(self
-            .existing_private(context)?
-            .is_some_and(|store| store.carries_unverified_origin()))
+        match self.existing_private(context)? {
+            Some(store) => store.origin_unverified_now(),
+            None => Ok(false),
+        }
     }
 }
 /// Foreground write primitives; the full MemoryOps facade is composed separately.

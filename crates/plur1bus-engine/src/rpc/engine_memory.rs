@@ -15,7 +15,10 @@
 //! min(`embedding.requestTimeoutMs`, 15 s)); Neo effects of a correction on shutdown and three
 //! Neo budgets taken at their first use; promote and curation on shutdown and 60 s.
 
-use super::{engine_stores::EngineStores, Unavailable};
+use super::{
+    engine_stores::{EngineStores, Reads},
+    Unavailable,
+};
 use crate::{
     capture::shared_scope::{CapturePolicy, WorkspaceCapturePolicy},
     context::{is_user_principal, RequestContext},
@@ -581,7 +584,7 @@ impl MemoryProposalsOps for ProposalsPort {
         agent: &AgentContext,
     ) -> Result<MemoryProposalListResult, EngineError> {
         // Listed proposals carry the shared card's current text (R-Ü9-5a).
-        self.origin.require(principal, agent)?;
+        self.origin.require(principal, agent, Reads::Visible)?;
         self.served()?.0.list(query, principal, agent)
     }
     fn accept(
@@ -650,7 +653,7 @@ impl MemoryCurationOps for CurationPort {
         agent: &AgentContext,
     ) -> Result<MemoryCurationListResult, EngineError> {
         // Curation items carry card text (R-Ü9-5a).
-        self.origin.require(principal, agent)?;
+        self.origin.require(principal, agent, Reads::Visible)?;
         let slot = self.slot()?;
         let budget = slot.budget();
         match slot.facade(principal, agent, Admits::User)? {

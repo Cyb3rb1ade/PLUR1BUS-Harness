@@ -1,5 +1,5 @@
 //! Capture rollback predicates compare every persisted column at the Lance deletion commit.
-use super::Store;
+use super::{backend_error, Store};
 use crate::contract::{MemoryRow, StoreError};
 use serde_json::Value;
 
@@ -51,12 +51,18 @@ impl Store {
                 .collect();
         }
         let filter = terms.pop().ok_or(StoreError::InvalidInput)?;
-        self.executor
-            .run(super::super::plugin_columns::delete_capture(
-                self.table.clone(),
-                self.schema.clone(),
-                filter,
-            ))?;
+        if self.has_plugin_columns() {
+            self.executor
+                .run(super::super::plugin_columns::delete_capture(
+                    self.table.clone(),
+                    self.schema.clone(),
+                    filter,
+                ))?;
+        } else {
+            let table = self.table.clone();
+            self.executor
+                .run(async move { table.delete(&filter).await.map_err(backend_error) })?;
+        }
         if self.get(&expected.id)?.is_some() {
             return Err(StoreError::Corrupt);
         }

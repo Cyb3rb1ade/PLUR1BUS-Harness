@@ -1321,3 +1321,378 @@ fn neo_state_is_created_only_for_authorized_calls_and_neo_off_answers_as_disable
     }
     assert!(blocked.base.join("_neo").is_file());
 }
+
+/// R-Ü9-5b, R-Ü9-5c and the read lock after the table changed under a running engine.
+mod ue9_gate {
+    use super::*;
+    use crate::embedding::EmbedKind;
+
+    const REFUSED: &str = "native-recall-origin-unverified";
+    const TEXT: &str = "The synthetic project archive keeps one fixture decision.";
+    const OLDER: [&str; 10] = [
+        "sessionKey",
+        "embeddingTextMode",
+        "sensitivity",
+        "sensitivitySource",
+        "speakerName",
+        "speakerId",
+        "speakerKind",
+        "groupTitle",
+        "threadId",
+        "replyToId",
+    ];
+    const NEWER: [&str; 6] = [
+        "sourceMessageId",
+        "reminderDeliveryChannel",
+        "reminderQuestionText",
+        "addressedToAgent",
+        "embeddingContextHeader",
+        "embeddingContextVersion",
+    ];
+
+    /// Append columns with SQL literals, as a writable plugin open does.
+    fn add_columns(path: &std::path::Path, names: &[&str]) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let table = lancedb::connect(path.to_str().unwrap())
+                .execute()
+                .await
+                .unwrap()
+                .open_table("memories")
+                .execute()
+                .await
+                .unwrap();
+            for name in names {
+                let value = match *name {
+                    "embeddingContextVersion" => "0",
+                    "embeddingTextMode" => "'raw'",
+                    _ => "''",
+                };
+                table
+                    .add_columns(
+                        lancedb::table::NewColumnTransform::SqlExpressions(vec![(
+                            (*name).to_owned(),
+                            value.to_owned(),
+                        )]),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+    }
+
+    fn with_columns(path: &std::path::Path) {
+        add_columns(path, &OLDER);
+        add_columns(path, &NEWER);
+    }
+
+    fn private_table(f: &Fixture) -> PathBuf {
+        f.base.join("current/agent")
+    }
+
+    fn seed(f: &Fixture) {
+        let identity = f.engine.embedding().identities().remove(0);
+        let vector = f
+            .engine
+            .embedding()
+            .embed(
+                &["synthetic project archive".into()],
+                EmbedKind::Query,
+                &identity,
+                &Cancel::never(),
+            )
+            .unwrap()
+            .remove(0);
+        let mut row = f.card(LIVE, "agent", TEXT);
+        row.vector = vector;
+        row.category = "decision".into();
+        f.private().upsert(&[row]).unwrap();
+    }
+
+    fn recall_params(f: &Fixture, warm: bool) -> Value {
+        let user = f.user("agent");
+        let mut query = json!({
+            "query": "synthetic project archive", "principal": user["p"], "agent": user["a"],
+        });
+        if warm {
+            query["warmOnly"] = json!(true);
+        }
+        json!({"query": query, "options": {"reranker": "off"}})
+    }
+
+    /// Every gated entry: its label and what it answered. Card text or ids in an
+    /// answer are `served`; a call that fails is `Err`.
+    fn entries(f: &Fixture) -> Vec<(&'static str, Result<bool, WireError>)> {
+        let user = f.user("agent");
+        let served = |result: Result<Value, WireError>| {
+            result.map(|value| {
+                let text = value.to_string();
+                text.contains(TEXT) || text.contains(LIVE)
+            })
+        };
+        let params = recall_params(f, false);
+        let query: RecallQuery = serde_json::from_value(params["query"].clone()).unwrap();
+        let options: RecallOptions = serde_json::from_value(params["options"].clone()).unwrap();
+        let comparison = f
+            .engine
+            .compare_recall(&query, &options, &Cancel::never())
+            .map(|comparison| serde_json::to_string(&comparison).unwrap().contains(LIVE))
+            .map_err(WireError::from);
+        vec![
+            ("recall", served(f.call("engine.recall", &params))),
+            (
+                "warm",
+                served(f.call("engine.recall", &recall_params(f, true))),
+            ),
+            ("compare", comparison),
+            (
+                "list",
+                served(f.call(
+                    "engine.memory.list",
+                    &with(user.clone(), json!({"q":{"since":0}})),
+                )),
+            ),
+            (
+                "show",
+                served(f.call(
+                    "engine.memory.show",
+                    &with(user.clone(), json!({"id":LIVE})),
+                )),
+            ),
+            (
+                "proposals",
+                served(f.call(
+                    "engine.memory.proposals.list",
+                    &with(user.clone(), json!({"q":{"status":"pending"}})),
+                )),
+            ),
+            (
+                "curation",
+                served(f.call(
+                    "engine.memory.curation.list",
+                    &with(user.clone(), json!({"q":{}})),
+                )),
+            ),
+            (
+                "promote",
+                served(f.call(
+                    "engine.memory.promote",
+                    &with(user, json!({"req":{"ids":[LIVE]}})),
+                )),
+            ),
+        ]
+    }
+
+    fn assert_all_refused(f: &Fixture, label: &str) {
+        for (entry, result) in entries(f) {
+            let reason = result.err().map(|error| error.reason);
+            assert_eq!(reason, Some(REFUSED), "{label}: {entry}");
+        }
+    }
+
+    /// Replace the shared root by a link, so every shared lease fails, and restart.
+    fn break_shared_pool(f: Fixture) -> Fixture {
+        let elsewhere = f.base.parent().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, f.base.join(".plur1bus-shared")).unwrap();
+        Fixture {
+            engine: ProcessEngine::new(f.host.clone(), Some(Seam::FlatEmbedder)).unwrap(),
+            ..f
+        }
+    }
+
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    fn shared_user_table(f: &Fixture) -> PathBuf {
+        let users = f.base.join(".plur1bus-shared/users");
+        let mut dirs = std::fs::read_dir(users)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.join("memories.lance").is_dir())
+            .collect::<Vec<_>>();
+        assert_eq!(dirs.len(), 1);
+        dirs.pop().unwrap()
+    }
+
+    /// B1: the private store carries the columns and a shared pool cannot be
+    /// opened. Every entry refuses, as with a healthy shared root.
+    #[test]
+    fn ue9_a_broken_shared_pool_never_opens_the_lock_on_a_private_store() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        with_columns(&private_table(&f));
+        assert_all_refused(&f, "healthy shared root");
+        let f = break_shared_pool(f);
+        assert_all_refused(&f, "broken shared root");
+    }
+
+    /// The reverse: nothing carries the columns and a shared pool cannot be
+    /// opened. No entry is refused for that; each keeps the answer it had before.
+    #[test]
+    fn ue9_a_broken_shared_pool_alone_never_refuses_a_clean_store() {
+        let f = break_shared_pool({
+            let f = Fixture::new(json!({"neo":{"enabled":false}}));
+            seed(&f);
+            f
+        });
+        for (entry, result) in entries(&f) {
+            if let Err(error) = result {
+                assert_ne!(error.reason, REFUSED, "{entry}");
+            }
+        }
+        // Recall and comparison read private routes only and still serve.
+        let results = entries(&f);
+        for entry in ["recall", "compare"] {
+            let (_, result) = results.iter().find(|(label, _)| *label == entry).unwrap();
+            assert!(matches!(result, Ok(true)), "{entry}");
+        }
+    }
+
+    /// The private store is clean, a shared pool carries the columns: every entry
+    /// that reads the pool refuses; comparison reads private routes only.
+    #[test]
+    fn ue9_a_shared_pool_with_the_columns_locks_the_entries_that_read_it() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        f.call(
+            "engine.memory.share",
+            &with(f.user("agent"), json!({"id":LIVE,"target":"user"})),
+        )
+        .unwrap();
+        with_columns(&shared_user_table(&f));
+        for (entry, result) in entries(&f) {
+            if entry == "compare" {
+                assert!(matches!(result, Ok(true)), "compare");
+            } else {
+                let reason = result.err().map(|error| error.reason);
+                assert_eq!(reason, Some(REFUSED), "{entry}");
+            }
+        }
+    }
+
+    /// W1: columns appear in a table the running engine already served from.
+    #[test]
+    fn ue9_columns_added_to_an_open_store_lock_the_next_call() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        for (entry, result) in entries(&f) {
+            if entry == "recall" || entry == "list" || entry == "show" {
+                assert!(matches!(result, Ok(true)), "clean {entry}");
+            }
+        }
+        with_columns(&private_table(&f));
+        assert_all_refused(&f, "columns added in place");
+    }
+
+    /// W1: a restore puts a store with the columns where the running engine had
+    /// served a clean one. Nothing is served, and the lock reports itself.
+    #[test]
+    fn ue9_a_store_put_in_place_under_a_running_engine_serves_nothing() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        assert!(entries(&f)
+            .iter()
+            .any(|(entry, result)| *entry == "recall" && matches!(result, Ok(true))));
+        let table = private_table(&f);
+        let restored = f.base.join("current/agent-restored");
+        copy_tree(&table, &restored);
+        with_columns(&restored);
+        std::fs::remove_dir_all(&table).unwrap();
+        std::fs::rename(&restored, &table).unwrap();
+        for (entry, result) in entries(&f) {
+            let reason = result.err().map(|error| error.reason);
+            assert_eq!(reason, Some(REFUSED), "{entry}");
+        }
+    }
+
+    /// W3 and R-Ü9-5c: share copies card text into a pool outside the store, so
+    /// a store with the columns refuses it and copies nothing.
+    #[test]
+    fn ue9_share_refuses_a_store_with_the_columns_and_copies_nothing() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        with_columns(&private_table(&f));
+        let refused = f
+            .call(
+                "engine.memory.share",
+                &with(f.user("agent"), json!({"id":LIVE,"target":"user"})),
+            )
+            .unwrap_err();
+        assert_eq!(refused.error, "E_NOT_AVAILABLE");
+        assert_eq!(refused.reason, REFUSED);
+        assert!(!f.base.join(".plur1bus-shared/users").exists());
+        let listed = f.call(
+            "engine.memory.list",
+            &with(f.user("other"), json!({"q":{"since":0}})),
+        );
+        assert!(!listed.is_ok_and(|value| value.to_string().contains(TEXT)));
+    }
+
+    /// Counter-test: a store without the columns still shares.
+    #[test]
+    fn ue9_share_of_a_store_without_the_columns_still_copies() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        let shared = f
+            .call(
+                "engine.memory.share",
+                &with(f.user("agent"), json!({"id":LIVE,"target":"user"})),
+            )
+            .unwrap();
+        assert_ne!(shared["sharedId"], LIVE);
+        assert!(f.base.join(".plur1bus-shared/users").exists());
+    }
+
+    /// W3: accepting a proposal corrects the private card and then copies it, so
+    /// a store that gained the columns since the share refuses before the
+    /// correction and the card stays as it was.
+    #[test]
+    fn ue9_accepting_a_proposal_refuses_before_the_private_card_is_corrected() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        let shared = f
+            .call(
+                "engine.memory.share",
+                &with(f.user("agent"), json!({"id":LIVE,"target":"user"})),
+            )
+            .unwrap();
+        let proposal = f
+            .call(
+                "engine.memory.propose",
+                &with(
+                    f.user("other"),
+                    json!({"sharedId":shared["sharedId"],"newText":"A different decision"}),
+                ),
+            )
+            .unwrap();
+        with_columns(&private_table(&f));
+        let refused = f
+            .call(
+                "engine.memory.proposals.accept",
+                &with(
+                    f.user("agent"),
+                    json!({"proposalId":proposal["proposalId"]}),
+                ),
+            )
+            .unwrap_err();
+        assert_eq!(refused.reason, REFUSED);
+        let card = Store::open(&private_table(&f), OpenMode::ReadOnly, None)
+            .unwrap()
+            .get(LIVE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(card.status, "active");
+        assert_eq!(card.text, TEXT);
+    }
+}

@@ -987,10 +987,35 @@ impl Store {
         }
         Ok(())
     }
+    /// Any column a plugin adds to `memories` beyond the engine's own contract. A table
+    /// without one is written exactly as before (R-Ü9-1 leaves such stores unchanged).
+    pub(super) fn has_plugin_columns(&self) -> bool {
+        self.schema
+            .fields()
+            .iter()
+            .any(|field| super::plugin_columns::contains(field.name()))
+    }
     /// True when the table carries a column added by newer plugin versions
     /// (R-Ü9-5). Native content reads refuse such a store until Ü24 and Ü15.
     pub fn carries_unverified_origin(&self) -> bool {
         super::plugin_columns::origin_unverified(&self.schema)
+    }
+
+    /// R-Ü9-5b: the same check against the table as it is now. A pooled handle
+    /// keeps the schema it was opened with, so a table that gained the columns
+    /// after the open (a restore or a copy put in place, a plugin writer) is
+    /// only seen by re-reading the latest version. A failure to read it is an
+    /// error, never an answer: the lock does not open because it could not look.
+    pub fn origin_unverified_now(&self) -> Result<bool, StoreError> {
+        if self.carries_unverified_origin() {
+            return Ok(true);
+        }
+        self.trusted()?;
+        let table = self.table.clone();
+        let schema = self
+            .executor
+            .run(async move { table.schema().await.map_err(backend_error) })?;
+        Ok(super::plugin_columns::origin_unverified(&schema))
     }
 
     /// R-Ü9-6: the stored chat binding (`sessionKey`, `addressedToAgent`) of each
@@ -1254,7 +1279,7 @@ impl Store {
         if patch.vector.is_some() || text_changed {
             values.extend(super::plugin_columns::clear_context_header(&self.schema));
         }
-        if patch.text.is_some() || patch.summary.is_some() {
+        if (patch.text.is_some() || patch.summary.is_some()) && self.has_plugin_columns() {
             return self.maintain_lexical(self.executor.run(super::plugin_columns::patch_content(
                 self.table.clone(),
                 self.schema.clone(),

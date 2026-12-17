@@ -35,7 +35,7 @@ use crate::{
         sharing::ShareServices, write::MemoryWriter,
     },
 };
-use engine_stores::EngineStores;
+use engine_stores::{EngineStores, Reads};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -112,7 +112,12 @@ impl ProcessEngine {
         let base = self
             .configured_store_base()
             .ok_or_else(|| self.unavailable.error())?;
-        engine_origin::require_verified_origin(self, &query.principal, &query.agent)?;
+        engine_origin::require_verified_origin(
+            self,
+            &query.principal,
+            &query.agent,
+            Reads::Comparison,
+        )?;
         engine_recall::compare(self, base, query, options, cancel)
     }
 
@@ -877,7 +882,17 @@ impl Engine for ProcessEngine {
                 // Both algorithms return their empty abort reply at entry; a
                 // cancelled call never reaches the stores (R-Ü9-5 otherwise).
                 if !cancel.is_cancelled() {
-                    engine_origin::require_verified_origin(self, &query.principal, &query.agent)?;
+                    let reads = if query.warm_only == Some(true) {
+                        Reads::Warm
+                    } else {
+                        Reads::Recall
+                    };
+                    engine_origin::require_verified_origin(
+                        self,
+                        &query.principal,
+                        &query.agent,
+                        reads,
+                    )?;
                 }
                 return if query.warm_only == Some(true) {
                     engine_warm::run(self, base, &query, &options, cancel)
@@ -1009,7 +1024,7 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryListResult, EngineError> {
-        engine_origin::require_verified_origin(self, principal, agent)?;
+        engine_origin::require_verified_origin(self, principal, agent, Reads::Visible)?;
         self.memory_ports()?.reader.list(&query, principal, agent)
     }
 
@@ -1019,7 +1034,7 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryCard, EngineError> {
-        engine_origin::require_verified_origin(self, principal, agent)?;
+        engine_origin::require_verified_origin(self, principal, agent, Reads::Visible)?;
         self.memory_ports()?.reader.show(id, principal, agent)
     }
 
@@ -1154,7 +1169,7 @@ impl MemoryOps for ProcessEngine {
         agent: &AgentContext,
     ) -> Result<MemoryPromotionResult, EngineError> {
         // R-Ü9-8: promotion writes card text into KNOWLEDGE.md.
-        engine_origin::require_verified_origin(self, principal, agent)?;
+        engine_origin::require_verified_origin(self, principal, agent, Reads::Visible)?;
         self.memory_ports()?
             .native
             .promote(&request, principal, agent)

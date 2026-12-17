@@ -169,6 +169,9 @@ fn same_layout(current: &lance::Dataset, opened: &Schema) -> Result<(), StoreErr
 
 // Bind both the filter and the column set to a single version. An automatic
 // retry could pick up a new column without guarding its value.
+/// Conflicting commits retried on a fresh snapshot, as many as Lance retries by default.
+const PATCH_ATTEMPTS: usize = 10;
+
 pub(super) async fn patch_content(
     table: lancedb::Table,
     schema: SchemaRef,
@@ -183,7 +186,7 @@ pub(super) async fn patch_content(
     // A concurrent metadata edit can conflict even when the content is
     // unchanged. Recheck the schema and keep the original content predicate
     // on every fresh snapshot. A different body must never be rebound here.
-    for attempt in 0..3 {
+    for attempt in 0..PATCH_ATTEMPTS {
         if attempt != 0 {
             current
                 .checkout_latest()

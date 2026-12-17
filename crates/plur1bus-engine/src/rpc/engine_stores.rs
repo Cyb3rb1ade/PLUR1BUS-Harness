@@ -29,6 +29,21 @@ use std::{
 
 const IDLE_STORES_PER_ROUTE: usize = 8;
 
+/// The sources a gated native entry reads (R-Ü9-5b).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Reads {
+    /// Foreground recall: the private routes, and the shared pools only for
+    /// reminder rows.
+    Recall,
+    /// Comparison: the private routes alone, from fresh read-only pools.
+    Comparison,
+    /// Warm-up: private routes and shared pools from the read-only warm pools.
+    Warm,
+    /// Listing, showing, proposals, curation, promotion and expand: private
+    /// routes and shared pools.
+    Visible,
+}
+
 fn store_failure(error: EngineError) -> StoreError {
     match error {
         EngineError::Store(error) => error,
@@ -40,6 +55,7 @@ fn store_failure(error: EngineError) -> StoreError {
 struct State {
     pools: Option<Arc<NamespaceStores>>,
     memory_routes: Option<Arc<MemoryStores>>,
+    warm_pools: Option<Arc<NamespaceStores>>,
     warm_routes: Option<Arc<MemoryStores>>,
     recovered: bool,
     agents: BTreeSet<String>,
@@ -229,33 +245,107 @@ impl EngineStores {
         )
     }
 
+    /// The read-only pools of warm-up and comparison. They deliberately do not invoke
+    /// write-capable S5 recovery. `None` when the configured layout does not exist yet.
+    fn warm_pools(&self, state: &mut State) -> Result<Option<Arc<NamespaceStores>>, StoreError> {
+        if state.closed || self.cancel.is_cancelled() {
+            return Err(StoreError::Unavailable);
+        }
+        if state.warm_pools.is_none() {
+            let base = self.base.as_deref().ok_or(StoreError::Unavailable)?;
+            state.warm_pools = NamespaceStores::open_for_warm(
+                base,
+                &self.config,
+                &self.identity,
+                &self.fingerprint,
+                IDLE_STORES_PER_ROUTE,
+            )?
+            .map(Arc::new);
+        }
+        Ok(state.warm_pools.clone())
+    }
+
+    fn warm_routes(&self) -> Result<Option<Arc<MemoryStores>>, StoreError> {
+        let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
+        if state.warm_routes.is_none() {
+            let Some(pools) = self.warm_pools(&mut state)? else {
+                return Ok(None);
+            };
+            state.warm_routes = Some(self.compose_read_routes(pools)?);
+        }
+        Ok(state.warm_routes.clone())
+    }
+
     pub(super) fn warm_sources(
         &self,
         context: &RequestContext,
     ) -> Result<Vec<ReadSource>, StoreError> {
-        let routes = {
+        match self.warm_routes()? {
+            Some(routes) => routes.sources(context),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// R-Ü9-5b: whether a store the given entry reads carries the newer columns.
+    /// The private routes and the shared pools are looked at independently, each
+    /// from the pools the entry itself reads, and always against the table as it
+    /// is now (a pooled handle keeps its open-time schema).
+    ///
+    /// `Ok(false)` only when every source that could be looked at is clean and
+    /// the rest is not read by the entry or fails inside the entry's own read
+    /// path before it returns anything: no store root, a closed or cancelled
+    /// engine, pools that do not open (the read path opens the same pools), a
+    /// shared pool that does not open. A private store that cannot be looked at
+    /// is an error, which the gate turns into the refusal.
+    pub(super) fn origin_unverified_for(
+        &self,
+        context: &RequestContext,
+        reads: Reads,
+    ) -> Result<bool, StoreError> {
+        let warm = matches!(reads, Reads::Comparison | Reads::Warm);
+        let pools = {
             let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
-            if state.closed || self.cancel.is_cancelled() {
-                return Err(StoreError::Unavailable);
+            if state.closed || self.cancel.is_cancelled() || self.base.is_none() {
+                return Ok(false);
             }
-            if state.warm_routes.is_none() {
-                let base = self.base.as_deref().ok_or(StoreError::Unavailable)?;
-                let Some(pools) = NamespaceStores::open_for_warm(
-                    base,
-                    &self.config,
-                    &self.identity,
-                    &self.fingerprint,
-                    IDLE_STORES_PER_ROUTE,
-                )?
-                else {
-                    return Ok(Vec::new());
-                };
-                // Separate read-only pools deliberately do not invoke write-capable S5 recovery.
-                state.warm_routes = Some(self.compose_read_routes(Arc::new(pools))?);
+            let pools = if warm {
+                self.warm_pools(&mut state).ok().flatten()
+            } else {
+                self.namespaces(&mut state, false).ok().flatten()
+            };
+            match pools {
+                Some(pools) => pools,
+                None => return Ok(false),
             }
-            state.warm_routes.clone()
         };
-        routes.ok_or(StoreError::Unavailable)?.sources(context)
+        for source in PrivateMemoryStores::new(pools).sources(context)? {
+            if source.store.origin_unverified_now()? {
+                return Ok(true);
+            }
+        }
+        if reads == Reads::Comparison {
+            return Ok(false);
+        }
+        Ok(self.shared_origin_unverified(context, warm))
+    }
+
+    /// The workspace and user pools, as far as they can be looked at. Recall reads
+    /// them only for reminder rows and skips a pool that fails; warm-up, listing
+    /// and showing fail as a whole on such a pool and return nothing.
+    fn shared_origin_unverified(&self, context: &RequestContext, warm: bool) -> bool {
+        let routes = if warm {
+            self.warm_routes()
+        } else {
+            self.memory_routes()
+        };
+        let Ok(Some(routes)) = routes else {
+            return false;
+        };
+        routes.shared_sources(context).is_ok_and(|sources| {
+            sources
+                .iter()
+                .any(|source| source.store.origin_unverified_now().unwrap_or(false))
+        })
     }
 
     fn writable_private(&self, context: &RequestContext) -> Result<Arc<Store>, StoreError> {
@@ -274,6 +364,7 @@ impl EngineStores {
         self.count.store(0, Ordering::Release);
         state.memory_routes = None;
         state.warm_routes = None;
+        state.warm_pools = None;
         state.pools = None;
         Ok(())
     }
@@ -307,19 +398,17 @@ impl MutationStores for EngineStores {
             None => Ok(None),
         }
     }
-    /// The private store and, as for the read gate, the readable shared pools.
+    /// The private store and, as for the read gate, the readable shared pools. A
+    /// private store that cannot be looked at fails the job; it is never run on
+    /// a guess. Jobs read private rows, so a shared pool that does not open is
+    /// not a source they could read.
     fn origin_unverified(&self, context: &RequestContext) -> Result<bool, StoreError> {
-        if self
-            .existing_private(context)?
-            .is_some_and(|store| store.carries_unverified_origin())
-        {
-            return Ok(true);
+        if let Some(store) = self.existing_private(context)? {
+            if store.origin_unverified_now()? {
+                return Ok(true);
+            }
         }
-        Ok(self.warm_sources(context).is_ok_and(|sources| {
-            sources
-                .iter()
-                .any(|source| source.store.carries_unverified_origin())
-        }))
+        Ok(self.shared_origin_unverified(context, false))
     }
 }
 
