@@ -48,14 +48,14 @@ impl<V> Lru<V> {
             return;
         }
         self.clock += 1;
+        let newest = self.clock;
         self.held += weight;
-        self.entries
-            .insert(key.clone(), (value, weight, self.clock));
+        self.entries.insert(key, (value, weight, newest));
         while self.held > self.limit || self.entries.len() > SLOTS {
             let Some(oldest) = self
                 .entries
                 .iter()
-                .filter(|(k, _)| **k != key)
+                .filter(|(_, (_, _, used))| *used != newest)
                 .min_by_key(|(_, (_, _, used))| *used)
                 .map(|(k, _)| k.clone())
             else {
@@ -71,12 +71,6 @@ impl<V> Lru<V> {
     #[cfg(test)]
     pub(super) fn held(&self) -> usize {
         self.held
-    }
-
-    #[cfg(test)]
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
-        self.held = 0;
     }
 
     #[cfg(test)]

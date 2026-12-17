@@ -187,8 +187,9 @@ fn a_dedupe_history_from_another_writer_is_kept() {
     std::fs::write(&path, format!("{history}\n")).unwrap();
     append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
     let kept = append_history::read(&f.dir, &cancel).unwrap();
-    assert!(kept[0].iter().any(|row| journal_io::id(row).unwrap()
-        == crate::text::js::JsString::from("from-another-writer")));
+    assert!(kept[0]
+        .iter()
+        .any(|row| journal_io::id(row).unwrap() == JsString::from("from-another-writer")));
 }
 
 /// Review W3 (P5): a source shorter than the remembered offset, read without a capture
