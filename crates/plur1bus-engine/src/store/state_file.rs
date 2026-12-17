@@ -75,6 +75,19 @@ impl<T: JsonRecord> StateFile<T> {
     }
 }
 
+/// [`StateFile::store`] for a record already serialized as `write_json(value) + "\n"`, so a
+/// caller that needed the text anyway does not serialize it twice.
+pub fn store_serialized(path: &Path, text: &[u8]) -> Result<(), StoreError> {
+    assert_trusted_path(path)?;
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        secure_dir(parent)?;
+    }
+    atomic_write(path, text).map_err(io_error)
+}
+
 pub(super) fn io_error(error: std::io::Error) -> StoreError {
     StoreError::from(error)
 }
