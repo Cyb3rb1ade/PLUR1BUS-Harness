@@ -89,6 +89,12 @@ impl PhaseTimer {
         self.started.elapsed().as_secs_f64() * 1000.0
     }
 
+    /// What is left of the soft budget, in milliseconds; zero once it is spent.
+    #[must_use]
+    pub fn soft_left_ms(&self) -> f64 {
+        (self.soft_ms - self.elapsed_ms()).max(0.0)
+    }
+
     /// Node uses a strict comparison against the soft budget.
     #[must_use]
     pub fn soft_exceeded(&self) -> bool {

@@ -9,6 +9,8 @@ mod admission;
 /// Batch-embedding failure boundary with content-free diagnostics.
 pub mod batch;
 mod cancel_link;
+/// RS1c: the capture's Neo embedding drain after the answer, and the readers' wait for it.
+pub(crate) mod drain_lane;
 /// New-write trust decisions and legacy injected-context filters.
 pub mod epistemic;
 /// Restore-safe epistemic upgrade markers and legacy-window boundaries.

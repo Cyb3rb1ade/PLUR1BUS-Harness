@@ -157,6 +157,9 @@ mod publication_recovery;
 #[path = "engine_durability_tests.rs"]
 mod durability;
 
+#[path = "engine_drain_tests.rs"]
+mod drain;
+
 #[path = "engine_capture_isolation_tests.rs"]
 mod isolation;
 

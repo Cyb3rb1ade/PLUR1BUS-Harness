@@ -57,6 +57,7 @@ pub(super) fn run(
         );
     };
     control.timer.record("entry", control.timer.elapsed_ms());
+    super::engine_recall::await_drains(&raw, base, query.principal.agent_id.as_str(), &mut control);
     let context = &admitted.context;
     let allowed = automatic_allowed(base, context);
     if !control.checkpoint(false) || !allowed {
