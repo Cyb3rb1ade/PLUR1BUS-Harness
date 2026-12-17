@@ -103,11 +103,12 @@ fn d139_private_successor_refuses_stale_content_and_foreign_bindings() {
     let mut source = old.clone();
     let mut target = next.clone();
     source.scope = "workspace".into();
-    target.scope = source.scope.clone();
+    target.scope = "agent-private".into();
     assert_eq!(
         store.upsert_successor(&source, &target),
         Err(crate::contract::StoreError::InvalidInput)
     );
+    assert!(store.get(&next.id).unwrap().is_none());
     let shared = base.join("shared-fixture");
     tokio::runtime::Runtime::new()
         .unwrap()
@@ -118,6 +119,53 @@ fn d139_private_successor_refuses_stale_content_and_foreign_bindings() {
         Err(crate::contract::StoreError::InvalidInput)
     );
     assert!(shared.get(&next.id).unwrap().is_none());
+}
+
+/// R-Ü9-1: a correction of a user or workspace card in the agent's own store
+/// keeps the predecessor's opaque values like a private one. Only a change of
+/// the binding between predecessor and successor is refused.
+#[test]
+fn ue9_successor_in_the_same_user_or_workspace_binding_keeps_the_opaque_values() {
+    use super::OpenMode;
+    use plugin_store::{make_fixture, physical_row, Form, ID};
+    let temp = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for (form, scope) in [
+        (Form::Current, "user"),
+        (Form::Current, "workspace"),
+        (Form::UpgradedBase, "workspace"),
+        (Form::Fresh, "user"),
+    ] {
+        let base = temp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join(format!("{form:?}-{scope}"));
+        rt.block_on(make_fixture(&base, form, false));
+        let store = Store::open(&base, OpenMode::ReadWrite, None).unwrap();
+        let mut old = store.get(ID).unwrap().unwrap();
+        old.scope = scope.into();
+        store.upsert(std::slice::from_ref(&old)).unwrap();
+        let before = rt.block_on(physical_row(&base, ID));
+        let mut next = old.clone();
+        next.previous_version = ID.into();
+        next.id = "00000000-0000-4000-8000-000000000051".into();
+        next.version_number = 2.into();
+        store.upsert_successor(&old, &next).unwrap();
+        assert_eq!(
+            rt.block_on(physical_row(&base, &next.id)),
+            before,
+            "{form:?} {scope}"
+        );
+        let mut moved = next.clone();
+        moved.id = "00000000-0000-4000-8000-000000000052".into();
+        moved.scope = "agent-private".into();
+        assert_eq!(
+            store.upsert_successor(&old, &moved),
+            Err(crate::contract::StoreError::InvalidInput)
+        );
+        assert!(store.get(&moved.id).unwrap().is_none());
+    }
 }
 
 #[test]

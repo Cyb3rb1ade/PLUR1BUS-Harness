@@ -985,6 +985,9 @@ impl Store {
     ) -> Result<(), StoreError> {
         // Only the versioning paths supply an authorized source snapshot.
         // A row's previousVersion field alone never authorizes a transfer.
+        // Values stay within one unchanged binding: same scope, owner, writer
+        // and workspace. User and workspace cards in the agent's own store
+        // are corrected like private ones (R-Ü9-1).
         if !self
             .schema
             .fields()
@@ -995,7 +998,6 @@ impl Store {
         }
         if old.id == next.id
             || next.previous_version != old.id
-            || old.scope != "agent-private"
             || next.scope != old.scope
             || next.agent_id != old.agent_id
             || next.stored_by != old.stored_by
