@@ -205,3 +205,108 @@ fn a_derived_index_in_step_with_its_source_survives_a_restart() {
     capture(&f, "second");
     assert!(indexed_turns(&f).contains(&"capped".to_owned()));
 }
+
+fn history_rows(f: &Fixture, n: usize) -> String {
+    (0..n)
+        .map(|i| format!("{}\n", write_json(&row(f, &format!("history-{i}")))))
+        .collect()
+}
+
+/// Review W4: every projection falls back to the full path when advancing fails.
+#[test]
+fn a_failed_advance_falls_back_to_the_full_projection() {
+    use super::super::{append_history, candidate_projection, journal_index, memo_lru};
+    let f = fixture();
+    std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 20)).unwrap();
+    capture(&f, "first");
+    let cancel = Cancel::never();
+    memo_lru::fail_next("record-index");
+    assert_eq!(
+        journal_index::project(&f.dir, &cancel).unwrap(),
+        journal_index::project_full(&f.dir, &cancel).unwrap()
+    );
+    assert!(!memo_lru::injected("record-index"));
+    memo_lru::fail_next("candidate-index");
+    assert_eq!(
+        candidate_projection::rebuild(&f.dir, &[], &cancel).unwrap(),
+        candidate_projection::rebuild_full(&f.dir, &[], &cancel).unwrap()
+    );
+    assert!(!memo_lru::injected("candidate-index"));
+    memo_lru::fail_next("append-history");
+    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
+    assert!(!memo_lru::injected("append-history"));
+    let history = append_history::read(&f.dir, &cancel).unwrap();
+    assert_eq!(history[0].len(), 21);
+}
+
+/// Review W3 (P8): a dedupe history replaced by another writer is the starting point, not
+/// the remembered one; its extra evidence survives.
+#[test]
+fn a_dedupe_history_from_another_writer_is_kept() {
+    use super::super::append_history;
+    let f = fixture();
+    capture(&f, "first");
+    let cancel = Cancel::never();
+    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
+    let path = f.dir.path().join("native-append-history.json");
+    let mut history: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut foreign = history["records"][0][0].clone();
+    foreign["id"] = serde_json::json!("from-another-writer");
+    history["records"][0].as_array_mut().unwrap().push(foreign);
+    std::fs::write(&path, format!("{history}\n")).unwrap();
+    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
+    let kept = append_history::read(&f.dir, &cancel).unwrap();
+    assert!(kept[0]
+        .iter()
+        .any(|row| journal_io::id(row).unwrap() == JsString::from("from-another-writer")));
+}
+
+/// Review W3 (P5): a source shorter than the remembered offset, read without a capture
+/// appending to it again, takes the full path without underflow.
+#[test]
+fn a_source_shorter_than_the_remembered_offset_takes_the_full_path() {
+    use super::super::{candidate_projection, journal_index};
+    let f = fixture();
+    std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 40)).unwrap();
+    capture(&f, "first");
+    std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 3)).unwrap();
+    let cancel = Cancel::never();
+    let before = super::super::journal_memo::FOLDED.with(std::cell::Cell::get);
+    assert_eq!(
+        journal_index::project(&f.dir, &cancel).unwrap(),
+        journal_index::project_full(&f.dir, &cancel).unwrap()
+    );
+    assert_eq!(
+        candidate_projection::rebuild(&f.dir, &[], &cancel).unwrap(),
+        candidate_projection::rebuild_full(&f.dir, &[], &cancel).unwrap()
+    );
+    // The three remaining rows were folded again from the file, not skipped.
+    assert!(super::super::journal_memo::FOLDED.with(std::cell::Cell::get) - before >= 3);
+}
+
+/// Review P16: a fold with a winning row the projection leaves out is not remembered, so
+/// the next rebuild folds everything again instead of keeping that row's position.
+#[test]
+fn a_fold_with_an_unindexed_winner_is_not_remembered() {
+    use super::super::candidate_projection;
+    let f = fixture();
+    let mut lines = String::new();
+    for i in 0..30 {
+        let mut candidate = row(&f, &format!("candidate-{i}"));
+        if i == 7 {
+            super::super::derived_fields::set(&mut candidate, "__parseError", Json::Bool(true))
+                .unwrap();
+        }
+        lines.push_str(&write_json(&candidate));
+        lines.push('\n');
+    }
+    std::fs::write(f.dir.path().join(FILES[1]), &lines).unwrap();
+    let cancel = Cancel::never();
+    let first = candidate_projection::rebuild(&f.dir, &[], &cancel).unwrap();
+    std::fs::write(f.dir.path().join("candidate-index.jsonl"), &first).unwrap();
+    let before = super::super::journal_memo::FOLDED.with(std::cell::Cell::get);
+    let second = candidate_projection::rebuild(&f.dir, &[], &cancel).unwrap();
+    assert_eq!(second, first);
+    assert!(super::super::journal_memo::FOLDED.with(std::cell::Cell::get) - before >= 30);
+}

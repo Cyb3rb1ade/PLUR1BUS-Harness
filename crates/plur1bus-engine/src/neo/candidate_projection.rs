@@ -10,6 +10,7 @@
 //! while `candidate-index.jsonl` is exactly one of those two files and the journal still
 //! starts with the bytes already folded. Anything else, including any error on the way,
 //! rebuilds the index from the complete files as before.
+use super::memo_lru::{Lru, PROJECTION_HELD};
 use super::{
     candidate_index,
     journal_io::{self, MAX_BYTES},
@@ -26,13 +27,11 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{Mutex, OnceLock, PoisonError},
 };
 
 pub(super) const INDEX: &str = "candidate-index.jsonl";
 const JOURNAL: &str = "memory-candidates.jsonl";
-const WORKSPACES: usize = 64;
 
 #[derive(Clone)]
 enum Line {
@@ -53,9 +52,18 @@ struct Memo {
     fold: Fold,
 }
 
-fn memos() -> &'static Mutex<HashMap<PathBuf, Memo>> {
-    static MEMOS: OnceLock<Mutex<HashMap<PathBuf, Memo>>> = OnceLock::new();
-    MEMOS.get_or_init(Mutex::default)
+fn memos() -> &'static Mutex<Lru<Memo>> {
+    static MEMOS: OnceLock<Mutex<Lru<Memo>>> = OnceLock::new();
+    MEMOS.get_or_init(|| Mutex::new(Lru::new(PROJECTION_HELD)))
+}
+/// Store a fold; its lines are about the size of the index, held twice (lines, output).
+fn keep(dir: &TrustedDirectory, memo: Memo) {
+    let weight = memo.input.as_ref().map_or(0, Vec::len) + memo.output.len() * 3;
+    memos().lock().unwrap_or_else(PoisonError::into_inner).put(
+        dir.path().to_path_buf(),
+        memo,
+        weight,
+    );
 }
 
 /// The index for the current files plus `extra` candidate revisions that are not written
@@ -110,10 +118,13 @@ pub(super) fn rebuild_full(
 }
 
 fn advance(dir: &TrustedDirectory, extra: &[Json], cancel: &Cancel) -> Result<String, EngineError> {
+    if super::memo_lru::injected("candidate-index") {
+        return Err(StoreError::Unavailable.into());
+    }
     let taken = memos()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(dir.path());
+        .take(dir.path());
     let document = journal_io::bytes(dir, INDEX, cancel)?;
     let journal = journal_io::bytes(dir, JOURNAL, cancel)?.unwrap_or_default();
     let applies = taken.as_ref().is_some_and(|memo| {
@@ -139,12 +150,8 @@ fn advance(dir: &TrustedDirectory, extra: &[Json], cancel: &Cancel) -> Result<St
     if extra.is_empty() {
         let index = fold.write()?;
         if fold.complete() {
-            let mut memos = memos().lock().unwrap_or_else(PoisonError::into_inner);
-            if memos.len() >= WORKSPACES {
-                memos.clear();
-            }
-            memos.insert(
-                dir.path().to_path_buf(),
+            keep(
+                dir,
                 Memo {
                     input: document,
                     output: index.clone().into_bytes(),
@@ -161,12 +168,8 @@ fn advance(dir: &TrustedDirectory, extra: &[Json], cancel: &Cancel) -> Result<St
     // The fold without the extra revisions is still valid for the files as they are.
     let written = fold.write()?;
     if fold.complete() {
-        let mut memos = memos().lock().unwrap_or_else(PoisonError::into_inner);
-        if memos.len() >= WORKSPACES {
-            memos.clear();
-        }
-        memos.insert(
-            dir.path().to_path_buf(),
+        keep(
+            dir,
             Memo {
                 input: document,
                 output: written.into_bytes(),

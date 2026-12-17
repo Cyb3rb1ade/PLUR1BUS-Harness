@@ -8,6 +8,7 @@
 //! used only while the file on disk is exactly one of those two documents and every source
 //! still starts with the bytes already folded. Anything else, including any error on the
 //! way, takes the full path.
+use super::super::memo_lru::{Lru, PARSED_PER_BYTE, PROJECTION_HELD};
 use super::{evidence, parse, preserve_full, write_serialized, NAME};
 use crate::{
     context::RequestContext,
@@ -25,11 +26,9 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
-const WORKSPACES: usize = 64;
 /// The history's buckets, shared with the memo.
 pub(in crate::neo) type Groups = Arc<Vec<Vec<Json>>>;
 
@@ -45,22 +44,30 @@ struct Memo {
     facts: Option<(RequestContext, Vec<Facts>)>,
 }
 
-fn memos() -> &'static Mutex<HashMap<PathBuf, Memo>> {
-    static MEMOS: OnceLock<Mutex<HashMap<PathBuf, Memo>>> = OnceLock::new();
-    MEMOS.get_or_init(Mutex::default)
+fn memos() -> &'static Mutex<Lru<Memo>> {
+    static MEMOS: OnceLock<Mutex<Lru<Memo>>> = OnceLock::new();
+    MEMOS.get_or_init(|| Mutex::new(Lru::new(PROJECTION_HELD)))
 }
 fn take(dir: &TrustedDirectory) -> Option<Memo> {
     memos()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(dir.path())
+        .take(dir.path())
 }
 fn keep(dir: &TrustedDirectory, memo: Memo) {
-    let mut memos = memos().lock().unwrap_or_else(PoisonError::into_inner);
-    if memos.len() >= WORKSPACES {
-        memos.clear();
-    }
-    memos.insert(dir.path().to_path_buf(), memo);
+    // Groups, positions and facts are a few times the serialized history.
+    let facts: usize = memo
+        .facts
+        .as_ref()
+        .map_or(0, |(_, facts)| facts.iter().map(|f| f.len() * 64).sum());
+    let weight = memo.input.as_ref().map_or(0, Vec::len)
+        + memo.output.len() * (1 + 2 * PARSED_PER_BYTE)
+        + facts;
+    memos().lock().unwrap_or_else(PoisonError::into_inner).put(
+        dir.path().to_path_buf(),
+        memo,
+        weight,
+    );
 }
 /// `write_json(document(groups))` and the final newline, without copying the groups.
 fn serialize(groups: &[Vec<Json>]) -> Vec<u8> {
@@ -167,6 +174,9 @@ pub(super) fn preserve(
 }
 
 fn advance(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Memo, EngineError> {
+    if crate::neo::memo_lru::injected("append-history") {
+        return Err(StoreError::Unavailable.into());
+    }
     let taken = take(dir);
     let document = journal_io::bytes(dir, NAME, cancel)?;
     let applies = taken.as_ref().is_some_and(|memo| {
@@ -235,4 +245,60 @@ fn advance(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Memo, EngineError>
         positions,
         facts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test assertions")]
+    use super::*;
+
+    /// Review H1: the hand-written serialization equals `write_json(document(..))` byte for
+    /// byte, with a plain `assert_eq!` that also holds in release test builds.
+    #[test]
+    fn the_history_serialization_equals_the_document_serialization() {
+        let strings = [
+            JsString::from(""),
+            JsString::from("plain"),
+            JsString::from("quote \" backslash \\ newline \n tab \t"),
+            JsString::from("umlaut äöü, emoji \u{1F600}, control \u{0001}"),
+            JsString::from_utf16_units(vec![0xD800, 0x0041, 0xDC00]),
+        ];
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        for case in 0..200 {
+            let groups: Vec<Vec<Json>> = (0..FILES.len())
+                .map(|group| {
+                    (0..(next() + case + group) % 4)
+                        .map(|row| {
+                            let mut fields = vec![(
+                                JsString::from("id"),
+                                Json::String(JsString::from(
+                                    format!("{case}-{group}-{row}").as_str(),
+                                )),
+                            )];
+                            for (k, value) in strings.iter().enumerate().take(next() % 5) {
+                                fields.push((
+                                    JsString::from(format!("k{k}").as_str()),
+                                    match next() % 4 {
+                                        0 => Json::String(value.clone()),
+                                        1 => Json::Number("1.5".into()),
+                                        2 => Json::Array(vec![Json::Null, Json::Bool(true)]),
+                                        _ => Json::Object(vec![(value.clone(), Json::Null)]),
+                                    },
+                                ));
+                            }
+                            Json::Object(fields)
+                        })
+                        .collect()
+                })
+                .collect();
+            let expected = format!("{}\n", write_json(&super::super::document(groups.clone())));
+            assert_eq!(serialize(&groups), expected.into_bytes(), "case {case}");
+        }
+    }
 }
