@@ -209,6 +209,26 @@ test("every file under ext/ is supervisor-safe or worker-side", () => {
 // HM2 (F23): the Python client under clients/ and the host adapters under hosts/ are scanned too, .py included.
 // The forbidden names are assembled at run time, so this file does not trip the rule it tests.
 const HOST = ["Open", "Claw"].join("");
+test("capture approval names only the existing importer in its two path lists", () => {
+  const file = `packages/core/src/import/importers/${HOST.toLowerCase()}.ts`;
+  for (const [path, entry] of [
+    ["scripts/ci/phase4-freeze-exceptions.json", `      "${file}",`],
+    ["scripts/ci/phase4-freeze.test.mjs", `    '${file}',`],
+  ]) {
+    const valid = lintTree({ [path]: entry + "\n" });
+    assert.equal(valid.status, 0, valid.stderr);
+    for (const bad of [entry.replace(".ts", "-other.ts"), entry + " // next", "prefix " + entry,
+      entry + "\n" + HOST, entry.replace("importers/", "")]) {
+      const rejected = lintTree({ [path]: bad + "\n" });
+      assert.equal(rejected.status, 1, rejected.stderr);
+      assert.match(rejected.stderr, /\[HYG-001\]/);
+    }
+    const other = lintTree({ ["scripts/ci/other-" + path.split("/").at(-1)]: entry + "\n" });
+    assert.equal(other.status, 1, other.stderr);
+    assert.match(other.stderr, /\[HYG-001\]/);
+  }
+});
+
 test("flags the host name in clients/ and hosts/, .py and README.md included", () => {
   for (const [rel, text] of [
     ["hosts/hermes/plur1bus/mapping.py", `import os\nHOST = '${HOST}'\n`],

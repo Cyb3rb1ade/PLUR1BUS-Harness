@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { classify } from './changes.mjs';
+import { auditCases } from './mac-cli-tests.mjs';
 import { selections, evaluateGate, UNGATED } from './gate.mjs';
 import { listTestFiles, selectShard } from './test-shards.mjs';
 import { fileURLToPath } from 'node:url';
@@ -104,6 +105,26 @@ test('release smoke prepares the verified real-model cache before the unchanged 
   const source = readFileSync(new URL('../../tests/system/two-session-recall.test.ts', import.meta.url), 'utf8');
   assert(source.includes('waitEngineReady(h, 60_000)'));
   assert(yaml.includes('--test-timeout=300000 tests/system/two-session-recall.test.ts'));
+});
+
+test('nightly verifies the Rust model cache after restore and before timed startup, even on a cache hit', () => {
+  const yaml = readFileSync(new URL('../../.github/workflows/nightly.yml', import.meta.url), 'utf8');
+  const job = jobBlocks(yaml)['system-real-models'];
+  assert.match(job, /^        engine: \[node, rust\]$/m);
+  assert.match(job, /^      PLUR1BUS_MODELS_CACHE: \$\{\{ github.workspace \}\}\/\.models-cache$/m);
+  const steps = stepsOf(job).split(/(?=^      - )/m);
+  const restore = steps.findIndex(s => s.includes('uses: actions/cache/restore@'));
+  const install = steps.findIndex(s => s.includes('pnpm install --frozen-lockfile'));
+  const prepare = steps.findIndex(s => /^        run: node scripts\/ci\/prepare-real-models\.mjs$/m.test(s));
+  const recall = steps.findIndex(s => s.includes('tests/system/two-session-recall.test.ts'));
+  assert.ok(restore >= 0 && install >= 0 && prepare > Math.max(restore, install) && prepare < recall,
+    'the native reader needs verified artifacts in the restored cache before startup');
+  assert.match(steps[restore], /path: \$\{\{ github.workspace \}\}\/\.models-cache/);
+  assert.match(steps[prepare], /^        if: matrix\.engine == 'rust'$/m);
+  assert.doesNotMatch(steps[prepare], /continue-on-error|cache-hit/);
+  assert.doesNotMatch(steps[prepare] + steps[recall], /PLUR1BUS_MODELS_CACHE/);
+  assert.match(steps[recall], /--test-timeout=300000 tests\/system\/two-session-recall\.test\.ts/);
+  assert.match(steps[recall], /PLUR1BUS_REAL_MODELS: "1", PLUR1BUS_CI_RECALL_HARD_MS: "2000"/);
 });
 
 test('every workflow job is either in the gate or deliberately ungated, and job conditions match the skip policy', () => {
@@ -331,7 +352,9 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
     ['Remote FS and Tools binaries unit targets', '--bin plur1bus-remote-fs --bin plur1bus-tools', 1],
     ['Remote FS and Tools libraries unit targets', '--lib', 3],
     ['plur1bus CLI binary audit fixtures', '--bin plur1bus', 1],
-    ['plur1bus CLI binary remaining unit tests', '--bin plur1bus', 3],
+    ['plur1bus CLI binary general unit tests', '--bin plur1bus', 1],
+    ['plur1bus CLI binary repair unit tests', '--bin plur1bus', 1],
+    ['plur1bus CLI binary supervisor unit tests', '--bin plur1bus', 1],
     ['plur1bus sandbox binary unit targets', '--bin plur1bus-sandbox-limits', 2],
     ['integration targets', "--test '*'", 20],
   ]) {
@@ -341,13 +364,18 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
     assert.ok(step.includes(`cargo test --locked "\${args[@]}" ${targets} --no-fail-fast --timings`));
   }
   const audit = find('Run Rust plur1bus CLI binary audit fixtures (macOS CLI)');
-  const remaining = find('Run Rust plur1bus CLI binary remaining unit tests (macOS CLI)');
   assert.match(audit, /--timings -- --exact "\$\{audit_tests\[@\]\}"/);
-  assert.match(remaining, /--timings -- --exact\b/);
   const selected = [...audit.matchAll(/^ {12}'(audit::[^']+)'$/gm)].map(([, name]) => name);
-  const skipped = [...remaining.matchAll(/--skip '(audit::[^']+)'/g)].map(([, name]) => name);
   assert.equal(new Set(selected).size, 2);
-  assert.deepEqual(skipped.sort(), selected.sort(), 'the audit and remaining CLI phases are complementary');
+  assert.deepEqual(selected.sort(), [...auditCases].sort(), 'only the two separately run cases leave the inventory');
+  for (const group of ['general', 'repair', 'supervisor']) {
+    const step = find(`Run Rust plur1bus CLI binary ${group} unit tests (macOS CLI)`);
+    assert.ok(step.includes('read -r -a packages <<< "$SHARD_PACKAGES"'));
+    assert.ok(step.includes('for package in "${packages[@]}"; do args+=(-p "$package"); done'));
+    assert.ok(step.includes(`node scripts/ci/mac-cli-tests.mjs ${group} cargo test --locked "\${args[@]}" --bin plur1bus --no-fail-fast --timings \\`));
+    assert.match(step, /set -euo pipefail/);
+    assert.ok(step.includes(`test-run-unit-cli-${group}.log`));
+  }
   assert.match(packages, /cargo test --locked "\$\{args\[@\]\}" --tests\b/);
   assert.match(docs, /matrix\.shard == 'doctests'/);
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
@@ -633,6 +661,32 @@ test('native installation and served-stack acceptance carry the required CLI and
   assert.match(release, /name: signed-darwin-arm64\n\s+path: \|\n\s+out\/plur1bus-darwin-arm64\n\s+out\/plur1bus-tools-darwin-arm64/);
 });
 
+test('the Windows prebuild covers the exact front door package set inside the existing budgets', () => {
+  const job = jobBlocks(workflow())['front-door-windows'];
+  assert.match(job, /^    timeout-minutes: 75$/m);
+  const steps = stepsOf(job).split(/(?=^      - )/m);
+  const index = steps.findIndex(step => step.startsWith('      - name: build the Rust test binaries\n'));
+  assert.ok(index >= 0);
+  // Additional packages can change Cargo's unified features. The last build
+  // has to match the actual test command, including the selected packages.
+  const command = 'cargo test --locked --no-fail-fast -p plur1bus-core -p plur1bus-audit -p plur1bus-rpc';
+  const lines = step => step.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  assert.deepEqual(lines(steps[index]).slice(1), [
+    'timeout-minutes: 30',
+    'shell: bash',
+    'run: |',
+    'set -euo pipefail',
+    'cargo test --locked -p plur1bus-core -p plur1bus-audit -p plur1bus-tools -p plur1bus-rpc -p plur1bus --no-run',
+    `${command} --no-run`,
+  ]);
+  assert.deepEqual(lines(steps[index + 1]), [
+    '- name: front door, lock and transport (Rust)',
+    'if: ${{ !cancelled() }}',
+    'timeout-minutes: 20',
+    `run: ${command}`,
+  ]);
+});
+
 test('the front door Windows leg runs the front door suites on windows-2025 under its own selection (P4-10 A1)', () => {
   const job = jobBlocks(workflow())['front-door-windows'];
   assert.match(job, /^    runs-on: windows-2025$/m);
@@ -657,6 +711,25 @@ test('the front door Windows leg runs the front door suites on windows-2025 unde
     assert.equal(classify({ event: 'pull_request', files })['front-door'], true, String(files));
   }
   assert.equal(classify({ event: 'pull_request', files: ['packages/web/src/app.tsx'] })['front-door'], false);
+});
+
+test('core-parity checks the module map and suite owners on pull requests', () => {
+  const job = jobBlocks(workflow())['core-parity'];
+  const expression = /^    if: (.+)$/m.exec(job)[1];
+  for (const file of ['tests/system/flip1-1-shadow.test.ts', 'scripts/parity/module-map.mjs']) {
+    const flags = classify({ event: 'pull_request', files: [file] });
+    assert.equal(condition(expression, { proceed: 'true', 'ts-core': String(flags['ts-core']) }), true, file);
+  }
+  // A step may start with any property, including run or if. Match the whole
+  // check, allowing a display name and comments in either order.
+  const steps = stepsOf(job).split(/(?=^      - )/m).map(step =>
+    step.replace(/^      - +/, '        ').split('\n').filter(line => !/^\s*(?:#|$)/.test(line)));
+  for (const command of ['node scripts/parity/module-map.mjs --check', 'node --test scripts/parity/module-map.test.mjs']) {
+    const matches = steps.filter(lines => lines.some(line => line.includes(command)));
+    assert.equal(matches.length, 1, command);
+    const execution = matches[0].filter(line => !line.startsWith('        name: '));
+    assert.deepEqual(execution, ['        run: ' + command], command);
+  }
 });
 
 test('the P4-10 parity run is advisory and nightly or manual only, never on a pull request (P4-10 A3)', () => {

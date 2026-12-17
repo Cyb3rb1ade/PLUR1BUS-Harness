@@ -312,6 +312,80 @@ test("M6A-A2.5: legacy era MCP calls are audited with mcp.server.call", async ()
   }
 });
 
+for (const version of ["2026-07-28", "2025-11-25"]) {
+  test(`POST /mcp keeps memory expansion unavailable until Ü29 (${version})`, async t => {
+    const h = await setupMcp({ agentGroups: ["memory"] });
+    t.after(() => h.close());
+    const { cookie } = await loginAs(h, "mcpuser");
+    const bound = await mintBoundToken(h, cookie, "mcp");
+    const modern = version === "2026-07-28";
+    let sequence = 0;
+    async function send(name?: string, args: object = {}) {
+      const method = name ? "tools/call" : "tools/list";
+      const params = {
+        ...(name ? { name, arguments: args } : {}),
+        ...(modern ? { _meta: { "io.modelcontextprotocol/protocolVersion": version } } : {}),
+      };
+      const id = ++sequence;
+      const response = await raw(h, {
+        method: "POST", path: "/mcp",
+        headers: {
+          authorization: `Bearer ${bound.token}`,
+          accept: "application/json, text/event-stream", "content-type": "application/json",
+          "mcp-protocol-version": version,
+          ...(modern ? { "mcp-method": method } : {}),
+          ...(modern && name ? { "mcp-name": name } : {}),
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      });
+      assert.equal(response.status, 200);
+      assert.equal(response.json.id, id);
+      return response.json;
+    }
+
+    const list = await send();
+    assert.equal(list.result.resultType, modern ? "complete" : undefined);
+    const names = list.result.tools.map((tool: { name: string }) => tool.name);
+    assert.ok(names.includes("memory_recall"));
+    assert.ok(!names.includes("memory_expand"));
+    // setupMcp uses a Core double. This control checks forwarding at the HTTP
+    // boundary. The double bypasses Core RPC validation and storage.
+    const forwarded = h.core.calls.length;
+    const recall = await send("memory_recall", { query: "garden" });
+    assert.equal(recall.result.isError, false);
+    const calls = h.core.calls.slice(forwarded);
+    assert.deepEqual(calls.map(call => call.method), ["memory.recall"]);
+    const params = calls[0]!.params as { agentId: string; query: string };
+    assert.equal(params.agentId, "main");
+    assert.equal(params.query, "garden");
+
+    const id = "00000000-0000-4000-8000-000000000001";
+    const before = h.core.calls.length;
+    for (const args of [
+      { id }, { id, mode: "full" }, { id, mode: "neighbors", limit: 2 },
+      { id, mode: "reply" }, { id, mode: "full", offset: 1 },
+    ]) {
+      const start = h.audit.events.length;
+      const reply = await send("memory_expand", args);
+      assert.equal(reply.error?.code, -32601);
+      assert.equal(reply.result, undefined);
+      const events = h.audit.events.slice(start);
+      assert.ok(!events.some(event => event.action === "mcp.server.call"));
+      const denials = events.filter(event => event.action === "mcp.server.denied");
+      assert.ok(denials.length > 0);
+      for (const event of denials) {
+        const detail = event.detail as { tool?: string; reason?: string; tokenId?: string; agentId?: string };
+        assert.equal(event.target, "agent:main");
+        assert.equal(detail.agentId, "main");
+        assert.ok(detail.tokenId === bound.id);
+        assert.equal(detail.tool, "memory_expand");
+        assert.equal(detail.reason, "tool-not-found");
+      }
+    }
+    assert.deepEqual(h.core.calls.slice(before).map(call => call.method), []);
+  });
+}
+
 test("M6A-A2.5: agent_ask draws on expensive rate class and audits rate-limited denial", async () => {
   // Capacity of 1 for expensive class
   const h = await setupMcp({ expensiveCapacity: 1 });

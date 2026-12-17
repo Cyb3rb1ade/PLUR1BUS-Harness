@@ -108,8 +108,9 @@ jobs:
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true && echo "bwrap ok"
       # The workspace test build (every integration test executable of the engine links the whole store stack) does
@@ -280,8 +281,9 @@ jobs:
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true && echo "bwrap ok"
       # The workspace test build (every integration test executable of the engine links the whole store stack) does
@@ -467,8 +469,9 @@ jobs:
       - run: pnpm gen && pnpm build
       - name: install bubblewrap for the same Linux sandbox assertions
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true
       - name: build native sandbox launcher for Core assertions
@@ -946,9 +949,15 @@ jobs:
           unset GH_ENGINE_READ_TOKEN base
           pnpm install --frozen-lockfile
       - run: pnpm gen && pnpm build
+      # The five-package build can unify different Cargo features. Compile the exact
+      # front-door selection here too, so its test step can reuse those binaries.
       - name: build the Rust test binaries
         timeout-minutes: 30
-        run: cargo test --locked -p plur1bus-core -p plur1bus-audit -p plur1bus-tools -p plur1bus-rpc -p plur1bus --no-run
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p plur1bus-core -p plur1bus-audit -p plur1bus-tools -p plur1bus-rpc -p plur1bus --no-run
+          cargo test --locked --no-fail-fast -p plur1bus-core -p plur1bus-audit -p plur1bus-rpc --no-run
       # front_door in full (every scenario, the F5 handshake and both F7 stopping-order tests among them; the T-M4 squat
       # scenario is Unix only, a named gap), the job object and the console handler, LockFileEx, the transport.
       # Every test step runs even when an earlier one failed (`!cancelled()`), so each Windows proof reports; the job still
@@ -1582,8 +1591,9 @@ jobs:
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
+          source scripts/ci/ubuntu-apt-sources.sh
+          sudo apt-get update -q --no-list-cleanup "${ubuntu_apt[@]}"
+          sudo apt-get install -y -q bubblewrap "${ubuntu_apt[@]}"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --ro-bind / / --unshare-all true && echo "bwrap ok"
       - name: Install sandbox source dependencies
@@ -1661,6 +1671,8 @@ jobs:
         run: node --experimental-strip-types --conditions=source --no-warnings=ExperimentalWarning --test --test-concurrency=1 tests/core-parity/*.test.ts
       - name: module map freshness
         run: node scripts/parity/module-map.mjs --check
+      - name: module map ownership and coverage
+        run: node --test scripts/parity/module-map.test.mjs
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         with: { toolchain: "1.96.1" }

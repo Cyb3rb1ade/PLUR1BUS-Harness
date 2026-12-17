@@ -27,7 +27,7 @@ SFTP upload with server-side digest and complete readback. The fixture runs SSH
 and SFTP framing, not mocked client responses. PTY request acceptance is not
 an OS terminal or sudo acceptance test. Output contains steps and public metrics.
 
-Pins: `russh =0.64.1` with only `ring`; `russh-sftp =2.1.1`; `rand =0.10.3`.
+The spike pins `russh =0.65.1` with only `ring`, `russh-sftp =2.1.1` and `rand =0.10.3`.
 Key parsing, known_hosts and agent support are part of `russh::keys`; no separate
 legacy key crate is needed. The SFTP version is the compatible line for the
 desktop's existing exact `chrono =0.4.42`; newer SFTP lines require a coordinated

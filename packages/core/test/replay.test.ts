@@ -36,6 +36,62 @@ describe("startJournalReplay", () => {
     await r.done;
   });
 
+  it("finishes with one incomplete line and only retries it on a new replay", async () => {
+    const { l, agents, logger } = setup(2);
+    const calls: string[] = [];
+    const engine = {
+      capture({ runId }: { runId: string }) {
+        calls.push(runId);
+        if (calls.length > 1) return ok();
+        return { ...ok(), done: Promise.resolve({ stored: 0, skipped: 1, reason: "capture-incomplete" }) };
+      },
+    };
+    const start = () => startJournalReplay({
+      dir: l.journal, agents, engine: engine as any, logger, clock: () => 7,
+      signal: new AbortController().signal, parallelAgents: true,
+    });
+    const first = start();
+    await first.done;
+    assert.deepEqual(first.status(), { state: "done", passes: 1, replayed: 1, kept: 1,
+      pendingRemoval: 0, startedAt: 7, finishedAt: 7 });
+    assert.deepEqual(calls, ["journal:" + line(1).id, "journal:" + line(2).id]);
+    assert.deepEqual(readdirSync(l.journal), ["bernd.jsonl"]);
+    assert.equal(readFileSync(join(l.journal, "bernd.jsonl"), "utf8"), JSON.stringify(line(1)) + "\n");
+
+    const retry = start();
+    await retry.done;
+    assert.deepEqual(retry.status(), { state: "done", passes: 1, replayed: 1, kept: 0,
+      pendingRemoval: 0, startedAt: 7, finishedAt: 7 });
+    assert.deepEqual(calls, ["journal:" + line(1).id, "journal:" + line(2).id, "journal:" + line(1).id]);
+    assert.deepEqual(readdirSync(l.journal), []);
+  });
+
+  it("keeps one in-flight line in the replay file until the capture finishes", async () => {
+    const { l, agents, logger } = setup(1);
+    const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const engine = { capture() {
+      started.resolve();
+      return { ...ok(), done: finish.promise.then(() => ({ stored: 1, skipped: 0 })) };
+    } };
+    const run = startJournalReplay({
+      dir: l.journal, agents, engine: engine as any, logger, clock: () => 7,
+      signal: new AbortController().signal, parallelAgents: true,
+    });
+    try {
+      await Promise.race([started.promise, run.done]);
+      assert.equal(run.status().state, "replaying");
+      const file = "bernd.jsonl.replaying-" + process.pid;
+      assert.deepEqual(readdirSync(l.journal), [file]);
+      assert.equal(readFileSync(join(l.journal, file), "utf8"), JSON.stringify(line(1)) + "\n");
+    } finally {
+      finish.resolve();
+      await run.done;
+    }
+    assert.deepEqual(run.status(), { state: "done", passes: 1, replayed: 1, kept: 0,
+      pendingRemoval: 0, startedAt: 7, finishedAt: 7 });
+    assert.deepEqual(readdirSync(l.journal), []);
+  });
+
   it("reports replaying with live progress, then done with the drain's counts", async () => {
     const { l, agents, logger } = setup(3);
     let release!: () => void; const gate = new Promise<void>((res) => { release = res; });

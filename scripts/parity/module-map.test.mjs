@@ -72,6 +72,13 @@ test("file kinds", () => {
   assert.equal(classifyKind("packages/core/bench/rewind-checkpoints.ts"), "other");
 });
 
+test("the shadow, audit and attestation system suites belong to P4-21", () => {
+  const suites = systemSuites(ROOT);
+  for (const name of ["flip1-1-shadow", "flip1-2-audit", "flip1-3-attestation"]) {
+    assert.equal(suites.find(s => s.name === name + ".test.ts")?.owner, "P4-21", name);
+  }
+});
+
 test("every tests/system suite has an owner entry", () => {
   const unknown = systemSuites(ROOT).filter((s) => s.owner === "unassigned");
   assert.deepEqual(unknown, []);

@@ -7,6 +7,170 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { alive, coreBin, coreEnv, engineBin, killCore, killPid, logWarnings, selectCoreImpl, selectEngineImpl, selectEngineIn, windowsHomePids } from './helpers.ts';
 import { modelCacheSnapshot } from './model-cache-diagnostics.ts';
+import { journalDrain, journalFiles, lastReplay, slowCall } from './soak-diagnostics.ts';
+
+test('soak failure distinguishes the outstanding files without exposing their names or contents', t => {
+  const home = mkdtempSync(join(tmpdir(), 'replay-parts-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, 'state', 'journal');
+  assert.deepEqual(journalFiles(home), { ordinary: 0, replaying: 0, unreadable: 1 });
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'person.jsonl'), 'private text\n  \nsecond row');
+  writeFileSync(join(dir, 'other.jsonl.replaying-3321'), 'private content\n');
+  writeFileSync(join(dir, 'private.jsonl.replaying-later'), 'not a replay');
+  writeFileSync(join(dir, 'notes.txt'), 'not a line');
+  assert.deepEqual(journalFiles(home), { ordinary: 2, replaying: 1, unreadable: 0 });
+  mkdirSync(join(dir, 'moved.jsonl'));
+  assert.deepEqual(journalFiles(home), { ordinary: 2, replaying: 1, unreadable: 1 });
+});
+
+function replayLog(t: import('node:test').TestContext) {
+  const home = mkdtempSync(join(tmpdir(), 'replay-warnings-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const dir = join(home, 'logs'), file = join(dir, 'core.log');
+  assert.equal(lastReplay(home), null);
+  mkdirSync(dir);
+  const boot = JSON.stringify({ source: { kind: 'harness', id: 'core' }, event: 'core.process.started' });
+  const msg = (msg: string, rest = {}) => JSON.stringify({ role: 'core', msg, id: 'private-id', ...rest });
+  const finish = msg('journal: replay finished', { state: 'done', replayed: 1, kept: 1, passes: 1 });
+  const entry = msg('journal: replay start');
+  const unhandled = (reason: string) => msg('journal: capture not handled, line kept', { reason });
+  const ready = JSON.stringify({ source: { kind: 'harness', id: 'core' }, event: 'core.process.ready' });
+  const write = (...rows: string[]) => writeFileSync(file, rows.join('\n') + '\n');
+  return { home, dir, file, boot, ready, msg, finish, entry, unhandled, write };
+}
+
+test('soak failure aggregates only fixed journal outcomes since the last Core start', t => {
+  const { home, boot, ready, msg, finish, entry, unhandled, write } = replayLog(t);
+  const rows = [
+    boot, ready, entry, msg('journal: capture threw, line kept'), finish, boot, ready,
+    msg('journal: capture threw, line kept', { role: 'module' }),
+    msg('journal: not a recognized event'), entry, unhandled('capture-incomplete'),
+    entry, msg('journal: replayed'), finish,
+  ];
+  write(...rows);
+  const expected = { starts: 2, handled: 1, incomplete: 1, busy: 0, other: 0, threw: 0,
+    skippedFile: 0, invalidLine: 0, result: { state: 'done', replayed: 1, kept: 1, passes: 1 } };
+  assert.deepEqual(lastReplay(home), expected);
+  // A new ready event still delimits the Core if its start message was missing.
+  write(ready, entry, finish, ready, entry);
+  assert.deepEqual(lastReplay(home), { ...expected, starts: 1, handled: 0, incomplete: 0, result: null });
+  rows.push(entry, unhandled('engine-busy'), unhandled('private reason'),
+    msg('journal: capture threw, line kept', { err: 'private details' }),
+    msg('journal: torn tail kept'), msg('journal: file skipped this start'));
+  write(...rows);
+  assert.deepEqual(lastReplay(home), { ...expected, starts: 3, busy: 1, other: 1, threw: 1,
+    skippedFile: 1, invalidLine: 1, result: null });
+  const skipped = [
+    'journal: oversize line kept', 'journal: torn tail kept', 'journal: unparseable line kept',
+    'journal: agent not registered, line kept',
+  ];
+  for (const reason of [...skipped, 'journal: file skipped this start', 'journal: replay start']) {
+    write(ready, finish, msg(reason));
+    const sample = lastReplay(home)!;
+    assert.equal(sample.result, null);
+    assert.equal(sample.invalidLine, Number(skipped.includes(reason)));
+    assert.equal(sample.skippedFile, Number(reason === 'journal: file skipped this start'));
+  }
+});
+
+test('soak failure rejects missing Core boundaries and untrusted summaries', t => {
+  const { home, boot, ready, msg, finish, entry, write } = replayLog(t);
+  for (const partial of [
+    [entry], [boot, entry], [boot, ready, '{bad', entry],
+    [ready, entry, finish, boot],
+    [boot, entry, JSON.stringify({ source: { id: 'core' }, event: 'core.process.ready' })],
+    [boot, entry, JSON.stringify({ source: { kind: 'harness', id: 'other' }, event: 'core.process.ready' })],
+  ]) {
+    write(...partial);
+    assert.equal(lastReplay(home), null);
+  }
+  const ok = { state: 'done', replayed: 1, kept: 1, passes: 1 };
+  for (const bad of [{ state: 'private' }, { kept: -1 }, { passes: 'private' }, { replayed: {} }, { kept: 0.5 }, { kept: Number.MAX_SAFE_INTEGER + 1 }]) {
+    write(ready, entry, finish, msg('journal: replay finished', { ...ok, ...bad }));
+    assert.equal(lastReplay(home)?.result, null);
+  }
+  write(ready, entry, msg('journal: replay failed', { message: 'private' }));
+  assert.deepEqual(lastReplay(home)?.result, { state: 'failed' });
+  write(ready, entry, msg('journal: replay finished', { ...ok, state: 'aborted' }));
+  assert.deepEqual(lastReplay(home)?.result, { ...ok, state: 'aborted' });
+});
+
+test('soak failure reads a bounded complete tail from a regular Core log only', t => {
+  const { home, dir, file, ready, entry, finish, write } = replayLog(t);
+  writeFileSync(file, [ready, entry, finish].join('\n'));
+  assert.equal(lastReplay(home), null);
+  const large = JSON.stringify({ notes: 'x'.repeat(1024 * 1024) });
+  write(ready, entry, large);
+  assert.equal(lastReplay(home), null);
+  write(large, ready, entry, finish);
+  assert.equal(lastReplay(home)?.starts, 1);
+  assert.deepEqual(lastReplay(home)?.result, { state: 'done', replayed: 1, kept: 1, passes: 1 });
+  if (process.platform !== 'win32') {
+    const target = join(dir, 'unrelated');
+    writeFileSync(target, [ready, entry, finish].join('\n') + '\n');
+    rmSync(file);
+    symlinkSync(target, file);
+    assert.equal(lastReplay(home), null);
+  }
+});
+
+test('soak drain records the latest observation without extra polls or CLI calls', () => {
+  const calls: string[] = [];
+  const lines = [136, 4, 0, 0, 2, 0, 0, 0];
+  const ready = [false, true, true, true, true];
+  const backlog: unknown[] = ['warn', 'fail', 'private status detail', 'ok'];
+  const observed = journalDrain(
+    () => { calls.push('lines'); return lines.shift()!; },
+    () => { calls.push('ready'); return ready.shift()!; },
+    () => { calls.push('backlog'); return backlog.shift(); },
+  );
+  assert.deepEqual(observed.report(), { samples: 0, remaining: null, minimum: null, empty: 0, ready: 0, last: 'none' });
+  const stages = ['pending', 'pending', 'not-ready', 'warn', 'pending', 'fail', 'unknown', 'ok'];
+  const observations: Array<[number, number, number, number]> = [
+    [136, 136, 0, 0], [4, 4, 0, 0], [0, 0, 1, 0], [0, 0, 2, 1],
+    [2, 0, 2, 1], [0, 0, 3, 2], [0, 0, 4, 3], [0, 0, 5, 4],
+  ];
+  for (const [index, last] of stages.entries()) {
+    assert.equal(observed.check(), last === 'ok');
+    const [remaining, minimum, empty, ready] = observations[index]!;
+    assert.deepEqual(observed.report(), { samples: index + 1, remaining, minimum, empty, ready, last });
+    assert.doesNotMatch(JSON.stringify(observed.report()), /private status detail/);
+  }
+  assert.deepEqual(calls, ['lines', 'lines', 'lines', 'ready', 'lines', 'ready', 'backlog', 'lines',
+    'lines', 'ready', 'backlog', 'lines', 'ready', 'backlog', 'lines', 'ready', 'backlog']);
+});
+
+test('soak drain propagates the exact error and names only the interrupted check', () => {
+  for (const step of ['lines', 'core', 'backlog']) {
+    const failure = new Error('private content');
+    let initial = true;
+    const value = <T>(name: string, result: T): T => {
+      if (step === name) throw failure;
+      return result;
+    };
+    const observed = journalDrain(() => initial ? 8 : value('lines', 0), () => value('core', true), () => value('backlog', 'ok'));
+    assert.equal(observed.check(), false);
+    initial = false;
+    assert.throws(observed.check, error => error === failure);
+    assert.deepEqual(observed.report(), {
+      samples: 2, remaining: step === 'lines' ? null : 0, minimum: step === 'lines' ? 8 : 0,
+      empty: step === 'lines' ? 0 : 1, ready: step === 'backlog' ? 1 : 0, last: step,
+    });
+    assert.doesNotMatch(JSON.stringify(observed.report()), /private content/);
+  }
+});
+
+test('soak timeout identifies the planned outage and response class without response content', () => {
+  const reply = { journaled: true, stored: 0, detail: 'private content' };
+  assert.deepEqual(slowCall(null, { stored: 1 }), { restart: 'none', answer: 'stored' });
+  assert.deepEqual(slowCall({ adopt: true }, reply), { restart: 'adopt', answer: 'journaled' });
+  assert.deepEqual(slowCall({ adopt: false }, reply), { restart: 'respawn', answer: 'journaled' });
+  assert.deepEqual(slowCall(null, { journaled: 1, stored: '1' }), { restart: 'none', answer: 'other' });
+  assert.deepEqual(slowCall(null, { journaled: true, stored: 1 }), { restart: 'none', answer: 'journaled' });
+  assert.deepEqual(slowCall({ adopt: false }, { stored: 2 }), { restart: 'respawn', answer: 'other' });
+  assert.deepEqual(slowCall(null, null), { restart: 'none', answer: 'other' });
+});
 
 test('logWarnings keeps the last warnings and errors of every log file, cut short, and nothing else', () => {
   const root = mkdtempSync(join(tmpdir(), 'p1b-log-warnings-'));
