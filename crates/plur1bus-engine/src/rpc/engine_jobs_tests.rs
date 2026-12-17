@@ -4428,8 +4428,8 @@ fn ue9_jobs_that_publish_card_text_skip_a_store_with_the_newer_columns() {
                 .iter()
                 .any(|name| f.workspace.join(name).exists());
         // consolidate-daily still runs its deterministic maintenance.
-        let maintained = *job != JobName::ConsolidateDaily
-            || run["counts"].get("expiredDeleted").is_some();
+        let maintained =
+            *job != JobName::ConsolidateDaily || run["counts"].get("expiredDeleted").is_some();
         if run["outcome"] != skipped
             || run["reason"] != reason
             || again["reason"] != reason
