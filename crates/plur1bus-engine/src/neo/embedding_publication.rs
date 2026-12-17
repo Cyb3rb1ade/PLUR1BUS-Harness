@@ -45,11 +45,15 @@ fn file(change: &Json) -> Result<String, StoreError> {
     }
     Ok(name)
 }
-fn latest(rows: Vec<Json>, file: &str) -> Result<Vec<Json>, StoreError> {
+/// The latest row of each ID, borrowed: the last one for the queue, by time for targets.
+fn latest<'a>(rows: &'a [Json], file: &str) -> Result<HashMap<JsString, &'a Json>, StoreError> {
     if file == QUEUE {
-        embedding_plan::latest_queue(rows)
+        embedding_plan::latest_queue_positions(rows)?
+            .into_iter()
+            .map(|p| Ok((journal_io::id(&rows[p])?, &rows[p])))
+            .collect()
     } else {
-        journal_io::latest(rows)
+        journal_io::latest_refs(rows)
     }
 }
 fn validate_change(change: &Json, ctx: &RequestContext) -> Result<(), StoreError> {
@@ -117,17 +121,15 @@ pub(super) fn preflight(
     }
     for name in TARGETS.into_iter().chain([QUEUE]) {
         let bytes = journal_io::bytes(session.dir, name, cancel)?.unwrap_or_default();
-        let rows = journal_io::parse_rows(&bytes, cancel)?;
+        // RY-B4: parsed from the verified offset of the last read; the latest rows are borrowed.
+        let rows = journal_io::parse_rows_of(session.dir, name, &bytes, cancel)?;
         let mut count = rows.len();
-        let current: HashMap<_, _> = latest(rows, name)?
-            .into_iter()
-            .map(|r| Ok((journal_io::id(&r)?, r)))
-            .collect::<Result<_, StoreError>>()?;
+        let current = latest(&rows, name)?;
         let mut length = bytes.len();
         for change in changes.iter().filter(|c| file(c).is_ok_and(|f| f == name)) {
             let before = field(change, "before")?;
             let after = field(change, "after")?;
-            let row = current
+            let row = *current
                 .get(&journal_io::id(before)?)
                 .ok_or(StoreError::Corrupt)?;
             if row != before && row != after {
@@ -212,15 +214,12 @@ pub(super) fn resume(session: &Session<'_>, cancel: &Cancel) -> Result<usize, En
                         .truncate_jsonl_tail(name, bytes.len() as u64, committed as u64)?;
                 }
             }
-            let current: HashMap<_, _> =
-                latest(journal_io::rows(session.dir, name, cancel)?, name)?
-                    .into_iter()
-                    .map(|r| Ok((journal_io::id(&r)?, r)))
-                    .collect::<Result<_, StoreError>>()?;
+            let rows = journal_io::shared_rows(session.dir, name, cancel)?;
+            let current = latest(&rows, name)?;
             let mut needs_recovery_sync = false;
             for change in relevant {
                 let after = field(change, "after")?;
-                if current.get(&journal_io::id(after)?) == Some(after) {
+                if current.get(&journal_io::id(after)?).copied() == Some(after) {
                     needs_recovery_sync = true;
                 } else {
                     check()?;
@@ -255,23 +254,14 @@ fn indices(
     changes: &[Json],
     cancel: &Cancel,
 ) -> Result<(String, Json), EngineError> {
-    let mut candidates = journal_io::rows(dir, "candidate-index.jsonl", cancel)?;
-    candidates.extend(journal_io::rows(dir, TARGETS[0], cancel)?);
+    // RY-B4: both projections advance from the verified offsets of their previous results.
+    let mut extra = Vec::new();
     for change in changes {
         if file(change)? == TARGETS[0] {
-            candidates.push(field(change, "after")?.clone());
+            extra.push(field(change, "after")?.clone());
         }
     }
-    let mut index = String::new();
-    for candidate in journal_io::latest(candidates)? {
-        if let Some(row) = super::candidate_index::project(&candidate)? {
-            index.push_str(&write_json(&row));
-            index.push('\n');
-            if index.len() > journal_io::MAX_BYTES {
-                return Err(StoreError::Corrupt.into());
-            }
-        }
-    }
+    let index = super::candidate_projection::rebuild(dir, &extra, cancel)?;
     let mut records = super::journal_index::project(dir, cancel)?;
     let mut queue = field(&records, "embeddingQueue")?.clone();
     let mut statuses = field(&queue, "statuses")?.clone();

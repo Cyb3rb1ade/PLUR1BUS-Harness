@@ -14,10 +14,6 @@ pub(super) struct SourceProof {
     digest: [u8; 32],
 }
 impl SourceProof {
-    pub(super) fn digest(&self) -> [u8; 32] {
-        self.digest
-    }
-
     /// Returns bytes for the caller's ACL checks; reading is not itself authorization.
     pub(super) fn read(
         dir: &TrustedDirectory,
@@ -40,7 +36,12 @@ impl SourceProof {
             modified,
             digest: Sha256::digest(&bytes).into(),
         };
-        proof.verify(dir, name, &bytes)?;
+        // RY-B4: the digest was just taken from these bytes, so hashing them again to
+        // compare it with itself is skipped; the file checks of `verify` all still run.
+        if !proof.same_file(dir, name)? {
+            return Err(StoreError::UntrustedPath.into());
+        }
+        dir.assert_unchanged()?;
         Ok(Some((proof, bytes)))
     }
     pub(super) fn verify(
@@ -49,20 +50,23 @@ impl SourceProof {
         name: &str,
         bytes: &[u8],
     ) -> Result<(), EngineError> {
-        if regular_file_identity(&dir.open_file(name)?)? != self.identity
-            || regular_file_identity(&self.file)? != self.identity
-            || self
-                .file
-                .metadata()
-                .map_err(StoreError::from)?
-                .modified()
-                .map_err(StoreError::from)?
-                != self.modified
-            || <[u8; 32]>::from(Sha256::digest(bytes)) != self.digest
-        {
+        if !self.same_file(dir, name)? || <[u8; 32]>::from(Sha256::digest(bytes)) != self.digest {
             return Err(StoreError::UntrustedPath.into());
         }
         dir.assert_unchanged()?;
         Ok(())
+    }
+    fn same_file(&self, dir: &TrustedDirectory, name: &str) -> Result<bool, EngineError> {
+        Ok(
+            regular_file_identity(&dir.open_file(name)?)? == self.identity
+                && regular_file_identity(&self.file)? == self.identity
+                && self
+                    .file
+                    .metadata()
+                    .map_err(StoreError::from)?
+                    .modified()
+                    .map_err(StoreError::from)?
+                    == self.modified,
+        )
     }
 }

@@ -19,6 +19,8 @@ mod neo_capture_journal;
 mod neo_capture_journal_edges;
 #[path = "../neo_capture_journal_parity.rs"]
 mod neo_capture_journal_parity;
+#[path = "../neo_capture_offsets.rs"]
+mod neo_capture_offsets;
 #[path = "../neo_correction_effects.rs"]
 mod neo_correction_effects;
 #[path = "../neo_derived.rs"]

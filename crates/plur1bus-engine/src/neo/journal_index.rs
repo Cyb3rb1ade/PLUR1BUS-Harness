@@ -16,7 +16,18 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
+#[path = "journal_index_offsets.rs"]
+mod offsets;
+
+/// The `record-index.json` projection of the current sources (RY-B4: advanced from the
+/// verified offsets of the previous projection when its file and sources allow it).
 pub(super) fn project(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, EngineError> {
+    offsets::project(dir, cancel)
+}
+
+/// The projection computed from the complete files, as before RY-B4. Every result of
+/// [`project`] equals this one; debug builds compare them.
+pub(super) fn project_full(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, EngineError> {
     let old = match journal_io::bytes(dir, "record-index.json", cancel)? {
         Some(bytes) => parse_json(std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?)
             .map_err(|_| StoreError::Corrupt)?,
