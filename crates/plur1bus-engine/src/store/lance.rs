@@ -995,6 +995,12 @@ impl Store {
             .iter()
             .any(|field| super::plugin_columns::contains(field.name()))
     }
+    /// A text or summary patch of a table with plugin columns runs on a checked
+    /// snapshot; every other patch, and every table without plugin columns, takes
+    /// the backend's own update with its default conflict retries.
+    pub(super) fn snapshot_bound_content(&self, patch: &RowPatch) -> bool {
+        (patch.text.is_some() || patch.summary.is_some()) && self.has_plugin_columns()
+    }
     /// True when the table carries a column added by newer plugin versions
     /// (R-Ü9-5). Native content reads refuse such a store until Ü24 and Ü15.
     pub fn carries_unverified_origin(&self) -> bool {
@@ -1279,7 +1285,7 @@ impl Store {
         if patch.vector.is_some() || text_changed {
             values.extend(super::plugin_columns::clear_context_header(&self.schema));
         }
-        if (patch.text.is_some() || patch.summary.is_some()) && self.has_plugin_columns() {
+        if self.snapshot_bound_content(patch) {
             return self.maintain_lexical(self.executor.run(super::plugin_columns::patch_content(
                 self.table.clone(),
                 self.schema.clone(),

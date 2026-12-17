@@ -560,3 +560,45 @@ fn ue9_a_new_vector_or_text_clears_the_context_header_and_metadata_keeps_it() {
         }
     }
 }
+
+/// Only tables that carry a plugin column take the snapshot-bound content patch
+/// and capture rollback; a table without one keeps the backend's own update and
+/// delete with their default conflict retries, as on `main`. No result differs
+/// between the two paths without a concurrent writer, so the routing predicate
+/// is pinned here.
+#[test]
+fn ue9_only_tables_with_plugin_columns_take_the_snapshot_bound_paths() {
+    use super::OpenMode;
+    use plugin_store::{make_fixture, Form};
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let identity = serde_json::from_value(serde_json::json!({
+        "provider": "fixture", "model": "plain-patch", "revision": "1", "dimension": 384,
+        "normalization": "l2", "prefixScheme": "fixture", "instruction": "", "dtype": "f32",
+        "tokenCap": null, "pooling": "mean", "artifacts": [],
+    }))
+    .unwrap();
+    let plain = Store::create(&root.path().join("agent"), &identity, 384).unwrap();
+    let text = RowPatch {
+        text: Some("changed".into()),
+        ..RowPatch::default()
+    };
+    let metadata = RowPatch {
+        category: Some("changed".into()),
+        ..RowPatch::default()
+    };
+    assert!(!plain.has_plugin_columns());
+    assert!(!plain.snapshot_bound_content(&text));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for form in [Form::Current, Form::CurrentNull, Form::UpgradedBase] {
+        let base = root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join(format!("{form:?}"));
+        rt.block_on(make_fixture(&base, form, false));
+        let store = Store::open(&base, OpenMode::ReadWrite, None).unwrap();
+        assert!(store.has_plugin_columns(), "{form:?}");
+        assert!(store.snapshot_bound_content(&text), "{form:?}");
+        assert!(!store.snapshot_bound_content(&metadata), "{form:?}");
+    }
+}
