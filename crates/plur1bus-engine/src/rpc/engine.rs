@@ -12,6 +12,9 @@ mod engine_capture;
 mod engine_jobs;
 #[path = "engine_memory.rs"]
 mod engine_memory;
+#[path = "engine_origin.rs"]
+mod engine_origin;
+pub(super) use engine_origin::REASON as ORIGIN_UNVERIFIED;
 #[path = "engine_recall.rs"]
 mod engine_recall;
 pub(crate) use engine_recall::host_timezone;
@@ -109,7 +112,17 @@ impl ProcessEngine {
         let base = self
             .configured_store_base()
             .ok_or_else(|| self.unavailable.error())?;
+        engine_origin::require_verified_origin(self, &query.principal, &query.agent)?;
         engine_recall::compare(self, base, query, options, cancel)
+    }
+
+    /// R-Ü9-5 for a direct `engine.memory.expand` call; `None` keeps the
+    /// server's previous answer.
+    pub(super) fn expand_origin_refusal(&self, params: &Value) -> Option<EngineError> {
+        if self.closed.load(Ordering::Acquire) || self.configured_store_base().is_none() {
+            return None;
+        }
+        engine_origin::expand_refusal(self, params)
     }
 
     /// Run a job admitted by the native host for its bound principal. The legacy
@@ -856,6 +869,11 @@ impl Engine for ProcessEngine {
     ) -> Result<RecallResult, EngineError> {
         if !self.closed.load(Ordering::Acquire) {
             if let Some(base) = self.live_stores.configured_base() {
+                // Both algorithms return their empty abort reply at entry; a
+                // cancelled call never reaches the stores (R-Ü9-5 otherwise).
+                if !cancel.is_cancelled() {
+                    engine_origin::require_verified_origin(self, &query.principal, &query.agent)?;
+                }
                 return if query.warm_only == Some(true) {
                     engine_warm::run(self, base, &query, &options, cancel)
                 } else {

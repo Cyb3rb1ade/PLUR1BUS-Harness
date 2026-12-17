@@ -954,6 +954,12 @@ impl Store {
         }
         Ok(())
     }
+    /// True when the table carries a column added by newer plugin versions
+    /// (R-Ü9-5). Native content reads refuse such a store until Ü24 and Ü15.
+    pub fn carries_unverified_origin(&self) -> bool {
+        super::plugin_columns::origin_unverified(&self.schema)
+    }
+
     /// Merge rows on their ID; success is returned only after Lance commits.
     pub fn upsert(&self, rows: &[MemoryRow]) -> Result<(), StoreError> {
         self.upsert_checked(rows, None)

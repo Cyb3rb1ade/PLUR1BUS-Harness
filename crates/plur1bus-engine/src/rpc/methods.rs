@@ -125,6 +125,14 @@ impl From<EngineError> for WireError {
             {
                 Self::response_too_large()
             }
+            // R-Ü9-5: a typed refusal until Ü24 and Ü15, never a generic one.
+            EngineError::NotAvailable { reason } if reason == super::engine::ORIGIN_UNVERIFIED => {
+                Self::application(
+                    "E_NOT_AVAILABLE",
+                    super::engine::ORIGIN_UNVERIFIED,
+                    super::engine::ORIGIN_UNVERIFIED,
+                )
+            }
             EngineError::NotAvailable { reason } => Self::application(
                 "E_NOT_AVAILABLE",
                 match reason.as_str() {

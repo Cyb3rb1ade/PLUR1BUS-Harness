@@ -35,6 +35,15 @@ const EXTRAS: [(&str, &str, &str); 6] = [
     ),
 ];
 
+/// R-Ü9-5: any of the six newer columns marks a table whose origin and
+/// confidentiality the engine does not evaluate before Ü24 and Ü15.
+pub(super) fn origin_unverified(schema: &Schema) -> bool {
+    schema
+        .fields()
+        .iter()
+        .any(|field| EXTRAS.iter().any(|&(column, _, _)| column == field.name()))
+}
+
 pub(super) fn contains(name: &str) -> bool {
     CONTEXT.contains(&name)
         || SPEAKERS.contains(&name)
