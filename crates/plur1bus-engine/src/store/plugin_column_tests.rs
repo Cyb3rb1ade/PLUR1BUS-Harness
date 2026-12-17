@@ -40,6 +40,9 @@ fn d139_private_successor_uses_only_the_verified_original_and_same_owner() {
                         a.as_ref(),
                         &arrow_array::StringArray::from(vec![""]) as &dyn arrow_array::Array
                     );
+                } else if field == "text" && plugin_store::CONTEXT_SLOTS.contains(&i) {
+                    // R-Ü9-7: a rewritten text carries no context header.
+                    assert!(plugin_store::cleared_context(a), "{form:?} column {i}");
                 } else {
                     assert_eq!(a, b, "{form:?} column {i}");
                 }
@@ -419,4 +422,141 @@ fn d139_patch_and_batch_lookup_do_not_confuse_backslash_ids() {
     assert_eq!(rows[&row.id].text, "replacement");
     assert_eq!(rows[&other.id].text, other.text);
     assert_eq!(store.get(&row.id).unwrap().unwrap().id, row.id);
+}
+
+/// The six newer plugin columns of one row, as stored.
+fn newer_values(path: &std::path::Path, id: &str) -> serde_json::Value {
+    use futures::TryStreamExt;
+    use lancedb::query::{ExecutableQuery, QueryBase, Select};
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(path.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        let batches = table
+            .query()
+            .select(Select::columns(&plugin_store::NEW_FIELDS))
+            .only_if(format!("id = '{id}'"))
+            .execute()
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        let mut rows = Vec::new();
+        for batch in &batches {
+            rows.extend(super::row::json_rows(batch).unwrap());
+        }
+        assert_eq!(rows.len(), 1);
+        rows.pop().unwrap()
+    })
+}
+
+fn assert_header_cleared(after: &serde_json::Value, before: &serde_json::Value, label: &str) {
+    assert_eq!(after["embeddingContextHeader"], "", "{label}");
+    assert_eq!(
+        after["embeddingContextVersion"].as_f64(),
+        Some(0.),
+        "{label}"
+    );
+    for name in [
+        "reminderDeliveryChannel",
+        "reminderQuestionText",
+        "addressedToAgent",
+    ] {
+        assert_eq!(after[name], before[name], "{label} {name}");
+    }
+}
+
+/// R-Ü9-7: a vector this engine writes (re-embedding patch, full-row upsert,
+/// correction successor) or a text rewrite clears the context header and
+/// version. Metadata edits keep them, and the other four columns stay.
+#[test]
+fn ue9_a_new_vector_or_text_clears_the_context_header_and_metadata_keeps_it() {
+    use super::OpenMode;
+    use plugin_store::{make_fixture, Form, ID};
+    let temp = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for form in [Form::Current, Form::UpgradedBase, Form::UpgradedPrevious] {
+        for case in ["patch-vector", "upsert-vector", "patch-text", "successor"] {
+            let base = temp
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join(format!("{form:?}-{case}"));
+            rt.block_on(make_fixture(&base, form, false));
+            let store = Store::open(&base, OpenMode::ReadWrite, None).unwrap();
+            let before = newer_values(&base, ID);
+            assert_ne!(before["embeddingContextHeader"], "", "{form:?}");
+            // Metadata only: everything stays.
+            store
+                .patch(
+                    ID,
+                    &RowPatch {
+                        confirmed: Some(true),
+                        ..RowPatch::default()
+                    },
+                )
+                .unwrap();
+            let mut counted = store.get(ID).unwrap().unwrap();
+            counted.importance = serde_json::Number::from_f64(0.9).unwrap();
+            store.upsert(std::slice::from_ref(&counted)).unwrap();
+            assert_eq!(newer_values(&base, ID), before, "{form:?} metadata");
+            let label = format!("{form:?} {case}");
+            let changed = match case {
+                "patch-vector" => {
+                    store
+                        .patch(
+                            ID,
+                            &RowPatch {
+                                vector: Some(vec![0., 1., 0., 0.]),
+                                ..RowPatch::default()
+                            },
+                        )
+                        .unwrap();
+                    ID.to_owned()
+                }
+                "upsert-vector" => {
+                    let mut next = store.get(ID).unwrap().unwrap();
+                    next.vector = vec![0., 0., 1., 0.];
+                    store.upsert(std::slice::from_ref(&next)).unwrap();
+                    ID.to_owned()
+                }
+                "patch-text" => {
+                    store
+                        .patch(
+                            ID,
+                            &RowPatch {
+                                text: Some("A rewritten synthetic text".into()),
+                                ..RowPatch::default()
+                            },
+                        )
+                        .unwrap();
+                    ID.to_owned()
+                }
+                _ => {
+                    let old = store.get(ID).unwrap().unwrap();
+                    let mut next = old.clone();
+                    next.id = "00000000-0000-4000-8000-000000000061".into();
+                    next.previous_version = ID.into();
+                    next.vector = vec![0., 0., 0., 1.];
+                    store.upsert_successor(&old, &next).unwrap();
+                    assert_eq!(newer_values(&base, ID), before, "{label} predecessor");
+                    next.id
+                }
+            };
+            let after = newer_values(&base, &changed);
+            assert_header_cleared(&after, &before, &label);
+            let message = if case == "patch-text" {
+                serde_json::json!("")
+            } else {
+                before["sourceMessageId"].clone()
+            };
+            assert_eq!(after["sourceMessageId"], message, "{label}");
+        }
+    }
 }

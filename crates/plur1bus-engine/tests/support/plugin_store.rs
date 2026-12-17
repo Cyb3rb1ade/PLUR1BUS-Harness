@@ -7,7 +7,7 @@
 
 use super::arrow_schema;
 use arrow_array::{
-    ArrayRef, BooleanArray, FixedSizeListArray, Float32Array, Float64Array, RecordBatch,
+    Array, ArrayRef, BooleanArray, FixedSizeListArray, Float32Array, Float64Array, RecordBatch,
     RecordBatchIterator, StringArray,
 };
 use arrow_schema::{DataType, Field, Schema};
@@ -380,6 +380,29 @@ pub(super) fn copy_and_hash(source: &Path, target: Option<&Path>) -> String {
     let mut sha = Sha256::new();
     walk(source, target, &mut sha);
     format!("{:x}", sha.finalize())
+}
+
+/// Positions of `embeddingContextHeader` and `embeddingContextVersion` in
+/// `physical_row` on a table with all sixteen plugin columns.
+pub(super) const CONTEXT_SLOTS: [usize; 2] = [14, 15];
+
+/// R-Ü9-7: an empty header or a zero version, never NULL.
+pub(super) fn cleared_context(column: &ArrayRef) -> bool {
+    match column.data_type() {
+        DataType::Utf8 => column
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .is_some_and(|a| !a.is_null(0) && a.value(0).is_empty()),
+        DataType::Float64 => column
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .is_some_and(|a| !a.is_null(0) && a.value(0) == 0.),
+        DataType::Int64 => column
+            .as_any()
+            .downcast_ref::<arrow_array::Int64Array>()
+            .is_some_and(|a| !a.is_null(0) && a.value(0) == 0),
+        _ => false,
+    }
 }
 
 pub(super) async fn physical_row(path: &Path, id: &str) -> (Arc<Schema>, Vec<ArrayRef>) {

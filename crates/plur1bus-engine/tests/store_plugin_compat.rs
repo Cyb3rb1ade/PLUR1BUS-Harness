@@ -237,7 +237,13 @@ fn d139_current_provenance_survives_metadata_and_detaches_only_on_content_change
         let (schema, after) = rt.block_on(physical_row(&copy, ID));
         assert_eq!(schema, before.0);
         for (index, column) in after.iter().enumerate() {
-            if index == 10 {
+            if update_text && plugin_store::CONTEXT_SLOTS.contains(&index) {
+                // R-Ü9-7: a rewritten text carries no context header.
+                assert!(
+                    plugin_store::cleared_context(column),
+                    "{form:?} column {index}"
+                );
+            } else if index == 10 {
                 assert!(!column.is_null(0));
                 assert_eq!(
                     column

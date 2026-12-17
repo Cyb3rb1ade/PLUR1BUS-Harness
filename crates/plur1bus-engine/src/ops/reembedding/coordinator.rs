@@ -991,6 +991,42 @@ fn manifest_matches(existing: &Json, tables: &[Json]) -> bool {
                 .is_some_and(|(w, s)| w <= s)
     })
 }
+fn without_context_header(row: &Json) -> Json {
+    match row {
+        Json::Object(fields) => Json::Object(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    let cleared = if *key
+                        == crate::text::js::JsString::from("embeddingContextHeader")
+                    {
+                        Json::String(crate::text::js::JsString::from(""))
+                    } else if *key == crate::text::js::JsString::from("embeddingContextVersion") {
+                        Json::Number("0".into())
+                    } else {
+                        value.clone()
+                    };
+                    (key.clone(), cleared)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+/// Exact text, or the same number below 2^53 where `0` and `0.0` are one value.
+/// Larger integers must match digit for digit (JS doubles cannot tell them apart).
+fn same_version(left: Option<&Json>, right: Option<&Json>) -> bool {
+    match (left, right) {
+        (Some(Json::Number(a)), Some(Json::Number(b))) => {
+            a == b
+                || matches!(
+                    (a.parse::<f64>(), b.parse::<f64>()),
+                    (Ok(x), Ok(y)) if x == y && x.abs() < 9_007_199_254_740_992.
+                )
+        }
+        (left, right) => left == right,
+    }
+}
 fn compare_readback(source: &[Json], target: &[Json], dim: u64) -> Result<(), CoordinatorError> {
     if source.len() != target.len() {
         return Err(invalid("target readback row count mismatch"));
@@ -1005,8 +1041,12 @@ fn compare_readback(source: &[Json], target: &[Json], dim: u64) -> Result<(), Co
         let target = by_id
             .get(&text(row, "id")?)
             .ok_or(invalid("target readback missing row"))?;
-        if field(row, "embeddingContextVersion") != field(target, "embeddingContextVersion")
-            || stable_non_vector_hash(row)? != stable_non_vector_hash(target)?
+        // R-Ü9-7: the target carries no context header for the new vector.
+        let row = &without_context_header(row);
+        if !same_version(
+            field(row, "embeddingContextVersion"),
+            field(target, "embeddingContextVersion"),
+        ) || stable_non_vector_hash(row)? != stable_non_vector_hash(target)?
         {
             return Err(invalid("target readback metadata mismatch"));
         }

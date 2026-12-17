@@ -1121,6 +1121,15 @@ impl Store {
                 values.push(("sourceMessageId".to_owned(), "''".to_owned()));
             }
         }
+        // R-Ü9-7: a new vector, or a text rewrite that implies one, is computed
+        // without a context header.
+        let text_changed = patch
+            .text
+            .as_ref()
+            .is_some_and(|text| previous.is_none_or(|old| &old.text != text));
+        if patch.vector.is_some() || text_changed {
+            values.extend(super::plugin_columns::clear_context_header(&self.schema));
+        }
         if patch.text.is_some() || patch.summary.is_some() {
             return self.maintain_lexical(self.executor.run(super::plugin_columns::patch_content(
                 self.table.clone(),

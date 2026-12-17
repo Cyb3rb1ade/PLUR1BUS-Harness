@@ -179,10 +179,34 @@ fn row_hash(row: &Value) -> Result<String, BackendError> {
 // Keep the JS-compatible digest intact. It alone cannot distinguish adjacent
 // Int64 context versions on stores that acquired the column through an upgrade.
 fn same_metadata(left: &Value, right: &Value) -> Result<bool, BackendError> {
-    Ok(
-        left.get("embeddingContextVersion") == right.get("embeddingContextVersion")
-            && row_hash(left)? == row_hash(right)?,
-    )
+    Ok(same_version(
+        left.get("embeddingContextVersion"),
+        right.get("embeddingContextVersion"),
+    ) && row_hash(left)? == row_hash(right)?)
+}
+/// R-Ü9-7: a re-embedded row carries no plugin context header. The new vector
+/// is computed from the row text alone, as the plugin does for copies without
+/// a header since 7.25.3. Only the columns a row already has are touched.
+pub(crate) fn without_context_header(row: &Value) -> Value {
+    let mut row = row.clone();
+    if let Some(object) = row.as_object_mut() {
+        if object.contains_key("embeddingContextHeader") {
+            object.insert("embeddingContextHeader".into(), json!(""));
+        }
+        if object.contains_key("embeddingContextVersion") {
+            object.insert("embeddingContextVersion".into(), json!(0));
+        }
+    }
+    row
+}
+/// The same JSON value, or the same number below 2^53 where an integer and a
+/// float column read back as one value. Larger integers must match exactly.
+fn same_version(left: Option<&Value>, right: Option<&Value>) -> bool {
+    left == right
+        || matches!(
+            (left.and_then(Value::as_f64), right.and_then(Value::as_f64)),
+            (Some(x), Some(y)) if x == y && x.abs() < 9_007_199_254_740_992.
+        )
 }
 fn dimensions(schema: &Schema) -> Result<usize, BackendError> {
     match schema
@@ -678,7 +702,7 @@ impl GenerationBackend {
             if !seen.insert(id) {
                 return Err(BackendError::Invalid);
             }
-            let mut normalized = row.clone();
+            let mut normalized = without_context_header(row);
             normalized["vector"] = json!(vector(row, dim)?);
             ids.push(id.to_owned());
             rows.push(normalized);
@@ -778,7 +802,7 @@ impl GenerationBackend {
                     let original = originals
                         .get(row["id"].as_str().ok_or(BackendError::Drift)?)
                         .ok_or(BackendError::Drift)?;
-                    if !same_metadata(original, row)? {
+                    if !same_metadata(&without_context_header(original), row)? {
                         return Err(BackendError::Drift);
                     }
                 }

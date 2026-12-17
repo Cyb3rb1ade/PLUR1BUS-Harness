@@ -299,8 +299,10 @@ async fn with_existing(
     predecessor: Option<&MemoryRow>,
 ) -> Result<Vec<Value>, StoreError> {
     let links = columns.contains(&"sourceMessageId");
+    let context = columns.contains(&"embeddingContextHeader");
     let projection = std::iter::once("id")
-        .chain(["text", "summary"].into_iter().filter(|_| links))
+        .chain(["text", "summary"].into_iter().filter(|_| links || context))
+        .chain(std::iter::once("vector").filter(|_| context))
         .chain(columns.iter().copied())
         .collect::<Vec<_>>();
     let mut existing = HashMap::new();
@@ -358,19 +360,48 @@ async fn with_existing(
             let rewritten = links
                 && (previous["text"].as_str().unwrap_or_default() != row.text
                     || previous["summary"].as_str().unwrap_or_default() != row.summary);
+            // R-Ü9-7: a vector this engine computed (re-embedding, a text
+            // change) has no context header, so the row stops claiming one.
+            let revectored = context
+                && (previous["text"].as_str().unwrap_or_default() != row.text
+                    || !same_vector(&previous["vector"], &row.vector));
             for &name in columns {
                 // Arrow JSON omits NULL. Preserve it as NULL on an existing row,
                 // while leaving absent fields on new rows to the pinned defaults.
-                let retained = if name == "sourceMessageId" && rewritten {
-                    Value::from("")
-                } else {
-                    previous[name].clone()
+                let retained = match name {
+                    "sourceMessageId" if rewritten => Value::from(""),
+                    "embeddingContextHeader" if revectored => Value::from(""),
+                    "embeddingContextVersion" if revectored => Value::from(0),
+                    _ => previous[name].clone(),
                 };
                 object.insert(name.to_owned(), retained);
             }
         }
     }
     Ok(values)
+}
+
+fn same_vector(stored: &Value, vector: &[f32]) -> bool {
+    stored.as_array().is_some_and(|items| {
+        items.len() == vector.len()
+            && items
+                .iter()
+                .zip(vector)
+                .all(|(item, value)| item.as_f64().is_some_and(|v| v as f32 == *value))
+    })
+}
+
+/// R-Ü9-7: patch literals that clear the context header of a row whose vector
+/// or text this engine rewrites, for the columns the table carries.
+pub(super) fn clear_context_header(schema: &Schema) -> Vec<(String, String)> {
+    [
+        ("embeddingContextHeader", "''"),
+        ("embeddingContextVersion", "0"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| schema.index_of(name).is_ok())
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect()
 }
 
 fn lance_error(error: &lance::Error) -> StoreError {

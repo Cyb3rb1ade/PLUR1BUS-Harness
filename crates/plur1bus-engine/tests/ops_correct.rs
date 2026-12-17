@@ -195,11 +195,19 @@ fn d139_explicit_correction_and_safe_update_transfer_only_unchanged_private_prov
         assert_ne!(next_id, ID);
         assert_eq!(store.get(ID).unwrap().unwrap().status, "superseded");
         assert_eq!(rt.block_on(physical_row(&dir, ID)), before);
-        assert_eq!(
-            rt.block_on(physical_row(&dir, &next_id)),
-            before,
-            "direct correction {direct}"
-        );
+        let (schema, after) = rt.block_on(physical_row(&dir, &next_id));
+        assert_eq!(schema, before.0);
+        for (index, (column, original)) in after.iter().zip(&before.1).enumerate() {
+            if direct && plugin_store::CONTEXT_SLOTS.contains(&index) {
+                // R-Ü9-7: the correction embeds the text anew, without a header.
+                assert!(plugin_store::cleared_context(column), "column {index}");
+            } else {
+                assert_eq!(
+                    column, original,
+                    "direct correction {direct} column {index}"
+                );
+            }
+        }
     }
 }
 

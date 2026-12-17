@@ -447,6 +447,8 @@ fn d139_rebind_changes_owner_and_keeps_plugin_columns() {
             let existing = store.get(ID).unwrap().unwrap();
             row.text = existing.text;
             row.summary = existing.summary;
+            // R-Ü9-7 would clear the context header for a new vector.
+            row.vector = existing.vector;
         }
         store.upsert(&[row]).unwrap();
         let workspace = temp.path().join("workspace");
