@@ -1153,6 +1153,8 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryPromotionResult, EngineError> {
+        // R-Ü9-8: promotion writes card text into KNOWLEDGE.md.
+        engine_origin::require_verified_origin(self, principal, agent)?;
         self.memory_ports()?
             .native
             .promote(&request, principal, agent)

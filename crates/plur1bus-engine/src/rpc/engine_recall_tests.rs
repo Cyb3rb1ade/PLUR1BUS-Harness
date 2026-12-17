@@ -1680,6 +1680,7 @@ fn ue9_stores_without_the_newer_columns_stay_readable_on_every_entry() {
         for method in [
             "engine.memory.proposals.list",
             "engine.memory.curation.list",
+            "engine.memory.promote",
         ] {
             if let Err(error) = memory_call(&engine, method, &row) {
                 assert_ne!(error.reason, "native-recall-origin-unverified", "{method}");
@@ -1703,6 +1704,7 @@ fn memory_call(
         "engine.memory.list" => request["q"] = json!({"since":0}),
         "engine.memory.show" => request["id"] = json!(row.id),
         "engine.memory.proposals.list" => request["q"] = json!({"status":"pending"}),
+        "engine.memory.promote" => request["req"] = json!({"ids":[row.id]}),
         _ => request["q"] = json!({}),
     }
     methods::dispatch(engine, method, &request, &Cancel::never())
@@ -1741,6 +1743,12 @@ fn ue9_proposal_list_refuses_a_store_with_any_newer_plugin_column() {
 #[test]
 fn ue9_curation_list_refuses_a_store_with_any_newer_plugin_column() {
     assert_memory_entry_locked("engine.memory.curation.list");
+}
+
+/// R-Ü9-8: a promotion would write card text into KNOWLEDGE.md.
+#[test]
+fn ue9_memory_promote_refuses_a_store_with_any_newer_plugin_column() {
+    assert_memory_entry_locked("engine.memory.promote");
 }
 
 /// Counting and status stay available on such a store (R-Ü9-5a).
