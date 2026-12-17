@@ -122,5 +122,14 @@
       "packages/api/src/mcp/tools/memory.ts",
       "packages/api/src/request-core.ts"
     ]
+  },
+  {
+    "id": "P4D-279",
+    "fix": "Bind MCP capture to the running engine and keep authorization fields in the Core.",
+    "decision": "Owner-Entscheidung 16.12.2026, MCP-Lesen und -Speichern mit vorhandenen Berechtigungen, Ausnahme von D129",
+    "paths": [
+      "packages/core/src/core.ts",
+      "packages/core/src/rpc/methods.ts"
+    ]
   }
 ]
