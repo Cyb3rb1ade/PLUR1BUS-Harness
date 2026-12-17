@@ -133,6 +133,13 @@ impl From<EngineError> for WireError {
                     super::engine::ORIGIN_UNVERIFIED,
                 )
             }
+            // R-Ü9-6: a merge of sources with different chat bindings is refused.
+            EngineError::NotAvailable { reason }
+                if reason == crate::store::lance::MERGE_BINDING_MISMATCH =>
+            {
+                let reason = crate::store::lance::MERGE_BINDING_MISMATCH;
+                Self::application("E_NOT_AVAILABLE", reason, reason)
+            }
             EngineError::NotAvailable { reason } => Self::application(
                 "E_NOT_AVAILABLE",
                 match reason.as_str() {

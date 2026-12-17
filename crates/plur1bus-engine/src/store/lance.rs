@@ -71,6 +71,35 @@ pub enum IdentityStatus {
     },
 }
 
+/// R-Ü9-6: the chat binding a merge successor inherits from its sources.
+/// Empty strings mean the row carries no binding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChatBinding {
+    pub(crate) session_key: String,
+    pub(crate) addressed_to_agent: String,
+}
+
+/// Typed refusal of a merge whose sources carry different chat bindings.
+pub(crate) const MERGE_BINDING_MISMATCH: &str = "native-merge-chat-binding-mismatch";
+
+impl ChatBinding {
+    /// R-Ü9-6 refusal; both cards stay unchanged.
+    pub(crate) fn refusal() -> crate::contract::EngineError {
+        crate::contract::EngineError::NotAvailable {
+            reason: MERGE_BINDING_MISMATCH.into(),
+        }
+    }
+
+    /// The binding every source shares, or `None` when two sources differ.
+    pub(crate) fn agreed(bindings: &[Self]) -> Option<Self> {
+        let first = bindings.first()?;
+        bindings
+            .iter()
+            .all(|binding| binding == first)
+            .then(|| first.clone())
+    }
+}
+
 type Work = Box<dyn FnOnce(&tokio::runtime::Runtime) + Send>;
 struct Executor {
     sender: Option<mpsc::Sender<Work>>,
@@ -958,6 +987,97 @@ impl Store {
     /// (R-Ü9-5). Native content reads refuse such a store until Ü24 and Ü15.
     pub fn carries_unverified_origin(&self) -> bool {
         super::plugin_columns::origin_unverified(&self.schema)
+    }
+
+    /// R-Ü9-6: the stored chat binding (`sessionKey`, `addressedToAgent`) of each
+    /// requested row, in request order, on a store with the newer plugin columns.
+    /// `None` on any other store, whose merges stay unchanged. A missing column
+    /// or NULL reads as an empty binding; a missing row is `InvalidInput`.
+    pub(crate) fn chat_bindings(
+        &self,
+        ids: &[&str],
+    ) -> Result<Option<Vec<ChatBinding>>, StoreError> {
+        self.trusted()?;
+        if !self.carries_unverified_origin() {
+            return Ok(None);
+        }
+        let columns = ["id", "sessionKey", "addressedToAgent"]
+            .into_iter()
+            .filter(|name| self.schema.index_of(name).is_ok())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let list = ids
+            .iter()
+            .map(|id| super::filter::sql_string(id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let table = self.table.clone();
+        let found = self.executor.run(async move {
+            let batches = table
+                .query()
+                .select(lancedb::query::Select::columns(&columns))
+                .only_if(format!("id IN ({list})"))
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)?;
+            let mut rows = Vec::new();
+            for batch in &batches {
+                rows.extend(row::json_rows(batch)?);
+            }
+            Ok(rows)
+        })?;
+        let text = |row: &serde_json::Value, name: &str| {
+            row.get(name)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        ids.iter()
+            .map(|id| {
+                let mut matching = found.iter().filter(|row| row["id"] == *id);
+                let row = matching.next().ok_or(StoreError::InvalidInput)?;
+                if matching.next().is_some() {
+                    return Err(StoreError::Corrupt);
+                }
+                Ok(ChatBinding {
+                    session_key: text(row, "sessionKey"),
+                    addressed_to_agent: text(row, "addressedToAgent"),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
+    /// Insert a merge successor that inherits `binding` (R-Ü9-6). Every other
+    /// opaque column takes its default, as for any new native row.
+    pub(crate) fn upsert_bound(
+        &self,
+        next: &MemoryRow,
+        binding: &ChatBinding,
+    ) -> Result<(), StoreError> {
+        self.writable()?;
+        super::tombstone::assert_card_write_allowed(
+            self.path.parent().ok_or(StoreError::InvalidInput)?,
+            self.tombstone_context(next).as_ref(),
+        )?;
+        self.validate_vector(&next.vector)?;
+        let mut values = row::row_values(std::slice::from_ref(next))?;
+        let object = values
+            .first_mut()
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or(StoreError::Corrupt)?;
+        for (name, value) in [
+            ("sessionKey", &binding.session_key),
+            ("addressedToAgent", &binding.addressed_to_agent),
+        ] {
+            if self.schema.index_of(name).is_ok() {
+                object.insert(name.to_owned(), value.clone().into());
+            }
+        }
+        self.merge_rows(std::slice::from_ref(next), values, None)
     }
 
     /// Merge rows on their ID; success is returned only after Lance commits.
