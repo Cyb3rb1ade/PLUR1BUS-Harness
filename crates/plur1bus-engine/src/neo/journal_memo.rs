@@ -9,20 +9,23 @@
 //! size checks; the memo only saves the parse and the per-row ownership facts derived
 //! from it. Nothing here is persisted: after a crash the first read parses in full.
 use super::journal_io::{self, parse_rows, MAX_ROWS};
+use super::memo_lru::{Lru, JOURNAL_HELD, PARSED_PER_BYTE};
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, StoreError},
     text::{js::JsString, json::TolerantJsonValue as Json},
 };
 use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    path::Path,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, OnceLock, PoisonError,
+    },
 };
 
-/// Committed source bytes held across all slots. A larger file is parsed in full every time.
+/// The largest committed source a memo entry holds. A larger file is parsed in full every
+/// time and gets no mark, so its projections take the full path too.
 pub(super) const HELD_BYTES: usize = 32 * 1024 * 1024;
-const SLOTS: usize = 64;
 
 /// A row's ID and whether [`journal_io::owned`] holds for it under one context.
 pub(super) type Owned = (JsString, bool);
@@ -32,23 +35,26 @@ pub(super) type Rows = Arc<Vec<Json>>;
 pub(super) type Facts = Arc<Vec<Owned>>;
 
 struct Entry {
-    prefix: Arc<Vec<u8>>,
+    /// Nonzero while the entry has only grown by appends since it was parsed in full.
+    generation: u64,
+    prefix: Vec<u8>,
     rows: Arc<Vec<Json>>,
     /// Facts for `rows[..facts.len()]` under the context they were computed for.
     owned: Option<(RequestContext, Arc<Vec<Owned>>)>,
-    used: u64,
+}
+impl Entry {
+    /// A cautious estimate of the heap this entry holds (review W2).
+    fn weight(&self) -> usize {
+        let facts = self.owned.as_ref().map_or(0, |(_, facts)| facts.len() * 64);
+        self.prefix.len() * (1 + PARSED_PER_BYTE) + facts
+    }
 }
 
-#[derive(Default)]
-struct Memo {
-    entries: HashMap<PathBuf, Entry>,
-    clock: u64,
+fn memo() -> &'static Mutex<Lru<Entry>> {
+    static MEMO: OnceLock<Mutex<Lru<Entry>>> = OnceLock::new();
+    MEMO.get_or_init(|| Mutex::new(Lru::new(JOURNAL_HELD)))
 }
-
-fn memo() -> &'static Mutex<Memo> {
-    static MEMO: OnceLock<Mutex<Memo>> = OnceLock::new();
-    MEMO.get_or_init(Mutex::default)
-}
+static GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(test)]
 thread_local! {
@@ -68,11 +74,16 @@ pub(super) fn committed(bytes: &[u8]) -> &[u8] {
     &bytes[..bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1)]
 }
 
-/// A verified offset into one source: the committed bytes some derived state covered and
-/// the number of rows they hold. It applies while the source still starts with them.
+/// A verified offset into one source: how many committed bytes and rows some derived state
+/// covered, in which generation of the memo entry. It applies while that entry, still of
+/// the same generation, verifies the bytes read now: an entry grows only by appends whose
+/// prefix it has compared, so its prefix then still starts with the marked bytes. A file
+/// too large to hold, or an entry evicted or rebuilt since, gives no start (review W1/H2:
+/// a mark holds no copy of the bytes).
 #[derive(Clone)]
 pub(super) struct Mark {
-    prefix: Arc<Vec<u8>>,
+    generation: u64,
+    length: usize,
     rows: usize,
 }
 
@@ -95,18 +106,22 @@ pub(super) fn since(
     mark: Option<&Mark>,
     cancel: &Cancel,
 ) -> Result<(Rows, Option<usize>, Mark), EngineError> {
-    let committed = committed(bytes);
-    let start = mark
-        .filter(|m| {
-            m.prefix.len() <= committed.len() && committed[..m.prefix.len()] == m.prefix[..]
-        })
-        .map(|m| m.rows);
     with_entry(slot, bytes, cancel, |entry| {
+        // `with_entry` verified that the committed bytes start with `entry.prefix`.
+        let start = mark
+            .filter(|m| {
+                m.generation != 0
+                    && m.generation == entry.generation
+                    && m.length <= entry.prefix.len()
+                    && m.rows <= entry.rows.len()
+            })
+            .map(|m| m.rows);
         Ok((
             entry.rows.clone(),
             start,
             Mark {
-                prefix: entry.prefix.clone(),
+                generation: entry.generation,
+                length: entry.prefix.len(),
                 rows: entry.rows.len(),
             },
         ))
@@ -163,12 +178,13 @@ fn with_entry<T>(
 ) -> Result<T, EngineError> {
     let committed = committed(bytes);
     if committed.len() > HELD_BYTES {
+        // Too large to hold: parsed in full, no copy, and generation 0 gives no mark.
         forget(slot);
         let mut entry = Entry {
-            prefix: Arc::new(committed.to_vec()),
+            generation: 0,
+            prefix: Vec::new(),
             rows: Arc::new(parse_rows(committed, cancel)?),
             owned: None,
-            used: 0,
         };
         return use_entry(&mut entry);
     }
@@ -177,8 +193,7 @@ fn with_entry<T>(
     let taken = memo()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .entries
-        .remove(slot);
+        .take(slot);
     let mut entry = match taken {
         Some(mut entry)
             if entry.prefix.len() <= committed.len()
@@ -192,15 +207,15 @@ fn with_entry<T>(
                     return Err(StoreError::Corrupt.into());
                 }
                 Arc::make_mut(&mut entry.rows).extend(tail);
-                Arc::make_mut(&mut entry.prefix).extend_from_slice(&committed[start..]);
+                entry.prefix.extend_from_slice(&committed[start..]);
             }
             entry
         }
         _ => Entry {
-            prefix: Arc::new(committed.to_vec()),
+            generation: GENERATION.fetch_add(1, Ordering::Relaxed),
+            prefix: committed.to_vec(),
             rows: Arc::new(parse_rows(committed, cancel)?),
             owned: None,
-            used: 0,
         },
     };
     #[cfg(debug_assertions)]
@@ -209,28 +224,11 @@ fn with_entry<T>(
         "RY-B4: memoized rows differ from a full parse"
     );
     let result = use_entry(&mut entry);
-    let mut memo = memo().lock().unwrap_or_else(PoisonError::into_inner);
-    memo.clock += 1;
-    entry.used = memo.clock;
-    let used = entry.used;
-    memo.entries.insert(slot.to_path_buf(), entry);
-    // Least recently used slots go first; the one just stored stays.
-    loop {
-        let held: usize = memo.entries.values().map(|e| e.prefix.len()).sum();
-        if held <= HELD_BYTES && memo.entries.len() <= SLOTS {
-            break;
-        }
-        let Some(oldest) = memo
-            .entries
-            .iter()
-            .filter(|(_, e)| e.used != used)
-            .min_by_key(|(_, e)| e.used)
-            .map(|(k, _)| k.clone())
-        else {
-            break;
-        };
-        memo.entries.remove(&oldest);
-    }
+    let weight = entry.weight();
+    memo()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .put(slot.to_path_buf(), entry, weight);
     result
 }
 
@@ -238,8 +236,13 @@ fn forget(slot: &Path) {
     memo()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .entries
-        .remove(slot);
+        .take(slot);
+}
+
+/// The estimated heap the journal memo holds now (tests).
+#[cfg(test)]
+pub(super) fn held() -> usize {
+    memo().lock().unwrap_or_else(PoisonError::into_inner).held()
 }
 
 #[cfg(test)]

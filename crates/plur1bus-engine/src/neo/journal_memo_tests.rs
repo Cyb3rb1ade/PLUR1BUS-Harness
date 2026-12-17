@@ -143,3 +143,103 @@ fn a_missing_file_has_no_rows() {
         .unwrap()
         .is_empty());
 }
+
+fn since(dir: &TrustedDirectory, mark: Option<&super::Mark>) -> (Option<usize>, super::Mark) {
+    let bytes = journal_io::bytes(dir, NAME, &Cancel::never())
+        .unwrap()
+        .unwrap_or_default();
+    let (_, start, mark) =
+        super::since(&dir.path().join(NAME), &bytes, mark, &Cancel::never()).unwrap();
+    (start, mark)
+}
+
+/// Review W3 (P5): a mark past the end of a shortened file gives no start.
+#[test]
+fn a_mark_past_the_end_of_a_shortened_file_gives_no_start() {
+    let (root, dir) = dir();
+    append(&root, &(0..6).map(line).collect::<String>());
+    let (_, mark) = since(&dir, None);
+    append(&root, &line(6));
+    assert_eq!(since(&dir, Some(&mark)).0, Some(6));
+    fs::write(root.path().join(NAME), (0..2).map(line).collect::<String>()).unwrap();
+    assert_eq!(since(&dir, Some(&mark)).0, None);
+    // Growing back past the old length with other rows is no continuation either.
+    append(&root, &(20..30).map(line).collect::<String>());
+    assert_eq!(since(&dir, Some(&mark)).0, None);
+}
+
+/// Review W1: a file over the held limit gets no mark (no copy of its bytes is held) and
+/// adds nothing to the held estimate.
+#[test]
+fn a_file_just_over_the_held_limit_takes_the_full_path() {
+    let (root, dir) = dir();
+    let big = format!("{{\"id\":\"big\",\"text\":\"{}\"}}\n", "x".repeat(1 << 20));
+    let lines = super::HELD_BYTES / big.len() + 1;
+    let text: String = (0..lines)
+        .map(|i| big.replacen("\"big\"", &format!("\"big-{i}\""), 1))
+        .collect();
+    assert!(text.len() > super::HELD_BYTES && text.len() < super::HELD_BYTES + 2 * big.len());
+    append(&root, &text);
+    let (start, mark) = since(&dir, None);
+    assert_eq!(start, None);
+    assert_eq!(since(&dir, Some(&mark)).0, None);
+    let held = super::held();
+    assert!(held < super::super::memo_lru::JOURNAL_HELD);
+    assert!(
+        journal_io::shared_rows(&dir, NAME, &Cancel::never())
+            .unwrap()
+            .len()
+            == lines
+    );
+}
+
+/// Review P17: the appended rows count toward the same MAX_ROWS bound as a full parse.
+#[test]
+fn appended_rows_count_toward_the_row_bound() {
+    let (root, dir) = dir();
+    let rows: String = (0..journal_io::MAX_ROWS)
+        .map(|i| format!("{{\"id\":\"{i}\"}}\n"))
+        .collect();
+    append(&root, &rows);
+    assert_eq!(
+        journal_io::shared_rows(&dir, NAME, &Cancel::never())
+            .unwrap()
+            .len(),
+        journal_io::MAX_ROWS
+    );
+    append(&root, "{\"id\":\"one-too-many\"}\n");
+    assert!(journal_io::shared_rows(&dir, NAME, &Cancel::never()).is_err());
+}
+
+/// Review H6: `latest_of` keeps the row `latest` keeps, with equal times, invalid (NaN)
+/// times and missing times.
+#[test]
+fn latest_of_agrees_with_latest() {
+    use crate::text::{js::JsString, json::parse_json};
+    let rows: Vec<_> = [
+        r#"{"id":"a","updatedAt":"2026-01-01T00:00:00Z","n":1}"#,
+        r#"{"id":"a","updatedAt":"2026-01-01T00:00:00Z","n":2}"#,
+        r#"{"id":"b","updatedAt":"not a date","n":1}"#,
+        r#"{"id":"b","updatedAt":"2026-01-01T00:00:00Z","n":2}"#,
+        r#"{"id":"b","updatedAt":"not a date","n":3}"#,
+        r#"{"id":"c","n":1}"#,
+        r#"{"id":"c","n":2}"#,
+        r#"{"id":"d","createdAt":"2026-02-01T00:00:00Z","n":1}"#,
+        r#"{"id":"d","createdAt":"2026-01-01T00:00:00Z","n":2}"#,
+    ]
+    .iter()
+    .map(|row| parse_json(row).unwrap())
+    .collect();
+    let latest = journal_io::latest(rows.clone()).unwrap();
+    for id in ["a", "b", "c", "d", "e"] {
+        let key = JsString::from(id);
+        let expected = latest
+            .iter()
+            .find(|row| journal_io::id(row).unwrap() == key);
+        assert_eq!(
+            journal_io::latest_of(&rows, &key).unwrap(),
+            expected,
+            "{id}"
+        );
+    }
+}

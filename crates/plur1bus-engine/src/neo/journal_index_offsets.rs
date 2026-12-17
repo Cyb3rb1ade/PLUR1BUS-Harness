@@ -8,6 +8,7 @@
 //! already in it. The memo is therefore used only while the file on disk is exactly one of
 //! those two documents and every source still starts with the bytes already folded.
 //! Anything else, including any error on the way, computes the projection in full.
+use super::super::memo_lru::{Lru, PARSED_PER_BYTE, PROJECTION_HELD};
 use super::{append_id, content_key, project_full};
 use crate::{
     contract::{Cancel, EngineError, StoreError},
@@ -25,7 +26,6 @@ use crate::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::{Mutex, OnceLock, PoisonError},
 };
 
@@ -39,7 +39,6 @@ const BUCKETS: [(&str, Option<usize>); 5] = [
     ("behavior", Some(3)),
 ];
 const QUEUE: usize = 4;
-const WORKSPACES: usize = 64;
 
 struct State {
     buckets: Vec<(Vec<JsString>, HashSet<JsString>)>,
@@ -54,9 +53,9 @@ struct Memo {
     state: State,
 }
 
-fn memos() -> &'static Mutex<HashMap<PathBuf, Memo>> {
-    static MEMOS: OnceLock<Mutex<HashMap<PathBuf, Memo>>> = OnceLock::new();
-    MEMOS.get_or_init(Mutex::default)
+fn memos() -> &'static Mutex<Lru<Memo>> {
+    static MEMOS: OnceLock<Mutex<Lru<Memo>>> = OnceLock::new();
+    MEMOS.get_or_init(|| Mutex::new(Lru::new(PROJECTION_HELD)))
 }
 
 pub(super) fn project(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, EngineError> {
@@ -75,11 +74,14 @@ pub(super) fn project(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, E
 }
 
 fn advance(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, EngineError> {
+    if crate::neo::memo_lru::injected("record-index") {
+        return Err(StoreError::Unavailable.into());
+    }
     let slot = dir.path().to_path_buf();
     let taken = memos()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .remove(&slot);
+        .take(&slot);
     let document = journal_io::bytes(dir, NAME, cancel)?;
     let mut sources = Vec::with_capacity(FILES.len());
     for name in FILES {
@@ -155,19 +157,19 @@ fn advance(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, EngineError>
     let value = state.value();
     let mut output = write_json(&value);
     output.push('\n');
-    let mut memos = memos().lock().unwrap_or_else(PoisonError::into_inner);
-    if memos.len() >= WORKSPACES {
-        memos.clear();
-    }
-    memos.insert(
-        slot,
-        Memo {
-            input: document,
-            output: output.into_bytes(),
-            marks,
-            state,
-        },
-    );
+    let memo = Memo {
+        input: document,
+        output: output.into_bytes(),
+        marks,
+        state,
+    };
+    // Keys and statuses are held as UTF-16 strings, twice for the bucket sets.
+    let weight =
+        memo.input.as_ref().map_or(0, Vec::len) + memo.output.len() * (1 + 2 * PARSED_PER_BYTE);
+    memos()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .put(slot, memo, weight);
     Ok(value)
 }
 

@@ -37,6 +37,7 @@ pub(crate) mod job_turns;
 mod journal_index;
 mod journal_io;
 mod journal_memo;
+mod memo_lru;
 pub mod merged;
 pub(crate) mod merged_order;
 mod participant_names;
