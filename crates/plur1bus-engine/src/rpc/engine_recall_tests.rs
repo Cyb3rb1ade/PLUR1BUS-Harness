@@ -1760,3 +1760,153 @@ fn ue9_state_and_stats_stay_available_on_a_store_with_newer_plugin_columns() {
     }
 }
 
+/// All sixteen plugin columns of every row, as stored.
+fn plugin_values(path: &Path) -> Vec<Value> {
+    use futures::TryStreamExt;
+    use lancedb::query::{ExecutableQuery, QueryBase, Select};
+    let columns = std::iter::once("id")
+        .chain(OLDER_PLUGIN_COLUMNS)
+        .chain(NEWER_PLUGIN_COLUMNS)
+        .collect::<Vec<_>>();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(path.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        let batches = table
+            .query()
+            .select(Select::columns(&columns))
+            .execute()
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        let mut rows = Vec::new();
+        for batch in &batches {
+            rows.extend(arrow_json_rows(batch));
+        }
+        rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        rows
+    })
+}
+
+/// Decode one Arrow batch to JSON rows (NULLs omitted, as Arrow JSON does).
+fn arrow_json_rows(batch: &arrow_array::RecordBatch) -> Vec<Value> {
+    let mut writer = arrow_json::ArrayWriter::new(Vec::new());
+    writer.write(batch).unwrap();
+    writer.finish().unwrap();
+    let bytes = writer.into_inner();
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// F5: an engine snapshot of a store whose six newer columns all carry values,
+/// restored over the configured base, keeps every value, and the read lock
+/// still holds on the restored store.
+#[test]
+fn ue9_snapshot_and_restore_keep_all_plugin_values_and_the_read_lock() {
+    use crate::ops::snapshot::{
+        snapshot_create::{prepare, CreateRequest, SnapshotRoots},
+        verify_snapshot,
+    };
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let state = root.join("state");
+    let base = state.join("lancedb");
+    let host = host_with(root, &json!({"baseDbPath": base}));
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    let space = engine.embedding().identities().remove(0).space.unwrap();
+    let width = space.dimension.as_u64().unwrap() as usize;
+    let table = base.join("current/agent");
+    let store = Store::create(&table, &space, width).unwrap();
+    let mut row = adopt_tests::row(vec![1.; width]);
+    row.text = "The synthetic project archive keeps one fixture decision.".into();
+    store.upsert(std::slice::from_ref(&row)).unwrap();
+    drop(store);
+    drop(engine);
+    let older = OLDER_PLUGIN_COLUMNS
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                if *name == "embeddingTextMode" {
+                    "'raw'"
+                } else {
+                    "'synthetic-value'"
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    append_plugin_values(&table, &older);
+    append_plugin_values(
+        &table,
+        &[
+            ("sourceMessageId", "'synthetic-message-1'"),
+            ("reminderDeliveryChannel", "'synthetic-channel'"),
+            ("reminderQuestionText", "'Synthetic question?'"),
+            ("addressedToAgent", "'agent'"),
+            ("embeddingContextHeader", "'Synthetic header'"),
+            ("embeddingContextVersion", "3"),
+        ],
+    );
+    let before = plugin_values(&table);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["embeddingContextVersion"], json!(3));
+
+    let roots = SnapshotRoots::new(&state);
+    let out = state.join("memory/.snapshots");
+    let report = prepare(
+        &roots,
+        CreateRequest {
+            state_dir: &state,
+            base: &base,
+            out: &out,
+            label: None,
+            now_ms: host.now_ms(),
+            free_bytes: None,
+            progress: None,
+            stopped: None,
+        },
+    )
+    .unwrap()
+    .execute(&Cancel::never())
+    .unwrap();
+    verify_snapshot(&report.dir).unwrap();
+    // Restore: the configured base is replaced by the snapshot's store copy.
+    fs::remove_dir_all(&base).unwrap();
+    copy_tree(&report.dir.join("store"), &base);
+    assert_eq!(plugin_values(&table), before);
+
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    let refusal = methods::dispatch(
+        &engine,
+        "engine.recall",
+        &params("synthetic project archive", "user"),
+        &Cancel::never(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.reason, "native-recall-origin-unverified");
+    let refusal = memory_call(&engine, "engine.memory.show", &row).unwrap_err();
+    assert_eq!(refusal.reason, "native-recall-origin-unverified");
+    assert_eq!(plugin_values(&table), before);
+}
