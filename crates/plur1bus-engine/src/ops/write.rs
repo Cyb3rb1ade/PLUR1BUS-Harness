@@ -25,6 +25,13 @@ use uuid::Uuid;
 pub trait MutationStores: Send + Sync {
     /// Lease the active private store only after caller validation.
     fn existing_private(&self, context: &RequestContext) -> Result<Option<Arc<Store>>, StoreError>;
+    /// R-Ü9-8: whether a store this caller's jobs read carries the newer plugin
+    /// columns. The default checks the private store; nothing is created.
+    fn origin_unverified(&self, context: &RequestContext) -> Result<bool, StoreError> {
+        Ok(self
+            .existing_private(context)?
+            .is_some_and(|store| store.carries_unverified_origin()))
+    }
 }
 /// Foreground write primitives; the full MemoryOps facade is composed separately.
 pub struct MemoryWriter {

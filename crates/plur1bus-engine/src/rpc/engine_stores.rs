@@ -307,6 +307,20 @@ impl MutationStores for EngineStores {
             None => Ok(None),
         }
     }
+    /// The private store and, as for the read gate, the readable shared pools.
+    fn origin_unverified(&self, context: &RequestContext) -> Result<bool, StoreError> {
+        if self
+            .existing_private(context)?
+            .is_some_and(|store| store.carries_unverified_origin())
+        {
+            return Ok(true);
+        }
+        Ok(self.warm_sources(context).is_ok_and(|sources| {
+            sources
+                .iter()
+                .any(|source| source.store.carries_unverified_origin())
+        }))
+    }
 }
 
 impl ImportStores for EngineStores {

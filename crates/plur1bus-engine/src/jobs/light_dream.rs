@@ -51,7 +51,7 @@ impl JobBody for LightDream {
         if raw["merging"]["enabled"] == false {
             return Ok(report(JobOutcome::Skipped, "no_llm_config"));
         }
-        if let Some(skip) = self.scope.check(authority, cancel)? {
+        if let Some(skip) = self.scope.check_publishing(authority, cancel)? {
             return Ok(skip);
         }
         let check = || {

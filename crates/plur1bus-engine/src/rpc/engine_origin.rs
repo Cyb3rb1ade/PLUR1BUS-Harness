@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 /// Typed refusal on the wire (`E_NOT_AVAILABLE`, see `methods.rs`).
-pub(in crate::rpc) const REASON: &str = "native-recall-origin-unverified";
+pub(in crate::rpc) const REASON: &str = crate::store::lance::ORIGIN_UNVERIFIED;
 
 pub(super) fn refusal() -> EngineError {
     EngineError::NotAvailable {

@@ -79,6 +79,10 @@ pub(crate) struct ChatBinding {
     pub(crate) addressed_to_agent: String,
 }
 
+/// R-Ü9-5 and R-Ü9-8: typed reason of every native read refusal and of every
+/// job skipped on a store with the newer plugin columns, until Ü24 and Ü15.
+pub(crate) const ORIGIN_UNVERIFIED: &str = "native-recall-origin-unverified";
+
 /// Typed refusal of a merge whose sources carry different chat bindings.
 pub(crate) const MERGE_BINDING_MISMATCH: &str = "native-merge-chat-binding-mismatch";
 
