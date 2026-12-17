@@ -492,7 +492,27 @@ impl CapturePipeline {
         }
     }
 
+    /// RS1b (R-CAP-1): the attempt's writes on this thread are ordered, not synced one by
+    /// one; the source journals become durable with one full sync before the result is
+    /// returned. A result whose sources could not be made durable is not reported as done.
     fn capture_attempt(
+        &self,
+        input: (&TurnRecord, Option<&[MessageMetadata]>),
+        context: &RequestContext,
+        options: &CaptureOptions,
+        replay: &ReplayRows,
+        cancel: &Cancel,
+        recovery: bool,
+    ) -> Result<CaptureResult, EngineError> {
+        let durability = crate::store::durability::Capture::begin();
+        let result = self.capture_steps(input, context, options, replay, cancel, recovery);
+        match (durability.finish(), result) {
+            (Ok(()), result) | (Err(_), result @ Err(_)) => result,
+            (Err(error), Ok(_)) => Err(StoreError::from(error).into()),
+        }
+    }
+
+    fn capture_steps(
         &self,
         (turn, metadata): (&TurnRecord, Option<&[MessageMetadata]>),
         context: &RequestContext,

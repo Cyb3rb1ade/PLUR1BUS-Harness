@@ -172,13 +172,9 @@ fn a_projection_older_than_its_journal_catches_up_with_the_appended_rows() {
     f.capture("second");
     let turns = ids(&f.record_index()["ids"]["turns"]);
     assert!(turns.contains(&"appended-before-a-crash".to_owned()));
-    let history: Value =
-        serde_json::from_slice(&fs::read(f.path("native-append-history.json")).unwrap()).unwrap();
-    assert!(history["records"][0]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|row| row["id"] == "appended-before-a-crash"));
+    // RS1b (R-CAP-7): a capture no longer copies rows into the dedupe history; only a cap
+    // or retention writes it. (Before RS1b this test also found the row's evidence there.)
+    assert!(!f.path("native-append-history.json").exists());
 }
 
 /// A projection file that is not the one this process wrote (a newer writer's, a restored

@@ -84,7 +84,12 @@ pub(super) fn rebuild_full(
     extra: &[Json],
     cancel: &Cancel,
 ) -> Result<String, EngineError> {
-    let mut candidates = journal_io::rows(dir, INDEX, cancel)?;
+    // RS1b (R-CAP-3): an index that may reflect lost source rows is not a starting point.
+    let mut candidates = if super::derived_seal::base_trusted(dir, cancel)? {
+        journal_io::rows(dir, INDEX, cancel)?
+    } else {
+        Vec::new()
+    };
     candidates.extend(
         journal_io::shared_rows(dir, JOURNAL, cancel)?
             .iter()
@@ -121,7 +126,8 @@ fn advance(dir: &TrustedDirectory, extra: &[Json], cancel: &Cancel) -> Result<St
         (Some(memo), Some(start)) if applies => (memo.fold, start),
         _ => {
             let mut fold = Fold::default();
-            let index = match &document {
+            let trusted = super::derived_seal::base_trusted(dir, cancel)?;
+            let index = match document.as_ref().filter(|_| trusted) {
                 Some(bytes) => journal_io::parse_rows_of(dir, INDEX, bytes, cancel)?,
                 None => Default::default(),
             };
@@ -219,4 +225,13 @@ impl Fold {
             .iter()
             .all(|(_, line)| matches!(line, Line::Ready(Some(_))))
     }
+}
+
+/// Forget every memo, as a restarted process has none (tests).
+#[cfg(test)]
+pub(super) fn forget_all() {
+    memos()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
 }

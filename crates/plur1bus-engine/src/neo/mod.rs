@@ -15,6 +15,7 @@ pub mod curation;
 mod curation_store;
 pub mod derived;
 mod derived_fields;
+mod derived_seal;
 pub(crate) mod dream_sources;
 pub mod embedding_drain;
 mod embedding_plan;

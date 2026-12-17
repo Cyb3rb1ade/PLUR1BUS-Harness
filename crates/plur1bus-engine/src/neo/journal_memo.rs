@@ -242,6 +242,16 @@ fn forget(slot: &Path) {
         .remove(slot);
 }
 
+/// Forget every memo, as a restarted process has none (tests).
+#[cfg(test)]
+pub(super) fn forget_all() {
+    memo()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entries
+        .clear();
+}
+
 #[cfg(test)]
 #[path = "journal_memo_tests.rs"]
 mod tests;
