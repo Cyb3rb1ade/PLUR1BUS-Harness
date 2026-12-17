@@ -150,6 +150,35 @@ impl Unimporter {
         }
         Ok(false)
     }
+    fn recovery_archive(
+        &self,
+        card: &Selected,
+        row: Option<&MemoryRow>,
+        contexts: &[&RequestContext],
+        req: &MemoryUnimportRequest,
+    ) -> Result<Option<PathBuf>, EngineError> {
+        let (path, archived) = archive::rollback_record(
+            self.context.host().state_dir(),
+            req.agent_id.as_str(),
+            &card.receipt.card_id.to_utf8_lossy(),
+        )?;
+        if !plan::visible(&archived, contexts)? {
+            return Ok(None);
+        }
+        let binding = plan::row_digest(&archived).map_err(storage)?.binding;
+        if card.digest.as_ref().is_some_and(|d| d.binding != binding) {
+            return Ok(None);
+        }
+        if let Some(current) = row {
+            if current.status != "deleted"
+                || current.stored_by != archived.stored_by
+                || plan::row_digest(current).map_err(storage)?.binding != binding
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(path))
+    }
     fn decide(
         &self,
         card: &Selected,
@@ -167,15 +196,12 @@ impl Unimporter {
             req.force == Some(true),
             || self.shared(&card.receipt.card_id.to_utf8_lossy(), contexts),
         )?;
-        if decision == Decision::Finish && row.is_none() {
-            let (_, archived) = archive::rollback_record(
-                self.context.host().state_dir(),
-                req.agent_id.as_str(),
-                &card.receipt.card_id.to_utf8_lossy(),
-            )?;
-            if !plan::visible(&archived, contexts)? {
-                return Ok(Decision::Kept("binding-changed"));
-            }
+        let replay_cleanup =
+            decision == Decision::Done && row.is_some_and(|r| r.status == "deleted");
+        if (decision == Decision::Finish || replay_cleanup)
+            && self.recovery_archive(card, row, contexts, req)?.is_none()
+        {
+            return Ok(Decision::Kept("binding-changed"));
         }
         Ok(decision)
     }
@@ -433,8 +459,12 @@ impl Unimporter {
                     break;
                 }
                 self.fence(&lease)?;
-                let (path, _) =
-                    archive::rollback_record(self.context.host().state_dir(), agent, &id)?;
+                let current = store.get(&id).map_err(storage)?;
+                let Some(path) = self.recovery_archive(card, current.as_ref(), &contexts, req)?
+                else {
+                    result.decision(card, Decision::Kept("binding-changed"));
+                    continue;
+                };
                 if let Some(workspace) = &workspace {
                     self.effects.audit(workspace, &json!({"event":"memory.unimported","source":"memory_unimport","agentId":agent,"memoryId":id,"importRunId":run,"archivePath":path.to_string_lossy(),"forced":"","result":"committed","recovered":true,"timestamp":archive::iso(self.context.host().now_ms())?}))?;
                 }
@@ -448,6 +478,16 @@ impl Unimporter {
             if fresh.forgotten.contains(&card.receipt.card_id) {
                 result.decision(card, Decision::Forgotten);
                 continue;
+            }
+            // The audit crosses a host boundary. Its success says nothing
+            // about the generation, current row or backup at key release.
+            if decision == Decision::Finish {
+                let current = store.get(&id).map_err(storage)?;
+                if self.decide(card, current.as_ref(), &fresh, &contexts, req)? != Decision::Finish
+                {
+                    result.decision(card, Decision::Kept("binding-changed"));
+                    continue;
+                }
             }
             if !fresh
                 .index
