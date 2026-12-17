@@ -233,3 +233,44 @@ fn recovery_rechecks_authority_after_the_audit_before_key_release() {
     assert_eq!(count(&f, SIDECAR, "done"), 0);
     assert!(f.effects.cleanup_calls.lock().unwrap().is_empty());
 }
+
+/// An older backup of the same card (an earlier import generation with other
+/// text, and a human-operation card projection) must not block recovery: the
+/// archive that matches this checkpoint is selected, as `main` did by time.
+#[test]
+fn recovery_selects_the_archive_of_its_own_checkpoint_among_older_backups() {
+    for stage in ["afterTombstone", "afterLedger"] {
+        let (f, path, expected, archive) = interrupted(stage, false);
+        let mut earlier: Value = serde_json::from_str(&archive).unwrap();
+        let id = earlier["id"].as_str().unwrap().to_owned();
+        earlier["text"] = json!("An earlier generation of the synthetic fact.");
+        earlier["summary"] = json!("An earlier generation of the synthetic fact.");
+        let older = path.with_file_name(format!("1970-01-01T00-00-00-000Z-{id}.json"));
+        fs::write(&older, earlier.to_string()).unwrap();
+        let projection = path.with_file_name(format!("1970-01-02T00-00-00-000Z-{id}.json"));
+        fs::write(&projection, json!({"id": id, "title": "card"}).to_string()).unwrap();
+        same(f.call(), expected, stage);
+        assert_eq!(count(&f, RECEIPTS, "unimported"), 1);
+        assert_eq!(count(&f, SIDECAR, "done"), 1);
+        assert_eq!(fs::read_to_string(&path).unwrap(), archive);
+        assert_eq!(fs::read_to_string(&older).unwrap(), earlier.to_string());
+    }
+}
+
+/// Two backups that both match the checkpoint cannot be told apart.
+#[test]
+fn two_backups_matching_the_checkpoint_fail_closed() {
+    let record = legacy();
+    let id = record["id"].as_str().unwrap().to_owned();
+    let (f, path, _, archive) = interrupted("afterTombstone", true);
+    fs::write(
+        path.with_file_name(format!("1970-01-01T00-00-00-000Z-{id}.json")),
+        &archive,
+    )
+    .unwrap();
+    let result = f.call();
+    assert_eq!(result["value"]["cards"][0]["outcome"], "failed", "{result}");
+    assert_eq!(count(&f, RECEIPTS, "unimported"), 0);
+    assert_eq!(count(&f, SIDECAR, "done"), 0);
+    assert!(f.effects.cleanup_calls.lock().unwrap().is_empty());
+}

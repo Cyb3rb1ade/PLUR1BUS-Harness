@@ -40,12 +40,17 @@ pub(super) fn raw(
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
     archive_value(&row.id, agent, state, now, &raw)
 }
-/// Recover the full-row archive after an interrupted rollback. Never invent an audit path.
-pub(super) fn rollback_record(
+/// Every full-row archive of this card that an interrupted rollback could own.
+/// The caller selects the one that matches its own checkpoint; a timestamp
+/// alone cannot establish which import generation owns a backup. Files in
+/// any other layout (a human-operation card projection, plugin columns) are
+/// skipped. No readable candidate is a storage failure. Never invent an
+/// audit path.
+pub(super) fn rollback_records(
     state: &Path,
     agent: &str,
     id: &str,
-) -> Result<(PathBuf, MemoryRow), EngineError> {
+) -> Result<Vec<(PathBuf, MemoryRow)>, EngineError> {
     let directory = state.join("memory/_archive").join(agent);
     assert_trusted_path(&directory).map_err(|_| error(MemoryOpErrorCode::Storage))?;
     let suffix = format!("-{id}.json");
@@ -61,23 +66,21 @@ pub(super) fn rollback_record(
             paths.push(path);
         }
     }
-    // A timestamp cannot establish which import generation owns a backup.
-    if paths.len() != 1 {
+    paths.sort();
+    let mut records = Vec::new();
+    for path in paths {
+        // Recovery reads only the full MemoryRow that `raw` writes.
+        let bytes = std::fs::read(&path).map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        if let Ok(archived) = serde_json::from_slice::<MemoryRow>(&bytes) {
+            if archived.id == id {
+                records.push((path, archived));
+            }
+        }
+    }
+    if records.is_empty() {
         return Err(error(MemoryOpErrorCode::Storage));
     }
-    let path = paths
-        .pop()
-        .ok_or_else(|| error(MemoryOpErrorCode::Storage))?;
-    // Recovery reads only the full MemoryRow that `raw` writes. Any other
-    // layout, including one carrying plugin columns, is refused.
-    let archived: MemoryRow = serde_json::from_slice(
-        &std::fs::read(&path).map_err(|_| error(MemoryOpErrorCode::Storage))?,
-    )
-    .map_err(|_| error(MemoryOpErrorCode::Storage))?;
-    if archived.id != id {
-        return Err(error(MemoryOpErrorCode::Storage));
-    }
-    Ok((path, archived))
+    Ok(records)
 }
 fn archive_value(
     id: &str,

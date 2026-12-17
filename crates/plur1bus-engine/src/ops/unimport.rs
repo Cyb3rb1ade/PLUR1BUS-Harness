@@ -157,27 +157,55 @@ impl Unimporter {
         contexts: &[&RequestContext],
         req: &MemoryUnimportRequest,
     ) -> Result<Option<PathBuf>, EngineError> {
-        let (path, archived) = archive::rollback_record(
+        let mut matched = Vec::new();
+        for (path, archived) in archive::rollback_records(
             self.context.host().state_dir(),
             req.agent_id.as_str(),
             &card.receipt.card_id.to_utf8_lossy(),
-        )?;
-        if !plan::visible(&archived, contexts)? {
-            return Ok(None);
-        }
-        let binding = plan::row_digest(&archived).map_err(storage)?.binding;
-        if card.digest.as_ref().is_some_and(|d| d.binding != binding) {
-            return Ok(None);
-        }
-        if let Some(current) = row {
-            if current.status != "deleted"
-                || current.stored_by != archived.stored_by
-                || plan::row_digest(current).map_err(storage)?.binding != binding
-            {
-                return Ok(None);
+        )? {
+            if Self::owned_archive(card, row, contexts, &archived)? {
+                matched.push(path);
             }
         }
-        Ok(Some(path))
+        // Exactly one backup must match this checkpoint. Two equally matching
+        // backups cannot be told apart and fail closed.
+        match matched.len() {
+            0 => Ok(None),
+            1 => Ok(matched.pop()),
+            _ => Err(storage(())),
+        }
+    }
+    /// The archive belongs to this rollback: same visibility and binding as the
+    /// original receipt, and the surviving tombstone keeps its writer, binding
+    /// and content (a tombstone changes only status and epistemic status).
+    fn owned_archive(
+        card: &Selected,
+        row: Option<&MemoryRow>,
+        contexts: &[&RequestContext],
+        archived: &MemoryRow,
+    ) -> Result<bool, EngineError> {
+        if !plan::visible(archived, contexts)? {
+            return Ok(false);
+        }
+        let digest = plan::row_digest(archived).map_err(storage)?;
+        if card
+            .digest
+            .as_ref()
+            .is_some_and(|d| d.binding != digest.binding)
+        {
+            return Ok(false);
+        }
+        if let Some(current) = row {
+            let current_digest = plan::row_digest(current).map_err(storage)?;
+            if current.status != "deleted"
+                || current.stored_by != archived.stored_by
+                || current_digest.binding != digest.binding
+                || current_digest.content != digest.content
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     fn decide(
         &self,
