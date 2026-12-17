@@ -4409,38 +4409,37 @@ const ORIGIN_GATED_JOBS: [JobName; 9] = [
     JobName::ConsolidateDaily,
 ];
 
-fn assert_nothing_published(f: &OriginJobs, label: &str) {
-    assert_eq!(f.calls.load(Ordering::SeqCst), 0, "{label}: model called");
-    for name in ["DREAMS.md", "KNOWLEDGE.md", "memory/KNOWLEDGE.md"] {
-        assert!(!f.workspace.join(name).exists(), "{label}: {name}");
-    }
-}
-
 /// R-Ü9-8: on a store with the newer plugin columns each gated job ends
 /// skipped with the typed reason, calls no model and publishes nothing.
 #[test]
 fn ue9_jobs_that_publish_card_text_skip_a_store_with_the_newer_columns() {
+    // Every job is checked before the verdict, so a counter-check names each
+    // job whose gate is missing.
+    let reason = json!("native-recall-origin-unverified");
+    let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
+    let mut open = Vec::new();
     for job in &ORIGIN_GATED_JOBS {
         let f = origin_jobs(true);
         let run = run_job(&f, job);
-        let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
-        assert_eq!(run["outcome"], skipped, "{job:?}: {run}");
-        assert_eq!(
-            run["reason"], "native-recall-origin-unverified",
-            "{job:?}: {run}"
-        );
-        assert_nothing_published(&f, &format!("{job:?}"));
         // Skipped runs are not marked as done: the next run tries again.
         let again = run_job(&f, job);
-        assert_eq!(
-            again["reason"], "native-recall-origin-unverified",
-            "{job:?}"
-        );
-        if *job == JobName::ConsolidateDaily {
-            // The deterministic maintenance still ran.
-            assert!(run["counts"].get("expiredDeleted").is_some(), "{run}");
+        let published = f.calls.load(Ordering::SeqCst) != 0
+            || ["DREAMS.md", "KNOWLEDGE.md", "memory/KNOWLEDGE.md"]
+                .iter()
+                .any(|name| f.workspace.join(name).exists());
+        // consolidate-daily still runs its deterministic maintenance.
+        let maintained = *job != JobName::ConsolidateDaily
+            || run["counts"].get("expiredDeleted").is_some();
+        if run["outcome"] != skipped
+            || run["reason"] != reason
+            || again["reason"] != reason
+            || published
+            || !maintained
+        {
+            open.push(format!("{job:?}: {run}"));
         }
     }
+    assert!(open.is_empty(), "{open:#?}");
 }
 
 /// Counter-test: without the columns no job reports the origin reason, and the
