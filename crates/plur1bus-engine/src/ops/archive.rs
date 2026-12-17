@@ -40,51 +40,6 @@ pub(super) fn raw(
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
     archive_value(&row.id, agent, state, now, &raw)
 }
-// 7.29.2 adds sixteen physical columns to full-row backups. Recovery can
-// inspect the original 69 columns only when the complete extension is neutral.
-// Keep the object as an ordered list so that a duplicate survives removal of
-// the first occurrence and is rejected by the closed MemoryRow decoder.
-fn recovery_row(bytes: &[u8]) -> Option<MemoryRow> {
-    if let Ok(legacy) = serde_json::from_slice(bytes) {
-        return Some(legacy);
-    }
-    let TolerantJsonValue::Object(mut entries) =
-        parse_json(std::str::from_utf8(bytes).ok()?).ok()?
-    else {
-        return None;
-    };
-    for name in [
-        "sessionKey",
-        "speakerName",
-        "speakerId",
-        "speakerKind",
-        "groupTitle",
-        "threadId",
-        "replyToId",
-        "sensitivity",
-        "sensitivitySource",
-        "embeddingTextMode",
-        "addressedToAgent",
-        "embeddingContextHeader",
-        "embeddingContextVersion",
-        "reminderDeliveryChannel",
-        "reminderQuestionText",
-        "sourceMessageId",
-    ] {
-        let key = JsString::from(name);
-        let index = entries.iter().position(|(k, _)| k == &key)?;
-        let expected = match name {
-            "embeddingContextVersion" => TolerantJsonValue::Number("0".into()),
-            "embeddingTextMode" => TolerantJsonValue::String("raw".into()),
-            _ => TolerantJsonValue::String("".into()),
-        };
-        if entries.remove(index).1 != expected {
-            return None;
-        }
-    }
-    serde_json::from_str(&write_json(&TolerantJsonValue::Object(entries))).ok()
-}
-
 /// Recover the full-row archive after an interrupted rollback. Never invent an audit path.
 pub(super) fn rollback_record(
     state: &Path,
@@ -113,8 +68,12 @@ pub(super) fn rollback_record(
     let path = paths
         .pop()
         .ok_or_else(|| error(MemoryOpErrorCode::Storage))?;
-    let bytes = std::fs::read(&path).map_err(|_| error(MemoryOpErrorCode::Storage))?;
-    let archived = recovery_row(&bytes).ok_or_else(|| error(MemoryOpErrorCode::Storage))?;
+    // Recovery reads only the full MemoryRow that `raw` writes. Any other
+    // layout, including one carrying plugin columns, is refused.
+    let archived: MemoryRow = serde_json::from_slice(
+        &std::fs::read(&path).map_err(|_| error(MemoryOpErrorCode::Storage))?,
+    )
+    .map_err(|_| error(MemoryOpErrorCode::Storage))?;
     if archived.id != id {
         return Err(error(MemoryOpErrorCode::Storage));
     }

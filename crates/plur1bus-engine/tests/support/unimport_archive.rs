@@ -1,13 +1,43 @@
-//! Same on-disk checkpoint captured twice with the installed 7.29.2, at
-//! b892946fde292af99568eb754d06526d80d9b352. Both crash points produce
-//! identical bytes. The legacy fixture remains a separate regression oracle.
+//! Interrupted rollbacks recover only the full-row archive this engine writes
+//! (`archive::raw`, the closed MemoryRow). The checkpoints come from the
+//! golden fixture. An archive in any other layout, including one carrying the
+//! plugin's extra columns, is refused without being rewritten.
 use super::*;
 
-const ARCHIVE: &str = include_str!("../fixtures/ops/unimport-archive-7292.json");
 const RECEIPTS: &str = "store/_imports/agent.jsonl";
 const SIDECAR: &str = "store/_unimports/agent/run-1.jsonl";
+/// The sixteen physical plugin columns that the closed row does not carry.
+const PLUGIN_KEYS: [&str; 16] = [
+    "sessionKey",
+    "speakerName",
+    "speakerId",
+    "speakerKind",
+    "groupTitle",
+    "threadId",
+    "replyToId",
+    "sensitivity",
+    "sensitivitySource",
+    "embeddingTextMode",
+    "addressedToAgent",
+    "embeddingContextHeader",
+    "embeddingContextVersion",
+    "reminderDeliveryChannel",
+    "reminderQuestionText",
+    "sourceMessageId",
+];
 
-fn interrupted(stage: &str, cleanup: bool) -> (Fixture, PathBuf, Value) {
+/// The golden checkpoint's own archive, in the layout `archive::raw` writes.
+fn checkpoint_archive(case: &Value) -> (String, String) {
+    let (path, text) = case["checkpoints"][0]["files"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(k, _)| k.contains("/_archive/"))
+        .unwrap();
+    (path.clone(), text.as_str().unwrap().to_owned())
+}
+
+fn interrupted(stage: &str, cleanup: bool) -> (Fixture, PathBuf, Value, String) {
     let g = golden();
     let mut c = g["cases"]
         .as_array()
@@ -17,22 +47,13 @@ fn interrupted(stage: &str, cleanup: bool) -> (Fixture, PathBuf, Value) {
         .unwrap()
         .clone();
     c["cleanup"] = json!(cleanup);
-    let files = c["checkpoints"][0]["files"].as_object_mut().unwrap();
-    let path = files
-        .keys()
-        .find(|p| p.contains("/_archive/"))
-        .unwrap()
-        .clone();
-    let old: Value = serde_json::from_str(files[&path].as_str().unwrap()).unwrap();
-    let new: Value = serde_json::from_str(ARCHIVE).unwrap();
-    assert_eq!(new.as_object().unwrap().len(), 85);
-    for (k, v) in old.as_object().unwrap() {
-        assert_eq!(&new[k], v, "{k}");
-    }
-    files.insert(path.clone(), json!(ARCHIVE));
+    let (path, archive) = checkpoint_archive(&c);
+    let record: Value = serde_json::from_str(&archive).unwrap();
+    assert!(PLUGIN_KEYS.iter().all(|key| record.get(key).is_none()));
+    serde_json::from_str::<MemoryRow>(&archive).unwrap();
     let f = Fixture::new(&g, &c, true);
-    let archive = f.root.path().join(path);
-    (f, archive, c["results"][1].clone())
+    let archive_path = f.root.path().join(path);
+    (f, archive_path, c["results"][1].clone(), archive)
 }
 
 fn count(f: &Fixture, path: &str, kind: &str) -> usize {
@@ -45,13 +66,9 @@ fn count(f: &Fixture, path: &str, kind: &str) -> usize {
 }
 
 #[test]
-fn unimport_recovers_both_current_archives_without_rewriting_or_double_release() {
-    assert_eq!(
-        format!("{:x}", Sha256::digest(ARCHIVE.as_bytes())),
-        "2ba8ee00091a388e69d669f03833835607a899a411461290d08cbcf249a69d51"
-    );
+fn unimport_recovers_both_checkpoints_without_rewriting_or_double_release() {
     for stage in ["afterTombstone", "afterLedger"] {
-        let (f, path, expected) = interrupted(stage, false);
+        let (f, path, expected, archive) = interrupted(stage, false);
         assert_eq!(
             count(&f, RECEIPTS, "unimported"),
             usize::from(stage == "afterLedger")
@@ -63,16 +80,16 @@ fn unimport_recovers_both_current_archives_without_rewriting_or_double_release()
         assert_eq!(count(&f, RECEIPTS, "unimported"), 1);
         assert_eq!(count(&f, SIDECAR, "done"), 1);
         assert_eq!(fs::read(f.root.path().join(RECEIPTS)).unwrap(), receipts);
-        assert_eq!(fs::read_to_string(path).unwrap(), ARCHIVE);
+        assert_eq!(fs::read_to_string(path).unwrap(), archive);
     }
 }
 
 fn refused(bytes: &str, second: bool) {
-    let (f, path, _) = interrupted("afterTombstone", true);
+    let (f, path, _, archive) = interrupted("afterTombstone", true);
     fs::write(&path, bytes).unwrap();
     if second {
         let name = path.file_name().unwrap().to_str().unwrap();
-        fs::write(path.with_file_name(format!("older-{name}")), ARCHIVE).unwrap();
+        fs::write(path.with_file_name(format!("older-{name}")), &archive).unwrap();
     }
     for preview in [true, false] {
         let mut req = f.req.clone();
@@ -87,58 +104,45 @@ fn refused(bytes: &str, second: bool) {
     }
 }
 
+fn legacy() -> Value {
+    let (_, _, _, archive) = interrupted("afterTombstone", false);
+    serde_json::from_str(&archive).unwrap()
+}
+
 #[test]
-fn unimport_refuses_ambiguous_or_non_neutral_archive_extensions() {
-    let record: Value = serde_json::from_str(ARCHIVE).unwrap();
-    let original = record.as_object().unwrap();
-    let legacy = golden();
-    let checkpoint = legacy["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["crash"] == "afterTombstone")
-        .unwrap();
-    let path = checkpoint["checkpoints"][0]["files"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .find(|(k, _)| k.contains("/_archive/"))
-        .unwrap()
-        .1;
-    let old: Value = serde_json::from_str(path.as_str().unwrap()).unwrap();
-    let extra: Vec<_> = original
-        .keys()
-        .filter(|k| old.get(k.as_str()).is_none())
-        .collect();
-    assert_eq!(extra.len(), 16);
-    for key in extra {
-        let mut changed = record.clone();
-        changed[key] = if key == "embeddingContextVersion" {
-            json!(1)
-        } else {
-            json!("different")
+fn unimport_refuses_ambiguous_incomplete_or_plugin_extended_archives() {
+    let record = legacy();
+    // Even neutral plugin columns are not a layout this engine writes.
+    let mut extended = record.clone();
+    for key in PLUGIN_KEYS {
+        extended[key] = match key {
+            "embeddingContextVersion" => json!(0),
+            "embeddingTextMode" => json!("raw"),
+            _ => json!(""),
         };
-        refused(&changed.to_string(), false);
+    }
+    refused(&extended.to_string(), false);
+    for key in PLUGIN_KEYS {
+        let mut one = record.clone();
+        one[key] = json!("");
+        refused(&one.to_string(), false);
     }
     let mut incomplete = record.clone();
-    incomplete.as_object_mut().unwrap().remove("speakerKind");
+    incomplete.as_object_mut().unwrap().remove("storedBy");
     refused(&incomplete.to_string(), false);
-    for field in [
-        r#""more":false"#,
-        r#""sessionKey":"""#,
-        r#""agentId":"other""#,
-    ] {
-        refused(&ARCHIVE.replacen('{', &format!("{{{field},"), 1), false);
+    let text = record.to_string();
+    for field in [r#""more":false"#, r#""agentId":"other""#] {
+        refused(&text.replacen('{', &format!("{{{field},"), 1), false);
     }
-    refused(ARCHIVE, true);
+    refused(&text, true);
 }
 
 #[test]
 fn deleted_row_cannot_authorize_foreign_archive_or_cleanup_replay() {
-    let mut foreign: Value = serde_json::from_str(ARCHIVE).unwrap();
+    let mut foreign = legacy();
     foreign["agentId"] = json!("other");
     refused(&foreign.to_string(), false);
-    let (f, path, _) = interrupted("afterLedger", true);
+    let (f, path, _, _) = interrupted("afterLedger", true);
     assert_eq!(f.call()["value"]["unimported"].as_f64(), Some(1.));
     assert_eq!(f.effects.cleanup_calls.lock().unwrap().len(), 1);
     fs::write(&path, foreign.to_string()).unwrap();
@@ -152,15 +156,15 @@ fn deleted_row_cannot_authorize_foreign_archive_or_cleanup_replay() {
 fn recovery_checks_both_the_original_receipt_and_the_deleted_row() {
     // Either stamp can establish basic agent ACL. A rollback must still
     // match the recorded writer on the surviving tombstone.
-    let mut unstamped: Value = serde_json::from_str(ARCHIVE).unwrap();
+    let mut unstamped = legacy();
     unstamped["storedBy"] = json!("");
     refused(&unstamped.to_string(), false);
     for key in ["ownerUserId", "storedBy", "id"] {
-        let mut swapped: Value = serde_json::from_str(ARCHIVE).unwrap();
+        let mut swapped = legacy();
         swapped[key] = json!("different");
         refused(&swapped.to_string(), false);
     }
-    let (f, path, _) = interrupted("afterTombstone", false);
+    let (f, path, _, archive) = interrupted("afterTombstone", false);
     let mut row: MemoryRow = f
         .routes
         .store
@@ -173,27 +177,27 @@ fn recovery_checks_both_the_original_receipt_and_the_deleted_row() {
     f.routes.store.upsert(&[row]).unwrap();
     assert_eq!(f.call()["value"]["cards"][0]["outcome"], "kept-modified");
     assert_eq!(count(&f, RECEIPTS, "unimported"), 0);
-    assert_eq!(fs::read_to_string(path).unwrap(), ARCHIVE);
+    assert_eq!(fs::read_to_string(path).unwrap(), archive);
 }
 
 #[test]
 fn absent_row_requires_an_authorized_archive_even_for_a_legacy_receipt() {
     // The fallback storedBy still authorizes the same private scope.
     // Only the digest on the original receipt proves the lost agent stamp.
-    let (f, path, _) = interrupted("afterTombstone", false);
-    let mut backup: Value = serde_json::from_str(ARCHIVE).unwrap();
-    let id = backup["id"].as_str().unwrap();
-    assert_eq!(f.routes.store.delete(&[id]).unwrap(), 1);
+    let (f, path, _, archive) = interrupted("afterTombstone", false);
+    let mut backup: Value = serde_json::from_str(&archive).unwrap();
+    let id = backup["id"].as_str().unwrap().to_owned();
+    assert_eq!(f.routes.store.delete(&[id.as_str()]).unwrap(), 1);
     backup["agentId"] = json!("");
     fs::write(path, backup.to_string()).unwrap();
     assert_eq!(f.call()["value"]["cards"][0]["outcome"], "kept-modified");
     assert_eq!(count(&f, RECEIPTS, "unimported"), 0);
     assert_eq!(count(&f, SIDECAR, "done"), 0);
     for key in ["original", "agentId", "ownerUserId", "storedBy"] {
-        let (f, path, expected) = interrupted("afterTombstone", false);
-        let mut backup: Value = serde_json::from_str(ARCHIVE).unwrap();
-        let id = backup["id"].as_str().unwrap();
-        assert_eq!(f.routes.store.delete(&[id]).unwrap(), 1);
+        let (f, path, expected, archive) = interrupted("afterTombstone", false);
+        let mut backup: Value = serde_json::from_str(&archive).unwrap();
+        let id = backup["id"].as_str().unwrap().to_owned();
+        assert_eq!(f.routes.store.delete(&[id.as_str()]).unwrap(), 1);
         if key == "agentId" || key == "storedBy" {
             let ledger = f.root.path().join(RECEIPTS);
             let mut receipt: Value = serde_json::from_slice(&fs::read(&ledger).unwrap()).unwrap();
@@ -218,8 +222,8 @@ fn absent_row_requires_an_authorized_archive_even_for_a_legacy_receipt() {
 
 #[test]
 fn recovery_rechecks_authority_after_the_audit_before_key_release() {
-    let (f, path, _) = interrupted("afterTombstone", true);
-    let mut foreign: Value = serde_json::from_str(ARCHIVE).unwrap();
+    let (f, path, _, _) = interrupted("afterTombstone", true);
+    let mut foreign = legacy();
     foreign["agentId"] = json!("other");
     *f.effects.after_audit.lock().unwrap() = Some(Box::new(move || {
         fs::write(path, foreign.to_string()).unwrap();
