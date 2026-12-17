@@ -534,9 +534,14 @@ impl ProcessEngine {
             }
         });
         let slot = memory.as_ref().map(|memory| memory.native.clone());
-        let proposals =
-            engine_memory::ProposalsPort::new(slot.clone(), proposal_sharing, closed.clone());
-        let curation = engine_memory::CurationPort::new(slot, closed.clone());
+        let origin = engine_origin::OriginGate::new(live_stores.clone(), operations.clone());
+        let proposals = engine_memory::ProposalsPort::new(
+            slot.clone(),
+            proposal_sharing,
+            closed.clone(),
+            origin.clone(),
+        );
+        let curation = engine_memory::CurationPort::new(slot, closed.clone(), origin);
         // RE-D167: an A1 flag is set only where its surface is served. `recallStats` means "a
         // base is configured, so the stats reader and the recall counting hook are wired" (both
         // hang on that base, so it equals `memoryLink`). If the counting sidecar fails at run
@@ -1004,6 +1009,7 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryListResult, EngineError> {
+        engine_origin::require_verified_origin(self, principal, agent)?;
         self.memory_ports()?.reader.list(&query, principal, agent)
     }
 
@@ -1013,6 +1019,7 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryCard, EngineError> {
+        engine_origin::require_verified_origin(self, principal, agent)?;
         self.memory_ports()?.reader.show(id, principal, agent)
     }
 

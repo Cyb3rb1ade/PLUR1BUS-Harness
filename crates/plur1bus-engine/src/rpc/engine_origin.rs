@@ -1,15 +1,20 @@
-//! R-Ü9-5: temporary native read boundary until Ü24 and Ü15 evaluate origin
-//! and confidentiality. Newer plugin versions add six columns to `memories`
-//! that carry chat origin and addressing. The engine passes them through but
-//! does not evaluate them yet, so native recall, warm-up, comparison and expand
-//! refuse a request when a store it reads carries any of them. Capture,
-//! counting, backup, restore, re-embedding and maintenance are not gated here.
-use super::ProcessEngine;
+//! R-Ü9-5 and R-Ü9-5a: temporary native read boundary until Ü24 and Ü15
+//! evaluate origin and confidentiality. Newer plugin versions add six columns
+//! to `memories` that carry chat origin and addressing. The engine passes them
+//! through but does not evaluate them yet, so every native entry that returns
+//! card text, summaries or excerpts refuses a request when a store it reads
+//! carries any of them: recall, warm-up, comparison, expand, `memory.list`,
+//! `memory.show`, `memory.proposals.list` and `memory.curation.list`.
+//! Capture, counting, status, backup, restore, re-embedding and maintenance
+//! are not gated here.
+use super::{engine_stores::EngineStores, ProcessEngine};
 use crate::{
     context::RequestContext,
     contract::{AgentContext, EngineError, Principal},
+    ops::context::OperationContext,
 };
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Typed refusal on the wire (`E_NOT_AVAILABLE`, see `methods.rs`).
 pub(in crate::rpc) const REASON: &str = "native-recall-origin-unverified";
@@ -20,30 +25,51 @@ pub(super) fn refusal() -> EngineError {
     }
 }
 
-/// Refuse when a private or shared store this request can read carries one
-/// of the six columns. The read-only routes never create a store. A request
-/// or store failure is left to the read path, which reports it unchanged and
-/// cannot read such a store either.
+/// The same check for the memory ports that do not hold the engine itself.
+#[derive(Clone)]
+pub(super) struct OriginGate {
+    stores: Arc<EngineStores>,
+    operations: Arc<OperationContext>,
+}
+
+impl OriginGate {
+    pub(super) fn new(stores: Arc<EngineStores>, operations: Arc<OperationContext>) -> Self {
+        Self { stores, operations }
+    }
+
+    /// Refuse when a private or shared store this request can read carries one
+    /// of the six columns. The read-only routes never create a store. A request
+    /// or store failure is left to the read path, which reports it unchanged and
+    /// cannot read such a store either.
+    pub(super) fn require(
+        &self,
+        principal: &Principal,
+        agent: &AgentContext,
+    ) -> Result<(), EngineError> {
+        let Ok((context, _)) =
+            RequestContext::build_with_host_path(principal, agent, self.operations.host())
+        else {
+            return Ok(());
+        };
+        let Ok(sources) = self.stores.warm_sources(&context) else {
+            return Ok(());
+        };
+        if sources
+            .iter()
+            .any(|source| source.store.carries_unverified_origin())
+        {
+            return Err(refusal());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn require_verified_origin(
     engine: &ProcessEngine,
     principal: &Principal,
     agent: &AgentContext,
 ) -> Result<(), EngineError> {
-    let Ok((context, _)) =
-        RequestContext::build_with_host_path(principal, agent, engine.operations.host())
-    else {
-        return Ok(());
-    };
-    let Ok(sources) = engine.live_stores.warm_sources(&context) else {
-        return Ok(());
-    };
-    if sources
-        .iter()
-        .any(|source| source.store.carries_unverified_origin())
-    {
-        return Err(refusal());
-    }
-    Ok(())
+    OriginGate::new(engine.live_stores.clone(), engine.operations.clone()).require(principal, agent)
 }
 
 /// The engine serves no native expand. A direct call on such a store gets the
