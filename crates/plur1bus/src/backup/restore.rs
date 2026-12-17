@@ -12,7 +12,7 @@
 //! before the first swap, removed again by a clean roll-back); the next core start re-applies the committed tombstones
 //! to the restored rows before it serves a recall and removes the marker once that succeeded
 //! (`packages/core/src/restore-reapply.ts`).
-use super::archive::{verify, visit};
+use super::archive::visit;
 use super::create::{ensure_backups_dir, Cleanup};
 use super::manifest::{
     is_derived_cache, is_sqlite_name, redacted_config_keys, Kind, Manifest, SQLITE_SIDECARS,
@@ -404,7 +404,15 @@ pub fn restore(
     opts: &RestoreOpts,
 ) -> Result<RestoreReport, BackupError> {
     let home = &layout.home;
-    let manifest = verify(archive)?;
+    let mut admission = Ok(());
+    let manifest = visit(archive, &mut |file, reader| {
+        if file.path == "config.json" {
+            admission = super::config_json::check_restore(io::BufReader::new(reader));
+        }
+        Ok(())
+    })?;
+    // Verify all digests first. A valid backup can still be ineligible for restore.
+    admission?;
     let (units, removed) = plan(&manifest, home);
     let mut report = RestoreReport {
         archive: archive.display().to_string(),
@@ -503,6 +511,7 @@ pub fn restore(
 
 #[cfg(test)]
 mod tests {
+    use super::super::archive::verify;
     use super::super::create::{self, CreateOpts, SnapFile};
     use super::*;
     use std::collections::BTreeMap;

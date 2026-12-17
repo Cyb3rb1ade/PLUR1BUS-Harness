@@ -92,11 +92,20 @@ export async function preflightImport(plan: ImportPreflightPlan,
   const [source, dryRun, storage, store] = await Promise.allSettled([
     stage(ports.sourceFingerprint), stage(ports.dryRun), stage(ports.storage), stage(ports.store),
   ]);
-  if (source.status === "rejected") issue("source-unreadable");
+  // The source probes and optional secret collection each read the live
+  // target. Keep its refusal separate from failures of the respective port.
+  let targetRefused = false;
+  const probeFailure = (error: unknown, fallback: string, code = "E_IMPORT_FAILED") => {
+    if (error instanceof ImportError && error.code === "E_CONFIG_INVALID" && error.reason === "config-invalid") {
+      targetRefused = true;
+      issue("config-invalid", "E_CONFIG_INVALID");
+    } else issue(fallback, code);
+  };
+  if (source.status === "rejected") probeFailure(source.reason, "source-unreadable");
   else if (source.value !== plan.sourceSha256) issue("source-changed", "E_CONFLICT");
   if (plan.unresolvedConflicts) issue("unanswered-conflicts", "E_CONFLICT");
   if (dryRun.status === "rejected") {
-    issue("source-parse-failed");
+    probeFailure(dryRun.reason, "source-parse-failed");
   } else {
     if (!dryRun.value.readable) issue("source-unreadable");
     if (!dryRun.value.parsed) issue("source-parse-failed");
@@ -123,11 +132,12 @@ export async function preflightImport(plan: ImportPreflightPlan,
       issue("model-licence-required", "E_DENIED");
     }
   }
-  if (plan.migrateSecrets) {
+  // Secret staging depends on the source and must not reopen it after this refusal.
+  if (plan.migrateSecrets && !targetRefused) {
     try {
       if (!(await stage(ports.secrets)).available) issue("secret-store-unavailable", "E_NOT_AVAILABLE");
-    } catch {
-      issue("secret-store-unavailable", "E_NOT_AVAILABLE");
+    } catch (error) {
+      probeFailure(error, "secret-store-unavailable", "E_NOT_AVAILABLE");
     }
   }
   return { planId: plan.planId, runId: plan.runId, ok: issues.length === 0, issues, ...estimates, availableBytes,

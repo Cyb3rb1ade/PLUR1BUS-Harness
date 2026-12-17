@@ -242,7 +242,62 @@ export function defaults(): HarnessConfig {
   return r.config;
 }
 
+export const INLINE_CAPTURE_PATH = "/engine/captureChunkingJev/apiKey";
+
+/** Report the forbidden member before any validator or diagnostic traverses its value. */
+export function inlineCaptureCredentialPath(config: unknown): string | undefined {
+  const options = (config as { engine?: { captureChunkingJev?: unknown } } | null)?.engine?.captureChunkingJev;
+  if (options !== null && typeof options === "object" && Object.hasOwn(options, "apiKey")) {
+    return INLINE_CAPTURE_PATH;
+  }
+}
+
+/**
+ * Inspect a successfully parsed JSON file before reusing its bytes. JSON.parse
+ * keeps only the last occurrence of a key. Track just the two object parents,
+ * including repeated or escaped names, without recursing into arbitrary values.
+ */
+export function inlineCaptureJsonPath(text: string): string | undefined {
+  if (!text.includes('"apiKey"') && !text.includes("\\u")) return;
+  const names = ["engine", "captureChunkingJev", "apiKey"];
+  let depth = 0, matched = 0;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === "{" || char === "[") { depth++; continue; }
+    if (char === "}" || char === "]") {
+      if (matched && depth === matched + 1) matched--;
+      depth--;
+      continue;
+    }
+    if (char !== '"') continue;
+    const start = i;
+    while (++i < text.length && text[i] !== '"') {
+      if (text[i] === "\\") i++;
+    }
+    if (depth !== matched + 1) continue;
+    const name = names[matched]!;
+    if (i - start - 1 > 6 * name.length) continue;
+    let next = i + 1;
+    while (next < text.length && /\s/.test(text[next]!)) next++;
+    if (text[next] !== ":" || JSON.parse(text.slice(start, i + 1)) !== name) continue;
+    if (matched === names.length - 1) return INLINE_CAPTURE_PATH;
+    while (++next < text.length && /\s/.test(text[next]!)) { /* skip JSON whitespace */ }
+    if (text[next] === "{") matched++;
+  }
+}
+
+/** Inspect the replacement key and its parents without visiting the rejected value. */
+export function inlineCaptureChangePath(key: string, value: unknown): string | undefined {
+  if (key === "engine") return inlineCaptureCredentialPath({ engine: value });
+  if (key === "engine.captureChunkingJev") return inlineCaptureCredentialPath({ engine: { captureChunkingJev: value } });
+  if (key === "engine.captureChunkingJev.apiKey" || key.startsWith("engine.captureChunkingJev.apiKey.")) {
+    return INLINE_CAPTURE_PATH;
+  }
+}
+
 export function validate(value: unknown, options: { catalog?: unknown } = {}): { ok: true; config: HarnessConfig; warnings?: ConfigWarning[] } | { ok: false; errors: string[] } {
+  const forbidden = inlineCaptureCredentialPath(value);
+  if (forbidden) return { ok: false, errors: [forbidden] };
   const copy = structuredClone(value);
   const appleErrors = appleFmConfigErrors(copy, options.catalog);
   if (appleErrors.length) return { ok: false, errors: appleErrors };

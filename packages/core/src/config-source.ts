@@ -1,9 +1,10 @@
 import { statSync, watch as watchDirectory } from "node:fs";
 import { basename, dirname } from "node:path";
 import { assertSharedEnginePrivacy } from "./privacy/shared-engine.ts";
-import { configurationWarnings, restartPlan, type HarnessConfig } from "@plur1bus/config-schema";
+import { configurationWarnings, inlineCaptureChangePath, inlineCaptureCredentialPath, restartPlan, type HarnessConfig } from "@plur1bus/config-schema";
+import { RpcError } from "./rpc/errors.ts";
 import { watchSupervisorConfig, type ConfigWatch, type ImportRunControl } from "@plur1bus/module-api";
-import { loadConfig, readConfigFile, validateConfig } from "./config-load.ts";
+import { ConfigInvalid, loadConfig, readConfigFile, validateConfig } from "./config-load.ts";
 import type { HarnessLogger } from "./logger.ts";
 import type { Layout } from "./paths.ts";
 import { logConfigWarnings } from "./config-warnings.ts";
@@ -58,6 +59,25 @@ export const FILE_POLL_MS = 1000;
 
 /** The leaves of `patch` as `config.set` changes under `prefix`; arrays and non-objects are leaves. */
 export function flattenPatch(prefix: string, patch: Record<string, unknown>): { key: string; value: unknown }[] {
+  // Empty objects have no leaves. Check the whole patch before extracting any sibling.
+  const forbidden = inlineCaptureChangePath(prefix, patch);
+  if (forbidden) throw new RpcError("E_CONFIG_INVALID", forbidden);
+  // A dotted key is invalid at either level. Do not echo a descendant
+  // in the segment diagnostic when the host supplies the whole engine patch.
+  const checkDotted = (parent: string, object: object) => {
+    for (const key of Object.keys(object)) {
+      if (!key.includes(".")) continue;
+      const field = inlineCaptureChangePath(`${parent}.${key}`, undefined);
+      if (field) throw new RpcError("E_CONFIG_INVALID", field);
+    }
+  };
+  checkDotted(prefix, patch);
+  if (prefix === "engine") {
+    const options = patch.captureChunkingJev;
+    if (options && typeof options === "object" && !Array.isArray(options)) {
+      checkDotted("engine.captureChunkingJev", options);
+    }
+  }
   const out: { key: string; value: unknown }[] = [];
   const walk = (path: string, v: unknown, depth: number) => {
     if (depth > 32) throw new Error(`configuration patch under ${prefix} is nested too deeply (or cyclic)`);
@@ -91,7 +111,8 @@ export async function openConfigSource(o: ConfigSourceOptions): Promise<ConfigSo
       try { if (builtWith) assertSharedEnginePrivacy(r.config, builtWith.engine as Record<string, unknown>); return r.config; }
       catch (err) { log?.warn(`${what} requires the running engine to restart first; ignored`, { err }); return null; }
     }
-    log?.warn(`${what} is invalid; ignored`, { revision: rev, errors: r.errors });
+    const details = inlineCaptureCredentialPath(config) ? { errors: r.errors } : { revision: rev, errors: r.errors };
+    log?.warn(`${what} is invalid; ignored`, details);
     return null;
   };
   const commit = (next: HarnessConfig, rev: string | null) => {
@@ -161,7 +182,11 @@ export async function openConfigSource(o: ConfigSourceOptions): Promise<ConfigSo
   /** Applies config.json (never written here); an unreadable or invalid file keeps what runs. */
   const readFile = () => {
     try { apply(readConfigFile(o.layout.configPath), null); }
-    catch (err) { log?.warn("config.json unreadable; the running configuration stays", { err }); }
+    catch (err) {
+      // Passing an Error to the writer also emits its stack, including local paths.
+      const details = err instanceof ConfigInvalid && err.fieldOnly ? { errors: err.errors } : { err };
+      log?.warn("config.json unreadable; the running configuration stays", details);
+    }
   };
   const scheduleRetry = () => {
     if (closed || retryTimer || watch) return;
@@ -189,7 +214,7 @@ export async function openConfigSource(o: ConfigSourceOptions): Promise<ConfigSo
         const from = revision;
         if (!follow(w)) { await w.close(); if (!watch) scheduleRetry(); return; }
         await preparedChanges();
-        log?.info("configuration re-watched", { revision: w.revision, previousRevision: from });
+        log?.info("configuration re-watched", { revision, previousRevision: from });
         if (old && old !== w) await old.close().catch(() => {});
         return;
       }
@@ -203,6 +228,13 @@ export async function openConfigSource(o: ConfigSourceOptions): Promise<ConfigSo
   if (o.supervised) {
     first = await tryWatch(o.attempts);
     if (!first) log?.warn("supervisor configuration unavailable; reading config.json", {});
+  }
+  if (first) {
+    const forbidden = inlineCaptureCredentialPath(first.config);
+    if (forbidden) {
+      await first.close();
+      throw new ConfigInvalid(null, [forbidden]);
+    }
   }
   const snapshot = first ? accept(first.config, first.revision, "supervisor configuration") : null;
   if (first && !snapshot) { await first.close(); first = null; }

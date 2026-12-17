@@ -2,12 +2,21 @@ import { assertSharedEnginePrivacy } from "./privacy/shared-engine.ts";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { defaults, migrate, validate, type HarnessConfig } from "@plur1bus/config-schema";
+import { defaults, inlineCaptureCredentialPath, inlineCaptureJsonPath, migrate, validate, type HarnessConfig } from "@plur1bus/config-schema";
 
 export class ConfigInvalid extends Error {
   errors: string[];
-  constructor(path: string, errors: string[]) { super(`${path}: ${errors.join("; ")}`); this.name = "ConfigInvalid"; this.errors = errors; }
+  readonly fieldOnly: boolean;
+  constructor(path: string | null, errors: string[]) {
+    super(path === null ? errors.join("; ") : `${path}: ${errors.join("; ")}`);
+    this.name = "ConfigInvalid";
+    this.errors = errors;
+    this.fieldOnly = path === null;
+  }
 }
+
+/** No complete input was available for the field checks. */
+export class ConfigReadUnavailable extends ConfigInvalid {}
 
 /** A real config.json is a few KB; anything beyond this is refused before it is read into memory. */
 export const MAX_CONFIG_BYTES = 8 * 1024 * 1024;
@@ -34,7 +43,8 @@ export function structureErrors(value: unknown): string[] {
 
 /** `validate` behind the structure scan; never throws (a value the schema walk cannot handle is reported as invalid). */
 export function validateConfig(value: unknown): ReturnType<typeof validate> {
-  const bad = structureErrors(value);
+  const forbidden = inlineCaptureCredentialPath(value);
+  const bad = forbidden ? [forbidden] : structureErrors(value);
   if (bad.length > 0) return { ok: false, errors: bad };
   try {
     const result=validate(value);if(result.ok){try{assertSharedEnginePrivacy(result.config);}catch(e){return {ok:false,errors:[`${(e as {reason?:string}).reason??"local-only"}: ${(e as Error).message}`]};}}
@@ -47,17 +57,21 @@ export function validateConfig(value: unknown): ReturnType<typeof validate> {
 function readJson(path: string): unknown {
   let text: string;
   try {
-    if (statSync(path).size > MAX_CONFIG_BYTES) throw new ConfigInvalid(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
+    if (statSync(path).size > MAX_CONFIG_BYTES) throw new ConfigReadUnavailable(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
     text = readFileSync(path, "utf8");
   } catch (e) {
     if (e instanceof ConfigInvalid) throw e;
-    throw new ConfigInvalid(path, [`not readable: ${(e as NodeJS.ErrnoException).code ?? "error"}`]);
+    throw new ConfigReadUnavailable(path, [`not readable: ${(e as NodeJS.ErrnoException).code ?? "error"}`]);
   }
-  if (text.length > MAX_CONFIG_BYTES) throw new ConfigInvalid(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
-  try { return JSON.parse(text); } catch (e) {
+  if (text.length > MAX_CONFIG_BYTES) throw new ConfigReadUnavailable(path, [`file too large (limit ${MAX_CONFIG_BYTES} bytes)`]);
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch (e) {
     const at = /position (\d+)/.exec((e as Error).message)?.[1];
     throw new ConfigInvalid(path, [`not JSON${at ? ` (syntax error at position ${at})` : ""}`]);
   }
+  const forbidden = inlineCaptureCredentialPath(parsed) ?? inlineCaptureJsonPath(text);
+  if (forbidden) throw new ConfigInvalid(null, [forbidden]);
+  return parsed;
 }
 
 function migrateChecked(path: string, raw: unknown): ReturnType<typeof migrate> {

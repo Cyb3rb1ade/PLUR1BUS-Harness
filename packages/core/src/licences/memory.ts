@@ -1,4 +1,5 @@
 import { RpcError } from "../rpc/errors.ts";
+import { inlineCaptureChangePath } from "@plur1bus/config-schema";
 import type { LicenceLedger } from "./ledger.ts";
 // Immutable artifact revisions from the pinned engine catalogue; no engine-private API is imported.
 export const NC_MODELS = ["jinaai/jina-embeddings-v3", "jinaai/jina-embeddings-v5-text-nano", "jinaai/jina-embeddings-v5-text-nano-retrieval", "jinaai/jina-reranker-v2-base-multilingual"] as const;
@@ -9,6 +10,11 @@ export function memoryModel(model: string): { model: string; licence: string; re
   return { model, licence: NC_LICENCE, revision: model === NC_MODELS[0] ? "68ed94909d564380f954be27ae2e133214c1adc9" : model.includes("v5") ? "ac5d898c8d382b17167c33e5c8af644a3519b47d" : "9cfeff2df7d40d1b78e75e5e9cebec92a99813c9" };
 }
 export function checkMemorySelection(ledger: LicenceLedger, who: string, changes: readonly { key: string; value: unknown }[], current?: unknown): void {
+  // Do this for the entire batch before the licence scan visits any changed values.
+  for (const { key, value } of changes) {
+    const forbidden = inlineCaptureChangePath(key, value);
+    if (forbidden) throw new RpcError("E_CONFIG_INVALID", forbidden);
+  }
   const inspect = (v: unknown): void => {
     if (typeof v === "string" && (NC_MODELS as readonly string[]).includes(v)) { const m = memoryModel(v); if (!ledger.has(who,m.model,m.licence,m.revision)) throw new RpcError("E_DENIED", "model licence confirmation required", { reason: "model-licence-required" }); }
     else if (Array.isArray(v)) v.forEach(inspect);

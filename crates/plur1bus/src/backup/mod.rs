@@ -43,6 +43,7 @@ impl BackupError {
     /// The CLI error code (an `ErrorCode` of the RPC schema) and exit status for this reason.
     pub fn code(&self) -> (&'static str, i32) {
         let code = match self.reason {
+            "capture-config-invalid" => "E_CONFIG_INVALID",
             "core-running" => "E_LOCKED",
             "core-unavailable" => "E_CORE_UNAVAILABLE",
             "io" | "restore-failed" | "source-busy" | "snapshot-mismatch" => "E_STORAGE",
@@ -55,6 +56,9 @@ impl BackupError {
 
 impl fmt::Display for BackupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.reason == "capture-config-invalid" {
+            return f.write_str(plur1bus_config::INLINE_CAPTURE_PATH);
+        }
         write!(f, "{}: {}", self.reason, self.detail)
     }
 }

@@ -2,11 +2,41 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { defaults } from "@plur1bus/config-schema";
 import { buildEngineConfig, checkEngineEgress } from "../src/engine-config.ts";
+import { embeddingChange } from "../src/embedding-migrate/selection.ts";
 import { createEgress } from "../src/egress/index.ts";
 import { layout } from "../src/paths.ts";
 
 describe("engine-config", () => {
   const l = layout("/h/.plur1bus");
+  it("surfaces a typed field-only refusal before evaluating a replacement engine's models", () => {
+    for (const implementation of ["node", "rust"] as const) {
+      const cfg = defaults();
+      cfg.engine.implementation = implementation;
+      const active = buildEngineConfig(cfg, l);
+      const engine = { ...cfg.engine, captureChunkingJev: { apiKey: null } };
+      const expected = { error: "E_CONFIG_INVALID", message: "/engine/captureChunkingJev/apiKey" };
+      const check = (value: object) => embeddingChange({ current: cfg, layout: l, active,
+        changes: [{ key: "engine", value }], acceptances: [], holdsTables: () => assert.fail("unexpected store access") });
+      assert.throws(() => check(engine), expected);
+      assert.throws(() => check({ ...engine, embedding: { provider: "openai" } }), expected);
+      assert.equal(check({ ...cfg.engine, captureChunkingJev: { apiKeyEnv: "CAPTURE_REFERENCE" } }).effect, "unchanged");
+    }
+  });
+
+  it("rejects an inline capture credential before projecting any engine arguments", () => {
+    const cfg = defaults();
+    cfg.engine.captureChunkingJev = { apiKey: "", apiKeyEnv: "CAPTURE_REFERENCE" };
+    const embedding = cfg.engine.embedding;
+    let reads = 0;
+    Object.defineProperty(cfg.engine, "embedding", {
+      configurable: true, enumerable: true, get: () => { reads++; return embedding; },
+    });
+    assert.throws(() => buildEngineConfig(cfg, l), { message: "/engine/captureChunkingJev/apiKey" });
+    assert.equal(reads, 0);
+    cfg.engine.captureChunkingJev = { apiKeyEnv: "CAPTURE_REFERENCE" };
+    assert.deepEqual(buildEngineConfig(cfg, l).captureChunkingJev, cfg.engine.captureChunkingJev);
+    assert.ok(reads > 0);
+  });
   it("forces the harness-owned keys and passes engine keys through", () => {
     const cfg = defaults(); cfg.engine.recallMinScore = 0.42;
     const e = buildEngineConfig(cfg, l) as any;

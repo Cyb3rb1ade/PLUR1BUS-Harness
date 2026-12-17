@@ -134,13 +134,14 @@ fn fresh_secret() -> io::Result<String> {
 
 /// `restore`: replaces a [`PLACEHOLDER`] in the staged `<staging>/config.json` by a fresh random value. Nothing happens when
 /// there is no such file, no placeholder in it, or it is not JSON (the swap then puts it in place unchanged, as before).
-pub fn refill_staged_config(staging: &Path) -> io::Result<bool> {
+pub fn refill_staged_config(staging: &Path) -> Result<bool, BackupError> {
     let path = staging.join("config.json");
     let bytes = match fs::read(&path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     };
+    super::config_json::check_restore(bytes.as_slice())?;
     let marker = PLACEHOLDER.as_bytes();
     if !bytes.windows(marker.len()).any(|w| w == marker) {
         return Ok(false);
@@ -318,6 +319,19 @@ mod tests {
             assert!(seen.insert(secret), "a secret was used twice");
             plur1bus_config::parse(&text).expect("the refilled config validates");
         }
+    }
+
+    #[test]
+    fn staged_config_is_checked_again_before_webhook_replacement_or_swap() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("config.json");
+        let mut raw: Value = serde_json::from_str(&webhook_config(PLACEHOLDER)).unwrap();
+        raw["engine"] = json!({"captureChunkingJev":{"apiKey":null}});
+        let contents = serde_json::to_vec(&raw).unwrap();
+        fs::write(&path, &contents).unwrap();
+        let err = refill_staged_config(d.path()).unwrap_err();
+        assert_eq!(err.to_string(), "/engine/captureChunkingJev/apiKey");
+        assert_eq!(fs::read(&path).unwrap(), contents);
     }
 
     #[test]

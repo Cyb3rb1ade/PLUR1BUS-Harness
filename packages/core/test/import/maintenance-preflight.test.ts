@@ -1,6 +1,7 @@
 /** Failed preflight must report every independent refusal without requesting Core shutdown. */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { ImportError } from "../../src/import/types.ts";
 
 const HASH = "a".repeat(64);
 const PLAN = "a273a7f8-c30b-45f4-b679-1ab450b1d9fc";
@@ -31,6 +32,75 @@ function ports() {
 }
 
 describe("live Core import preflight", () => {
+  for (const stage of ["sourceFingerprint", "dryRun"] as const) {
+    it(`keeps the target refusal distinct from an independent failure in ${stage}`, async () => {
+      const api = await factory();
+      const rejectTarget = async () => { throw new ImportError("E_CONFIG_INVALID", "config-invalid", MARKER); };
+      const rejectSource = async () => { throw new Error(MARKER); };
+      const input = {
+        ...ports(),
+        sourceFingerprint: stage === "sourceFingerprint" ? rejectSource : rejectTarget,
+        dryRun: stage === "dryRun" ? rejectSource : rejectTarget,
+      };
+      const result = await api.preflightImport(plan(), input);
+      assert.equal(result.ok, false);
+      assert.deepEqual(result.issues, [
+        stage === "sourceFingerprint" ? { code: "E_IMPORT_FAILED", reason: "source-unreadable" }
+          : { code: "E_CONFIG_INVALID", reason: "config-invalid" },
+        stage === "dryRun" ? { code: "E_IMPORT_FAILED", reason: "source-parse-failed" }
+          : { code: "E_CONFIG_INVALID", reason: "config-invalid" },
+      ]);
+      assert.equal(JSON.stringify(result).includes(MARKER), false);
+    });
+  }
+
+  it("keeps unrelated or untyped source failures in their existing categories", async () => {
+    const api = await factory();
+    for (const error of [
+      new ImportError("E_CONFIG_INVALID", "other", MARKER), new ImportError("E_IMPORT_FAILED", "config-invalid", MARKER),
+      { code: "E_CONFIG_INVALID", reason: "config-invalid" },
+    ]) {
+      const fail = async () => { throw error; };
+      const result = await api.preflightImport(plan(), { ...ports(), sourceFingerprint: fail, dryRun: fail });
+      assert.deepEqual(result.issues.map(issue => issue.reason), ["source-unreadable", "source-parse-failed"]);
+      assert.equal(JSON.stringify(result).includes(MARKER), false);
+    }
+  });
+
+  it("does not reopen a source for secret staging after a target refusal", async () => {
+    const api = await factory();
+    const rejected = async () => { throw new ImportError("E_CONFIG_INVALID", "config-invalid", MARKER); };
+    let attempts = 0;
+    const result = await api.preflightImport({ ...plan(), migrateSecrets: true }, {
+      ...ports(), sourceFingerprint: rejected, dryRun: rejected,
+      secrets: async () => { attempts++; return { available: false }; },
+    });
+    assert.equal(attempts, 0);
+    assert.deepEqual(result.issues, [{ code: "E_CONFIG_INVALID", reason: "config-invalid" }]);
+  });
+
+  it("distinguishes a target refusal during secret staging from a store failure", async () => {
+    const api = await factory();
+    const input = { ...plan(), migrateSecrets: true };
+    const refusal = { code: "E_CONFIG_INVALID", reason: "config-invalid" };
+    const unavailable = { code: "E_NOT_AVAILABLE", reason: "secret-store-unavailable" };
+    for (const [error, issue] of [
+      [new ImportError("E_CONFIG_INVALID", "config-invalid", MARKER), refusal],
+      [new ImportError("E_CONFIG_INVALID", "other", MARKER), unavailable],
+      [new ImportError("E_IMPORT_FAILED", "config-invalid", MARKER), unavailable],
+      [refusal, unavailable], [new Error(MARKER), unavailable],
+    ] as const) {
+      let attempts = 0;
+      const result = await api.preflightImport(input, {
+        ...ports(), secrets: async () => { attempts++; throw error; },
+      });
+      assert.equal(attempts, 1);
+      assert.equal(result.ok, false);
+      assert.deepEqual(result.issues, [issue]);
+      assert.equal(JSON.stringify(result).includes(MARKER), false);
+    }
+  });
+
   it("collects source, conflict, parse, config, disk, lock, schema, model, licence and secret refusals", async () => {
     const api = await factory();
     const result = await api.preflightImport({ ...plan(), unresolvedConflicts: 2, migrateSecrets: true,

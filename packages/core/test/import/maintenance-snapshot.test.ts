@@ -3,8 +3,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { useTempDirs } from "./helpers.ts";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { inspectColdRestore } from "../../src/import/target-config.ts";
+import { priorColdConfig, useTempDirs } from "./helpers.ts";
 import { DatabaseSync } from "node:sqlite";
 
 const temp = useTempDirs();
@@ -28,6 +29,96 @@ function fixture(home: string) {
   return [{ id: "state", path: state, kind: "directory" as const,
     preserve: ["core.lock", "api.db", "api.db-wal", "api.db-shm", "audit"] }];
 }
+
+const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const repeated = String.raw`{"engine":{"captureChunkingJev":{"\u0061piKey":null}},"eng\u0069ne":{"captureChunkingJev":{"apiKeyEnv":"ENV"}}}`;
+
+describe("supervised capture settings", () => {
+  it("inspecting a missing baseline never creates its import directories", async () => {
+    const home = temp();
+    const options = { home, runId: RUN, roots: fixture(home), sha256: sha(config) };
+    await assert.rejects(inspectColdRestore(options));
+    assert.equal(existsSync(join(home, "imports")), false);
+    mkdirSync(join(home, "imports"));
+    await assert.rejects(inspectColdRestore(options));
+    assert.equal(existsSync(join(home, "imports", RUN)), false);
+  });
+
+  it("leaves directory modes intact on inspection and secures the worker before restore", async () => {
+    const api = await factory();
+    const home = temp();
+    const options = { home, runId: RUN, roots: fixture(home) };
+    const { sha256 } = await api.createColdSnapshot({ ...options, config });
+    const parent = join(home, "imports", RUN);
+    const mode = () => statSync(parent).mode & 0o777;
+    const original = mode();
+    try {
+      if (process.platform !== "win32") chmodSync(parent, 0o500);
+      const before = mode();
+      const inspected = await inspectColdRestore({ ...options, sha256 });
+      assert.equal(inspected.manifest.runId, RUN);
+      assert.equal(mode(), before);
+      const seen: number[] = [];
+      await api.restoreColdSnapshot({ ...options, sha256, restoreConfig: async () => { seen.push(mode()); } });
+      assert.deepEqual(seen, [original]);
+    } finally {
+      if (process.platform !== "win32") chmodSync(parent, original);
+    }
+  });
+
+  for (const [name, text] of [
+    ["null", '{"engine":{"captureChunkingJev":{"apiKey":null}}}'],
+    ["object", '{"engine":{"captureChunkingJev":{"apiKey":{"child":false}}}}'],
+    ["repeated parent", repeated],
+  ] as const) {
+    it("rejects " + name + " before saving a new baseline", async () => {
+      const api = await factory();
+      const home = temp();
+      const roots = fixture(home);
+      await assert.rejects(api.createColdSnapshot({ home, runId: RUN, roots, config: Buffer.from(text) }),
+        { message: "Import maintenance snapshot is unavailable" });
+      for (const path of ["cold-snapshot", "cold-snapshot.pending"]) {
+        assert.equal(existsSync(join(home, "imports", RUN, path)), false);
+      }
+    });
+
+    it("rejects " + name + " before reusing or restoring any mutation root", async () => {
+      const api = await factory();
+      const home = temp();
+      const agents = join(home, "agents");
+      const roots = [...fixture(home), { id: "agents", path: agents, kind: "directory" as const }];
+      await api.createColdSnapshot({ home, runId: RUN, roots, config });
+      const sha256 = priorColdConfig(home, RUN, text);
+      const cards = join(home, "state", "lancedb", "cards");
+      writeFileSync(cards, "current");
+      mkdirSync(agents);
+      writeFileSync(join(agents, "current"), "keep");
+      let calls = 0;
+      const options = { home, runId: RUN, roots };
+      await assert.rejects(api.restoreColdSnapshot({ ...options, sha256, restoreConfig: async () => { calls++; } }),
+        { message: "Import maintenance snapshot is unavailable" });
+      assert.equal(calls, 0);
+      assert.equal(readFileSync(cards, "utf8"), "current");
+      assert.equal(readFileSync(join(agents, "current"), "utf8"), "keep");
+      await assert.rejects(api.createColdSnapshot({ ...options, expectedSha256: sha256, config }),
+        { message: "Import maintenance snapshot is unavailable" });
+    });
+  }
+
+  it("retains reference bytes through reuse and restores the original digest", async () => {
+    const api = await factory();
+    const home = temp();
+    const bytes = Buffer.from(' { "engine": { "captureChunkingJev": { "apiKeyEnv":"ENV" } } }\n');
+    const options = { home, runId: RUN, roots: fixture(home) };
+    const { sha256 } = await api.createColdSnapshot({ ...options, config: bytes });
+    const reused = await api.createColdSnapshot({ ...options, expectedSha256: sha256, config });
+    assert.equal(reused.sha256, sha256);
+    assert.deepEqual(readFileSync(join(home, "imports", RUN, "cold-snapshot", "config.json")), bytes);
+    const seen: (string | null)[] = [];
+    await api.restoreColdSnapshot({ ...options, sha256, restoreConfig: async id => { seen.push(id); } });
+    assert.deepEqual(seen, [sha(bytes)]);
+  });
+});
 
 describe("cold import maintenance snapshots", () => {
   it("restores added, modified and removed Engine files while retaining current audit, API and lock state", async () => {

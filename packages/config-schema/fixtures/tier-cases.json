@@ -6357,6 +6357,24 @@
               }
             }
           },
+          "allOf": [
+            {
+              "description": "Capture chunking credentials are configured through apiKeyEnv.",
+              "properties": {
+                "captureChunkingJev": {
+                  "if": {
+                    "type": "object"
+                  },
+                  "then": {
+                    "type": "object",
+                    "properties": {
+                      "apiKey": false
+                    }
+                  }
+                }
+              }
+            }
+          ],
           "properties": {
             "implementation": {
               "description": "Memory engine implementation. Rust is experimental and requires the separately running engine process; unavailable engines leave the Core running and recall reports engine-unavailable.",

@@ -774,6 +774,47 @@ fn change() -> Vec<(String, serde_json::Value)> {
 }
 
 #[test]
+fn capture_credential_blocks_the_whole_patch_before_licence_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = LicenceLedger::open(
+        &dir.path().join("licences.sqlite"),
+        Box::new(Audit::default()),
+        TestClock::new(12_345),
+    )
+    .unwrap();
+    let cat = catalogue();
+    for api_key in [serde_json::Value::Null, json!({}), json!({"model":MODEL})] {
+        for (key, value) in [
+            ("engine", json!({"captureChunkingJev":{"apiKey":api_key}})),
+            ("engine.captureChunkingJev", json!({"apiKey":api_key})),
+            ("engine.captureChunkingJev.apiKey", api_key.clone()),
+            ("engine.captureChunkingJev.apiKey.child", api_key.clone()),
+        ] {
+            for mut changes in [vec![], change()] {
+                changes.push((key.into(), value.clone()));
+                assert!(matches!(
+                    check_memory_selection(&cat, &ledger, "owner", &changes, None),
+                    Err(LicenceError::Rpc {code: "E_CONFIG_INVALID", message, reason: None}) if message == "/engine/captureChunkingJev/apiKey"
+                ));
+            }
+        }
+    }
+    assert!(matches!(
+        check_memory_selection(&cat, &ledger, "owner", &change(), None),
+        Err(LicenceError::Rpc {
+            code: "E_DENIED",
+            reason: Some("model-licence-required"),
+            ..
+        })
+    ));
+    let reference = [(
+        "engine.captureChunkingJev.apiKeyEnv".to_owned(),
+        json!("CAPTURE_REFERENCE"),
+    )];
+    check_memory_selection(&cat, &ledger, "owner", &reference, None).unwrap();
+}
+
+#[test]
 fn a_full_acceptance_is_audited_and_survives_reopening() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("licences.sqlite");

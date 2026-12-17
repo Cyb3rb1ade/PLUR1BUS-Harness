@@ -677,7 +677,8 @@ impl Rng {
 // the harness config schema and the redaction the catalogue promises for its values
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// Every property of `config.schema.json` (dotted path, node) whose name the key rule would redact.
+/// Account separately for credential names forbidden by a boolean false schema.
+/// Every accepted inline value and every named reference still requires redaction.
 fn credential_named_config_properties() -> Vec<(String, Value)> {
     let schema: Value = serde_json::from_str(include_str!(
         "../../../packages/config-schema/schema/config.schema.json"
@@ -697,9 +698,15 @@ fn credential_named_config_properties() -> Vec<(String, Value)> {
                 walk(v, &p, out);
             }
         }
-        for key in ["additionalProperties", "items", "then"] {
+        for key in ["additionalProperties", "items"] {
             if node[key].is_object() {
                 walk(&node[key], &format!("{path}.*"), out);
+            }
+        }
+        // Both branches constrain the current instance without adding a path segment.
+        for key in ["then", "else"] {
+            if node[key].is_object() {
+                walk(&node[key], path, out);
             }
         }
         for key in ["allOf", "anyOf", "oneOf"] {
@@ -710,7 +717,18 @@ fn credential_named_config_properties() -> Vec<(String, Value)> {
     }
     let mut out = Vec::new();
     walk(&schema, "", &mut out);
-    out
+    let (forbidden, accepted): (Vec<_>, Vec<_>) = out
+        .into_iter()
+        .partition(|(_, schema)| *schema == Value::Bool(false));
+    assert_eq!(
+        forbidden,
+        [(
+            "engine.captureChunkingJev.apiKey".to_owned(),
+            Value::Bool(false)
+        )],
+        "account for every prohibited credential and keep the inline capture field closed"
+    );
+    accepted
 }
 
 #[test]

@@ -154,6 +154,16 @@ fn fail_message(e: &RpcError) -> String {
     }
 }
 
+// A supervisor from an earlier release can return a snapshot which the
+// current reader would reject on disk. Check it before deriving a new write.
+fn watch_config(out: &Out, reply: &Value) -> Value {
+    let config = &reply["config"];
+    if let Some(field) = cfg::inline_capture_credential_path(config) {
+        out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
+    }
+    config.clone()
+}
+
 /// The private running snapshot and its revision: the supervisor's `config.watch` when it answers, else config.json
 /// (created with the defaults when missing). Never use a public masked view for write-back operations.
 pub(crate) fn running(out: &Out, layout: &Layout) -> (Value, String) {
@@ -161,7 +171,7 @@ pub(crate) fn running(out: &Out, layout: &Layout) -> (Value, String) {
         Ok(Route::Supervisor(mut c)) => match call(&mut c, "config.watch", json!({})) {
             Ok(v) => {
                 return (
-                    v["config"].clone(),
+                    watch_config(out, &v),
                     v["revision"].as_str().unwrap_or_default().to_string(),
                 )
             }
@@ -184,7 +194,7 @@ pub(crate) fn running(out: &Out, layout: &Layout) -> (Value, String) {
 pub(crate) fn running_read_only(out: &Out, layout: &Layout) -> Value {
     match route(layout) {
         Ok(Route::Supervisor(mut c)) => match call(&mut c, "config.watch", json!({})) {
-            Ok(v) => return v["config"].clone(),
+            Ok(v) => return watch_config(out, &v),
             Err(e) if reason_of(&e) == Some("config-unavailable") => {}
             Err(e) => fail_rpc(out, &e),
         },
@@ -285,6 +295,13 @@ fn confirm(out: &Out, preview: &Value, supervised: bool, yes: bool) {
     }
 }
 
+fn set_error_details(error: &cfg::ConfigError, extra: &Value) -> Value {
+    match error {
+        cfg::ConfigError::Invalid(errors) if cfg::field_only_errors(errors) => json!({}),
+        _ => extra.clone(),
+    }
+}
+
 /// Applies `changes` as one `config.set` (all or none): through the supervisor when it answers, previewing with
 /// `dryRun` first and applying against the previewed revision (a change in between is `E_CONFLICT`: "config.json
 /// changed meanwhile; re-run", exit 1); else directly to config.json. `expect` is the revision the caller read its
@@ -338,8 +355,13 @@ pub(crate) fn apply(
                 [one] => json!({ "key": one }),
                 many => json!({ "keys": many }),
             };
-            let plan = cfg::set_many(&loaded.config, &changes)
-                .unwrap_or_else(|e| out.fail("E_CONFIG_INVALID", &e.to_string(), extra.clone()));
+            let plan = cfg::set_many(&loaded.config, &changes).unwrap_or_else(|e| {
+                out.fail(
+                    "E_CONFIG_INVALID",
+                    &e.to_string(),
+                    set_error_details(&e, &extra),
+                )
+            });
             let model_errors =
                 cfg::model_assignment_errors(&loaded.config, &plan.after, &layout.catalog_models());
             if !model_errors.is_empty() {
@@ -418,12 +440,12 @@ pub(crate) fn apply(
     }
 }
 
-// Guidance is read-only and advisory: failure to obtain a warning snapshot must not change a config command's result.
-fn emit_reference_warnings(layout: &Layout, changes: Option<&[(String, Value)]>) {
+// Missing guidance is advisory. An actual snapshot still has to pass admission.
+fn emit_reference_warnings(out: &Out, layout: &Layout, changes: Option<&[(String, Value)]>) {
     let snapshot = match route(layout) {
         Ok(Route::Supervisor(mut client)) => call(&mut client, "config.watch", json!({}))
             .ok()
-            .map(|value| value["config"].clone()),
+            .map(|value| watch_config(out, &value)),
         Ok(Route::Direct) => cfg::read(&layout.config_path()).ok(),
         Err(_) => None,
     };
@@ -505,7 +527,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
                         )
                     })
             });
-            emit_reference_warnings(layout, None);
+            emit_reference_warnings(out, layout, None);
             out.ok("config.get/1", &v, || match v["key"].as_str() {
                 Some(k) => format!(
                     "{k} = {}  [{}, {}]",
@@ -523,8 +545,21 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
             dry_run,
             background,
         } => {
+            // A repeated object member may disappear during conversion. Valid
+            // JSON outside Value's range can also fall back to a plain string.
+            if let Some(field) = cfg::inline_capture_parent_path(&key, &value) {
+                out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
+            }
             let changes = vec![(key, parse_value(&value))];
-            emit_reference_warnings(layout, Some(&changes));
+            // Even a warning reads a supervisor snapshot. Refuse the field before
+            // any contact or default-file creation, including on a dry run.
+            if let Some(field) = changes
+                .iter()
+                .find_map(|(key, value)| cfg::inline_capture_change_path(key, value))
+            {
+                out.fail("E_CONFIG_INVALID", &format!("invalid: {field}"), json!({}));
+            }
+            emit_reference_warnings(out, layout, Some(&changes));
             // The memory engine's models are checked by the running core first; a change that moves a store with data
             // runs the re-embedding migration, whose switch writes the new embedding (config_embedding.rs).
             if config_embedding::touches_memory_models(&changes) {
@@ -554,6 +589,16 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_credential_details_drop_edited_keys_only_for_the_fixed_path() {
+        let private = cfg::ConfigError::Invalid(vec!["/engine/captureChunkingJev/apiKey".into()]);
+        let ordinary = cfg::ConfigError::Invalid(vec!["/core/logLevel".into()]);
+        for extra in [json!({"key":"first"}), json!({"keys":["first", "second"]})] {
+            assert_eq!(set_error_details(&private, &extra), json!({}));
+            assert_eq!(set_error_details(&ordinary, &extra), extra);
+        }
+    }
 
     #[test]
     fn both_paths_say_changed_meanwhile_on_a_conflict() {

@@ -285,6 +285,15 @@ fn wait_supervisor_accepts(client: &mut plur1bus_rpc::Client) -> bool {
     }
 }
 
+fn restore_running(path: &Path, config: &Value) -> Result<Value, String> {
+    if let Some(field) = cfg::inline_capture_credential_path(config) {
+        return Err(field.to_owned());
+    }
+    let backup = back_up_broken(path)?;
+    cfg::write_atomic(path, config).map_err(|e| io_msg(path, e))?;
+    Ok(json!({ "source": "supervisor", "backup": backup }))
+}
+
 /// A supervisor that answers: the broken file is backed up and its private `config.watch` snapshot is written
 /// in its place, which re-arms a core stopped on it (B18). No supervisor, or one that runs no valid configuration:
 /// the newest `config.json.bak-*` that validates. A supervisor that does not answer: nothing is written (B6).
@@ -301,11 +310,7 @@ pub fn restore_config(ctx: &Ctx, _step: &Step) -> Result<Value, String> {
         .map(|r| r["config"].clone())
         .filter(Value::is_object);
     let mut detail = match running {
-        Some(config) => {
-            let backup = back_up_broken(&path)?;
-            cfg::write_atomic(&path, &config).map_err(|e| io_msg(&path, e))?;
-            json!({ "source": "supervisor", "backup": backup })
-        }
+        Some(config) => restore_running(&path, &config)?,
         None => {
             let (from, bytes) = newest_valid_backup(&path).ok_or_else(|| {
                 "no running configuration to restore and no config.json.bak-* that validates; fix config.json by hand"
@@ -435,6 +440,50 @@ mod tests {
         ] {
             assert!(!removable(no), "{no}");
         }
+    }
+
+    #[test]
+    fn capture_credential_in_a_repair_snapshot_is_refused_before_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, b"broken").unwrap();
+        for value in [Value::Null, json!({"nested":true})] {
+            let snapshot =
+                json!({"engine":{"captureChunkingJev":{"apiKey":value,"apiKeyEnv":"ENV"}}});
+            assert_eq!(
+                restore_running(&path, &snapshot).unwrap_err(),
+                cfg::INLINE_CAPTURE_PATH
+            );
+            assert_eq!(fs::read(&path).unwrap(), b"broken");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+        let snapshot =
+            json!({"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKeyEnv":"ENV"}}});
+        let detail = restore_running(&path, &snapshot).unwrap();
+        assert_eq!(detail["source"], "supervisor");
+        assert_eq!(
+            fs::read(detail["backup"].as_str().unwrap()).unwrap(),
+            b"broken"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            snapshot
+        );
+    }
+
+    #[test]
+    fn backups_with_hidden_earlier_capture_fields_are_not_eligible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let earlier = dir.path().join("config.json.bak-1");
+        let raw = br#"{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKeyEnv":"ENV"}}}"#;
+        fs::write(&earlier, raw).unwrap();
+        fs::write(
+            dir.path().join("config.json.bak-2"),
+            br#"{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKey":null}},"engine":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(newest_valid_backup(&path), Some((earlier, raw.to_vec())));
     }
 
     #[test]

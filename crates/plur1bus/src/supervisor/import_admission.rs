@@ -153,6 +153,19 @@ pub fn queue(
         if rollback { "rollback" } else { "apply" },
         now,
     )?;
+    // A rejected hand edit keeps the last accepted revision. Do not schedule
+    // a stop with an older ticket once the supervisor knows this field was refused.
+    if relock(&shared.config)
+        .rejected
+        .as_ref()
+        .is_some_and(|rejected| plur1bus_config::field_only_errors(&rejected.errors))
+    {
+        return Err(ExtError::new(
+            "E_CONFIG_INVALID",
+            "config-invalid",
+            plur1bus_config::INLINE_CAPTURE_PATH,
+        ));
+    }
     let attempt = prior
         .as_ref()
         .map_or(Some(1), |record| {

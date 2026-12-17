@@ -24,6 +24,7 @@ import {
   type ConflictStrategy,
 } from "../ledger.ts";
 import { createTargetSnapshot } from "../snapshot-target.ts";
+import { checkTargetCapture } from "../target-config.ts";
 import { detectHermes } from "../sources/hermes.ts";
 import { newRunId } from "../skills-import.ts";
 import { withTargetLock } from "../single-writer.ts";
@@ -301,13 +302,16 @@ export async function importHermes(opts: HermesImportOptions): Promise<HermesImp
     checkImportAbort(opts.signal);
     let configRevision = "";
     let rawConfig: any;
+    let parsedText: string | undefined;
     if (opts.configPort) {
       const current = await opts.configPort.get();
       rawConfig = structuredClone(current.config);
       configRevision = current.revision;
     } else if (existsSync(l.configPath)) {
       try {
-        rawConfig = JSON.parse(readFileSync(l.configPath, "utf8"));
+        const text = readFileSync(l.configPath, "utf8");
+        rawConfig = JSON.parse(text);
+        parsedText = text;
       } catch (e: any) {
         throw new ImportError("E_CONFIG_INVALID", "target-config-corrupt", `target config is not valid JSON: ${e.message}`);
       }
@@ -315,6 +319,7 @@ export async function importHermes(opts: HermesImportOptions): Promise<HermesImp
       rawConfig = defaults();
     }
 
+    checkTargetCapture(rawConfig, parsedText);
     const originalConfig = structuredClone(rawConfig);
     rawConfig.agents = rawConfig.agents ?? {};
     const existingAgentIds = new Set(Object.keys(rawConfig.agents));

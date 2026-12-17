@@ -56,6 +56,7 @@ Paket T uses the reserved numbers P4D-40, P4D-43, P4D-44 and P4D-45. P4-K K12 al
 | P4D-43 | File mutation must wait for handle verification | `packages/core/src/policy/paths.ts` | security (file integrity) | P4-21 | fixed in TypeScript under the owner exception |
 | P4D-44 | RSA signing keys must meet the verifier's minimum requirements | `packages/core/src/openai-auth/identity.ts` | security (identity verification) | P4-21 | fixed in TypeScript under the owner exception |
 | P4D-45 | Login listeners must handle unreadable request targets | `packages/core/src/auth/login.ts`, `packages/core/src/openai-auth/loopback.ts` | security (availability) | P4-21 | fixed in TypeScript under the owner exception |
+| P4D-273 | Capture credential configuration | [Configuration](../superpowers/plans/phase4/MODULE-MAP.md#source-p4-11) | security (configuration) | P4-11 | [Owner exception of 2026-12-05](#p4d-273) |
 
 ## P4D-1 — migration step read outside the write lock
 
@@ -1057,6 +1058,25 @@ The login-port and ChatGPT Plan listeners answer an unreadable request target wi
 404 for an unknown route. The listener stays open for the legitimate callback. Both listener tests
 cover this sequence. This is K4-D3 and K4-D4 (T-1) from P4-K, numbered [P4D-65](#p4d-65) and
 [P4D-66](#p4d-66).
+
+<a id="p4d-273"></a>
+## P4D-273 — capture credential configuration
+
+The harness must reject an inline capture credential before passing configuration to the engine.
+The reference through `apiKeyEnv` remains valid. The owner approved the TypeScript change on 2026-12-05
+under [ADR-019](../adr/ADR-019-rust-new-components-and-core-strangler.md).
+
+The P4-11 vectors `capture environment reference` and `capture inline field present` cover both verdicts.
+The configuration source tests check that an invalid initial snapshot stops startup, an invalid update
+keeps the current revision, and a later valid reference takes effect. The diagnostic identifies only the field.
+Patch and web preflight tests also cover empty objects, nested replacements and mixed edits. Rejection
+precedes both leaf extraction and licence evaluation, so sibling edits cannot be applied on their own.
+
+[Import preflight](../import.md#133-live-preflight-before-downtime) also checks the current file
+and the authenticated rollback baseline. The Core reads the baseline without creating or changing
+directories. The stopped worker verifies it again before restoring the first target. Tests cover
+both source families, upload ownership, refusal of an older ticket after a rejected hand edit,
+and recovery with a valid reference.
 
 ## P4-K findings and decisions
 

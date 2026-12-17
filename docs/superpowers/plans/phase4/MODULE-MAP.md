@@ -84,13 +84,13 @@ A test file with no mode carries a reason instead (test support, a package that 
 | P4-80b API accounts and OAuth | 25 | 0 | 0 | 0 | 0 | 25 | 0 |
 | P4-80c API desktop and remote access | 36 | 0 | 0 | 0 | 0 | 36 | 0 |
 | P4-80d API uploads and protocol endpoints | 25 | 0 | 0 | 0 | 0 | 25 | 0 |
-| P4-85 Import | 113 | 0 | 0 | 0 | 0 | 113 | 0 |
+| P4-85 Import | 114 | 0 | 0 | 0 | 0 | 114 | 0 |
 | P4-90 Legacy removal | 30 | 0 | 0 | 30 | 0 | 0 | 0 |
 | P4-91 Eval tooling relocation | 23 | 0 | 0 | 0 | 0 | 23 | 0 |
 | P4-93 Local ML on ONNX Runtime (after 0.1) | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
 | RE-11 Node engine retired (RE programme) | 2 | 0 | 0 | 0 | 2 | 0 | 0 |
 | — no package: stays as it is | 26 | 0 | 0 | 0 | 0 | 26 | 0 |
-| **all** | **1209** | **884** | **5** | **30** | **2** | **288** | **0** |
+| **all** | **1210** | **884** | **5** | **30** | **2** | **289** | **0** |
 
 ## Files by TypeScript package
 
@@ -105,7 +105,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 | `packages/channels-slack` | 15 | 17 | 0 | 15 | 0 | 0 | 0 | 0 | 0 |
 | `packages/channels-telegram` | 10 | 12 | 0 | 10 | 0 | 0 | 0 | 0 | 0 |
 | `packages/config-schema` | 10 | 42 | 0 | 0 | 0 | 0 | 0 | 10 | 0 |
-| `packages/core` | 803 | 1083 | 1 | 664 | 2 | 3 | 2 | 132 | 0 |
+| `packages/core` | 804 | 1084 | 1 | 664 | 2 | 3 | 2 | 133 | 0 |
 | `packages/documents` | 14 | 9 | 3 | 14 | 0 | 0 | 0 | 0 | 0 |
 | `packages/embedding-adapters` | 27 | 25 | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
 | `packages/hostctl` | 10 | 21 | 0 | 10 | 0 | 0 | 0 | 0 | 0 |
@@ -124,14 +124,14 @@ A test file with no mode carries a reason instead (test support, a package that 
 
 | Mode | Test files |
 |---|---:|
-| `V` | 556 |
+| `V` | 557 |
 | `T` | 921 |
 | `S` | 0 |
 | `W` | 399 |
 | `B` | 168 |
 | no mode, with a reason | 121 |
 | unassigned owner | 0 |
-| **all** | **1649** |
+| **all** | **1650** |
 
 Test files for mode S are the suites of `tests/system/` (32, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
 
@@ -1538,6 +1538,7 @@ Columns: file · disposition · note. A note starting with `PROVISIONAL` is a lo
 | `packages/core/src/import/store-probe.ts` | stays-TS | import may stay TypeScript for 0.1 (plan Q1); port only if Q1 says so |
 | `packages/core/src/import/store-scan.ts` | stays-TS | import may stay TypeScript for 0.1 (plan Q1); port only if Q1 says so |
 | `packages/core/src/import/supervised-entry.ts` | stays-TS | import may stay TypeScript for 0.1 (plan Q1); port only if Q1 says so |
+| `packages/core/src/import/target-config.ts` | stays-TS | import may stay TypeScript for 0.1 (plan Q1); port only if Q1 says so |
 | `packages/core/src/import/target-fingerprint.ts` | stays-TS | import may stay TypeScript for 0.1 (plan Q1); port only if Q1 says so |
 | `packages/core/src/import/types.ts` | stays-TS | import may stay TypeScript for 0.1 (plan Q1); port only if Q1 says so |
 | `packages/core/src/import/worker-port.ts` | stays-TS | import may stay TypeScript for 0.1 (plan Q1); port only if Q1 says so |
@@ -3379,6 +3380,7 @@ Columns: file · mode · reason (the reason names why a test has no mode, or wha
 | `packages/core/test/import/store-commit-failure.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/store-preview-boundary.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/supervised-entry.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
+| `packages/core/test/import/target-credentials.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/tree.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/worker-port.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/wsl-conversion.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |

@@ -82,6 +82,209 @@ fn level(config: &Value) -> &str {
 }
 
 #[test]
+fn refusing_a_capture_credential_never_initializes_a_missing_file() {
+    for key in [
+        "engine.captureChunkingJev",
+        "engine.captureChunkingJev.apiKey",
+        "engine.captureChunkingJev.apiKey.child",
+    ] {
+        for action in ["--dry-run", "--yes"] {
+            let dir = tempfile::tempdir().unwrap();
+            let value = if key == "engine.captureChunkingJev" {
+                r#"{"apiKey":null}"#
+            } else {
+                "null"
+            };
+            let result = std::process::Command::new(env!("CARGO_BIN_EXE_plur1bus"))
+                .env_remove("PLUR1BUS_CONTAINER")
+                .arg("--home")
+                .arg(dir.path())
+                .args(["--json", "config", "set", key, value, action])
+                .output()
+                .unwrap();
+            assert!(!result.status.success());
+            assert!(result.stderr.is_empty());
+            let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(doc["error"], "E_CONFIG_INVALID");
+            assert_eq!(doc["message"], "invalid: /engine/captureChunkingJev/apiKey");
+            assert!(!config_path(dir.path()).exists());
+        }
+    }
+}
+
+#[test]
+fn direct_capture_credential_error_omits_caller_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let path = config_path(home);
+    let initial = br#"{"schemaVersion":1}"#;
+    std::fs::write(&path, initial).unwrap();
+    let run = |key: &str, input: &str, action: &str| {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_plur1bus"))
+            .env_remove("PLUR1BUS_CONTAINER")
+            .arg("--home")
+            .arg(home)
+            .args(["--json", "config", "set", key, input, action])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(result.stderr.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), initial);
+        let doc: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(doc["error"], "E_CONFIG_INVALID");
+        doc
+    };
+    for (key, input) in [
+        ("engine.captureChunkingJev.apiKey.child", "null"),
+        ("engine.captureChunkingJev.apiKey", "null"),
+        ("engine.captureChunkingJev", r#"{"apiKey":{"child":false}}"#),
+        ("engine", r#"{"captureChunkingJev":{"apiKey":null}}"#),
+    ] {
+        for action in ["--dry-run", "--yes"] {
+            let doc = run(key, input, action);
+            assert_eq!(doc["message"], "invalid: /engine/captureChunkingJev/apiKey");
+            assert!(doc.get("key").is_none() && doc.get("keys").is_none());
+            assert!(!doc.to_string().contains("child"));
+        }
+    }
+    // Ordinary validation errors still identify the setting the caller was editing.
+    assert_eq!(
+        run("core.logLevel", "loud", "--dry-run")["key"],
+        "core.logLevel"
+    );
+}
+
+#[test]
+fn capture_parent_edits_are_checked_before_lossy_json_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = config_path(dir.path());
+    let deep = format!("{}0{}", "[".repeat(150), "]".repeat(150));
+    let run = |key: &str, input: &str, action: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_plur1bus"))
+            .env_remove("PLUR1BUS_CONTAINER")
+            .arg("--home")
+            .arg(dir.path())
+            .args(["--json", "config", "set", key, input, action])
+            .output()
+            .unwrap()
+    };
+    for driver in ["node", "rust"] {
+        let initial = json!({"schemaVersion":1, "engine":{"implementation":driver}}).to_string();
+        std::fs::write(&path, &initial).unwrap();
+        let nested = format!(r#"{{"apiKey":null,"else":{deep}}}"#);
+        for (key, raw) in [
+            (
+                "engine",
+                r#"{"captureChunkingJev":{"apiKey":null},"captur\u0065ChunkingJev":{"apiKeyEnv":"REFERENCE"}}"#,
+            ),
+            (
+                "engine",
+                r#"{"other":1e410,"captureChunkingJev":{"apiKey":null}}"#,
+            ),
+            ("engine.captureChunkingJev", r#"{"apiKey":1e410}"#),
+            (
+                "engine.captureChunkingJev",
+                r#"{"api\u004bey":{"child":null},"other":-1e410}"#,
+            ),
+            (
+                "engine.captureChunkingJev",
+                r#"{"other":"\ud800","apiKey":null}"#,
+            ),
+            ("engine.captureChunkingJev", nested.as_str()),
+        ] {
+            for action in ["--dry-run", "--yes"] {
+                let output = run(key, raw, action);
+                assert!(!output.status.success());
+                assert!(output.stderr.is_empty());
+                let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(doc["error"], "E_CONFIG_INVALID");
+                assert_eq!(doc["message"], "invalid: /engine/captureChunkingJev/apiKey");
+                assert!(doc.get("key").is_none() && doc.get("keys").is_none());
+                assert!(!doc.to_string().contains("child"));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+            }
+        }
+        for value in [
+            json!({"apiKeyEnv":"REFERENCE"}),
+            json!({"other":{"apiKey":null}}),
+            json!({"apiKey.child":null}),
+            json!(r#"{"apiKey":null}"#),
+        ] {
+            let output = run("engine.captureChunkingJev", &value.to_string(), "--yes");
+            assert!(output.status.success());
+            assert_eq!(
+                file_config(dir.path())["engine"]["captureChunkingJev"],
+                value
+            );
+        }
+    }
+}
+
+#[test]
+fn supervisor_refuses_the_inline_capture_field_before_interpreting_a_dotted_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let initial = json!({"schemaVersion": 1});
+    write_config(home, &initial);
+    let _supervisor = start(home);
+    let mut c = client(home);
+    let (_, revision) = running(&mut c);
+    // The rejected member must be recognized even when an earlier change
+    // leaves a non-object at its parent. Do not echo the caller's suffix.
+    let result = set(
+        &mut c,
+        json!({"changes":[
+            {"key":"engine.captureChunkingJev","value":null},
+            {"key":"engine.captureChunkingJev.apiKey.child","value":false}
+        ]}),
+    );
+    let (error, _, detail, _) = call_error(result);
+    assert_eq!(error, ErrorCode::EConfigInvalid);
+    assert_eq!(detail.as_deref(), Some("/engine/captureChunkingJev/apiKey"));
+    assert_eq!(running(&mut c).1, revision);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(config_path(home)).unwrap()).unwrap(),
+        initial
+    );
+}
+
+#[test]
+fn capture_credential_hand_edit_logs_only_the_rejected_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    write_config(home, &json!({"schemaVersion":1}));
+    let _supervisor = start(home);
+    let mut c = client(home);
+    let (_, revision) = running(&mut c);
+    let errors = json!(["/engine/captureChunkingJev/apiKey"]);
+    let candidate =
+        json!({"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKey":{"child":false}}}});
+    plur1bus_config::write_atomic(&config_path(home), &candidate).unwrap();
+    let event = || {
+        std::fs::read_to_string(home.join("logs/supervisor.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|v| {
+                v["msg"] == "config.json rejected; the running configuration stays"
+                    && v["errors"] == errors
+            })
+    };
+    wait_until("rejected field in the supervisor log", WAIT, || {
+        event().is_some()
+    });
+    let diagnostic = event().unwrap();
+    assert!(diagnostic.get("running").is_none());
+    assert!(!diagnostic.to_string().contains("child"));
+    assert_eq!(running(&mut c).1, revision);
+    assert_eq!(status_config(&mut c)["rejected"]["errors"], errors);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(config_path(home)).unwrap()).unwrap(),
+        candidate
+    );
+}
+
+#[test]
 fn config_get_returns_the_running_config_and_its_revision() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
