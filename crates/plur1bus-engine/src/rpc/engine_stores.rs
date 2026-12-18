@@ -6,6 +6,7 @@ use crate::{
         StoreError, VectorSpaceIdentity,
     },
     ops::{
+        context::{origin_refusal, refuse_unverified_sources},
         import::ImportStores,
         memory::{ReadSource, ReadStores},
         private_routes::PrivateMemoryStores,
@@ -29,19 +30,33 @@ use std::{
 
 const IDLE_STORES_PER_ROUTE: usize = 8;
 
-/// The sources a gated native entry reads (R-Ü9-5b).
+/// The pools a context-level look of the read lock uses (R-Ü9-5b). Recall and
+/// comparison hand over the pools they read instead (R-Ü9-5d).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Reads {
-    /// Foreground recall: the private routes, and the shared pools only for
-    /// reminder rows.
-    Recall,
-    /// Comparison: the private routes alone, from fresh read-only pools.
-    Comparison,
-    /// Warm-up: private routes and shared pools from the read-only warm pools.
+    /// Warm-up whose sources could not be leased: private routes and shared
+    /// pools from the read-only warm pools.
     Warm,
     /// Listing, showing, proposals, curation, promotion and expand: private
     /// routes and shared pools.
     Visible,
+}
+
+/// R-Ü9-5d: the private store foreground recall reads its reminder rows from, as
+/// the read lock looked at it. Recall reads reminders only through this.
+pub(super) struct CheckedPrivate(Result<Option<Arc<Store>>, StoreError>);
+
+impl CheckedPrivate {
+    /// Nothing looked at, nothing to read: recall then serves no reminder rows.
+    pub(super) fn none() -> Self {
+        Self(Ok(None))
+    }
+}
+
+impl MutationStores for CheckedPrivate {
+    fn existing_private(&self, _: &RequestContext) -> Result<Option<Arc<Store>>, StoreError> {
+        self.0.clone()
+    }
 }
 
 fn store_failure(error: EngineError) -> StoreError {
@@ -286,6 +301,61 @@ impl EngineStores {
         }
     }
 
+    /// R-Ü9-5d for foreground recall, with the recall's own request context: the
+    /// private sources of the very pools its pipeline reads, the private store
+    /// its reminder rows come from (handed over as [`CheckedPrivate`]) and, as
+    /// before, the readable shared pools. Nothing here asks the host.
+    pub(super) fn admit_recall(
+        &self,
+        pools: &Arc<NamespaceStores>,
+        context: &RequestContext,
+    ) -> Result<CheckedPrivate, EngineError> {
+        self.admit_private(pools, context)?;
+        if self.shared_origin_unverified(context, false) {
+            return Err(origin_refusal());
+        }
+        let reminders =
+            MutationStores::existing_private(&PrivateMemoryStores::new(pools.clone()), context);
+        if let Ok(Some(store)) = &reminders {
+            if !matches!(store.origin_unverified_now(), Ok(false)) {
+                return Err(origin_refusal());
+            }
+        }
+        Ok(CheckedPrivate(reminders))
+    }
+
+    /// R-Ü9-5d: the private sources of the pools a read path reads (recall,
+    /// comparison), looked at in the table as it is now. A source that cannot be
+    /// leased or looked at refuses.
+    pub(super) fn admit_private(
+        &self,
+        pools: &Arc<NamespaceStores>,
+        context: &RequestContext,
+    ) -> Result<(), EngineError> {
+        let sources = PrivateMemoryStores::new(pools.clone())
+            .sources(context)
+            .map_err(|_| origin_refusal())?;
+        refuse_unverified_sources(&sources)
+    }
+
+    /// R-Ü9-5d for warm-up: exactly the sources it leased and reads. When they
+    /// could not be leased, warm-up reads nothing and fails; the private routes
+    /// are then still looked at on their own (R-Ü9-5b), so a broken shared pool
+    /// never hides a private store with the columns.
+    pub(super) fn admit_warm(
+        &self,
+        leased: &Result<Vec<ReadSource>, StoreError>,
+        context: &RequestContext,
+    ) -> Result<(), EngineError> {
+        match leased {
+            Ok(sources) => refuse_unverified_sources(sources),
+            Err(_) => match self.origin_unverified_for(context, Reads::Warm) {
+                Ok(false) => Ok(()),
+                Ok(true) | Err(_) => Err(origin_refusal()),
+            },
+        }
+    }
+
     /// R-Ü9-5b: whether a store the given entry reads carries the newer columns.
     /// The private routes and the shared pools are looked at independently, each
     /// from the pools the entry itself reads, and always against the table as it
@@ -302,7 +372,7 @@ impl EngineStores {
         context: &RequestContext,
         reads: Reads,
     ) -> Result<bool, StoreError> {
-        let warm = matches!(reads, Reads::Comparison | Reads::Warm);
+        let warm = reads == Reads::Warm;
         let pools = {
             let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
             if state.closed || self.cancel.is_cancelled() || self.base.is_none() {
@@ -323,15 +393,13 @@ impl EngineStores {
                 return Ok(true);
             }
         }
-        if reads == Reads::Comparison {
-            return Ok(false);
-        }
         Ok(self.shared_origin_unverified(context, warm))
     }
 
-    /// The workspace and user pools, as far as they can be looked at. Recall reads
-    /// them only for reminder rows and skips a pool that fails; warm-up, listing
-    /// and showing fail as a whole on such a pool and return nothing.
+    /// The workspace and user pools, as far as they can be looked at. Foreground
+    /// recall does not read them and is locked by them all the same; warm-up,
+    /// listing and showing fail as a whole on a pool that does not open and
+    /// return nothing.
     fn shared_origin_unverified(&self, context: &RequestContext, warm: bool) -> bool {
         let routes = if warm {
             self.warm_routes()

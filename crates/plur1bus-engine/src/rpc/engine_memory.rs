@@ -15,10 +15,7 @@
 //! min(`embedding.requestTimeoutMs`, 15 s)); Neo effects of a correction on shutdown and three
 //! Neo budgets taken at their first use; promote and curation on shutdown and 60 s.
 
-use super::{
-    engine_stores::{EngineStores, Reads},
-    Unavailable,
-};
+use super::{engine_stores::EngineStores, Unavailable};
 use crate::{
     capture::shared_scope::{CapturePolicy, WorkspaceCapturePolicy},
     context::{is_user_principal, RequestContext},
@@ -524,7 +521,6 @@ fn jobs_root(base: &Path) -> PathBuf {
 pub(super) struct ProposalsPort {
     served: Option<(Proposals, Arc<NativeSlot>)>,
     closed: Arc<AtomicBool>,
-    origin: super::engine_origin::OriginGate,
 }
 
 impl ProposalsPort {
@@ -533,7 +529,6 @@ impl ProposalsPort {
         slot: Option<Arc<NativeSlot>>,
         sharing: Option<ShareServices>,
         closed: Arc<AtomicBool>,
-        origin: super::engine_origin::OriginGate,
     ) -> Self {
         let served = slot.zip(sharing).map(|(slot, sharing)| {
             let inputs = &slot.inputs;
@@ -545,11 +540,7 @@ impl ProposalsPort {
             .with_sharing(sharing);
             (Proposals::new(Arc::new(writer)), slot)
         });
-        Self {
-            served,
-            closed,
-            origin,
-        }
+        Self { served, closed }
     }
 
     fn served(&self) -> Result<&(Proposals, Arc<NativeSlot>), EngineError> {
@@ -583,8 +574,8 @@ impl MemoryProposalsOps for ProposalsPort {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryProposalListResult, EngineError> {
-        // Listed proposals carry the shared card's current text (R-Ü9-5a).
-        self.origin.require(principal, agent, Reads::Visible)?;
+        // Listed proposals carry the shared card's current text; the list
+        // applies the read lock with its own request context (R-Ü9-5a, 5d).
         self.served()?.0.list(query, principal, agent)
     }
     fn accept(
@@ -613,20 +604,11 @@ impl MemoryProposalsOps for ProposalsPort {
 pub(super) struct CurationPort {
     slot: Option<Arc<NativeSlot>>,
     closed: Arc<AtomicBool>,
-    origin: super::engine_origin::OriginGate,
 }
 
 impl CurationPort {
-    pub(super) fn new(
-        slot: Option<Arc<NativeSlot>>,
-        closed: Arc<AtomicBool>,
-        origin: super::engine_origin::OriginGate,
-    ) -> Self {
-        Self {
-            slot,
-            closed,
-            origin,
-        }
+    pub(super) fn new(slot: Option<Arc<NativeSlot>>, closed: Arc<AtomicBool>) -> Self {
+        Self { slot, closed }
     }
 
     /// Curation list/resolve are served exactly when the native memory slot is composed.
@@ -652,8 +634,8 @@ impl MemoryCurationOps for CurationPort {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryCurationListResult, EngineError> {
-        // Curation items carry card text (R-Ü9-5a).
-        self.origin.require(principal, agent, Reads::Visible)?;
+        // Curation items carry card text; every list below applies the read
+        // lock with its own request context (R-Ü9-5a, 5d).
         let slot = self.slot()?;
         let budget = slot.budget();
         match slot.facade(principal, agent, Admits::User)? {

@@ -1491,6 +1491,8 @@ mod ue9_gate {
     }
 
     /// Replace the shared root by a link, so every shared lease fails, and restart.
+    /// Unix only: the probe needs a directory symlink without extra privileges.
+    #[cfg(unix)]
     fn break_shared_pool(f: Fixture) -> Fixture {
         let elsewhere = f.base.parent().unwrap().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
@@ -1528,6 +1530,7 @@ mod ue9_gate {
     /// B1: the private store carries the columns and a shared pool cannot be
     /// opened. Every entry refuses, as with a healthy shared root.
     #[test]
+    #[cfg(unix)]
     fn ue9_a_broken_shared_pool_never_opens_the_lock_on_a_private_store() {
         let f = Fixture::new(json!({"neo":{"enabled":false}}));
         seed(&f);
@@ -1540,6 +1543,7 @@ mod ue9_gate {
     /// The reverse: nothing carries the columns and a shared pool cannot be
     /// opened. No entry is refused for that; each keeps the answer it had before.
     #[test]
+    #[cfg(unix)]
     fn ue9_a_broken_shared_pool_alone_never_refuses_a_clean_store() {
         let f = break_shared_pool({
             let f = Fixture::new(json!({"neo":{"enabled":false}}));
@@ -1694,5 +1698,225 @@ mod ue9_gate {
             .unwrap();
         assert_eq!(card.status, "active");
         assert_eq!(card.text, TEXT);
+    }
+
+    /// The fixture host, except that the first workspace lookup made on the armed
+    /// thread fails once: a host that fails for one request-context build only.
+    struct FirstLookupFails {
+        inner: Arc<FakeHost>,
+        armed: std::sync::Mutex<Option<std::thread::ThreadId>>,
+    }
+
+    impl FirstLookupFails {
+        fn arm(&self) {
+            *self.armed.lock().unwrap() = Some(std::thread::current().id());
+        }
+    }
+
+    impl crate::contract::HostServices for FirstLookupFails {
+        fn state_dir(&self) -> &std::path::Path {
+            self.inner.state_dir()
+        }
+        fn config(&self) -> crate::contract::EngineConfig {
+            self.inner.config()
+        }
+        fn workspace_dir(
+            &self,
+            agent: &crate::contract::AgentId,
+        ) -> Result<Option<PathBuf>, crate::contract::HostError> {
+            let mut armed = self.armed.lock().unwrap();
+            if *armed == Some(std::thread::current().id()) {
+                *armed = None;
+                return Err(crate::contract::HostError::Unavailable);
+            }
+            drop(armed);
+            self.inner.workspace_dir(agent)
+        }
+        fn llm(&self) -> Option<&dyn crate::contract::LlmPort> {
+            self.inner.llm()
+        }
+        fn secrets(&self) -> Option<&dyn crate::contract::SecretPort> {
+            self.inner.secrets()
+        }
+        fn egress(&self) -> &dyn crate::contract::EgressGate {
+            self.inner.egress()
+        }
+        fn emit(&self, event: &str, payload: Value) {
+            self.inner.emit(event, payload);
+        }
+        fn now_ms(&self) -> i64 {
+            self.inner.now_ms()
+        }
+        fn platform(&self) -> &crate::contract::PlatformCapabilities {
+            self.inner.platform()
+        }
+        fn journal_backlog(&self) -> Option<crate::contract::JournalBacklog> {
+            self.inner.journal_backlog()
+        }
+    }
+
+    /// R-Ü9-5d: the lock and the read path share one request context per call. A
+    /// host that fails the first build of a call leaves nothing to read: no entry
+    /// serves the card of a store with the columns. With a separate build for the
+    /// lock, that build failed, the lock opened, and the read path's own build
+    /// then served the card (the limit "two separate context builds").
+    #[test]
+    fn ue9_the_lock_and_the_read_path_share_one_request_context() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        with_columns(&private_table(&f));
+        assert_all_refused(&f, "steady host");
+        let host = Arc::new(FirstLookupFails {
+            inner: f.host.clone(),
+            armed: std::sync::Mutex::new(None),
+        });
+        let f = Fixture {
+            engine: ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap(),
+            ..f
+        };
+        assert_all_refused(&f, "steady host, second engine");
+        let labels = entries(&f)
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect::<Vec<_>>();
+        for (index, label) in labels.iter().enumerate() {
+            host.arm();
+            let (entry, result) = entries_from(&f, index);
+            assert_eq!(entry, *label);
+            assert!(!matches!(result, Ok(true)), "{entry} served the card");
+            // The failure was spent on this entry's own build.
+            assert!(host.armed.lock().unwrap().is_none(), "{entry}");
+        }
+    }
+
+    /// One gated entry by its position in [`entries`], called alone.
+    fn entries_from(f: &Fixture, index: usize) -> (&'static str, Result<bool, WireError>) {
+        let user = f.user("agent");
+        let served = |result: Result<Value, WireError>| {
+            result.map(|value| {
+                let text = value.to_string();
+                text.contains(TEXT) || text.contains(LIVE)
+            })
+        };
+        match index {
+            0 => (
+                "recall",
+                served(f.call("engine.recall", &recall_params(f, false))),
+            ),
+            1 => (
+                "warm",
+                served(f.call("engine.recall", &recall_params(f, true))),
+            ),
+            2 => {
+                let params = recall_params(f, false);
+                let query: RecallQuery = serde_json::from_value(params["query"].clone()).unwrap();
+                let options: RecallOptions =
+                    serde_json::from_value(params["options"].clone()).unwrap();
+                let comparison = f
+                    .engine
+                    .compare_recall(&query, &options, &Cancel::never())
+                    .map(|comparison| serde_json::to_string(&comparison).unwrap().contains(LIVE))
+                    .map_err(WireError::from);
+                ("compare", comparison)
+            }
+            3 => (
+                "list",
+                served(f.call("engine.memory.list", &with(user, json!({"q":{"since":0}})))),
+            ),
+            4 => (
+                "show",
+                served(f.call("engine.memory.show", &with(user, json!({"id":LIVE})))),
+            ),
+            5 => (
+                "proposals",
+                served(f.call(
+                    "engine.memory.proposals.list",
+                    &with(user, json!({"q":{"status":"pending"}})),
+                )),
+            ),
+            6 => (
+                "curation",
+                served(f.call("engine.memory.curation.list", &with(user, json!({"q":{}})))),
+            ),
+            _ => (
+                "promote",
+                served(f.call(
+                    "engine.memory.promote",
+                    &with(user, json!({"req":{"ids":[LIVE]}})),
+                )),
+            ),
+        }
+    }
+
+    /// R-Ü9-5d: list and show read only the sources the lock looked at. A lock
+    /// whose look at the request found nothing (here: one that admits every
+    /// context) never lets a leased source with the columns be read, because the
+    /// read path hands exactly its leases to the lock before the first read.
+    #[test]
+    fn ue9_list_and_show_read_only_the_sources_the_lock_looked_at() {
+        use crate::ops::{
+            context::{OperationContext, ReadGate},
+            memory::{MemoryReader, ReadSource, ReadStores, SourceKind},
+        };
+        struct AdmitsEveryContext;
+        impl ReadGate for AdmitsEveryContext {
+            fn admit(&self, _: &RequestContext) -> Result<(), EngineError> {
+                Ok(())
+            }
+        }
+        /// Leases the private table afresh on every call.
+        struct Leases(PathBuf);
+        impl ReadStores for Leases {
+            fn sources(&self, _: &RequestContext) -> Result<Vec<ReadSource>, StoreError> {
+                Ok(vec![ReadSource {
+                    store: Arc::new(Store::open(&self.0, OpenMode::ReadOnly, None)?),
+                    kind: SourceKind::Private,
+                    optional: false,
+                }])
+            }
+        }
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        let reader = |gated: bool| {
+            let operations = Arc::new(OperationContext::new(f.host.clone()));
+            if gated {
+                operations.set_read_gate(Arc::new(AdmitsEveryContext));
+            }
+            MemoryReader::new(
+                operations,
+                Arc::new(Leases(private_table(&f))),
+                f.engine.embedding.pipeline_embedder(),
+                f.base.clone(),
+            )
+        };
+        let user = f.user("agent");
+        let principal: Principal = serde_json::from_value(user["p"].clone()).unwrap();
+        let agent: AgentContext = serde_json::from_value(user["a"].clone()).unwrap();
+        let query: MemoryListQuery = serde_json::from_value(json!({"since":0})).unwrap();
+        let read = |reader: &MemoryReader| {
+            (
+                reader
+                    .list(&query, &principal, &agent)
+                    .map(|listed| serde_json::to_string(&listed).unwrap().contains(TEXT)),
+                reader
+                    .show(LIVE, &principal, &agent)
+                    .map(|card| serde_json::to_string(&card).unwrap().contains(TEXT)),
+            )
+        };
+        // A clean source is read, with or without the lock.
+        for gated in [true, false] {
+            let (listed, shown) = read(&reader(gated));
+            assert!(matches!(listed, Ok(true)), "clean list, gated {gated}");
+            assert!(matches!(shown, Ok(true)), "clean show, gated {gated}");
+        }
+        with_columns(&private_table(&f));
+        let (listed, shown) = read(&reader(true));
+        for (entry, result) in [("list", listed), ("show", shown)] {
+            let reason = result.err().map(|error| WireError::from(error).reason);
+            assert_eq!(reason, Some(REFUSED), "{entry}");
+        }
+        // Without a lock the reader is the plain library reader and still reads.
+        let (listed, shown) = read(&reader(false));
+        assert!(matches!(listed, Ok(true)) && matches!(shown, Ok(true)));
     }
 }

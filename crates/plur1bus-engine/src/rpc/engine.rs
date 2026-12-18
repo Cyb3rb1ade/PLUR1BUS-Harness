@@ -35,7 +35,7 @@ use crate::{
         sharing::ShareServices, write::MemoryWriter,
     },
 };
-use engine_stores::{EngineStores, Reads};
+use engine_stores::EngineStores;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -112,12 +112,7 @@ impl ProcessEngine {
         let base = self
             .configured_store_base()
             .ok_or_else(|| self.unavailable.error())?;
-        engine_origin::require_verified_origin(
-            self,
-            &query.principal,
-            &query.agent,
-            Reads::Comparison,
-        )?;
+        // R-Ü9-5: the comparison applies the read lock to the routes it reads.
         engine_recall::compare(self, base, query, options, cancel)
     }
 
@@ -539,14 +534,13 @@ impl ProcessEngine {
             }
         });
         let slot = memory.as_ref().map(|memory| memory.native.clone());
-        let origin = engine_origin::OriginGate::new(live_stores.clone(), operations.clone());
-        let proposals = engine_memory::ProposalsPort::new(
-            slot.clone(),
-            proposal_sharing,
-            closed.clone(),
-            origin.clone(),
-        );
-        let curation = engine_memory::CurationPort::new(slot, closed.clone(), origin);
+        // R-Ü9-5d: every gated memory read path judges its own request context.
+        operations.set_read_gate(Arc::new(engine_origin::OriginGate::new(
+            live_stores.clone(),
+        )));
+        let proposals =
+            engine_memory::ProposalsPort::new(slot.clone(), proposal_sharing, closed.clone());
+        let curation = engine_memory::CurationPort::new(slot, closed.clone());
         // RE-D167: an A1 flag is set only where its surface is served. `recallStats` means "a
         // base is configured, so the stats reader and the recall counting hook are wired" (both
         // hang on that base, so it equals `memoryLink`). If the counting sidecar fails at run
@@ -879,21 +873,8 @@ impl Engine for ProcessEngine {
     ) -> Result<RecallResult, EngineError> {
         if !self.closed.load(Ordering::Acquire) {
             if let Some(base) = self.live_stores.configured_base() {
-                // Both algorithms return their empty abort reply at entry; a
-                // cancelled call never reaches the stores (R-Ü9-5 otherwise).
-                if !cancel.is_cancelled() {
-                    let reads = if query.warm_only == Some(true) {
-                        Reads::Warm
-                    } else {
-                        Reads::Recall
-                    };
-                    engine_origin::require_verified_origin(
-                        self,
-                        &query.principal,
-                        &query.agent,
-                        reads,
-                    )?;
-                }
+                // R-Ü9-5: both algorithms apply the read lock with their own
+                // request context to the sources they read (R-Ü9-5d).
                 return if query.warm_only == Some(true) {
                     engine_warm::run(self, base, &query, &options, cancel)
                 } else {
@@ -1024,7 +1005,7 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryListResult, EngineError> {
-        engine_origin::require_verified_origin(self, principal, agent, Reads::Visible)?;
+        // R-Ü9-5a: the reader applies the read lock (`enter_reading`).
         self.memory_ports()?.reader.list(&query, principal, agent)
     }
 
@@ -1034,7 +1015,6 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryCard, EngineError> {
-        engine_origin::require_verified_origin(self, principal, agent, Reads::Visible)?;
         self.memory_ports()?.reader.show(id, principal, agent)
     }
 
@@ -1168,8 +1148,8 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryPromotionResult, EngineError> {
-        // R-Ü9-8: promotion writes card text into KNOWLEDGE.md.
-        engine_origin::require_verified_origin(self, principal, agent, Reads::Visible)?;
+        // R-Ü9-8: promotion writes card text into KNOWLEDGE.md; the promotion
+        // applies the read lock with its own request context (`enter_reading`).
         self.memory_ports()?
             .native
             .promote(&request, principal, agent)

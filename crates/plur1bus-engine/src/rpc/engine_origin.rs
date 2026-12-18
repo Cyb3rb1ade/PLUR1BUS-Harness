@@ -7,6 +7,11 @@
 //! `memory.show`, `memory.proposals.list` and `memory.curation.list`.
 //! Capture, counting, status, backup, restore, re-embedding and maintenance
 //! are not gated here.
+//!
+//! R-Ü9-5d: the lock never builds a request context of its own. Each read path
+//! builds its one context and hands it to the lock (memory ports through
+//! [`ReadGate`], recall, warm-up and comparison directly); where the path reads
+//! leased sources, it hands over exactly those sources before the first read.
 use super::{
     engine_stores::{EngineStores, Reads},
     ProcessEngine,
@@ -14,7 +19,7 @@ use super::{
 use crate::{
     context::RequestContext,
     contract::{AgentContext, EngineError, Principal},
-    ops::context::OperationContext,
+    ops::context::{origin_refusal, ReadGate},
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -23,67 +28,52 @@ use std::sync::Arc;
 pub(in crate::rpc) const REASON: &str = crate::store::lance::ORIGIN_UNVERIFIED;
 
 pub(super) fn refusal() -> EngineError {
-    EngineError::NotAvailable {
-        reason: REASON.into(),
-    }
+    origin_refusal()
 }
 
-/// The same check for the memory ports that do not hold the engine itself.
+/// The lock for the memory ports (list, show, proposals, curation, promotion).
 #[derive(Clone)]
 pub(super) struct OriginGate {
     stores: Arc<EngineStores>,
-    operations: Arc<OperationContext>,
 }
 
 impl OriginGate {
-    pub(super) fn new(stores: Arc<EngineStores>, operations: Arc<OperationContext>) -> Self {
-        Self { stores, operations }
+    pub(super) fn new(stores: Arc<EngineStores>) -> Self {
+        Self { stores }
     }
 
-    /// Refuse when a private or shared store this entry reads carries one of the
-    /// six columns (R-Ü9-5b). The private routes and the shared pools are looked
-    /// at independently, so a shared pool that cannot be opened never hides a
-    /// private store that carries them. The read-only routes never create a store.
-    ///
-    /// The lock opens only when there is nothing to look at (no store root, a
-    /// closed or cancelled engine, pools that do not open and fail the same way
-    /// inside the read path before it returns anything) or when every source the
-    /// entry reads is clean. A private store that cannot be looked at refuses.
-    /// A request that cannot be built is left to the read path, which builds the
-    /// same request and fails with it; the two builds are separate calls, so a
-    /// host that fails only for the first one is a known limit.
+    /// Refuse when a private or shared store the entry reads carries one of the
+    /// six columns (R-Ü9-5b), judged with the caller's own request context. The
+    /// private routes and the shared pools are looked at independently, so a
+    /// shared pool that cannot be opened never hides a private store that
+    /// carries them. A private store that cannot be looked at refuses.
     pub(super) fn require(
         &self,
-        principal: &Principal,
-        agent: &AgentContext,
+        context: &RequestContext,
         reads: Reads,
     ) -> Result<(), EngineError> {
-        let Ok((context, _)) =
-            RequestContext::build_with_host_path(principal, agent, self.operations.host())
-        else {
-            return Ok(());
-        };
-        match self.stores.origin_unverified_for(&context, reads) {
+        match self.stores.origin_unverified_for(context, reads) {
             Ok(false) => Ok(()),
             Ok(true) | Err(_) => Err(refusal()),
         }
     }
 }
 
-pub(super) fn require_verified_origin(
-    engine: &ProcessEngine,
-    principal: &Principal,
-    agent: &AgentContext,
-    reads: Reads,
-) -> Result<(), EngineError> {
-    OriginGate::new(engine.live_stores.clone(), engine.operations.clone())
-        .require(principal, agent, reads)
+impl ReadGate for OriginGate {
+    fn admit(&self, context: &RequestContext) -> Result<(), EngineError> {
+        self.require(context, Reads::Visible)
+    }
 }
 
 /// The engine serves no native expand. A direct call on such a store gets the
 /// same typed refusal as recall; every other call keeps its previous answer.
+/// There is no read path behind it, so this is the call's only request context.
 pub(super) fn expand_refusal(engine: &ProcessEngine, params: &Value) -> Option<EngineError> {
     let principal = serde_json::from_value::<Principal>(params.get("p")?.clone()).ok()?;
     let agent = serde_json::from_value::<AgentContext>(params.get("a")?.clone()).ok()?;
-    require_verified_origin(engine, &principal, &agent, Reads::Visible).err()
+    let (context, _) =
+        RequestContext::build_with_host_path(&principal, &agent, engine.operations.host()).ok()?;
+    OriginGate::new(engine.live_stores.clone())
+        .require(&context, Reads::Visible)
+        .err()
 }
