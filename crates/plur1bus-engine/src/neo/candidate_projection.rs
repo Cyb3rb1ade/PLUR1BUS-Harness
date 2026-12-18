@@ -230,11 +230,11 @@ impl Fold {
     }
 }
 
-/// Forget every memo, as a restarted process has none (tests).
+/// Forget the memos below `dir`, as a restarted process has none (tests).
 #[cfg(test)]
-pub(super) fn forget_all() {
+pub(super) fn forget_under(dir: &std::path::Path) {
     memos()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+        .forget_under(dir);
 }

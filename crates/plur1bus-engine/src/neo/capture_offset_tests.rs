@@ -137,11 +137,28 @@ fn the_projections_advance_from_the_previous_offsets_and_rebuild_when_a_file_mov
     assert!(folded_by(&f, "fifth") < 10);
 }
 
+/// The simulated restart of one workspace leaves the memos of every other workspace alone:
+/// the memos are process-wide and the tests run in parallel. (Before, `restart` cleared
+/// them all, and a parallel test's second capture parsed its whole history again.)
+#[test]
+fn a_restart_of_one_workspace_keeps_the_memos_of_another() {
+    let (kept, restarted) = (fixture(), fixture());
+    let history: String = (0..500)
+        .map(|i| format!("{}\n", write_json(&row(&kept, &format!("history-{i}")))))
+        .collect();
+    std::fs::write(kept.dir.path().join(FILES[0]), &history).unwrap();
+    capture(&kept, "first");
+    capture(&restarted, "first");
+    restart(&restarted);
+    assert!(folded_by(&kept, "second") < 10);
+}
+
 /// What a restarted process has forgotten: every memo and the seal verdict.
 fn restart(f: &Fixture) {
-    super::super::journal_memo::forget_all();
-    super::super::journal_index::forget_all();
-    super::super::candidate_projection::forget_all();
+    // Only this fixture's directory: the memos are process-wide and tests run in parallel.
+    super::super::journal_memo::forget_under(f.dir.path());
+    super::super::journal_index::forget_under(f.dir.path());
+    super::super::candidate_projection::forget_under(f.dir.path());
     super::super::derived_seal::forget(f.dir.path());
 }
 

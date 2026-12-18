@@ -73,11 +73,18 @@ impl<V> Lru<V> {
         self.held
     }
 
-    /// Forget everything, as a restarted process has nothing (tests).
+    /// Forget every entry below `dir`, as a restarted process has nothing (tests). Only that
+    /// directory: tests run in parallel and share the process-wide memos.
     #[cfg(test)]
-    pub(super) fn clear(&mut self) {
-        self.entries.clear();
-        self.held = 0;
+    pub(super) fn forget_under(&mut self, dir: &std::path::Path) {
+        let held = &mut self.held;
+        self.entries.retain(|key, (_, weight, _)| {
+            let keep = !key.starts_with(dir);
+            if !keep {
+                *held = held.saturating_sub(*weight);
+            }
+            keep
+        });
     }
 
     #[cfg(test)]
