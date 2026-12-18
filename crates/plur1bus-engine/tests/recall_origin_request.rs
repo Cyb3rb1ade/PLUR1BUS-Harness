@@ -112,6 +112,8 @@ fn an_unproved_or_unusable_request_names_no_chat() {
         ("telegram", "default", "   "),
         // A colon in the account would let one direct key read as another provider or account.
         ("telegram", "de:fault", "55736530"),
+        // A channel outside the route vocabulary is not proved, so it names no chat.
+        ("no-such-channel", "default", "55736530"),
     ] {
         assert_eq!(
             proved(channel, account, id, "direct"),
