@@ -107,7 +107,12 @@ impl MemoryCurationOps for NoJournal {
         p: &Principal,
         a: &AgentContext,
     ) -> Result<crate::contract::MemoryCurationListResult, EngineError> {
-        Err(self.refuse(p, a))
+        // The read lock answers first, as on every other curation list (R-Ü9-5a).
+        let admitted = self
+            .0
+            .enter_reading(p, a)
+            .and_then(|operation| self.0.destructive_workspace(&operation.context));
+        Err(admitted.err().unwrap_or_else(no_journal))
     }
     fn resolve(
         &self,
@@ -203,7 +208,8 @@ impl NativeMemory {
         cancel: &Cancel,
     ) -> Result<MemoryPromotionResult, EngineError> {
         cancel.check()?;
-        let operation = self.context.enter(p, a)?;
+        // Promotion writes card text into KNOWLEDGE.md (R-Ü9-8).
+        let operation = self.context.enter_reading(p, a)?;
         let ctx = &operation.context;
         if ctx.background() || !matches!(ctx.origin_wire(), "user" | "system") {
             return Err(super::context::error(
@@ -244,7 +250,7 @@ impl NativeMemory {
         cancel: &Cancel,
     ) -> Result<crate::contract::MemoryCurationListResult, EngineError> {
         cancel.check()?;
-        let operation = self.context.enter(p, a)?;
+        let operation = self.context.enter_reading(p, a)?;
         let ctx = &operation.context;
         self.context.destructive_workspace(ctx)?;
         let limit = query
@@ -293,7 +299,7 @@ impl NativeMemory {
             // Admitted as `NativePromotion::run` admits first, then refused for the journal.
             None => {
                 cancel.check()?;
-                let operation = self.context.enter(p, a)?;
+                let operation = self.context.enter_reading(p, a)?;
                 let ctx = &operation.context;
                 if ctx.background() || !matches!(ctx.origin_wire(), "user" | "system") {
                     return Err(super::context::error(

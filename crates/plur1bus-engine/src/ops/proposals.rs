@@ -276,7 +276,8 @@ impl MemoryProposalsOps for Proposals {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryProposalListResult, EngineError> {
-        let operation = self.writer.context.enter(principal, agent)?;
+        // Listed proposals carry the shared card's current text (R-Ü9-5a).
+        let operation = self.writer.context.enter_reading(principal, agent)?;
         let limit = query
             .limit
             .as_ref()

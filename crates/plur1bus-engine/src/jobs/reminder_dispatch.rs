@@ -118,6 +118,13 @@ impl JobBody for ReminderDispatch {
         if let Some(skip) = scope.check(authority, cancel)? {
             return Ok(skip);
         }
+        // R-Ü9-8: a webhook delivers the card text; pending-only mode moves
+        // state only and stays free.
+        if endpoint.is_some() {
+            if let Some(skip) = scope.origin_skip(authority)? {
+                return Ok(skip);
+            }
+        }
         let request = authority.request();
         let Some(store) = scope.stores.existing_private(request)? else {
             return Ok(JobReport::completed());

@@ -5,7 +5,9 @@ use plur1bus_engine::{
     text::json::parse_json,
 };
 fn owned_fixture() -> Fixture {
-    let mut f = setup();
+    own(setup())
+}
+fn own(mut f: Fixture) -> Fixture {
     let mut row = f.request.existing.row.clone();
     row.scope = "agent-private".into();
     row.agent_id = "alpha".into();
@@ -412,3 +414,162 @@ fn partial_application_reuses_the_frozen_successor_and_current_authority() {
 #[cfg(feature = "testkit")]
 #[path = "conflict_application_recovery_cases.rs"]
 mod recovery_cases;
+
+const NEW_ID: &str = "00000000-0000-4000-8000-000000000001";
+const EXISTING_ID: &str = "00000000-0000-4000-8000-000000000002";
+/// R-Ü9-6 fixture: a table with the plugin columns and these chat bindings.
+fn bound_fixture(new: (&str, &str), existing: (&str, &str)) -> Fixture {
+    own(setup_with(Some(&[
+        (NEW_ID, new.0, new.1),
+        (EXISTING_ID, existing.0, existing.1),
+    ])))
+}
+fn table(f: &Fixture) -> std::path::PathBuf {
+    f.root.path().join("store/alpha")
+}
+fn assert_binding_refusal(result: Result<(), EngineError>) {
+    match result {
+        Err(EngineError::NotAvailable { reason }) => {
+            assert_eq!(reason, "native-merge-chat-binding-mismatch");
+        }
+        other => panic!("expected the binding refusal, got {other:?}"),
+    }
+}
+fn assert_unchanged(f: &Fixture, bindings: [(&str, &str); 2]) {
+    for (row, binding) in [&f.request.new.row, &f.request.existing.row]
+        .into_iter()
+        .zip(bindings)
+    {
+        assert_eq!(
+            serde_json::to_value(f.store.get(&row.id).unwrap().unwrap()).unwrap(),
+            serde_json::to_value(row).unwrap()
+        );
+        assert_eq!(
+            plugin_binding::binding_of(&table(f), &row.id),
+            (binding.0.to_owned(), binding.1.to_owned())
+        );
+    }
+    assert_eq!(
+        f.store
+            .scan(&plur1bus_engine::store::RowFilter::default(), 10)
+            .unwrap()
+            .len(),
+        2,
+        "no successor"
+    );
+}
+fn authorize(plan: &plur1bus_engine::ops::conflicts::ApplicationPlan) -> Verifier {
+    Verifier {
+        fingerprint: plan.fingerprint().into(),
+        calls: 0.into(),
+        allowed: true,
+    }
+}
+#[test]
+fn ue9_successor_inherits_the_chat_binding_both_sources_share() {
+    let f = bound_fixture(("chat-a", "alpha"), ("chat-a", "alpha"));
+    let proposal = propose(&f);
+    let plan = f
+        .ledger
+        .prepare_application(
+            &request(&f, &proposal),
+            &f.principal,
+            &f.agent,
+            &Cancel::never(),
+        )
+        .unwrap();
+    let verifier = authorize(&plan);
+    let proof = uuid::Uuid::new_v4().to_string();
+    let applied = f
+        .ledger
+        .apply_application(
+            &plan,
+            Some(&ApplicationAuthorization {
+                verifier: &verifier,
+                proof: &proof,
+            }),
+            &f.principal,
+            &f.agent,
+            &Cancel::never(),
+        )
+        .unwrap();
+    assert_eq!(
+        plugin_binding::binding_of(&table(&f), &applied.new_id),
+        ("chat-a".to_owned(), "alpha".to_owned())
+    );
+    assert_eq!(
+        f.store.get(&applied.old_id).unwrap().unwrap().status,
+        "superseded"
+    );
+}
+#[test]
+fn ue9_different_or_missing_chat_bindings_refuse_the_application() {
+    for (new, existing) in [
+        (("chat-a", "alpha"), ("chat-b", "alpha")),
+        (("chat-a", "alpha"), ("chat-a", "beta")),
+        (("chat-a", "alpha"), ("", "")),
+        (("", ""), ("chat-a", "")),
+    ] {
+        let f = bound_fixture(new, existing);
+        let proposal = propose(&f);
+        assert_binding_refusal(
+            f.ledger
+                .prepare_application(
+                    &request(&f, &proposal),
+                    &f.principal,
+                    &f.agent,
+                    &Cancel::never(),
+                )
+                .map(drop),
+        );
+        assert_unchanged(&f, [new, existing]);
+    }
+}
+#[test]
+fn ue9_a_binding_changed_after_review_refuses_before_any_write() {
+    let f = bound_fixture(("chat-a", "alpha"), ("chat-a", "alpha"));
+    let proposal = propose(&f);
+    let plan = f
+        .ledger
+        .prepare_application(
+            &request(&f, &proposal),
+            &f.principal,
+            &f.agent,
+            &Cancel::never(),
+        )
+        .unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        lancedb::connect(table(&f).to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap()
+            .update()
+            .only_if(format!("id = '{EXISTING_ID}'"))
+            .column("sessionKey", "'chat-b'")
+            .execute()
+            .await
+            .unwrap();
+    });
+    let verifier = authorize(&plan);
+    let proof = uuid::Uuid::new_v4().to_string();
+    assert_binding_refusal(
+        f.ledger
+            .apply_application(
+                &plan,
+                Some(&ApplicationAuthorization {
+                    verifier: &verifier,
+                    proof: &proof,
+                }),
+                &f.principal,
+                &f.agent,
+                &Cancel::never(),
+            )
+            .map(drop),
+    );
+    assert_eq!(verifier.calls.load(Ordering::SeqCst), 0);
+    assert_unchanged(&f, [("chat-a", "alpha"), ("chat-b", "alpha")]);
+}

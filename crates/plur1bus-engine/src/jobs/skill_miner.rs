@@ -62,7 +62,7 @@ impl JobBody for SkillMiner {
         if settings["enabled"] == false {
             return Ok(report(JobOutcome::Skipped, "skillMiner_disabled"));
         }
-        if let Some(skip) = self.scope.check(authority, cancel)? {
+        if let Some(skip) = self.scope.check_publishing(authority, cancel)? {
             return Ok(skip);
         }
         let request = authority.request();

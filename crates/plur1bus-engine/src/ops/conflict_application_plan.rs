@@ -95,6 +95,7 @@ impl ConflictLedger {
                 return Err(StoreError::InvalidInput.into());
             }
             let store = self.application_store(&sources.existing, ctx, request.identity)?;
+            merge_binding(&store, &sources.existing.row.id, &sources.new.row.id)?;
             let parsed = parse_json(&proposal.to_string()).map_err(|_| StoreError::Corrupt)?;
             if conflict_resolution::apply_id(&parsed)?
                 != Json::String(sources.existing.row.id.as_str().into())
@@ -235,6 +236,26 @@ impl ConflictLedger {
             }
             check()
         })
+    }
+}
+
+/// R-Ü9-6: on a store with the newer plugin columns the successor inherits the
+/// chat binding both sources share. Different bindings, or a source missing
+/// from the store, refuse the application before anything is written.
+/// `None` on any other store, where the application stays as before.
+pub(super) fn merge_binding(
+    store: &Store,
+    existing: &str,
+    new: &str,
+) -> Result<Option<crate::store::lance::ChatBinding>, EngineError> {
+    use crate::store::lance::ChatBinding;
+    match store.chat_bindings(&[existing, new]) {
+        Ok(None) => Ok(None),
+        Ok(Some(bindings)) => ChatBinding::agreed(&bindings)
+            .map(Some)
+            .ok_or_else(ChatBinding::refusal),
+        Err(StoreError::InvalidInput) => Err(ChatBinding::refusal()),
+        Err(error) => Err(error.into()),
     }
 }
 

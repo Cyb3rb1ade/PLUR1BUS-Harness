@@ -15,6 +15,12 @@ impl Store {
         // Schema-owned column names, never caller SQL. Include vector elements as well as metadata.
         for field in self.schema.fields() {
             let name = field.name();
+            // A native capture writes defaults into all opaque columns. A
+            // later edit to any one of them makes the row ineligible for replay.
+            if let Some(term) = super::super::plugin_columns::default_predicate(name) {
+                terms.push(term);
+                continue;
+            }
             let column = name.to_owned();
             let value = object.get(name).ok_or(StoreError::Corrupt)?;
             if name == "vector" {
@@ -45,9 +51,18 @@ impl Store {
                 .collect();
         }
         let filter = terms.pop().ok_or(StoreError::InvalidInput)?;
-        let table = self.table.clone();
-        self.executor
-            .run(async move { table.delete(&filter).await.map_err(backend_error) })?;
+        if self.has_plugin_columns() {
+            self.executor
+                .run(super::super::plugin_columns::delete_capture(
+                    self.table.clone(),
+                    self.schema.clone(),
+                    filter,
+                ))?;
+        } else {
+            let table = self.table.clone();
+            self.executor
+                .run(async move { table.delete(&filter).await.map_err(backend_error) })?;
+        }
         if self.get(&expected.id)?.is_some() {
             return Err(StoreError::Corrupt);
         }
@@ -151,7 +166,8 @@ mod tests {
         }
         // More than one chunk was found, the quoted identifier among it, and nothing unasked.
         assert_eq!(found.len(), single);
-        assert!(single >= 228, "{single}");
+        assert_eq!(single, 229);
+        assert!(found.contains_key(r"back\slash"));
         assert!(found.contains_key("it's quoted"));
         assert!(!found.contains_key(absent.as_str()));
         assert!(!found.contains_key(stored[229].id.as_str()));
