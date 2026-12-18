@@ -71,6 +71,9 @@ struct Foreground<'a> {
     missing_reranker: bool,
     started: Instant,
     caller: &'a Cancel,
+    /// RS1c (R-CAP-9): how long the request waited for capture drains, and whether its
+    /// budget ended the wait. The runtime keeps its own clock, so the note is added to it.
+    drain_wait: Option<(f64, bool)>,
 }
 
 enum RecallAccess<'a> {
@@ -186,6 +189,14 @@ pub(super) fn compare(
     let score_scale = ScoreScale::configured(&raw["recall"], embedder.identity())?;
     let now = host.now_ms();
     let mood = engine.mood.snapshot(query, caller).ok();
+    // RS1c (R-CAP-9): all three cases read after the agent's pending capture drains. The
+    // comparison has no timing of its own; a drain that outlasts the budget is logged.
+    let mut waiting = RecallControl::new(
+        Instant::now(),
+        RecallBudget::resolve(&overrides, &raw),
+        caller,
+    );
+    await_drains(&raw, base, query.principal.agent_id.as_str(), &mut waiting);
     let mut cases = Vec::with_capacity(POOLS.len());
     for candidate_pool in POOLS {
         caller.check()?;
@@ -208,6 +219,7 @@ pub(super) fn compare(
             missing_reranker,
             started,
             caller,
+            drain_wait: None,
         };
         let mut selection = DiagnosticSelection::default();
         let served = retrieve(
@@ -258,6 +270,65 @@ pub(super) fn compare(
     Ok(RecallComparison { cases })
 }
 
+/// The timing phase of a reader's wait for capture drains (RS1c).
+const DRAIN_WAIT: &str = "neo-drain-wait";
+
+/// RS1c (R-CAP-9): a capture answers before its Neo embedding drain. A reader first waits
+/// for the drains of its agent that are still pending, within what is left of its soft
+/// budget. A drain that outlasts it is noted in the timing (a failed `neo-drain-wait`
+/// phase) and in the log, and the reader goes on without it, as a recall did before when
+/// a capture's drain had run out of its budget.
+pub(super) fn await_drains(
+    raw: &Value,
+    base: &Path,
+    agent: &str,
+    control: &mut RecallControl,
+) -> Option<(f64, bool)> {
+    if raw["neo"]["enabled"] == false {
+        return None;
+    }
+    let mut left =
+        std::time::Duration::from_secs_f64((control.timer.soft_left_ms() / 1000.0).min(3600.0));
+    if let Some(hard) = control.cancel.remaining() {
+        left = left.min(hard);
+    }
+    let now = Instant::now();
+    let (waited, expired) =
+        match crate::capture::drain_lane::wait(base, agent, now.checked_add(left).unwrap_or(now)) {
+            crate::capture::drain_lane::Waited::Idle => return None,
+            crate::capture::drain_lane::Waited::Drained(waited) => (waited, false),
+            crate::capture::drain_lane::Waited::Expired(waited) => (waited, true),
+        };
+    let ms = waited.as_secs_f64() * 1000.0;
+    control.timer.record(DRAIN_WAIT, ms);
+    if expired {
+        control.timer.fail(DRAIN_WAIT);
+        log::info!("recall: a capture's embedding drain is still pending after {ms:.0} ms; recall goes on without it");
+    }
+    Some((ms, expired))
+}
+
+/// Add the drain wait to the runtime's own timing, as the first completed phase and, when
+/// the budget ended it, as a failed phase.
+fn note_drain_wait(timing: &mut Value, wait: Option<(f64, bool)>) {
+    let Some((ms, expired)) = wait else {
+        return;
+    };
+    let phases = &mut timing["phases"];
+    if let Some(completed) = phases["completed"].as_array_mut() {
+        completed.insert(0, json!({"phase":DRAIN_WAIT,"ms":ms}));
+    }
+    if expired {
+        if let Some(errors) = phases["errors"].as_array_mut() {
+            let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            errors.insert(
+                0,
+                json!({"phase":DRAIN_WAIT,"error":"phase failed","at":at}),
+            );
+        }
+    }
+}
+
 pub(super) fn run(
     engine: &ProcessEngine,
     base: &Path,
@@ -295,6 +366,7 @@ pub(super) fn run(
         return engine_warm::result(&control, degraded, missing_reranker);
     };
     control.timer.record("entry", control.timer.elapsed_ms());
+    let drain_wait = await_drains(&raw, base, &agent, &mut control);
     let embedder = engine.embedding.pipeline_embedder();
     let score_scale = ScoreScale::configured(&raw["recall"], embedder.identity())?;
     let request = Foreground {
@@ -310,6 +382,7 @@ pub(super) fn run(
         missing_reranker,
         started,
         caller,
+        drain_wait,
     };
     match serve(&request, &admitted.context, &mut control) {
         Ok(Served::Silent(result)) => Ok(result),
@@ -451,6 +524,7 @@ fn retrieve(
         missing_reranker,
         started,
         caller,
+        drain_wait,
     } = *request;
     let host = engine.operations.host();
     let empty = |control: &RecallControl, degraded: Value| {
@@ -611,6 +685,7 @@ fn retrieve(
     };
     // The pin's RecallResult never carries the internal decision trace.
     outcome.trace = None;
+    note_drain_wait(&mut outcome.timing, drain_wait);
     outcome.to_contract().map(Served::Announced)
 }
 
