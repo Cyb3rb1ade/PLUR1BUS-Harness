@@ -238,6 +238,9 @@ pub(super) fn resume(session: &Session<'_>, cancel: &Cancel) -> Result<usize, En
     })?;
     let (candidates, records) = indices(session.dir, &[], cancel)?;
     check()?;
+    // RS1b (R-CAP-3): the seal goes before the derived files it describes.
+    super::derived_seal::write(session.dir, cancel)?;
+    check()?;
     atomic_write(
         &session.dir.path().join("candidate-index.jsonl"),
         candidates.as_bytes(),

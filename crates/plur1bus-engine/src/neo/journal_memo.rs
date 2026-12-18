@@ -245,6 +245,15 @@ pub(super) fn held() -> usize {
     memo().lock().unwrap_or_else(PoisonError::into_inner).held()
 }
 
+/// Forget the memos below `dir`, as a restarted process has none (tests).
+#[cfg(test)]
+pub(super) fn forget_under(dir: &Path) {
+    memo()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .forget_under(dir);
+}
+
 #[cfg(test)]
 #[path = "journal_memo_tests.rs"]
 mod tests;

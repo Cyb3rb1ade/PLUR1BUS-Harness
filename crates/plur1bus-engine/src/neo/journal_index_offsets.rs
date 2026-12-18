@@ -109,7 +109,9 @@ fn advance(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, EngineError>
         _ => {
             // A source no longer starts with the folded bytes: fold everything onto the file.
             folded.iter_mut().for_each(|(_, start)| *start = 0);
-            State::from(document.as_deref())?
+            // RS1b (R-CAP-3): a file that may reflect lost source rows is not a base.
+            let trusted = crate::neo::derived_seal::base_trusted(dir, cancel)?;
+            State::from(document.as_deref().filter(|_| trusted))?
         }
     };
     journal_memo::folded(folded.iter().map(|(rows, start)| rows.len() - start).sum());
@@ -251,4 +253,13 @@ impl State {
             ),
         ])
     }
+}
+
+/// Forget the memos below `dir`, as a restarted process has none (tests).
+#[cfg(test)]
+pub(in crate::neo) fn forget_under(dir: &std::path::Path) {
+    memos()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .forget_under(dir);
 }

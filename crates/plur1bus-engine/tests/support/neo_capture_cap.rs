@@ -122,6 +122,9 @@ fn foreign_owner_and_active_receipt_fence_cap_housekeeping() {
     );
 }
 
+/// RS1b (R-CAP-7): the dedupe history is written only when rows leave the journal, so every
+/// live candidate counts for content dedupe, whatever `appendDedupeTailRecords` says.
+/// (Before RS1b, without a history only the configured tail counted: `[5, 0]`.)
 #[test]
 fn unindexed_content_fallback_uses_configured_tail_independent_of_live_cap() {
     let mut accepted = Vec::new();
@@ -145,7 +148,8 @@ fn unindexed_content_fallback_uses_configured_tail_independent_of_live_cap() {
                 .collect::<String>(),
         )
         .unwrap();
-        fs::remove_file(f.directory.join("native-append-history.json")).unwrap();
+        // No history is written by a capture any more; remove one if a cap left it.
+        let _ = fs::remove_file(f.directory.join("native-append-history.json"));
         let mut next = f.turn.clone();
         next.session_key = Some("new-session".into());
         accepted.push(
@@ -155,5 +159,5 @@ fn unindexed_content_fallback_uses_configured_tail_independent_of_live_cap() {
                 .candidates,
         );
     }
-    assert_eq!(accepted, vec![5, 0]);
+    assert_eq!(accepted, vec![0, 0]);
 }

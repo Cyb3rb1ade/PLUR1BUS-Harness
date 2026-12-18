@@ -112,10 +112,11 @@ fn the_projections_advance_from_the_previous_offsets_and_rebuild_when_a_file_mov
         .map(|i| format!("{}\n", write_json(&row(&f, &format!("history-{i}")))))
         .collect();
     std::fs::write(f.dir.path().join(FILES[0]), &history).unwrap();
-    // Without a previous projection every row is folded, once per projection that reads it.
-    assert!(folded_by(&f, "first") >= 2 * 2000);
-    // Advanced from the remembered offsets: the captured row in the record index and the
-    // history, nothing from the 2,000 earlier rows.
+    // Without a previous projection every row is folded into the record index. (RS1b,
+    // R-CAP-7: the dedupe history is no longer folded on every capture.)
+    assert!(folded_by(&f, "first") >= 2000);
+    // Advanced from the remembered offsets: the captured row in the record index, nothing
+    // from the 2,000 earlier rows.
     assert!(folded_by(&f, "second") < 10);
     // A projection that is not the one this process wrote is projected from its file again.
     let index = f.dir.path().join("record-index.json");
@@ -132,8 +133,94 @@ fn the_projections_advance_from_the_previous_offsets_and_rebuild_when_a_file_mov
     let journal = f.dir.path().join(FILES[0]);
     let text = std::fs::read_to_string(&journal).unwrap();
     std::fs::write(&journal, text.replacen("history-0\"", "history-X\"", 1)).unwrap();
-    assert!(folded_by(&f, "fourth") >= 2 * 2000);
+    assert!(folded_by(&f, "fourth") >= 2000);
     assert!(folded_by(&f, "fifth") < 10);
+}
+
+/// The simulated restart of one workspace leaves the memos of every other workspace alone:
+/// the memos are process-wide and the tests run in parallel. (Before, `restart` cleared
+/// them all, and a parallel test's second capture parsed its whole history again.)
+#[test]
+fn a_restart_of_one_workspace_keeps_the_memos_of_another() {
+    let (kept, restarted) = (fixture(), fixture());
+    let history: String = (0..500)
+        .map(|i| format!("{}\n", write_json(&row(&kept, &format!("history-{i}")))))
+        .collect();
+    std::fs::write(kept.dir.path().join(FILES[0]), &history).unwrap();
+    capture(&kept, "first");
+    capture(&restarted, "first");
+    restart(&restarted);
+    assert!(folded_by(&kept, "second") < 10);
+}
+
+/// What a restarted process has forgotten: every memo and the seal verdict.
+fn restart(f: &Fixture) {
+    // Only this fixture's directory: the memos are process-wide and tests run in parallel.
+    super::super::journal_memo::forget_under(f.dir.path());
+    super::super::journal_index::forget_under(f.dir.path());
+    super::super::candidate_projection::forget_under(f.dir.path());
+    super::super::derived_seal::forget(f.dir.path());
+}
+
+fn indexed_turns(f: &Fixture) -> Vec<String> {
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.dir.path().join("record-index.json")).unwrap())
+            .unwrap();
+    index["ids"]["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// RS1b (R-CAP-3): after a crash the derived files can be newer than the synced sources
+/// only if the device lost ordered writes. The seal written before them shows it, and
+/// the restarted process rebuilds them from the sources instead of keeping the lost rows.
+#[test]
+fn a_derived_index_newer_than_its_source_is_detected_and_rebuilt_after_a_restart() {
+    let f = fixture();
+    capture(&f, "first");
+    let journal = f.dir.path().join(FILES[0]);
+    let synced = std::fs::read(&journal).unwrap();
+    capture(&f, "second");
+    assert!(indexed_turns(&f).contains(&"second".to_owned()));
+    // The power loss keeps the derived files and their seal, but not the second row.
+    std::fs::write(&journal, &synced).unwrap();
+    restart(&f);
+    capture(&f, "third");
+    let turns = indexed_turns(&f);
+    assert!(turns.contains(&"first".to_owned()), "{turns:?}");
+    assert!(turns.contains(&"third".to_owned()), "{turns:?}");
+    assert!(!turns.contains(&"second".to_owned()), "{turns:?}");
+    // The caller replays the lost capture; it is indexed once again.
+    capture(&f, "second");
+    assert_eq!(
+        indexed_turns(&f)
+            .iter()
+            .filter(|id| *id == "second")
+            .count(),
+        1
+    );
+}
+
+/// A restart with sources that still hold everything the derived files reflect keeps the
+/// derived files as their starting point (entries for capped rows survive).
+#[test]
+fn a_derived_index_in_step_with_its_source_survives_a_restart() {
+    let f = fixture();
+    capture(&f, "first");
+    let index = f.dir.path().join("record-index.json");
+    let text = std::fs::read_to_string(&index).unwrap();
+    // An entry for a row capped long ago: only the index still knows it.
+    std::fs::write(
+        &index,
+        text.replacen("\"turns\":[", "\"turns\":[\"capped\",", 1),
+    )
+    .unwrap();
+    restart(&f);
+    capture(&f, "second");
+    assert!(indexed_turns(&f).contains(&"capped".to_owned()));
 }
 
 fn history_rows(f: &Fixture, n: usize) -> String {
