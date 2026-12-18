@@ -356,7 +356,7 @@ impl EngineStores {
         }
     }
 
-    /// R-Ü9-5b: whether a store the given entry reads carries the newer columns.
+    /// R-Ü9-5b: whether a store the given entry reads carries plugin columns.
     /// The private routes and the shared pools are looked at independently, each
     /// from the pools the entry itself reads, and always against the table as it
     /// is now (a pooled handle keeps its open-time schema).

@@ -16,8 +16,8 @@ use std::{
 /// over exactly those sources ([`OperationContext::admit_sources`]) before reading
 /// any of them. The gate never builds a context or asks the host on its own.
 pub trait ReadGate: Send + Sync {
-    /// Refuse when a store the caller's entry reads carries the newer plugin
-    /// columns, judged with the read path's own request context.
+    /// Refuse when a store the caller's entry reads carries plugin columns
+    /// from 7.21.2 on, judged with the read path's own request context.
     fn admit(&self, context: &RequestContext) -> Result<(), EngineError>;
 }
 

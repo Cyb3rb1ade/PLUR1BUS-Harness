@@ -4225,6 +4225,31 @@ struct OriginJobs {
 }
 
 fn origin_jobs(locked: bool) -> OriginJobs {
+    origin_jobs_with(if locked { &PLUGIN_COLUMNS[..] } else { &[] })
+}
+
+/// The ten older plugin columns (7.21.2 to 7.21.20), then the six newer ones.
+const PLUGIN_COLUMNS: [&str; 16] = [
+    "sessionKey",
+    "embeddingTextMode",
+    "sensitivity",
+    "sensitivitySource",
+    "speakerName",
+    "speakerId",
+    "speakerKind",
+    "groupTitle",
+    "threadId",
+    "replyToId",
+    "sourceMessageId",
+    "reminderDeliveryChannel",
+    "reminderQuestionText",
+    "addressedToAgent",
+    "embeddingContextHeader",
+    "embeddingContextVersion",
+];
+
+/// The job fixture with exactly `columns` appended to alpha's table.
+fn origin_jobs_with(columns: &[&str]) -> OriginJobs {
     use crate::{
         capture::row_defaults::schema_defaults, context::harness_user_principal,
         ops::write::MutationStores,
@@ -4286,9 +4311,9 @@ fn origin_jobs(locked: bool) -> OriginJobs {
         row.source_message_role = "user".into();
         store.upsert(std::slice::from_ref(&row)).unwrap();
     }
-    if locked {
+    if !columns.is_empty() {
         let table = memories_table(&temp.path().join("db")).unwrap();
-        append_newer_plugin_columns(&table);
+        append_plugin_columns(&table, columns);
     }
     let (host, engine) = make(&calls);
     let _handle = engine.open(&alpha()).unwrap();
@@ -4335,25 +4360,7 @@ fn memories_table(root: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
-fn append_newer_plugin_columns(table: &Path) {
-    let names = [
-        "sessionKey",
-        "embeddingTextMode",
-        "sensitivity",
-        "sensitivitySource",
-        "speakerName",
-        "speakerId",
-        "speakerKind",
-        "groupTitle",
-        "threadId",
-        "replyToId",
-        "sourceMessageId",
-        "reminderDeliveryChannel",
-        "reminderQuestionText",
-        "addressedToAgent",
-        "embeddingContextHeader",
-        "embeddingContextVersion",
-    ];
+fn append_plugin_columns(table: &Path, names: &[&str]) {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let table = lancedb::connect(table.to_str().unwrap())
             .execute()
@@ -4363,7 +4370,7 @@ fn append_newer_plugin_columns(table: &Path) {
             .execute()
             .await
             .unwrap();
-        for name in names {
+        for &name in names {
             let value = match name {
                 "embeddingContextVersion" => "0",
                 "embeddingTextMode" => "'raw'",
@@ -4475,5 +4482,36 @@ fn ue9_jobs_run_as_before_without_the_columns_and_free_jobs_are_never_gated() {
                 "{job:?} locked {locked}: {run}"
             );
         }
+    }
+}
+
+/// R-RS2-0: on a store with only the ten older plugin columns the same nine
+/// jobs end skipped with the typed reason, call no model and publish nothing;
+/// the free maintenance jobs are not gated there either.
+#[test]
+fn rs2_0_jobs_that_publish_card_text_skip_a_store_with_only_older_columns() {
+    let reason = json!("native-recall-origin-unverified");
+    let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
+    let mut open = Vec::new();
+    for job in &ORIGIN_GATED_JOBS {
+        let f = origin_jobs_with(&PLUGIN_COLUMNS[..10]);
+        let run = run_job(&f, job);
+        let published = f.calls.load(Ordering::SeqCst) != 0
+            || ["DREAMS.md", "KNOWLEDGE.md", "memory/KNOWLEDGE.md"]
+                .iter()
+                .any(|name| f.workspace.join(name).exists());
+        if run["outcome"] != skipped || run["reason"] != reason || published {
+            open.push(format!("{job:?}: {run}"));
+        }
+    }
+    assert!(open.is_empty(), "{open:#?}");
+    let f = origin_jobs_with(&PLUGIN_COLUMNS[..10]);
+    for job in [
+        JobName::GcRun,
+        JobName::AutoAcceptStale,
+        JobName::MetaReflect,
+    ] {
+        let run = run_job(&f, &job);
+        assert_ne!(run["reason"], reason, "{job:?}: {run}");
     }
 }

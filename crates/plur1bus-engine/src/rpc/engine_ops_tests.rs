@@ -1700,6 +1700,78 @@ mod ue9_gate {
         assert_eq!(card.text, TEXT);
     }
 
+    /// R-RS2-0: a store with only the ten older plugin columns (7.21.2 to
+    /// 7.21.20) is locked on every entry, copies nothing out by share, and an
+    /// accepted proposal refuses before the private card is corrected.
+    #[test]
+    fn rs2_0_every_entry_and_copy_out_refuse_a_store_with_only_older_columns() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        let shared = f
+            .call(
+                "engine.memory.share",
+                &with(f.user("agent"), json!({"id":LIVE,"target":"user"})),
+            )
+            .unwrap();
+        let proposal = f
+            .call(
+                "engine.memory.propose",
+                &with(
+                    f.user("other"),
+                    json!({"sharedId":shared["sharedId"],"newText":"A different decision"}),
+                ),
+            )
+            .unwrap();
+        add_columns(&private_table(&f), &OLDER);
+        assert_all_refused(&f, "older columns only");
+        let refused = f
+            .call(
+                "engine.memory.share",
+                &with(f.user("agent"), json!({"id":LIVE,"target":"workspace"})),
+            )
+            .unwrap_err();
+        assert_eq!(refused.error, "E_NOT_AVAILABLE");
+        assert_eq!(refused.reason, REFUSED);
+        let refused = f
+            .call(
+                "engine.memory.proposals.accept",
+                &with(
+                    f.user("agent"),
+                    json!({"proposalId":proposal["proposalId"]}),
+                ),
+            )
+            .unwrap_err();
+        assert_eq!(refused.reason, REFUSED);
+        let card = Store::open(&private_table(&f), OpenMode::ReadOnly, None)
+            .unwrap()
+            .get(LIVE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(card.text, TEXT);
+    }
+
+    /// R-RS2-0: a shared pool with only older columns locks the entries that
+    /// read it, as a pool with the newer ones does; comparison does not read it.
+    #[test]
+    fn rs2_0_a_shared_pool_with_only_older_columns_locks_the_entries_that_read_it() {
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        f.call(
+            "engine.memory.share",
+            &with(f.user("agent"), json!({"id":LIVE,"target":"user"})),
+        )
+        .unwrap();
+        add_columns(&shared_user_table(&f), &OLDER);
+        for (entry, result) in entries(&f) {
+            if entry == "compare" {
+                assert!(matches!(result, Ok(true)), "compare");
+            } else {
+                let reason = result.err().map(|error| error.reason);
+                assert_eq!(reason, Some(REFUSED), "{entry}");
+            }
+        }
+    }
+
     /// The fixture host, except that the first workspace lookup made on the armed
     /// thread fails once: a host that fails for one request-context build only.
     struct FirstLookupFails {

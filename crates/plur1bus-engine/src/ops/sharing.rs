@@ -114,7 +114,7 @@ fn fingerprint(row: &MemoryRow) -> Value {
 fn storage(_: StoreError) -> EngineError {
     error(MemoryOpErrorCode::Storage)
 }
-/// R-Ü9-5c: card text of a store with the newer plugin columns is never copied
+/// R-Ü9-5c, R-RS2-0: card text of a store with plugin columns (7.21.2 on) is never copied
 /// into another store or pool, embedded for such a copy or kept in a file the
 /// store does not own. The table is read as it is now; a store that cannot be
 /// looked at refuses as well.
