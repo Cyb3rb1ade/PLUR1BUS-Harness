@@ -199,3 +199,14 @@ engine tests use it as data only: `src/recall/origin/tests.rs` reads the `keys` 
 in the build or the tests needs an installed plugin engine. The Harness answers `unknown` where the
 recording trusts a card whose `sessionKey` and `origin` disagree (`direct-direct`, `direct-group`); the
 test names both cases. The `rankings` and `attribution` sections are not read yet.
+
+## Confidentiality rule vectors (RS2-2)
+
+`sensitivity-rules.json` holds the rule tables of plugin `lib/sensitivity.js` (seven confidential
+categories, four personal patterns, each with its flags) and 600 recorded decisions of that
+classifier as `[text, level, categories, harnessScannerCategories]`. `sourceHashes` records the
+SHA-256 of `lib/sensitivity.js` (`00f0bc2a...`), which equals the file at plugin commit `242261c17b`
+(7.29.3). The engine reads the file as data only: `src/recall/origin/sensitivity/tests.rs` compares the
+tables in `sensitivity/tables.rs` with the recorded ones and replays every sample. No recorder ships in
+this repository and nothing in the build or the tests needs an installed plugin engine. The last
+element of a sample (`harnessScannerCategories`) is not read.
