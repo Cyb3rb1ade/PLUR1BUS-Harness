@@ -223,6 +223,6 @@ impl Store {
             plain.push(row.clone());
             values.push(value);
         }
-        self.merge_rows(&plain, values)
+        self.merge_rows(&plain, values, None)
     }
 }

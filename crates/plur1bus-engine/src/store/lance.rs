@@ -1,7 +1,9 @@
 //! Synchronous store boundary over one dedicated Tokio runtime per store.
 use super::{
-    identity::canonical_identity, paths, row, schema_version, RowFilter, RowPatch, Scored,
-    StoreSchemaVersion,
+    identity::canonical_identity,
+    paths,
+    row::{self, arrow_schema},
+    schema_version, RowFilter, RowPatch, Scored, StoreSchemaVersion,
 };
 use crate::contract::{MemoryRow, StoreError, VectorSpaceIdentity};
 use arrow_schema::SchemaRef;
@@ -20,6 +22,18 @@ pub mod adopt_probe;
 
 #[path = "migration_table.rs"]
 pub(crate) mod migration_table;
+
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "this suite uses a subset of the shared physical fixtures"
+)]
+#[path = "../../tests/support/plugin_store.rs"]
+mod plugin_store;
+
+#[cfg(test)]
+#[path = "plugin_column_tests.rs"]
+mod plugin_column_tests;
 
 #[path = "capture_compare.rs"]
 mod capture_compare;
@@ -55,6 +69,39 @@ pub enum IdentityStatus {
         /// The identity found on disk.
         found: Box<VectorSpaceIdentity>,
     },
+}
+
+/// R-Ü9-6: the chat binding a merge successor inherits from its sources.
+/// Empty strings mean the row carries no binding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ChatBinding {
+    pub(crate) session_key: String,
+    pub(crate) addressed_to_agent: String,
+}
+
+/// R-Ü9-5 and R-Ü9-8: typed reason of every native read refusal and of every
+/// job skipped on a store with plugin columns from 7.21.2 on, until Ü24 and Ü15.
+pub(crate) const ORIGIN_UNVERIFIED: &str = "native-recall-origin-unverified";
+
+/// Typed refusal of a merge whose sources carry different chat bindings.
+pub(crate) const MERGE_BINDING_MISMATCH: &str = "native-merge-chat-binding-mismatch";
+
+impl ChatBinding {
+    /// R-Ü9-6 refusal; both cards stay unchanged.
+    pub(crate) fn refusal() -> crate::contract::EngineError {
+        crate::contract::EngineError::NotAvailable {
+            reason: MERGE_BINDING_MISMATCH.into(),
+        }
+    }
+
+    /// The binding every source shares, or `None` when two sources differ.
+    pub(crate) fn agreed(bindings: &[Self]) -> Option<Self> {
+        let first = bindings.first()?;
+        bindings
+            .iter()
+            .all(|binding| binding == first)
+            .then(|| first.clone())
+    }
 }
 
 type Work = Box<dyn FnOnce(&tokio::runtime::Runtime) + Send>;
@@ -288,7 +335,7 @@ impl Store {
             env!("CARGO_PKG_VERSION"),
         )?;
         paths::secure_dir(path)?;
-        let schema = row::arrow_schema(dim)?;
+        let schema = arrow_schema(dim)?;
         let directory = super::directory::TrustedDirectory::open(path)?;
         let path_text = directory
             .lance_path()
@@ -487,7 +534,7 @@ impl Store {
             "{} AND {due} AND {binding} AND remindAt = {} AND COALESCE(dispatchCount, 0) = {} AND versionNumber = {} AND updatedAt = {}",
             scope.to_sql(), row.remind_at, row.dispatch_count, row.version_number, row.updated_at,
         );
-        self.patch_where(predicate, patch)
+        self.patch_where(predicate, patch, Some(row))
     }
 
     /// Read the pinned bounded page of unconfirmed criticals for an exact background owner.
@@ -639,7 +686,7 @@ impl Store {
             "{} AND {REFINE_PENDING} AND {binding} AND {status} AND versionNumber = {} AND updatedAt = {} AND importance = {}",
             scope.to_sql(), row.version_number, row.updated_at, row.importance,
         );
-        self.patch_where(predicate, patch)
+        self.patch_where(predicate, patch, Some(row))
     }
 
     pub(crate) fn gc_rows(
@@ -720,7 +767,7 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Option<MemoryRow>, StoreError> {
         self.trusted()?;
         let table = self.table.clone();
-        let filter = format!("id = '{}'", id.replace('\\', "\\\\").replace('\'', "''"));
+        let filter = format!("id = {}", super::filter::sql_string(id));
         self.executor.run(async move {
             let batches = table
                 .query()
@@ -757,7 +804,7 @@ impl Store {
             let table = self.table.clone();
             let list = chunk
                 .iter()
-                .map(|id| format!("'{}'", id.replace('\\', "\\\\").replace('\'', "''")))
+                .map(|id| super::filter::sql_string(id))
                 .collect::<Vec<_>>()
                 .join(", ");
             let filter = format!("id IN ({list})");
@@ -940,8 +987,144 @@ impl Store {
         }
         Ok(())
     }
+    /// Any column a plugin adds to `memories` beyond the engine's own contract. A table
+    /// without one is written exactly as before (R-Ü9-1 leaves such stores unchanged).
+    pub(super) fn has_plugin_columns(&self) -> bool {
+        self.schema
+            .fields()
+            .iter()
+            .any(|field| super::plugin_columns::contains(field.name()))
+    }
+    /// A text or summary patch of a table with plugin columns runs on a checked
+    /// snapshot; every other patch, and every table without plugin columns, takes
+    /// the backend's own update with its default conflict retries.
+    pub(super) fn snapshot_bound_content(&self, patch: &RowPatch) -> bool {
+        (patch.text.is_some() || patch.summary.is_some()) && self.has_plugin_columns()
+    }
+    /// True when the table carries a plugin column from 7.21.2 on (R-Ü9-5,
+    /// R-RS2-0). Native content reads refuse such a store until Ü24 and Ü15.
+    pub fn carries_unverified_origin(&self) -> bool {
+        super::plugin_columns::origin_unverified(&self.schema)
+    }
+
+    /// R-Ü9-5b: the same check against the table as it is now. A pooled handle
+    /// keeps the schema it was opened with, so a table that gained the columns
+    /// after the open (a restore or a copy put in place, a plugin writer) is
+    /// only seen by re-reading the latest version. A failure to read it is an
+    /// error, never an answer: the lock does not open because it could not look.
+    pub fn origin_unverified_now(&self) -> Result<bool, StoreError> {
+        if self.carries_unverified_origin() {
+            return Ok(true);
+        }
+        self.trusted()?;
+        let table = self.table.clone();
+        let schema = self
+            .executor
+            .run(async move { table.schema().await.map_err(backend_error) })?;
+        Ok(super::plugin_columns::origin_unverified(&schema))
+    }
+
+    /// R-Ü9-6: the stored chat binding (`sessionKey`, `addressedToAgent`) of each
+    /// requested row, in request order, on a store with the newer plugin columns.
+    /// `None` on any other store, whose merges stay unchanged. A missing column
+    /// or NULL reads as an empty binding; a missing row is `InvalidInput`.
+    pub(crate) fn chat_bindings(
+        &self,
+        ids: &[&str],
+    ) -> Result<Option<Vec<ChatBinding>>, StoreError> {
+        self.trusted()?;
+        if !super::plugin_columns::carries_newer(&self.schema) {
+            return Ok(None);
+        }
+        let columns = ["id", "sessionKey", "addressedToAgent"]
+            .into_iter()
+            .filter(|name| self.schema.index_of(name).is_ok())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let list = ids
+            .iter()
+            .map(|id| super::filter::sql_string(id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let table = self.table.clone();
+        let found = self.executor.run(async move {
+            let batches = table
+                .query()
+                .select(lancedb::query::Select::columns(&columns))
+                .only_if(format!("id IN ({list})"))
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)?;
+            let mut rows = Vec::new();
+            for batch in &batches {
+                rows.extend(row::json_rows(batch)?);
+            }
+            Ok(rows)
+        })?;
+        let text = |row: &serde_json::Value, name: &str| {
+            row.get(name)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        ids.iter()
+            .map(|id| {
+                let mut matching = found.iter().filter(|row| row["id"] == *id);
+                let row = matching.next().ok_or(StoreError::InvalidInput)?;
+                if matching.next().is_some() {
+                    return Err(StoreError::Corrupt);
+                }
+                Ok(ChatBinding {
+                    session_key: text(row, "sessionKey"),
+                    addressed_to_agent: text(row, "addressedToAgent"),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
+    /// Insert a merge successor that inherits `binding` (R-Ü9-6). Every other
+    /// opaque column takes its default, as for any new native row.
+    pub(crate) fn upsert_bound(
+        &self,
+        next: &MemoryRow,
+        binding: &ChatBinding,
+    ) -> Result<(), StoreError> {
+        self.writable()?;
+        super::tombstone::assert_card_write_allowed(
+            self.path.parent().ok_or(StoreError::InvalidInput)?,
+            self.tombstone_context(next).as_ref(),
+        )?;
+        self.validate_vector(&next.vector)?;
+        let mut values = row::row_values(std::slice::from_ref(next))?;
+        let object = values
+            .first_mut()
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or(StoreError::Corrupt)?;
+        for (name, value) in [
+            ("sessionKey", &binding.session_key),
+            ("addressedToAgent", &binding.addressed_to_agent),
+        ] {
+            if self.schema.index_of(name).is_ok() {
+                object.insert(name.to_owned(), value.clone().into());
+            }
+        }
+        self.merge_rows(std::slice::from_ref(next), values, None)
+    }
+
     /// Merge rows on their ID; success is returned only after Lance commits.
     pub fn upsert(&self, rows: &[MemoryRow]) -> Result<(), StoreError> {
+        self.upsert_checked(rows, None)
+    }
+
+    fn upsert_checked(
+        &self,
+        rows: &[MemoryRow],
+        predecessor: Option<&MemoryRow>,
+    ) -> Result<(), StoreError> {
         self.writable()?;
         if rows.is_empty() {
             return Ok(());
@@ -953,13 +1136,47 @@ impl Store {
             )?;
             self.validate_vector(&row.vector)?;
         }
-        self.merge_rows(rows, row::row_values(rows)?)
+        self.merge_rows(rows, row::row_values(rows)?, predecessor)
+    }
+
+    pub(crate) fn upsert_successor(
+        &self,
+        old: &MemoryRow,
+        next: &MemoryRow,
+    ) -> Result<(), StoreError> {
+        // Only the versioning paths supply an authorized source snapshot.
+        // A row's previousVersion field alone never authorizes a transfer.
+        // Values stay within one unchanged binding: same scope, owner, writer
+        // and workspace. User and workspace cards in the agent's own store
+        // are corrected like private ones (R-Ü9-1).
+        if !self
+            .schema
+            .fields()
+            .iter()
+            .any(|field| super::plugin_columns::contains(field.name()))
+        {
+            return self.upsert(std::slice::from_ref(next));
+        }
+        if old.id == next.id
+            || next.previous_version != old.id
+            || next.scope != old.scope
+            || next.agent_id != old.agent_id
+            || next.stored_by != old.stored_by
+            || next.workspace_id != old.workspace_id
+            || next.workspace_key != old.workspace_key
+            || next.owner_user_id != old.owner_user_id
+            || self.schema.index_of("shareIdempotencyKey").is_ok()
+        {
+            return Err(StoreError::InvalidInput);
+        }
+        self.upsert_checked(std::slice::from_ref(next), Some(old))
     }
 
     fn merge_rows(
         &self,
         rows: &[MemoryRow],
         values: Vec<serde_json::Value>,
+        predecessor: Option<&MemoryRow>,
     ) -> Result<(), StoreError> {
         let table = self.table.clone();
         let schema = self.schema.clone();
@@ -969,7 +1186,13 @@ impl Store {
             .any(|field| super::plugin_columns::contains(field.name()))
         {
             return self.maintain_lexical(self.executor.run(
-                super::plugin_columns::merge_preserving(table, schema, rows.to_vec(), values),
+                super::plugin_columns::merge_preserving(
+                    table,
+                    schema,
+                    rows.to_vec(),
+                    values,
+                    predecessor.cloned(),
+                ),
             ));
         }
         let batch = row::values_to_batch(rows, &values, schema.clone())?;
@@ -989,25 +1212,41 @@ impl Store {
     /// Patch selected columns without dropping the row's other persisted values.
     pub fn patch(&self, id: &str, patch: &RowPatch) -> Result<(), StoreError> {
         self.writable()?;
-        if patch.text.is_some() || patch.summary.is_some() {
-            if let Some(existing) = self.get(id)? {
-                super::tombstone::assert_patch_write_allowed(
-                    self.path.parent().ok_or(StoreError::InvalidInput)?,
-                    self.tombstone_context(&existing).as_ref(),
-                    patch,
-                )?;
-            }
+        let content = patch.text.is_some() || patch.summary.is_some();
+        let previous = if content { self.get(id)? } else { None };
+        if let Some(existing) = previous.as_ref() {
+            super::tombstone::assert_patch_write_allowed(
+                self.path.parent().ok_or(StoreError::InvalidInput)?,
+                self.tombstone_context(existing).as_ref(),
+                patch,
+            )?;
         }
         if let Some(vector) = &patch.vector {
             self.validate_vector(vector)?;
         }
-        self.patch_where(format!("id = {}", super::filter::sql_string(id)), patch)?;
+        let linked = content && self.schema.index_of("sourceMessageId").is_ok();
+        if linked && previous.is_none() {
+            return Ok(());
+        }
+        let written = self.patch_where(
+            format!("id = {}", super::filter::sql_string(id)),
+            patch,
+            previous.as_ref(),
+        )?;
+        if linked && written == 0 {
+            return Err(StoreError::Busy);
+        }
         Ok(())
     }
 
-    fn patch_where(&self, predicate: String, patch: &RowPatch) -> Result<usize, StoreError> {
+    fn patch_where(
+        &self,
+        mut predicate: String,
+        patch: &RowPatch,
+        previous: Option<&MemoryRow>,
+    ) -> Result<usize, StoreError> {
         let values = serde_json::to_value(patch).map_err(|_| StoreError::InvalidInput)?;
-        let values = values
+        let mut values = values
             .as_object()
             .ok_or(StoreError::InvalidInput)?
             .iter()
@@ -1015,6 +1254,44 @@ impl Store {
             .collect::<Result<Vec<_>, StoreError>>()?;
         if values.is_empty() {
             return Ok(0);
+        }
+        if self.schema.index_of("sourceMessageId").is_ok()
+            && (patch.text.is_some() || patch.summary.is_some())
+        {
+            let old = previous.ok_or(StoreError::InvalidInput)?;
+            // Lance applies column expressions in unspecified order. Compare
+            // against the old content in the filter and write only literals.
+            // A concurrent rewrite fails the predicate before either change.
+            predicate = format!(
+                "({predicate}) AND COALESCE(text, '') = {} AND COALESCE(summary, '') = {}",
+                super::filter::sql_string(&old.text),
+                super::filter::sql_string(&old.summary),
+            );
+            if patch.text.as_ref().is_some_and(|text| text != &old.text)
+                || patch
+                    .summary
+                    .as_ref()
+                    .is_some_and(|summary| summary != &old.summary)
+            {
+                values.push(("sourceMessageId".to_owned(), "''".to_owned()));
+            }
+        }
+        // R-Ü9-7: a new vector, or a text rewrite that implies one, is computed
+        // without a context header.
+        let text_changed = patch
+            .text
+            .as_ref()
+            .is_some_and(|text| previous.is_none_or(|old| &old.text != text));
+        if patch.vector.is_some() || text_changed {
+            values.extend(super::plugin_columns::clear_context_header(&self.schema));
+        }
+        if self.snapshot_bound_content(patch) {
+            return self.maintain_lexical(self.executor.run(super::plugin_columns::patch_content(
+                self.table.clone(),
+                self.schema.clone(),
+                predicate,
+                values,
+            )));
         }
         let table = self.table.clone();
         self.maintain_lexical(self.executor.run(async move {
@@ -1077,11 +1354,18 @@ impl Store {
             "id = {} AND storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
             quote(id), quote(agent), quote(run),
         );
-        let table = self.table.clone();
-        self.executor.run(async move {
-            table.delete(&filter).await.map_err(backend_error)?;
-            Ok(())
-        })?;
+        let mut filter = filter;
+        for column in self.schema.fields() {
+            if let Some(term) = super::plugin_columns::default_predicate(column.name()) {
+                filter.push_str(" AND ");
+                filter.push_str(&term);
+            }
+        }
+        self.executor.run(super::plugin_columns::delete_capture(
+            self.table.clone(),
+            self.schema.clone(),
+            filter,
+        ))?;
         self.maintain_lexical(Ok(()))?;
         if self.get(id)?.is_some() {
             return Err(StoreError::Corrupt);

@@ -114,6 +114,18 @@ fn fingerprint(row: &MemoryRow) -> Value {
 fn storage(_: StoreError) -> EngineError {
     error(MemoryOpErrorCode::Storage)
 }
+/// R-Ü9-5c, R-RS2-0: card text of a store with plugin columns (7.21.2 on) is never copied
+/// into another store or pool, embedded for such a copy or kept in a file the
+/// store does not own. The table is read as it is now; a store that cannot be
+/// looked at refuses as well.
+pub(super) fn refuse_copy_out(store: &Store) -> Result<(), EngineError> {
+    match store.origin_unverified_now() {
+        Ok(false) => Ok(()),
+        Ok(true) | Err(_) => Err(EngineError::NotAvailable {
+            reason: crate::store::lance::ORIGIN_UNVERIFIED.into(),
+        }),
+    }
+}
 impl MemoryWriter {
     /// Add explicit sharing without changing the frozen MemoryOps/RPC signatures.
     #[must_use]
@@ -181,6 +193,9 @@ impl MemoryWriter {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
         let private = self.stores.existing_private(ctx).map_err(storage)?;
+        if let Some(store) = &private {
+            refuse_copy_out(store)?;
+        }
         let record = private
             .as_ref()
             .map(|store| store.get_record(id))

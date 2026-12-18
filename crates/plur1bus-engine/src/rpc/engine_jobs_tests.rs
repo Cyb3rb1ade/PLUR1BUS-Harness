@@ -4211,3 +4211,307 @@ fn daily_compaction_preserves_proposal_bytes_when_another_selected_source_change
         serde_json::from_slice(bytes.strip_prefix(prior.as_slice()).unwrap()).unwrap();
     assert_eq!(appended["actions"].as_array().unwrap().len(), 2);
 }
+
+/// R-Ü9-8 fixture: one owned card in alpha's private store, optionally with the
+/// sixteen plugin columns appended (as a writable plugin open does), behind a
+/// fresh engine whose model route counts every call.
+struct OriginJobs {
+    _temp: tempfile::TempDir,
+    host: Arc<FakeHost>,
+    engine: ProcessEngine,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    principal: Principal,
+    workspace: std::path::PathBuf,
+}
+
+fn origin_jobs(locked: bool) -> OriginJobs {
+    origin_jobs_with(if locked { &PLUGIN_COLUMNS[..] } else { &[] })
+}
+
+/// The ten older plugin columns (7.21.2 to 7.21.20), then the six newer ones.
+const PLUGIN_COLUMNS: [&str; 16] = [
+    "sessionKey",
+    "embeddingTextMode",
+    "sensitivity",
+    "sensitivitySource",
+    "speakerName",
+    "speakerId",
+    "speakerKind",
+    "groupTitle",
+    "threadId",
+    "replyToId",
+    "sourceMessageId",
+    "reminderDeliveryChannel",
+    "reminderQuestionText",
+    "addressedToAgent",
+    "embeddingContextHeader",
+    "embeddingContextVersion",
+];
+
+/// The job fixture with exactly `columns` appended to alpha's table.
+fn origin_jobs_with(columns: &[&str]) -> OriginJobs {
+    use crate::{
+        capture::row_defaults::schema_defaults, context::harness_user_principal,
+        ops::write::MutationStores,
+    };
+    let temp = scratch();
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let config = json!({
+        "baseDbPath": temp.path().join("db"),
+        "neo": {"enabled": true},
+        "reminders": {"deliveryMode": "webhook", "webhookUrl": "http://127.0.0.1:9/hook"},
+        "skillMiner": {"enabled": true},
+    });
+    let make = |calls: &Arc<std::sync::atomic::AtomicUsize>| {
+        let host = Arc::new(FakeHost::new(
+            temp.path().join("state"),
+            serde_json::from_value(config.clone()).unwrap(),
+        ));
+        host.set_now_ms(NOW);
+        host.set_workspace(&alpha(), workspace.clone());
+        let counted = calls.clone();
+        let completion: Arc<crate::jobs::llm::CompleteFor> = Arc::new(move |_, _, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(HostError::Unavailable)
+        });
+        let engine =
+            ProcessEngine::with_job_completion(host.clone(), Some(Seam::FlatEmbedder), &completion)
+                .unwrap();
+        (host, engine)
+    };
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let owner = harness_user_principal("origin-owner");
+    let key = format!("workspace-dir:v1:{}", workspace.display());
+    let principal = serde_json::from_value::<Principal>(json!({
+        "agentId":"alpha","workspace":key,"user":owner,"channel":"telegram","accountId":"fixture",
+        "chat":{"id":"fixture","kind":"direct"},"trust":"proved"
+    }))
+    .unwrap();
+    {
+        let (host, engine) = make(&calls);
+        let grant = job_grant(&host, &JobName::GcRun, &principal);
+        let _handle = engine.open(&alpha()).unwrap();
+        let store = engine
+            .live_stores
+            .existing_private(grant.request())
+            .unwrap()
+            .unwrap();
+        let width = store.identity().unwrap().dimension.as_u64().unwrap() as usize;
+        let mut row = schema_defaults(vec![0.5; width]);
+        row.id = uuid::Uuid::from_u128(1).to_string();
+        row.created_at = (NOW - 3_600_000).into();
+        row.agent_id = "alpha".into();
+        row.stored_by = row.agent_id.clone();
+        row.workspace_id = key.clone();
+        row.workspace_key = key.clone();
+        row.owner_user_id = owner;
+        row.text = "Laura maintains the synthetic changelog every Friday.".into();
+        row.type_ = "memory".into();
+        row.source_message_role = "user".into();
+        store.upsert(std::slice::from_ref(&row)).unwrap();
+    }
+    if !columns.is_empty() {
+        let table = memories_table(&temp.path().join("db")).unwrap();
+        append_plugin_columns(&table, columns);
+    }
+    let (host, engine) = make(&calls);
+    let _handle = engine.open(&alpha()).unwrap();
+    OriginJobs {
+        _temp: temp,
+        host,
+        engine,
+        calls,
+        principal,
+        workspace,
+    }
+}
+
+fn job_grant(
+    host: &Arc<FakeHost>,
+    job: &JobName,
+    principal: &Principal,
+) -> crate::jobs::authority::JobAuthority {
+    crate::jobs::authority::JobAuthority::from_host(
+        host.as_ref(),
+        *job,
+        &alpha(),
+        principal.clone(),
+        serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
+        crate::context::RouteVocabulary::shared(),
+    )
+    .unwrap()
+}
+
+/// The directory that holds alpha's `memories.lance`.
+fn memories_table(root: &Path) -> Option<std::path::PathBuf> {
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        if dir.join("memories.lance").is_dir() && dir.ends_with("alpha") {
+            return Some(dir);
+        }
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && path.extension().is_none_or(|ext| ext != "lance") {
+                pending.push(path);
+            }
+        }
+    }
+    None
+}
+
+fn append_plugin_columns(table: &Path, names: &[&str]) {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(table.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        for &name in names {
+            let value = match name {
+                "embeddingContextVersion" => "0",
+                "embeddingTextMode" => "'raw'",
+                _ => "''",
+            };
+            table
+                .add_columns(
+                    lancedb::table::NewColumnTransform::SqlExpressions(vec![(
+                        name.to_owned(),
+                        value.to_owned(),
+                    )]),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+    });
+}
+
+/// The run as wire JSON, or the error's debug text under "error".
+fn run_job(f: &OriginJobs, job: &JobName) -> Value {
+    match f.engine.run_authorized_job(
+        job_grant(&f.host, job, &f.principal),
+        options("harness"),
+        &Cancel::never(),
+    ) {
+        Ok(run) => serde_json::to_value(run).unwrap(),
+        Err(error) => json!({"error": format!("{error:?}")}),
+    }
+}
+
+/// Every job that publishes card-derived text, delivers it or sends card
+/// content to a model, as classified in the Ü9 report.
+const ORIGIN_GATED_JOBS: [JobName; 9] = [
+    JobName::ClassifyRecent,
+    JobName::EmotionRefine,
+    JobName::KnowledgeUpdate,
+    JobName::LightDream,
+    JobName::RemDream,
+    JobName::SkillMiner,
+    JobName::SkillBenefitBackfill,
+    JobName::ReminderDispatch,
+    JobName::ConsolidateDaily,
+];
+
+/// R-Ü9-8: on a store with the newer plugin columns each gated job ends
+/// skipped with the typed reason, calls no model and publishes nothing.
+#[test]
+fn ue9_jobs_that_publish_card_text_skip_a_store_with_the_newer_columns() {
+    // Every job is checked before the verdict, so a counter-check names each
+    // job whose gate is missing.
+    let reason = json!("native-recall-origin-unverified");
+    let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
+    let mut open = Vec::new();
+    for job in &ORIGIN_GATED_JOBS {
+        let f = origin_jobs(true);
+        let run = run_job(&f, job);
+        // Skipped runs are not marked as done: the next run tries again.
+        let again = run_job(&f, job);
+        let published = f.calls.load(Ordering::SeqCst) != 0
+            || ["DREAMS.md", "KNOWLEDGE.md", "memory/KNOWLEDGE.md"]
+                .iter()
+                .any(|name| f.workspace.join(name).exists());
+        // consolidate-daily still runs its deterministic maintenance.
+        let maintained =
+            *job != JobName::ConsolidateDaily || run["counts"].get("expiredDeleted").is_some();
+        if run["outcome"] != skipped
+            || run["reason"] != reason
+            || again["reason"] != reason
+            || published
+            || !maintained
+        {
+            open.push(format!("{job:?}: {run}"));
+        }
+    }
+    assert!(open.is_empty(), "{open:#?}");
+}
+
+/// Counter-test: without the columns no job reports the origin reason, and the
+/// free maintenance jobs never do, locked or not.
+#[test]
+fn ue9_jobs_run_as_before_without_the_columns_and_free_jobs_are_never_gated() {
+    for job in &ORIGIN_GATED_JOBS {
+        let f = origin_jobs(false);
+        let run = run_job(&f, job);
+        assert_ne!(
+            run["reason"], "native-recall-origin-unverified",
+            "{job:?}: {run}"
+        );
+    }
+    for locked in [false, true] {
+        let f = origin_jobs(locked);
+        for job in [
+            JobName::GcRun,
+            JobName::AutoAcceptStale,
+            JobName::DiscoverSemanticLinks,
+            JobName::EmbeddingDrain,
+            JobName::EpisodesRebuild,
+            JobName::Afterthought,
+            JobName::PersonaEvolve,
+            JobName::PostTurnRefine,
+            JobName::FeedbackReport,
+            JobName::MetaReflect,
+            JobName::ProactiveCheck,
+        ] {
+            let run = run_job(&f, &job);
+            assert_ne!(
+                run["reason"], "native-recall-origin-unverified",
+                "{job:?} locked {locked}: {run}"
+            );
+        }
+    }
+}
+
+/// R-RS2-0: on a store with only the ten older plugin columns the same nine
+/// jobs end skipped with the typed reason, call no model and publish nothing;
+/// the free maintenance jobs are not gated there either.
+#[test]
+fn rs2_0_jobs_that_publish_card_text_skip_a_store_with_only_older_columns() {
+    let reason = json!("native-recall-origin-unverified");
+    let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
+    let mut open = Vec::new();
+    for job in &ORIGIN_GATED_JOBS {
+        let f = origin_jobs_with(&PLUGIN_COLUMNS[..10]);
+        let run = run_job(&f, job);
+        let published = f.calls.load(Ordering::SeqCst) != 0
+            || ["DREAMS.md", "KNOWLEDGE.md", "memory/KNOWLEDGE.md"]
+                .iter()
+                .any(|name| f.workspace.join(name).exists());
+        if run["outcome"] != skipped || run["reason"] != reason || published {
+            open.push(format!("{job:?}: {run}"));
+        }
+    }
+    assert!(open.is_empty(), "{open:#?}");
+    let f = origin_jobs_with(&PLUGIN_COLUMNS[..10]);
+    for job in [
+        JobName::GcRun,
+        JobName::AutoAcceptStale,
+        JobName::MetaReflect,
+    ] {
+        let run = run_job(&f, &job);
+        assert_ne!(run["reason"], reason, "{job:?}: {run}");
+    }
+}

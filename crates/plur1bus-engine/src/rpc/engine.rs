@@ -12,6 +12,9 @@ mod engine_capture;
 mod engine_jobs;
 #[path = "engine_memory.rs"]
 mod engine_memory;
+#[path = "engine_origin.rs"]
+mod engine_origin;
+pub(super) use engine_origin::REASON as ORIGIN_UNVERIFIED;
 #[path = "engine_recall.rs"]
 mod engine_recall;
 pub(crate) use engine_recall::host_timezone;
@@ -109,7 +112,17 @@ impl ProcessEngine {
         let base = self
             .configured_store_base()
             .ok_or_else(|| self.unavailable.error())?;
+        // R-Ü9-5: the comparison applies the read lock to the routes it reads.
         engine_recall::compare(self, base, query, options, cancel)
+    }
+
+    /// R-Ü9-5 for a direct `engine.memory.expand` call; `None` keeps the
+    /// server's previous answer.
+    pub(super) fn expand_origin_refusal(&self, params: &Value) -> Option<EngineError> {
+        if self.closed.load(Ordering::Acquire) || self.configured_store_base().is_none() {
+            return None;
+        }
+        engine_origin::expand_refusal(self, params)
     }
 
     /// Run a job admitted by the native host for its bound principal. The legacy
@@ -521,6 +534,10 @@ impl ProcessEngine {
             }
         });
         let slot = memory.as_ref().map(|memory| memory.native.clone());
+        // R-Ü9-5d: every gated memory read path judges its own request context.
+        operations.set_read_gate(Arc::new(engine_origin::OriginGate::new(
+            live_stores.clone(),
+        )));
         let proposals =
             engine_memory::ProposalsPort::new(slot.clone(), proposal_sharing, closed.clone());
         let curation = engine_memory::CurationPort::new(slot, closed.clone());
@@ -856,6 +873,8 @@ impl Engine for ProcessEngine {
     ) -> Result<RecallResult, EngineError> {
         if !self.closed.load(Ordering::Acquire) {
             if let Some(base) = self.live_stores.configured_base() {
+                // R-Ü9-5: both algorithms apply the read lock with their own
+                // request context to the sources they read (R-Ü9-5d).
                 return if query.warm_only == Some(true) {
                     engine_warm::run(self, base, &query, &options, cancel)
                 } else {
@@ -986,6 +1005,7 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryListResult, EngineError> {
+        // R-Ü9-5a: the reader applies the read lock (`enter_reading`).
         self.memory_ports()?.reader.list(&query, principal, agent)
     }
 
@@ -1128,6 +1148,8 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryPromotionResult, EngineError> {
+        // R-Ü9-8: promotion writes card text into KNOWLEDGE.md; the promotion
+        // applies the read lock with its own request context (`enter_reading`).
         self.memory_ports()?
             .native
             .promote(&request, principal, agent)

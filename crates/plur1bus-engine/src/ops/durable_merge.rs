@@ -276,6 +276,9 @@ impl NativeMerge {
                 if !replayed && !request.source_matches(&store)? {
                     return Err(StoreError::InvalidInput.into());
                 }
+                if !replayed {
+                    unbound_source(&store, &request.source.row.id)?;
+                }
                 let state_path = self.reader.context.host().state_dir();
                 if !replayed {
                     crate::store::paths::secure_dir(state_path)?;
@@ -593,6 +596,26 @@ impl MergeRequest {
             Some(actual) => Record::from(self.source.clone()).same(&actual),
             None => Ok(false),
         }
+    }
+}
+/// R-Ü9-6: a durable merge folds a new, natively captured fact into the stored
+/// source. The capture carries no chat binding, so on a store with the newer
+/// plugin columns the sources agree only when the stored source carries none
+/// either; the replacement then inherits that empty binding (the defaults).
+/// A bound source refuses the merge before anything is written.
+pub(super) fn unbound_source(store: &Store, source: &str) -> Result<(), EngineError> {
+    use crate::store::lance::ChatBinding;
+    match store.chat_bindings(&[source]) {
+        Ok(None) => Ok(()),
+        Ok(Some(bindings)) => {
+            let mut sources = bindings;
+            sources.push(ChatBinding::default());
+            ChatBinding::agreed(&sources)
+                .map(|_| ())
+                .ok_or_else(ChatBinding::refusal)
+        }
+        Err(StoreError::InvalidInput) => Err(ChatBinding::refusal()),
+        Err(error) => Err(error.into()),
     }
 }
 fn effective_key(r: &MergeRequest) -> &str {
