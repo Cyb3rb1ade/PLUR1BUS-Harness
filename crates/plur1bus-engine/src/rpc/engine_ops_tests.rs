@@ -1704,7 +1704,7 @@ mod ue9_gate {
     /// thread fails once: a host that fails for one request-context build only.
     struct FirstLookupFails {
         inner: Arc<FakeHost>,
-        armed: std::sync::Mutex<Option<std::thread::ThreadId>>,
+        armed: Mutex<Option<std::thread::ThreadId>>,
     }
 
     impl FirstLookupFails {
@@ -1713,32 +1713,29 @@ mod ue9_gate {
         }
     }
 
-    impl crate::contract::HostServices for FirstLookupFails {
+    impl HostServices for FirstLookupFails {
         fn state_dir(&self) -> &std::path::Path {
             self.inner.state_dir()
         }
-        fn config(&self) -> crate::contract::EngineConfig {
+        fn config(&self) -> EngineConfig {
             self.inner.config()
         }
-        fn workspace_dir(
-            &self,
-            agent: &crate::contract::AgentId,
-        ) -> Result<Option<PathBuf>, crate::contract::HostError> {
+        fn workspace_dir(&self, agent: &AgentId) -> Result<Option<PathBuf>, HostError> {
             let mut armed = self.armed.lock().unwrap();
             if *armed == Some(std::thread::current().id()) {
                 *armed = None;
-                return Err(crate::contract::HostError::Unavailable);
+                return Err(HostError::Unavailable);
             }
             drop(armed);
             self.inner.workspace_dir(agent)
         }
-        fn llm(&self) -> Option<&dyn crate::contract::LlmPort> {
+        fn llm(&self) -> Option<&dyn LlmPort> {
             self.inner.llm()
         }
-        fn secrets(&self) -> Option<&dyn crate::contract::SecretPort> {
+        fn secrets(&self) -> Option<&dyn SecretPort> {
             self.inner.secrets()
         }
-        fn egress(&self) -> &dyn crate::contract::EgressGate {
+        fn egress(&self) -> &dyn EgressGate {
             self.inner.egress()
         }
         fn emit(&self, event: &str, payload: Value) {
@@ -1747,10 +1744,10 @@ mod ue9_gate {
         fn now_ms(&self) -> i64 {
             self.inner.now_ms()
         }
-        fn platform(&self) -> &crate::contract::PlatformCapabilities {
+        fn platform(&self) -> &PlatformCapabilities {
             self.inner.platform()
         }
-        fn journal_backlog(&self) -> Option<crate::contract::JournalBacklog> {
+        fn journal_backlog(&self) -> Option<JournalBacklog> {
             self.inner.journal_backlog()
         }
     }
@@ -1768,7 +1765,7 @@ mod ue9_gate {
         assert_all_refused(&f, "steady host");
         let host = Arc::new(FirstLookupFails {
             inner: f.host.clone(),
-            armed: std::sync::Mutex::new(None),
+            armed: Mutex::new(None),
         });
         let f = Fixture {
             engine: ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap(),
