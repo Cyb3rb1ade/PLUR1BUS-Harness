@@ -39,12 +39,7 @@ fn request_chat(principal: &Principal) -> ChatKey {
 }
 
 fn proved(channel: &str, account: &str, id: &str, kind: &str) -> ChatKey {
-    request_chat(&principal(
-        channel,
-        account,
-        json!({ "id": id, "kind": kind }),
-        "proved",
-    ))
+    request_chat(&principal(channel, account, (id, kind), "proved"))
 }
 
 fn rel(session_key: &str, origin: &str, request: &ChatKey) -> Relation {
@@ -110,12 +105,7 @@ fn identity_text_is_trimmed_and_lower_cased_like_the_plugin_key() {
 
 #[test]
 fn an_unproved_or_unusable_request_names_no_chat() {
-    let inferred = principal(
-        "telegram",
-        "default",
-        json!({ "id": "55736530", "kind": "direct" }),
-        "inferred",
-    );
+    let inferred = principal("telegram", "default", ("55736530", "direct"), "inferred");
     assert_eq!(request_chat(&inferred), ChatKey::unknown());
     for (channel, account, id) in [
         ("telegram", "default", ""),
