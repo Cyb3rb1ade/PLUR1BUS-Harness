@@ -48,6 +48,9 @@ mod normal_insert_recovery;
 #[path = "capture_recovery.rs"]
 mod recovery;
 pub(in crate::neo) use recovery::{past_age_bound, PendingPlans, PlanAssessment};
+#[cfg(test)]
+#[path = "capture_offset_tests.rs"]
+mod offset_tests;
 #[path = "capture_revision_recovery.rs"]
 mod revision_recovery;
 #[path = "capture_transaction.rs"]
@@ -255,7 +258,7 @@ impl CaptureJournal {
             &turn.principal,
             &turn.agent,
             cancel,
-            |check, scan| {
+            |check| {
                 let check = || -> Result<(), EngineError> {
                     turn.cancel.check()?;
                     check()
@@ -275,7 +278,7 @@ impl CaptureJournal {
                 {
                     return Err(StoreError::Busy.into());
                 }
-                self.cap(&binding, &directory, cancel, &check, scan)?;
+                self.cap(&binding, &directory, cancel, &check)?;
                 let now = Utc
                     .timestamp_millis_opt(at_ms.unwrap_or_else(|| self.host.now_ms()))
                     .single()
@@ -332,18 +335,11 @@ impl CaptureJournal {
         if journal_io::read_plan(&directory, &binding.file, &binding.proof, cancel)?.is_none() {
             return Ok(0);
         }
-        self.with_locks(
-            &binding,
-            &directory,
-            principal,
-            agent,
-            cancel,
-            |check, _| {
-                super::revision_io::guard_pending(&directory, cancel)?;
-                self.replay(&binding, &directory, cancel, check)
-                    .map(|r| r.total())
-            },
-        )
+        self.with_locks(&binding, &directory, principal, agent, cancel, |check| {
+            super::revision_io::guard_pending(&directory, cancel)?;
+            self.replay(&binding, &directory, cancel, check)
+                .map(|r| r.total())
+        })
     }
     /// Authorized composition under the existing native and interoperable Neo writer leases.
     pub(super) fn transaction<T>(
@@ -396,20 +392,16 @@ impl CaptureJournal {
         principal: &Principal,
         agent: &AgentContext,
         cancel: &Cancel,
-        action: impl FnOnce(
-            &dyn Fn() -> Result<(), EngineError>,
-            &mut cap::CapScan,
-        ) -> Result<T, EngineError>,
+        action: impl FnOnce(&dyn Fn() -> Result<(), EngineError>) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
         self.with_leases(binding, directory, principal, agent, cancel, |check| {
             // Active durable plans must settle before compaction can remove source evidence.
-            let mut scan = cap::CapScan::default();
-            match self.cap(binding, directory, cancel, check, &mut scan) {
+            match self.cap(binding, directory, cancel, check) {
                 Err(EngineError::Store(StoreError::Busy)) => (),
                 result => result?,
             }
-            let result = action(check, &mut scan)?;
-            self.cap(binding, directory, cancel, check, &mut scan)?;
+            let result = action(check)?;
+            self.cap(binding, directory, cancel, check)?;
             Ok(result)
         })
     }
@@ -532,8 +524,8 @@ impl CaptureJournal {
                 }
                 let mut ids = existing[index]
                     .iter()
-                    .map(journal_io::id)
-                    .collect::<Result<std::collections::HashSet<_>, _>>()?;
+                    .map(|(id, _)| id.clone())
+                    .collect::<std::collections::HashSet<_>>();
                 for row in group {
                     if ids.insert(journal_io::id(row)?) {
                         check()?;
@@ -555,19 +547,8 @@ impl CaptureJournal {
         // Rebuild from current authoritative candidates, never the stale plan's candidate snapshot.
         // The global index intentionally outlives capped journal history. Preserve its older
         // entries, then merge current source revisions by time so replay cannot resurrect a card.
-        let mut candidates = journal_io::rows(directory, "candidate-index.jsonl", cancel)?;
-        candidates.extend(journal_io::rows(directory, FILES[1], cancel)?);
-        let candidates = journal_io::latest(candidates)?;
-        let mut index = String::new();
-        for candidate in candidates {
-            if let Some(row) = super::candidate_index::project(&candidate)? {
-                index.push_str(&write_json(&row));
-                index.push('\n');
-                if index.len() > journal_io::MAX_BYTES {
-                    return Err(StoreError::Corrupt.into());
-                }
-            }
-        }
+        // RY-B4: advanced from the verified offset of the previous rebuild when it applies.
+        let index = super::candidate_projection::rebuild(directory, &[], cancel)?;
         check()?;
         if journal_io::bytes(directory, "candidate-index.jsonl", cancel)?.as_deref()
             != Some(index.as_bytes())
@@ -607,23 +588,27 @@ impl CaptureJournal {
     }
 }
 
+/// Each source's existing rows as `(id, owned)` facts, after validating the plan.
+type Existing = Vec<Arc<Vec<super::journal_memo::Owned>>>;
+
 fn preflight(
     directory: &TrustedDirectory,
     plan: &[Vec<Json>],
     ctx: &RequestContext,
     cancel: &Cancel,
-) -> Result<Vec<Vec<Json>>, EngineError> {
+) -> Result<Existing, EngineError> {
     let mut existing = Vec::new();
     // Validate the complete plan and every collision before any source journal mutation.
     for (index, group) in plan.iter().enumerate() {
         let bytes = journal_io::bytes(directory, FILES[index], cancel)?.unwrap_or_default();
-        let rows = journal_io::parse_rows(&bytes, cancel)?;
+        // RY-B4: the rows and their ownership come from the verified offset of the last read.
+        let (_, rows) =
+            super::journal_memo::owned(&directory.path().join(FILES[index]), &bytes, ctx, cancel)?;
         let mut ids = std::collections::HashMap::new();
-        for row in &rows {
-            let owned = journal_io::owned(row, ctx);
-            ids.entry(journal_io::id(row)?)
-                .and_modify(|v| *v &= owned)
-                .or_insert(owned);
+        for (id, owned) in rows.iter() {
+            ids.entry(id.clone())
+                .and_modify(|v| *v &= *owned)
+                .or_insert(*owned);
         }
         let mut count = rows.len();
         let mut size = bytes.len();

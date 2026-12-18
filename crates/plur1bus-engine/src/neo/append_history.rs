@@ -12,11 +12,19 @@ use crate::{
 use std::collections::HashMap;
 const NAME: &str = "native-append-history.json";
 
+#[path = "append_history_offsets.rs"]
+mod offsets;
+pub(in crate::neo) use offsets::read_owned;
+
 pub(super) fn read(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Vec<Vec<Json>>, EngineError> {
-    let Some(bytes) = journal_io::bytes(dir, NAME, cancel)? else {
+    parse(journal_io::bytes(dir, NAME, cancel)?.as_deref(), cancel)
+}
+
+fn parse(bytes: Option<&[u8]>, cancel: &Cancel) -> Result<Vec<Vec<Json>>, EngineError> {
+    let Some(bytes) = bytes else {
         return Ok(vec![vec![]; journal_io::FILES.len()]);
     };
-    let value = parse_json(std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?)
+    let value = parse_json(std::str::from_utf8(bytes).map_err(|_| StoreError::Corrupt)?)
         .map_err(|_| StoreError::Corrupt)?;
     validate_object(&value)?;
     if field(&value, "version") != Some(&text("1")) {
@@ -75,17 +83,34 @@ fn evidence(row: &Json) -> Result<Json, StoreError> {
     ))
 }
 
+/// Preserve the evidence of every current source row (RY-B4: from the verified offsets of
+/// the previous call when they still apply, see `append_history_offsets.rs`).
 pub(super) fn preserve(
     dir: &TrustedDirectory,
     cancel: &Cancel,
     check: &dyn Fn() -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
+    offsets::preserve(dir, cancel, check)
+}
+
+/// [`preserve`] over the complete files, as before RY-B4.
+fn preserve_full(
+    dir: &TrustedDirectory,
+    cancel: &Cancel,
+    check: &dyn Fn() -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let history = fold_full(dir, cancel)?;
+    write(dir, history, cancel, check)
+}
+
+/// The history [`preserve_full`] writes.
+fn fold_full(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Vec<Vec<Json>>, EngineError> {
     let mut history = read(dir, cancel)?;
     for (index, rows) in history.iter_mut().enumerate() {
-        let source = journal_io::rows(dir, journal_io::FILES[index], cancel)?;
+        let source = journal_io::shared_rows(dir, journal_io::FILES[index], cancel)?;
         preserve_records(rows, source.iter(), cancel)?;
     }
-    write(dir, history, cancel, check)
+    Ok(history)
 }
 
 /// Preserve only the exact records scheduled for removal. Foreign, retained
@@ -142,13 +167,7 @@ fn write(
     check: &dyn Fn() -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     cancel.check()?;
-    let value = object(vec![
-        ("version", text("1")),
-        (
-            "records",
-            Json::Array(history.into_iter().map(Json::Array).collect()),
-        ),
-    ]);
+    let value = document(history);
     if write_json(&value).len() + 1 > journal_io::MAX_BYTES {
         return Err(StoreError::Unavailable.into());
     }
@@ -157,4 +176,32 @@ fn write(
     StateFile::store(&dir.path().join(NAME), &value)?;
     check()?;
     Ok(())
+}
+
+/// [`write`] of a history already serialized by [`document`], `write_json` and a newline.
+fn write_serialized(
+    dir: &TrustedDirectory,
+    text: &[u8],
+    cancel: &Cancel,
+    check: &dyn Fn() -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    cancel.check()?;
+    if text.len() > journal_io::MAX_BYTES {
+        return Err(StoreError::Unavailable.into());
+    }
+    check()?;
+    dir.assert_unchanged()?;
+    crate::store::state_file::store_serialized(&dir.path().join(NAME), text)?;
+    check()?;
+    Ok(())
+}
+
+fn document(history: Vec<Vec<Json>>) -> Json {
+    object(vec![
+        ("version", text("1")),
+        (
+            "records",
+            Json::Array(history.into_iter().map(Json::Array).collect()),
+        ),
+    ])
 }

@@ -13,7 +13,7 @@ use crate::{
         json::{parse_json, write_json, TolerantJsonValue as Json},
     },
 };
-use std::{collections::HashMap, io::Read};
+use std::{collections::HashMap, io::Read, sync::Arc};
 
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const MAX_ROWS: usize = 50_000;
@@ -63,13 +63,45 @@ pub(super) fn rows(
     name: &str,
     cancel: &Cancel,
 ) -> Result<Vec<Json>, EngineError> {
+    Ok(Arc::unwrap_or_clone(shared_rows(dir, name, cancel)?))
+}
+
+/// [`rows`] without copying: the committed rows, parsed from a verified offset (RY-B4).
+pub(super) fn shared_rows(
+    dir: &TrustedDirectory,
+    name: &str,
+    cancel: &Cancel,
+) -> Result<Arc<Vec<Json>>, EngineError> {
     let Some(bytes) = bytes(dir, name, cancel)? else {
-        return Ok(vec![]);
+        return Ok(Arc::default());
     };
-    parse_rows(&bytes, cancel)
+    parse_rows_of(dir, name, &bytes, cancel)
+}
+
+/// [`parse_rows`] of bytes just read from `name` in `dir`, parsed from a verified offset.
+pub(super) fn parse_rows_of(
+    dir: &TrustedDirectory,
+    name: &str,
+    bytes: &[u8],
+    cancel: &Cancel,
+) -> Result<Arc<Vec<Json>>, EngineError> {
+    super::journal_memo::rows(&dir.path().join(name), bytes, cancel)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes [`parse_rows`] parsed on this thread, for the RY-B4 tail-only tests.
+    pub(super) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn parse_rows(bytes: &[u8], cancel: &Cancel) -> Result<Vec<Json>, EngineError> {
+    #[cfg(test)]
+    PARSED.with(|parsed| parsed.set(parsed.get() + bytes.len()));
+    parse_lines(bytes, cancel)
+}
+
+/// [`parse_rows`] without the test counter; the memo's own cross-check uses it.
+pub(super) fn parse_lines(bytes: &[u8], cancel: &Cancel) -> Result<Vec<Json>, EngineError> {
     let mut out = Vec::new();
     // Only complete LF-delimited records are committed; a killed append can leave a partial tail.
     for line in bytes
@@ -121,6 +153,53 @@ pub(super) fn latest(rows: Vec<Json>) -> Result<Vec<Json>, StoreError> {
         }
     }
     Ok(result)
+}
+
+/// The rows [`latest`] keeps, by ID and borrowed instead of copied (RY-B4).
+pub(super) fn latest_refs(rows: &[Json]) -> Result<HashMap<JsString, &Json>, StoreError> {
+    let mut result: HashMap<JsString, &Json> = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let key = id(row)?;
+        match result.get_mut(&key) {
+            Some(current) => {
+                if super::merged_order::time(row, true) >= super::merged_order::time(current, true)
+                {
+                    *current = row;
+                }
+            }
+            None => {
+                result.insert(key, row);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// The row [`latest`] keeps for one ID, if any; every row's ID is still validated.
+pub(super) fn latest_of<'a>(
+    rows: &'a [Json],
+    key: &JsString,
+) -> Result<Option<&'a Json>, StoreError> {
+    let mut found: Option<&Json> = None;
+    for row in rows {
+        if &id(row)? != key {
+            continue;
+        }
+        // As in `latest`: a later row wins unless its time compares older (NaN never wins).
+        found = match found {
+            Some(current)
+                if matches!(
+                    super::merged_order::time(row, true)
+                        .partial_cmp(&super::merged_order::time(current, true)),
+                    Some(std::cmp::Ordering::Less) | None
+                ) =>
+            {
+                Some(current)
+            }
+            _ => Some(row),
+        };
+    }
+    Ok(found)
 }
 
 pub(super) struct CapturePlan {

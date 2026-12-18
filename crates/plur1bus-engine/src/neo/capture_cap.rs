@@ -1,9 +1,5 @@
 //! Emergency bounds under the same original-caller leases as the source append.
 use super::*;
-use std::collections::BTreeMap;
-
-#[derive(Default)]
-pub(super) struct CapScan(BTreeMap<&'static str, ([u8; 32], usize)>);
 
 impl CaptureJournal {
     pub(super) fn cap(
@@ -12,29 +8,27 @@ impl CaptureJournal {
         dir: &TrustedDirectory,
         cancel: &Cancel,
         check: &dyn Fn() -> Result<(), EngineError>,
-        scan: &mut CapScan,
     ) -> Result<(), EngineError> {
         let policy = super::super::store_policy::StorePolicy::from_config(&self.host.config())?;
         let mut over = Vec::new();
         for name in super::super::append_cap::FILES {
+            // RY-B4: a file within the bound needs only its validated row count. The parse
+            // memo returns it for the exact bytes read here and parses only the lines appended
+            // since the last read, on this pass or an earlier capture. Only a file over the
+            // bound is pinned with its identity and digest for the compaction.
+            let Some(bytes) = journal_io::bytes(dir, name, cancel)? else {
+                continue;
+            };
+            if journal_io::parse_rows_of(dir, name, &bytes, cancel)?.len() <= policy.max_records {
+                continue;
+            }
             let Some((source, bytes)) =
                 super::super::append_source::SourceProof::read(dir, name, cancel)?
             else {
                 continue;
             };
-            let digest = source.digest();
-            // Recheck the file and bytes on every pass. The held lease lets a later pass
-            // reuse the JSON validation only when those exact bytes are still present.
-            if scan
-                .0
-                .get(name)
-                .is_some_and(|&(previous, rows)| digest == previous && rows <= policy.max_records)
-            {
-                continue;
-            }
-            let rows = journal_io::parse_rows(&bytes, cancel)?;
+            let rows = journal_io::parse_rows_of(dir, name, &bytes, cancel)?;
             if rows.len() <= policy.max_records {
-                scan.0.insert(name, (digest, rows.len()));
                 continue;
             }
             // No principal may use append housekeeping to archive another owner's records.

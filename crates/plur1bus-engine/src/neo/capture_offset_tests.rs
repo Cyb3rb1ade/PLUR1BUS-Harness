@@ -1,0 +1,242 @@
+//! RY-B4: a capture into a populated workspace parses what was appended since the last
+//! one, not the whole history again.
+#![allow(clippy::unwrap_used, reason = "test assertions")]
+use super::*;
+use crate::{contract::testing::FakeHost, store::directory::TrustedDirectory};
+use std::sync::Arc;
+
+struct Allow;
+impl CapturePolicy for Allow {
+    fn allowed(&self, _context: &RequestContext) -> Result<bool, EngineError> {
+        Ok(true)
+    }
+}
+
+struct Fixture {
+    _root: tempfile::TempDir,
+    journal: CaptureJournal,
+    principal: Principal,
+    agent: AgentContext,
+    binding: Binding,
+    dir: TrustedDirectory,
+}
+
+fn fixture() -> Fixture {
+    use crate::context::harness_user_principal;
+    use serde_json::json;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let host = Arc::new(FakeHost::new(
+        root.path().join("state"),
+        serde_json::from_value(json!({})).unwrap(),
+    ));
+    host.set_workspace(&"agent".parse().unwrap(), root.path().to_path_buf());
+    let journal = CaptureJournal::open(root.path(), host, Arc::new(Allow)).unwrap();
+    let principal: Principal = serde_json::from_value(json!({
+        "agentId": "agent", "workspace": format!("workspace-dir:v1:{}", root.path().display()),
+        "user": harness_user_principal("owner"), "channel": "telegram", "accountId": "fixture",
+        "chat": {"id": "fixture", "kind": "direct"}, "trust": "proved"
+    }))
+    .unwrap();
+    let agent: AgentContext =
+        serde_json::from_value(json!({"origin": "user", "background": false})).unwrap();
+    let binding = journal.bind(&principal, &agent).unwrap();
+    let dir = journal.directory(&binding, true).unwrap().unwrap();
+    Fixture {
+        _root: root,
+        journal,
+        principal,
+        agent,
+        binding,
+        dir,
+    }
+}
+
+fn row(f: &Fixture, id: &str) -> Json {
+    let mut row = object(vec![
+        ("id", text(id)),
+        ("createdAt", text("2026-12-17T10:00:00.000Z")),
+        ("content", text("a turn of the populated history")),
+    ]);
+    capture_plan::stamp(&mut row, &f.binding.ctx).unwrap();
+    row
+}
+
+/// Publish one new turn through a durable plan and replay, as a capture does.
+fn capture(f: &Fixture, id: &str) -> usize {
+    let mut plan = vec![Vec::new(); FILES.len()];
+    plan[0].push(row(f, id));
+    let caller = crate::neo::caller::encode(&f.principal, &f.agent).unwrap();
+    journal_io::write_plan(&f.dir, &f.binding.file, &f.binding.proof, &plan, &caller).unwrap();
+    let before = journal_io::PARSED.with(std::cell::Cell::get);
+    assert_eq!(
+        f.journal
+            .recover(&f.principal, &f.agent, &Cancel::never())
+            .unwrap(),
+        1
+    );
+    journal_io::PARSED.with(std::cell::Cell::get) - before
+}
+
+#[test]
+fn a_capture_parses_only_the_rows_appended_since_the_previous_one() {
+    let f = fixture();
+    let history: String = (0..2000)
+        .map(|i| format!("{}\n", write_json(&row(&f, &format!("history-{i}")))))
+        .collect();
+    std::fs::write(f.dir.path().join(FILES[0]), &history).unwrap();
+    // The first capture after start-up reads the history once.
+    assert!(capture(&f, "first") >= history.len());
+    // The next one parses its own rows and plan, not the 2,000 rows again.
+    let parsed = capture(&f, "second");
+    assert!(
+        parsed < history.len() / 10,
+        "parsed {parsed} bytes of a {} byte history",
+        history.len()
+    );
+    let turns = journal_io::rows(&f.dir, FILES[0], &Cancel::never()).unwrap();
+    assert_eq!(turns.len(), 2002);
+}
+
+/// Source rows folded into the record index, the dedupe history and the candidate index
+/// during one capture.
+fn folded_by(f: &Fixture, id: &str) -> usize {
+    let before = super::super::journal_memo::FOLDED.with(std::cell::Cell::get);
+    capture(f, id);
+    super::super::journal_memo::FOLDED.with(std::cell::Cell::get) - before
+}
+
+#[test]
+fn the_projections_advance_from_the_previous_offsets_and_rebuild_when_a_file_moved() {
+    let f = fixture();
+    let history: String = (0..2000)
+        .map(|i| format!("{}\n", write_json(&row(&f, &format!("history-{i}")))))
+        .collect();
+    std::fs::write(f.dir.path().join(FILES[0]), &history).unwrap();
+    // Without a previous projection every row is folded, once per projection that reads it.
+    assert!(folded_by(&f, "first") >= 2 * 2000);
+    // Advanced from the remembered offsets: the captured row in the record index and the
+    // history, nothing from the 2,000 earlier rows.
+    assert!(folded_by(&f, "second") < 10);
+    // A projection that is not the one this process wrote is projected from its file again.
+    let index = f.dir.path().join("record-index.json");
+    let text = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(
+        &index,
+        text.replacen("\"turns\":[", "\"turns\":[\"restored\",", 1),
+    )
+    .unwrap();
+    assert!(folded_by(&f, "third") >= 2000);
+    let text = std::fs::read_to_string(&index).unwrap();
+    assert!(text.contains("\"restored\""));
+    // A source that no longer starts with the folded bytes is folded in full as well.
+    let journal = f.dir.path().join(FILES[0]);
+    let text = std::fs::read_to_string(&journal).unwrap();
+    std::fs::write(&journal, text.replacen("history-0\"", "history-X\"", 1)).unwrap();
+    assert!(folded_by(&f, "fourth") >= 2 * 2000);
+    assert!(folded_by(&f, "fifth") < 10);
+}
+
+fn history_rows(f: &Fixture, n: usize) -> String {
+    (0..n)
+        .map(|i| format!("{}\n", write_json(&row(f, &format!("history-{i}")))))
+        .collect()
+}
+
+/// Review W4: every projection falls back to the full path when advancing fails.
+#[test]
+fn a_failed_advance_falls_back_to_the_full_projection() {
+    use super::super::{append_history, candidate_projection, journal_index, memo_lru};
+    let f = fixture();
+    std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 20)).unwrap();
+    capture(&f, "first");
+    let cancel = Cancel::never();
+    memo_lru::fail_next("record-index");
+    assert_eq!(
+        journal_index::project(&f.dir, &cancel).unwrap(),
+        journal_index::project_full(&f.dir, &cancel).unwrap()
+    );
+    assert!(!memo_lru::injected("record-index"));
+    memo_lru::fail_next("candidate-index");
+    assert_eq!(
+        candidate_projection::rebuild(&f.dir, &[], &cancel).unwrap(),
+        candidate_projection::rebuild_full(&f.dir, &[], &cancel).unwrap()
+    );
+    assert!(!memo_lru::injected("candidate-index"));
+    memo_lru::fail_next("append-history");
+    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
+    assert!(!memo_lru::injected("append-history"));
+    let history = append_history::read(&f.dir, &cancel).unwrap();
+    assert_eq!(history[0].len(), 21);
+}
+
+/// Review W3 (P8): a dedupe history replaced by another writer is the starting point, not
+/// the remembered one; its extra evidence survives.
+#[test]
+fn a_dedupe_history_from_another_writer_is_kept() {
+    use super::super::append_history;
+    let f = fixture();
+    capture(&f, "first");
+    let cancel = Cancel::never();
+    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
+    let path = f.dir.path().join("native-append-history.json");
+    let mut history: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut foreign = history["records"][0][0].clone();
+    foreign["id"] = serde_json::json!("from-another-writer");
+    history["records"][0].as_array_mut().unwrap().push(foreign);
+    std::fs::write(&path, format!("{history}\n")).unwrap();
+    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
+    let kept = append_history::read(&f.dir, &cancel).unwrap();
+    assert!(kept[0]
+        .iter()
+        .any(|row| journal_io::id(row).unwrap() == JsString::from("from-another-writer")));
+}
+
+/// Review W3 (P5): a source shorter than the remembered offset, read without a capture
+/// appending to it again, takes the full path without underflow.
+#[test]
+fn a_source_shorter_than_the_remembered_offset_takes_the_full_path() {
+    use super::super::{candidate_projection, journal_index};
+    let f = fixture();
+    std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 40)).unwrap();
+    capture(&f, "first");
+    std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 3)).unwrap();
+    let cancel = Cancel::never();
+    let before = super::super::journal_memo::FOLDED.with(std::cell::Cell::get);
+    assert_eq!(
+        journal_index::project(&f.dir, &cancel).unwrap(),
+        journal_index::project_full(&f.dir, &cancel).unwrap()
+    );
+    assert_eq!(
+        candidate_projection::rebuild(&f.dir, &[], &cancel).unwrap(),
+        candidate_projection::rebuild_full(&f.dir, &[], &cancel).unwrap()
+    );
+    // The three remaining rows were folded again from the file, not skipped.
+    assert!(super::super::journal_memo::FOLDED.with(std::cell::Cell::get) - before >= 3);
+}
+
+/// Review P16: a fold with a winning row the projection leaves out is not remembered, so
+/// the next rebuild folds everything again instead of keeping that row's position.
+#[test]
+fn a_fold_with_an_unindexed_winner_is_not_remembered() {
+    use super::super::candidate_projection;
+    let f = fixture();
+    let mut lines = String::new();
+    for i in 0..30 {
+        let mut candidate = row(&f, &format!("candidate-{i}"));
+        if i == 7 {
+            super::super::derived_fields::set(&mut candidate, "__parseError", Json::Bool(true))
+                .unwrap();
+        }
+        lines.push_str(&write_json(&candidate));
+        lines.push('\n');
+    }
+    std::fs::write(f.dir.path().join(FILES[1]), &lines).unwrap();
+    let cancel = Cancel::never();
+    let first = candidate_projection::rebuild(&f.dir, &[], &cancel).unwrap();
+    std::fs::write(f.dir.path().join("candidate-index.jsonl"), &first).unwrap();
+    let before = super::super::journal_memo::FOLDED.with(std::cell::Cell::get);
+    let second = candidate_projection::rebuild(&f.dir, &[], &cancel).unwrap();
+    assert_eq!(second, first);
+    assert!(super::super::journal_memo::FOLDED.with(std::cell::Cell::get) - before >= 30);
+}

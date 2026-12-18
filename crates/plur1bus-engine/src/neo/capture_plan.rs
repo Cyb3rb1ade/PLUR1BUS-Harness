@@ -3,6 +3,7 @@ use super::{
     derived,
     derived_fields::{object, set, text},
     journal_io::{self, FILES},
+    journal_memo::{self, Facts, Owned, Rows},
     merged_order::field,
     turn_batch::{self, BatchOptions},
     turns::{self, TurnBuilder},
@@ -34,9 +35,11 @@ pub(super) fn stamp(row: &mut Json, ctx: &RequestContext) -> Result<(), StoreErr
     }
     Ok(())
 }
+/// `existing` is the retained history followed by the live source, each with the
+/// `(id, owned)` facts of its rows in order (RY-B4: neither is copied or re-derived).
 fn new_rows(
     input: Vec<Json>,
-    existing: &[Json],
+    existing: [(&[Json], &[Owned]); 2],
     ctx: &RequestContext,
     content_dedupe: bool,
     history_len: usize,
@@ -44,15 +47,19 @@ fn new_rows(
 ) -> Result<Vec<Json>, StoreError> {
     let mut identities = std::collections::HashMap::new();
     let mut content = std::collections::HashSet::new();
-    for (index, row) in existing.iter().enumerate() {
-        let owned = journal_io::owned(row, ctx);
+    let total: usize = existing.iter().map(|(rows, _)| rows.len()).sum();
+    let existing = existing
+        .iter()
+        .flat_map(|(rows, facts)| rows.iter().zip(facts.iter()));
+    for (index, (row, (id, owned))) in existing.enumerate() {
+        let owned = *owned;
         identities
-            .entry(journal_io::id(row)?)
+            .entry(id.clone())
             .and_modify(|v| *v &= owned)
             .or_insert(owned);
         if owned
             && content_dedupe
-            && (index < history_len || index >= existing.len().saturating_sub(dedupe_tail))
+            && (index < history_len || index >= total.saturating_sub(dedupe_tail))
         {
             if let Some(Json::String(value)) = field(row, "normalizedStatement") {
                 content.insert(value.clone());
@@ -127,7 +134,13 @@ pub(super) fn build(
         )?;
     }
     let derived = derived::from_turns(&turns, time, cancel)?;
-    let history = super::append_history::read(dir, cancel)?;
+    // RY-B4: the retained history and each live source come with the ownership facts of
+    // their rows, carried forward from the verified offsets of the previous capture.
+    let (history, history_owned) = super::append_history::read_owned(dir, ctx, cancel)?;
+    let live = |index: usize| -> Result<(Rows, Facts), EngineError> {
+        let bytes = journal_io::bytes(dir, FILES[index], cancel)?.unwrap_or_default();
+        journal_memo::owned(&dir.path().join(FILES[index]), &bytes, ctx, cancel)
+    };
     let mut groups = Vec::new();
     for (index, input) in [
         turns,
@@ -139,11 +152,13 @@ pub(super) fn build(
     .enumerate()
     {
         cancel.check()?;
-        let mut existing = history[index].clone();
-        existing.extend(journal_io::rows(dir, FILES[index], cancel)?);
+        let (rows, owned) = live(index)?;
         groups.push(new_rows(
             input,
-            &existing,
+            [
+                (&history[index][..], &history_owned[index][..]),
+                (&rows[..], &owned[..]),
+            ],
             ctx,
             index == 1,
             history[index].len(),
@@ -189,11 +204,13 @@ pub(super) fn build(
             queue.push(item);
         }
     }
-    let mut existing = history[4].clone();
-    existing.extend(journal_io::rows(dir, FILES[4], cancel)?);
+    let (rows, owned) = live(4)?;
     groups.push(new_rows(
         queue,
-        &existing,
+        [
+            (&history[4][..], &history_owned[4][..]),
+            (&rows[..], &owned[..]),
+        ],
         ctx,
         false,
         history[4].len(),
