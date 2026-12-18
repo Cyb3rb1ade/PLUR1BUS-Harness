@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 #[path = "journal_index_offsets.rs"]
 mod offsets;
 #[cfg(test)]
-pub(in crate::neo) use offsets::forget_all;
+pub(in crate::neo) use offsets::forget_under;
 
 /// The `record-index.json` projection of the current sources (RY-B4: advanced from the
 /// verified offsets of the previous projection when its file and sources allow it).

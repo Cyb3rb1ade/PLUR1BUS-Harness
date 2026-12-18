@@ -245,13 +245,13 @@ pub(super) fn held() -> usize {
     memo().lock().unwrap_or_else(PoisonError::into_inner).held()
 }
 
-/// Forget every memo, as a restarted process has none (tests).
+/// Forget the memos below `dir`, as a restarted process has none (tests).
 #[cfg(test)]
-pub(super) fn forget_all() {
+pub(super) fn forget_under(dir: &Path) {
     memo()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+        .forget_under(dir);
 }
 
 #[cfg(test)]

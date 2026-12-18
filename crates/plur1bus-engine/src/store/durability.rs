@@ -82,6 +82,8 @@ pub(crate) fn sync_file(
 
 /// Sync a directory's entries: a full sync outside a capture scope. Inside, only a
 /// directory that received a new source file is synced, once, by [`Capture::finish`].
+/// Unix only: Windows has no directory sync, as before RS1b.
+#[cfg(unix)]
 pub(crate) fn sync_directory(
     directory: &File,
     path: &Path,
@@ -224,6 +226,8 @@ fn ordered(file: &File) -> io::Result<()> {
     file.sync_all()
 }
 
-#[cfg(test)]
+// The tests open a directory handle, which Windows refuses without backup semantics; the
+// directory step is Unix only anyway.
+#[cfg(all(test, unix))]
 #[path = "durability_tests.rs"]
 mod tests;
