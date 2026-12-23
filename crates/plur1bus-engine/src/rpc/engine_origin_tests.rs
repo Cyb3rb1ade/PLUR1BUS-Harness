@@ -1014,3 +1014,21 @@ fn counters_name_no_withheld_card() {
         );
     }
 }
+
+/// The exact and lexical arm and the refined second search bring rows of their own into a recall.
+#[test]
+fn hits_of_other_arms_are_checked_as_well() {
+    for (hybrid, floor) in [(true, 0.2), (true, 1.01), (false, 1.01)] {
+        let mut config = weighting("active");
+        config["recall"]["hybridEnabled"] = json!(hybrid);
+        config["autoRecallMinScore"] = json!(floor);
+        let fixture = plugin(&config, &CASES);
+        let mut request = fixture.direct();
+        request["query"]["query"] = json!(format!("orchard cellar lantern marble note {}", id(3)));
+        for entry in ["recall", "compare"] {
+            let served = set(&without_read_lock(|| fixture.served(entry, &request)));
+            assert!(served.is_subset(&set(&READABLE)), "{entry}: {served:?}");
+            assert_eq!(served.is_empty(), !hybrid && floor > 1., "{entry}");
+        }
+    }
+}
