@@ -58,6 +58,44 @@ fn publication_refuses_a_source_replaced_before_the_parent_sync() {
     );
 }
 
+/// RY-B2 handoff 4: a tail cut inside a publication pins the file like an append does.
+#[cfg(unix)]
+#[test]
+fn publication_refuses_a_file_replaced_after_its_tail_was_cut() {
+    let root = temp();
+    let path = root.path().canonicalize().unwrap();
+    let directory = TrustedDirectory::open(&path).unwrap();
+    fs::write(path.join("journal.jsonl"), b"{\"id\":\"a\"}\n{\"id\":\"b").unwrap();
+    let result = directory.publish_jsonl(|publication| {
+        publication.truncate_tail("journal.jsonl", 19, 11)?;
+        assert_eq!(
+            fs::read(path.join("journal.jsonl")).unwrap(),
+            b"{\"id\":\"a\"}\n"
+        );
+        fs::rename(path.join("journal.jsonl"), path.join("saved.jsonl")).unwrap();
+        fs::write(path.join("journal.jsonl"), b"{\"id\":\"a\"}\n").unwrap();
+        Ok(())
+    });
+    assert!(matches!(
+        result,
+        Err(crate::contract::EngineError::Store(
+            StoreError::UntrustedPath
+        ))
+    ));
+    // Without a swap the cut publication succeeds.
+    fs::write(path.join("other.jsonl"), b"{\"id\":\"a\"}\n{\"id").unwrap();
+    directory
+        .publish_jsonl(|publication| {
+            publication.truncate_tail("other.jsonl", 15, 11)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read(path.join("other.jsonl")).unwrap(),
+        b"{\"id\":\"a\"}\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn publication_does_not_acknowledge_a_file_removed_during_the_parent_sync() {
