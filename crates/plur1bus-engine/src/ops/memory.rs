@@ -173,7 +173,7 @@ impl MemoryReader {
                 let mut visible = Vec::new();
                 let mut origins = seen.clone();
                 for ((row, score), verdict) in allowed.into_iter().zip(verdicts) {
-                    if verdict.keeps() && row.origin().is_none_or(|origin| origins.insert(origin)) {
+                    if row.origin().is_none_or(|origin| origins.insert(origin)) {
                         visible.push(Ranked {
                             item: row,
                             score,
@@ -181,7 +181,7 @@ impl MemoryReader {
                         });
                     }
                 }
-                // Cards of other chats are ranked down and capped, so they do not fill a page.
+                // Cards of other chats are dropped, or ranked down and capped, so they do not fill a page.
                 let own = visible
                     .iter()
                     .filter(|card| !card.verdict.foreign())

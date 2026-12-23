@@ -992,7 +992,7 @@ fn hydrate(
             hydrated.push(hit);
         }
     }
-    retain_origin(input, hydrated)
+    Ok(hydrated)
 }
 
 fn hydrate_one(
@@ -1031,6 +1031,11 @@ fn hydrate_one(
     {
         return Ok(None);
     }
+    // Before the relevance check, which may send the text to the embedding provider. The end points of
+    // the edges were asked already; this row was read after them.
+    let Some(kept) = retain_origin(input, vec![kept])?.pop() else {
+        return Ok(None);
+    };
     Ok(graph_relevance_allows(input.embedder, query_vector, &kept, rejections).then_some(kept))
 }
 
@@ -1240,6 +1245,54 @@ fn allowed_endpoints(
         .into_iter()
         .map(|hit| hit.id)
         .collect())
+}
+
+/// Single steps of the stages with hits nobody asked the origin check about, for tests in the RPC layer,
+/// which has the tables. No path through the stages gets such hits this far today.
+#[cfg(test)]
+pub(crate) mod steps {
+    use super::*;
+
+    fn hit(id: String, row: Option<MemoryRow>) -> Hit {
+        Hit {
+            depth: Some(1),
+            id,
+            row,
+            score: 1.0,
+            source: "graph",
+        }
+    }
+
+    /// The ids the last step keeps.
+    pub(crate) fn last(
+        input: &StageInput<'_>,
+        sink: &dyn DenialSink,
+        rows: Vec<MemoryRow>,
+    ) -> Vec<String> {
+        let state = Progress {
+            hits: rows
+                .into_iter()
+                .map(|row| hit(row.id.clone(), Some(row)))
+                .collect(),
+            ..Progress::default()
+        };
+        let control = super::super::control::RecallControl::unbounded();
+        finish_progress(input, sink, state, Observations::new(None, None), &control).ordered_ids
+    }
+
+    /// The ids of the edge hits that hydration fills in.
+    pub(crate) fn hydrated(
+        input: &StageInput<'_>,
+        sink: &dyn DenialSink,
+        ids: &[String],
+        query: &[f32],
+    ) -> Result<Vec<String>, StageError> {
+        let hits = ids.iter().map(|id| hit(id.clone(), None)).collect();
+        Ok(hydrate(input, hits, query, sink, &mut Vec::new())?
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect())
+    }
 }
 
 #[cfg(test)]

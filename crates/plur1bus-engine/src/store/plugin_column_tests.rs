@@ -333,6 +333,7 @@ fn d139_concurrent_metadata_retries_without_rebinding_stale_content() {
                     ("text".into(), format!("'changed after {field}'")),
                     ("sourceMessageId".into(), "''".into()),
                 ],
+                (Some(format!("changed after {field}")), None),
             )
             .await;
             assert_eq!(update, Ok(affected), "{field}");

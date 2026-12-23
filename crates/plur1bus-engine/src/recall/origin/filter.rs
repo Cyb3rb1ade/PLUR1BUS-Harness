@@ -20,7 +20,15 @@
 //! no origin for its rows yet and stays in shadow (O1). There is no `off`.
 //!
 //! The read lock of R-Ü9-5 is not touched by either mode: it refuses a table with plugin columns before
-//! anything here runs. Whoever removes it must keep it for every surface that is not `active`.
+//! anything here runs. Whoever removes it (RS2-11) must keep it for every surface that is not `active`,
+//! and `active` is not tight enough for that yet:
+//!
+//! - A withheld card at the time anchor drops the window, so an answer can tell that it exists.
+//! - Each table answers for itself. A copy of a withheld card in a namespace without plugin columns is
+//!   served.
+//! - Recall, comparison and warm-up look at a fixed number of candidates. Withheld cards that are nearer
+//!   can push the cards of this chat out.
+//! - An imported verdict is found for the card, its original and its direct predecessor, not further back.
 //!
 //! The log line holds the surface, the mode and counts. No id, no text, no chat.
 
@@ -255,12 +263,16 @@ impl OriginFilter {
         };
         if !open.is_empty() {
             let asked = open.iter().map(|&at| rows[at]).collect::<Vec<_>>();
-            let (evidence, readable) = match store.chat_evidence(&asked) {
-                Ok(evidence) => (evidence, true),
-                Err(error) if self.mode == Mode::Active => return Err(error),
-                Err(_) => (Some(vec![Value::Null; asked.len()]), false),
+            // What cannot be read is an error in `active` and never turns into "not applied".
+            let (evidence, enforced) = match (store.chat_evidence(&asked), self.mode) {
+                (Ok(evidence), Mode::Active) => {
+                    let enforced = evidence.is_some();
+                    (evidence, enforced)
+                }
+                (Err(error), Mode::Active) => return Err(error),
+                (Ok(evidence), Mode::Shadow) => (evidence, false),
+                (Err(_), Mode::Shadow) => (Some(vec![Value::Null; asked.len()]), false),
             };
-            let enforced = readable && self.mode == Mode::Active && evidence.is_some();
             let fresh = asked
                 .iter()
                 .enumerate()
@@ -346,7 +358,7 @@ impl OriginFilter {
     fn imported(&self) -> Option<&ImportedVerdicts> {
         self.imported
             .get_or_init(|| {
-                let read = read_verdicts(&self.base);
+                let read = read_verdicts(&self.base, MAX_VERDICT_BYTES);
                 if read.is_err() {
                     log::warn!(
                         "recall origin: imported verdicts cannot be read, no card leaves its chat"
@@ -387,7 +399,8 @@ impl OriginFilter {
             }
         };
         if self.mode == Mode::Active {
-            // Withheld cards never reach this point; what the stages dropped is in the decisions.
+            // Every withheld card once, wherever it was dropped.
+            (counts.private, counts.unjudged, counts.not_current) = (0, 0, 0);
             for verdict in self.known().values().filter(|v| !v.keeps()) {
                 counts.note(verdict.outcome);
             }
@@ -422,16 +435,14 @@ impl OriginFilter {
                     weight: 0.0,
                     enforced: self.mode == Mode::Active,
                 });
-            if verdict.keeps() {
-                let score = ["rerankScore", "score"]
-                    .iter()
-                    .find_map(|name| item[*name].as_f64().filter(|score| score.is_finite()));
-                items.push(Ranked {
-                    item,
-                    score,
-                    verdict,
-                });
-            }
+            let score = ["rerankScore", "score"]
+                .iter()
+                .find_map(|name| item[*name].as_f64().filter(|score| score.is_finite()));
+            items.push(Ranked {
+                item,
+                score,
+                verdict,
+            });
         }
         *wrappers = self
             .settle(items)
@@ -505,7 +516,7 @@ pub(crate) fn places<T>(items: &[Ranked<T>]) -> Vec<usize> {
 }
 
 /// Weight, order and cap (R7). `applies` says for which cards; the others keep score and place among
-/// equals and take no place of the cap. Withheld cards that are still here are dropped.
+/// equals and take no place of the cap. This is where a withheld card leaves a list or a merged recall.
 /// A list in which the check applies to no card comes back as it was.
 fn rank<T>(items: Vec<Ranked<T>>, applies: impl Fn(Verdict) -> bool) -> (Vec<Ranked<T>>, Counts) {
     let mut counts = Counts::default();
@@ -545,7 +556,7 @@ fn rank<T>(items: Vec<Ranked<T>>, applies: impl Fn(Verdict) -> bool) -> (Vec<Ran
 }
 
 /// `{base}/_sensitivity/verdicts.jsonl`. No such file is no verdict; every other failure is an error.
-fn read_verdicts(base: &Path) -> Result<ImportedVerdicts, StoreError> {
+fn read_verdicts(base: &Path, limit: u64) -> Result<ImportedVerdicts, StoreError> {
     let open = || {
         TrustedDirectory::open(base)?
             .open_child("_sensitivity")?
@@ -559,9 +570,8 @@ fn read_verdicts(base: &Path) -> Result<ImportedVerdicts, StoreError> {
         Err(error) => return Err(error),
     };
     let mut content = String::new();
-    file.take(MAX_VERDICT_BYTES + 1)
-        .read_to_string(&mut content)?;
-    if content.len() as u64 > MAX_VERDICT_BYTES {
+    file.take(limit + 1).read_to_string(&mut content)?;
+    if content.len() as u64 > limit {
         return Err(StoreError::Corrupt);
     }
     let read = ImportedVerdicts::from_jsonl(&content);

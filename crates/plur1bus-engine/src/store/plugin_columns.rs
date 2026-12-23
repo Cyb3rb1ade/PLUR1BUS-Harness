@@ -1,6 +1,7 @@
 //! Plugin columns through 7.29.2. They are outside the MemoryRow and ACL contracts.
 use super::row;
 use crate::contract::{MemoryRow, StoreError};
+use crate::text::js::{js_to_lower_case, js_trim};
 use arrow_array::RecordBatchIterator;
 use arrow_schema::{DataType, Schema, SchemaRef};
 use futures::TryStreamExt;
@@ -14,6 +15,7 @@ const CONTEXT: [&str; 4] = [
     "sensitivity",
     "sensitivitySource",
 ];
+const JUDGMENT: [&str; 2] = ["sensitivity", "sensitivitySource"];
 const SPEAKERS: [&str; 6] = [
     "speakerName",
     "speakerId",
@@ -185,6 +187,8 @@ pub(super) async fn patch_content(
     schema: SchemaRef,
     predicate: String,
     values: Vec<(String, String)>,
+    // The new text and summary, as far as the patch has them.
+    content: (Option<String>, Option<String>),
 ) -> Result<usize, StoreError> {
     let handle = table.dataset().ok_or(StoreError::Unavailable)?;
     let mut current = handle
@@ -202,6 +206,8 @@ pub(super) async fn patch_content(
                 .map_err(|e| lance_error(&e))?;
         }
         same_layout(&current, &schema)?;
+        let mut values = values.clone();
+        values.extend(outdated_judgment(&current, &predicate, &content).await?);
         let mut builder = lance::dataset::UpdateBuilder::new(Arc::new(current.clone()))
             .conflict_retries(0)
             .update_where(&predicate)
@@ -311,8 +317,13 @@ async fn with_existing(
 ) -> Result<Vec<Value>, StoreError> {
     let links = columns.contains(&"sourceMessageId");
     let context = columns.contains(&"embeddingContextHeader");
+    let judged = JUDGMENT.iter().any(|name| columns.contains(name));
     let projection = std::iter::once("id")
-        .chain(["text", "summary"].into_iter().filter(|_| links || context))
+        .chain(
+            ["text", "summary"]
+                .into_iter()
+                .filter(|_| links || context || judged),
+        )
         .chain(std::iter::once("vector").filter(|_| context))
         .chain(columns.iter().copied())
         .collect::<Vec<_>>();
@@ -368,9 +379,10 @@ async fn with_existing(
             let object = value.as_object_mut().ok_or(StoreError::Corrupt)?;
             // Compare the same Lance snapshot we are merging. Never carry a
             // direct message reference across a rewrite of its content.
-            let rewritten = links
-                && (previous["text"].as_str().unwrap_or_default() != row.text
-                    || previous["summary"].as_str().unwrap_or_default() != row.summary);
+            let rewritten = previous["text"].as_str().unwrap_or_default() != row.text
+                || previous["summary"].as_str().unwrap_or_default() != row.summary;
+            // A judgment is about the content it was made for.
+            let unjudged = rewritten && !strict_by_hand(previous);
             // R-Ü9-7: a vector this engine computed (re-embedding, a text
             // change) has no context header, so the row stops claiming one.
             let revectored = context
@@ -381,6 +393,7 @@ async fn with_existing(
                 // while leaving absent fields on new rows to the pinned defaults.
                 let retained = match name {
                     "sourceMessageId" if rewritten => Value::from(""),
+                    _ if unjudged && JUDGMENT.contains(&name) => Value::from(""),
                     "embeddingContextHeader" if revectored => Value::from(""),
                     "embeddingContextVersion" if revectored => Value::from(0),
                     _ => previous[name].clone(),
@@ -390,6 +403,68 @@ async fn with_existing(
         }
     }
     Ok(values)
+}
+
+/// Whether the row holds a level that keeps it in its chat and that no rule and no model set: a person
+/// did, or nobody can say who. Such a level outlives a rewrite. The plugin writes only `rules` and `llm`,
+/// and its own new version of a card (`lib/safe-update.js` `buildUpdateEntry`) holds no level at all.
+fn strict_by_hand(row: &Value) -> bool {
+    let word = |name: &str| js_to_lower_case(js_trim(row[name].as_str().unwrap_or_default()));
+    match word("sensitivity").as_str() {
+        "" | "banal" => false,
+        "personal" | "confidential" => {
+            !matches!(word("sensitivitySource").as_str(), "rules" | "llm")
+        }
+        _ => true,
+    }
+}
+
+/// The literals that clear the judgment of the row a patch rewrites, read from the snapshot it writes.
+async fn outdated_judgment(
+    current: &lance::Dataset,
+    predicate: &str,
+    (text, summary): &(Option<String>, Option<String>),
+) -> Result<Vec<(String, String)>, StoreError> {
+    let schema = Schema::from(current.schema());
+    let judgment = JUDGMENT
+        .into_iter()
+        .filter(|name| schema.index_of(name).is_ok())
+        .collect::<Vec<_>>();
+    if judgment.is_empty() || (text.is_none() && summary.is_none()) {
+        return Ok(Vec::new());
+    }
+    let projection = [&["text", "summary"], judgment.as_slice()].concat();
+    let mut scan = current.scan();
+    scan.project(&projection).map_err(|e| lance_error(&e))?;
+    scan.filter(predicate).map_err(|e| lance_error(&e))?;
+    let batches = scan
+        .try_into_stream()
+        .await
+        .map_err(|e| lance_error(&e))?
+        .try_collect::<Vec<_>>()
+        .await
+        .map_err(|e| lance_error(&e))?;
+    let mut rows = Vec::new();
+    for batch in &batches {
+        rows.extend(row::json_rows(batch)?);
+    }
+    let rewritten = |row: &Value| {
+        [("text", text), ("summary", summary)]
+            .into_iter()
+            .any(|(name, new)| {
+                new.as_ref()
+                    .is_some_and(|new| row[name].as_str().unwrap_or_default() != new)
+            })
+    };
+    match rows.as_slice() {
+        [row] if rewritten(row) && !strict_by_hand(row) => Ok(judgment
+            .into_iter()
+            .map(|name| (name.to_owned(), "''".to_owned()))
+            .collect()),
+        [] | [_] => Ok(Vec::new()),
+        // One patch cannot answer for two rows of one id.
+        _ => Err(StoreError::Corrupt),
+    }
 }
 
 fn same_vector(stored: &Value, vector: &[f32]) -> bool {

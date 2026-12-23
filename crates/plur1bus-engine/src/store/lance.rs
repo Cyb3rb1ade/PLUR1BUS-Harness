@@ -38,7 +38,7 @@ mod plugin_column_tests;
 #[path = "capture_compare.rs"]
 mod capture_compare;
 #[path = "chat_evidence.rs"]
-mod chat_evidence;
+pub(crate) mod chat_evidence;
 #[path = "daily_decay.rs"]
 mod daily_decay;
 /// Bounded fragment statistics and compaction (RE-D161).
@@ -1297,6 +1297,7 @@ impl Store {
                 self.schema.clone(),
                 predicate,
                 values,
+                (patch.text.clone(), patch.summary.clone()),
             )));
         }
         let table = self.table.clone();

@@ -874,9 +874,37 @@ fn stages(
     embedder: &dyn embedding::EmbeddingProvider,
     query: &str,
     edges: &[crate::recall::graph::GraphEdge],
-    // The exact arm with a floor no score reaches, which makes the refiner look at the top hit.
     refined: bool,
 ) -> crate::recall::stages::StageSnapshot {
+    with_stages(
+        fixture,
+        config,
+        embedder,
+        query,
+        edges,
+        refined,
+        |input, sink| {
+            crate::recall::stages::run_observed_stage_7(
+                input,
+                sink,
+                Some(crate::recall::namespace_trace::TraceLimits::default()),
+                None,
+            )
+            .unwrap()
+        },
+    )
+}
+
+fn with_stages<T>(
+    fixture: &Fixture,
+    config: &Value,
+    embedder: &dyn embedding::EmbeddingProvider,
+    query: &str,
+    edges: &[crate::recall::graph::GraphEdge],
+    // The exact arm with a floor no score reaches, which makes the refiner look at the top hit.
+    refined: bool,
+    run: impl FnOnce(&crate::recall::stages::StageInput<'_>, &dyn crate::recall::acl::DenialSink) -> T,
+) -> T {
     use crate::context::RequestContext;
     use crate::recall::{
         acl::DenialSink,
@@ -898,7 +926,7 @@ fn stages(
     let base = fixture.root.join("db");
     let filter = OriginFilter::new(&context, Surface::Recall, config, &base);
     let store = Store::open(&base.join("current/agent"), OpenMode::ReadWrite, None).unwrap();
-    run_observed_stage_7(
+    run(
         &StageInput {
             query,
             store: &store,
@@ -933,10 +961,7 @@ fn stages(
             },
         },
         &Denials,
-        Some(crate::recall::namespace_trace::TraceLimits::default()),
-        None,
     )
-    .unwrap()
 }
 
 /// Hits that come over an edge pass the same check, as end points and as results, and so will those of
@@ -977,37 +1002,56 @@ fn a_card_found_over_an_edge_is_checked_too() {
     }
 }
 
+/// An embedding provider that remembers what it was asked and answers a call of its own choice elsewhere.
+struct Recorder {
+    inner: Arc<dyn embedding::EmbeddingProvider>,
+    asked: Mutex<Vec<String>>,
+    /// The first call gets a vector far from every card.
+    lost_first: bool,
+}
+impl Recorder {
+    fn new(fixture: &Fixture, lost_first: bool) -> Self {
+        Self {
+            inner: fixture.engine.embedding.pipeline_embedder(),
+            asked: Mutex::default(),
+            lost_first,
+        }
+    }
+}
+impl embedding::EmbeddingProvider for Recorder {
+    fn identity(&self) -> &VectorSpaceIdentity {
+        self.inner.identity()
+    }
+    fn embed(
+        &self,
+        texts: &[String],
+        kind: EmbedKind,
+        cancel: &Cancel,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let mut asked = self.asked.lock().unwrap();
+        let lost = self.lost_first && asked.is_empty();
+        asked.extend_from_slice(texts);
+        let mut vectors = self.inner.embed(texts, kind, cancel)?;
+        if lost {
+            for value in vectors.iter_mut().flatten() {
+                *value = -*value * 9.;
+            }
+        }
+        Ok(vectors)
+    }
+}
+
 /// The refiner puts words of the top hit into a second query, which goes to the embedding provider, and
 /// the trace lists every candidate. A withheld card is gone before both.
 #[test]
 fn a_withheld_card_reaches_neither_the_refined_query_nor_the_candidate_trace() {
-    use crate::embedding::{EmbedError, EmbeddingProvider, VectorSpaceIdentity};
-
-    struct Recorder(Arc<dyn EmbeddingProvider>, Mutex<Vec<String>>);
-    impl EmbeddingProvider for Recorder {
-        fn identity(&self) -> &VectorSpaceIdentity {
-            self.0.identity()
-        }
-        fn embed(
-            &self,
-            texts: &[String],
-            kind: EmbedKind,
-            cancel: &Cancel,
-        ) -> Result<Vec<Vec<f32>>, EmbedError> {
-            self.1.lock().unwrap().extend_from_slice(texts);
-            self.0.embed(texts, kind, cancel)
-        }
-    }
     for mode in ["shadow", "active"] {
         let config = weighting(mode);
         let fixture = plugin(&config, &CASES);
-        let embedder = Recorder(
-            fixture.engine.embedding.pipeline_embedder(),
-            Mutex::default(),
-        );
+        let embedder = Recorder::new(&fixture, false);
         let query = id(3);
         let stages = stages(&fixture, &config, &embedder, &query, &[], true);
-        let asked = embedder.1.lock().unwrap().join("\n").to_lowercase();
+        let asked = embedder.asked.lock().unwrap().join("\n").to_lowercase();
         let trace = serde_json::to_string(&stages.trace).unwrap();
         let shown = mode == "shadow";
         assert_eq!(asked.contains("cellar"), shown, "{mode}: {asked}");
@@ -1082,4 +1126,626 @@ fn hits_of_other_arms_are_checked_as_well() {
             assert_eq!(served.is_empty(), !hybrid && floor > 1., "{entry}");
         }
     }
+}
+
+/// A judgment belongs to the text it was made about. A corrected card is unjudged like a new one, so it
+/// leaves its chat no longer (plugin `buildUpdateEntry` writes the new version without a level).
+#[test]
+fn a_corrected_card_takes_no_old_release_along() {
+    let cards = [
+        CASES[0],
+        Card(2, "Banal bicycle note", OTHER_DIRECT, "dm", "banal", "llm"),
+    ];
+    let fixture = plugin(&weighting("active"), &cards);
+    let there = fixture.asked_in("beta", "direct");
+    // The rules do not find this one, so only the missing judgment keeps it back.
+    let text = "Er hat Brustkrebs";
+    let answer = fixture
+        .memory(
+            "engine.memory.correct",
+            &there,
+            &json!({"id":id(2),"newText":text}),
+        )
+        .unwrap();
+    let texts = |request: &Value| {
+        without_read_lock(|| {
+            fixture.memory(
+                "engine.memory.list",
+                request,
+                &json!({"q":{"topic":QUERY,"limit":50}}),
+            )
+        })
+        .unwrap()
+        .to_string()
+    };
+    assert!(texts(&there).contains(text), "its own chat still reads it");
+    assert!(!texts(&fixture.direct()).contains(text));
+    let shown = without_read_lock(|| {
+        fixture.memory(
+            "engine.memory.show",
+            &fixture.direct(),
+            &json!({"id":answer["id"]}),
+        )
+    });
+    assert!(shown.is_err(), "{shown:?}");
+    let recalled = without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
+    assert!(!recalled.to_string().contains(text));
+}
+
+/// The same on every way the store changes a text or a summary. What a person set by hand and is strict
+/// stays; a word of the rules or of a model does not, nor does any `banal`.
+#[test]
+fn a_rewrite_drops_the_judgment_unless_a_person_set_a_strict_one() {
+    const LEVELS: [(&str, &str, bool); 8] = [
+        ("banal", "llm", false),
+        ("banal", "manual", false),
+        ("Banal ", "", false),
+        ("personal", " LLM", false),
+        ("confidential", "rules", false),
+        ("personal", "manual", true),
+        ("confidential", "", true),
+        ("vertraulich", "llm", true),
+    ];
+    let cards = LEVELS
+        .iter()
+        .zip(1..)
+        .map(|(&(level, source, _), n)| {
+            Card(n, "Banal bicycle note", OTHER_DIRECT, "dm", level, source)
+        })
+        .collect::<Vec<_>>();
+    /// Changes a stored row and says under which id it is stored now.
+    type Change<'a> = &'a dyn Fn(&Store, &MemoryRow) -> String;
+    let ways: [(&str, bool, Change<'_>); 7] = [
+        ("patched text", true, &|store, row| {
+            let patch = crate::store::RowPatch {
+                text: Some("Another note".into()),
+                ..Default::default()
+            };
+            store.patch(&row.id, &patch).unwrap();
+            row.id.clone()
+        }),
+        ("patched summary", true, &|store, row| {
+            let patch = crate::store::RowPatch {
+                summary: Some("Another note".into()),
+                ..Default::default()
+            };
+            store.patch(&row.id, &patch).unwrap();
+            row.id.clone()
+        }),
+        ("written over", true, &|store, row| {
+            let mut next = row.clone();
+            next.text = "Another note".into();
+            store.upsert(&[next]).unwrap();
+            row.id.clone()
+        }),
+        ("next version", true, &|store, row| {
+            let mut next = row.clone();
+            next.id = uuid::Uuid::new_v4().to_string();
+            next.previous_version = row.id.clone();
+            next.summary = "Another note".into();
+            store.upsert_successor(row, &next).unwrap();
+            next.id
+        }),
+        ("patched metadata", false, &|store, row| {
+            let patch = crate::store::RowPatch {
+                importance: Some(0.9),
+                text: Some(row.text.clone()),
+                ..Default::default()
+            };
+            store.patch(&row.id, &patch).unwrap();
+            row.id.clone()
+        }),
+        ("written over unchanged", false, &|store, row| {
+            store.upsert(std::slice::from_ref(row)).unwrap();
+            row.id.clone()
+        }),
+        ("next version, same content", false, &|store, row| {
+            let mut next = row.clone();
+            next.id = uuid::Uuid::new_v4().to_string();
+            next.previous_version = row.id.clone();
+            store.upsert_successor(row, &next).unwrap();
+            next.id
+        }),
+    ];
+    for (way, rewrites, change) in ways {
+        let fixture = plugin(&weighting("active"), &cards);
+        let path = fixture.root.join("db/current/agent");
+        let store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+        for (&(level, source, by_hand), n) in LEVELS.iter().zip(1..) {
+            let row = store.get(&id(n)).unwrap().unwrap();
+            let changed = change(&store, &row);
+            let row = store.get(&changed).unwrap().unwrap();
+            let kept = store.chat_evidence(&[&row]).unwrap().unwrap().remove(0);
+            let expected = if rewrites && !by_hand {
+                ("", "")
+            } else {
+                (level, source)
+            };
+            assert_eq!(
+                (
+                    kept["sensitivity"].as_str().unwrap(),
+                    kept["sensitivitySource"].as_str().unwrap()
+                ),
+                expected,
+                "{way}: {level}/{source}"
+            );
+            assert_eq!(kept["sessionKey"], OTHER_DIRECT, "{way}");
+        }
+    }
+}
+
+// Review W6: a test for every branch that keeps a card back.
+
+const WAYS_IN: [&str; 4] = ["recall", "topic", "window", "show"];
+
+/// Columns that cannot be read hold every entry back in `active`, and none in `shadow`.
+#[test]
+fn unreadable_columns_serve_nothing_in_active_and_change_nothing_in_shadow() {
+    use crate::store::lance::chat_evidence::faults;
+    let all = CASES.iter().map(|card| card.0).collect::<Vec<_>>();
+    for mode in ["shadow", "active"] {
+        let fixture = plugin(&weighting(mode), &CASES);
+        let table = fixture.root.join("db/current/agent");
+        faults::make_unreadable(&table);
+        let request = fixture.direct();
+        if mode == "shadow" {
+            for entry in ENTRIES {
+                let served = without_read_lock(|| fixture.served(entry, &request));
+                assert_eq!(served, all, "{entry}");
+            }
+            continue;
+        }
+        let recalled = without_read_lock(|| fixture.call("engine.recall", &request)).unwrap();
+        assert_eq!(recalled["blocks"], json!([]));
+        assert_eq!(recalled["degraded"]["reason"], "error", "{recalled}");
+        let (query, options) = query_of(&request);
+        let compared = without_read_lock(|| {
+            fixture
+                .engine
+                .compare_recall(&query, &options, &Cancel::never())
+        });
+        assert!(compared.is_err());
+        // Warm-up says it failed, and the reranker saw nothing.
+        assert!(without_read_lock(|| fixture.served("warm", &request)).is_empty());
+        for (method, extra) in [
+            (
+                "engine.memory.list",
+                json!({"q":{"topic":QUERY,"limit":50}}),
+            ),
+            ("engine.memory.list", json!({"q":{"since":0,"limit":50}})),
+            ("engine.memory.show", json!({"id":id(1)})),
+            ("engine.memory.show", json!({"id":id(3)})),
+        ] {
+            let error = without_read_lock(|| fixture.memory(method, &request, &extra)).unwrap_err();
+            assert!(error.ends_with("/storage"), "{method}: {error}");
+        }
+    }
+}
+
+/// Reminders and private knowledge are read beside the search. When it finds nothing and so asks
+/// nothing, an unreadable column still keeps them back.
+#[test]
+fn unreadable_columns_keep_back_what_stands_beside_the_search() {
+    use crate::store::lance::chat_evidence::faults;
+    for readable in [true, false] {
+        let mut config = weighting("active");
+        config["autoRecallMinScore"] = json!(1.01);
+        config["recall"]["queryRefinement"] = json!({"enabled":false});
+        let fixture = plugin(&config, &CASES[..1]);
+        bind_reminders_and_knowledge(&fixture, &CASES[..1], &|_, _| {});
+        if !readable {
+            faults::make_unreadable(&fixture.root.join("db/current/agent"));
+        }
+        let result =
+            without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
+        let wire = result.to_string();
+        assert_eq!(wire.contains("Own orchard note"), readable, "{wire}");
+        assert_eq!(wire.contains("Section 1."), readable, "{wire}");
+    }
+}
+
+/// A reminder the scope, the owner check or the deletion mask refuses is not asked about (R3).
+#[test]
+fn a_refused_reminder_is_neither_judged_nor_counted() {
+    let fixture = plugin(&weighting("active"), &CASES[..3]);
+    bind_reminders_and_knowledge(&fixture, &CASES[..3], &|number, row| {
+        if number == 3 {
+            row.stored_by = "someone-else".into();
+        }
+        row.text = format!("Reminder {number}");
+        // Out of the search: only the reminder block looks at them.
+        for value in &mut row.vector {
+            *value *= -9.;
+        }
+    });
+    reports::take();
+    let result = without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
+    let block = block(&result, "reminder")["text"].as_str().unwrap();
+    assert!(block.contains("Reminder 1"), "{block}");
+    assert!(
+        !block.contains("Reminder 2") && !block.contains("Reminder 3"),
+        "{block}"
+    );
+    let lines = reports::take();
+    // Card 2 lost its judgment with its text and is counted; card 3 is not.
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(" private=0 unjudged=1 "), "{lines:?}");
+}
+
+/// Bind `cards` to the asking person as pending reminders and as sources of private knowledge.
+fn bind_reminders_and_knowledge(
+    fixture: &Fixture,
+    cards: &[Card],
+    edit: &dyn Fn(u128, &mut MemoryRow),
+) {
+    let path = fixture.root.join("db/current/agent");
+    let store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+    let rows = cards
+        .iter()
+        .map(|card| {
+            let mut row = store.get(&id(card.0)).unwrap().unwrap();
+            row.owner_user_id = harness_user_principal("alpha");
+            row.workspace_id = fixture.workspace();
+            row.workspace_key = row.workspace_id.clone();
+            row.memory_kind = "reminder".into();
+            row.reminder_status = "pending".into();
+            row.remind_at = 1_768_305_000_000_i64.into();
+            edit(card.0, &mut row);
+            row
+        })
+        .collect::<Vec<_>>();
+    store.upsert(&rows).unwrap();
+    let request = fixture.direct();
+    let context = crate::context::RequestContext::build(
+        &serde_json::from_value(request["query"]["principal"].clone()).unwrap(),
+        &serde_json::from_value(request["query"]["agent"].clone()).unwrap(),
+        fixture.host.as_ref(),
+    )
+    .unwrap();
+    let private = fixture
+        .root
+        .join("db")
+        .join(crate::recall::knowledge::PRIVATE_ROOT)
+        .join(crate::recall::knowledge::private_key(&context).unwrap());
+    crate::store::paths::secure_dir(&private).unwrap();
+    let sections = cards
+        .iter()
+        .map(|card| format!("## Fact · {}\nSection {}.\n\n", id(card.0), card.0))
+        .collect::<String>();
+    fs::write(
+        private.join("KNOWLEDGE.md"),
+        format!("# Knowledge\n\n{sections}"),
+    )
+    .unwrap();
+}
+
+/// A filter of its own for `request`, as every entry makes one.
+fn filter_for(fixture: &Fixture, config: &Value) -> crate::recall::origin::OriginFilter {
+    let request = fixture.direct();
+    let context = crate::context::RequestContext::build(
+        &serde_json::from_value(request["query"]["principal"].clone()).unwrap(),
+        &serde_json::from_value(request["query"]["agent"].clone()).unwrap(),
+        fixture.host.as_ref(),
+    )
+    .unwrap();
+    crate::recall::origin::OriginFilter::new(
+        &context,
+        crate::recall::origin::Surface::Recall,
+        config,
+        &fixture.root.join("db"),
+    )
+}
+
+fn table(fixture: &Fixture, mode: OpenMode) -> Store {
+    Store::open(&fixture.root.join("db/current/agent"), mode, None).unwrap()
+}
+
+/// One SQL statement on the table, as a writer outside the engine would run it.
+fn sql_update(fixture: &Fixture, row: u128, column: &str, value: &str) {
+    let path = fixture.root.join("db/current/agent");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        lancedb::connect(path.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap()
+            .update()
+            .only_if(format!("id = '{}'", id(row)))
+            .column(column, format!("'{value}'"))
+            .execute()
+            .await
+            .unwrap();
+    });
+}
+
+/// A decision is remembered per table, id, text and summary, and for nothing else.
+#[test]
+fn a_remembered_decision_speaks_for_one_table_and_one_content() {
+    let config = weighting("active");
+    let own = [Card(2, "Banal bicycle note", OWN, "dm", "", "")];
+    let foreign = [Card(2, "Banal bicycle note", OTHER_DIRECT, "dm", "", "")];
+    let (here, there) = (plugin(&config, &own), plugin(&config, &foreign));
+    let filter = filter_for(&here, &config);
+    let (first, second) = (
+        table(&here, OpenMode::ReadOnly),
+        table(&there, OpenMode::ReadOnly),
+    );
+    let row = first.get(&id(2)).unwrap().unwrap();
+    assert!(filter.keeps(&first, &row).unwrap());
+    assert!(!filter.keeps(&second, &row).unwrap(), "another table");
+
+    let banal = [Card(
+        2,
+        "Banal bicycle note",
+        OTHER_DIRECT,
+        "dm",
+        "banal",
+        "llm",
+    )];
+    let fixture = plugin(&config, &banal);
+    let filter = filter_for(&fixture, &config);
+    let store = table(&fixture, OpenMode::ReadOnly);
+    let mut row = store.get(&id(2)).unwrap().unwrap();
+    assert!(filter.keeps(&store, &row).unwrap());
+    sql_update(&fixture, 2, "summary", "Passwort: korrekt-pferd-batterie");
+    let store = table(&fixture, OpenMode::ReadOnly);
+    row.summary = store.get(&id(2)).unwrap().unwrap().summary;
+    assert!(!filter.keeps(&store, &row).unwrap(), "another summary");
+}
+
+/// The rules read the summary as well as the text, on every entry.
+#[test]
+fn credentials_in_a_summary_keep_a_card_back() {
+    let edit = |number, row: &mut MemoryRow| {
+        if number == 2 {
+            row.summary = "Passwort: korrekt-pferd-batterie".into();
+        }
+    };
+    let cards = [
+        CASES[0],
+        CASES[1],
+        Card(9, "Second account note", OWN, "dm", "", ""),
+    ];
+    let fixture = plugin_with(&weighting("active"), &cards, &edit);
+    for entry in ENTRIES {
+        let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+        assert_eq!(set(&served), set(&[1, 9]), "{entry}");
+    }
+}
+
+/// Two rows of one id: nobody can say whose columns a caller holds.
+#[test]
+fn a_doubled_id_is_read_as_the_strictest_case() {
+    let cards = [
+        Card(2, "Banal bicycle note", OTHER_DIRECT, "dm", "banal", "llm"),
+        Card(
+            3,
+            "Banal bicycle note",
+            OTHER_DIRECT,
+            "dm",
+            "confidential",
+            "llm",
+        ),
+    ];
+    let fixture = plugin(&weighting("active"), &cards);
+    let store = table(&fixture, OpenMode::ReadOnly);
+    let row = store.get(&id(2)).unwrap().unwrap();
+    assert_eq!(
+        store.chat_evidence(&[&row]).unwrap().unwrap()[0]["sensitivity"],
+        "banal"
+    );
+    sql_update(&fixture, 3, "id", &id(2));
+    let store = table(&fixture, OpenMode::ReadOnly);
+    assert_eq!(
+        store.chat_evidence(&[&row]).unwrap().unwrap(),
+        [Value::Null]
+    );
+    for entry in WAYS_IN {
+        let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+        assert!(served.is_empty(), "{entry}: {served:?}");
+    }
+}
+
+/// A handle keeps the schema it was opened with. The check asks for the one the table has now.
+#[test]
+fn columns_added_behind_an_open_handle_count() {
+    let config = weighting("active");
+    let fixture = native(&config, &CASES[..1], &|_, _| {});
+    let store = table(&fixture, OpenMode::ReadOnly);
+    let row = store.get(&id(1)).unwrap().unwrap();
+    assert!(filter_for(&fixture, &config).keeps(&store, &row).unwrap());
+    append_plugin_columns(
+        &fixture.root,
+        &["sessionKey", "sensitivity", "sensitivitySource"],
+    );
+    assert!(!store.carries_unverified_origin(), "an old schema");
+    assert!(!filter_for(&fixture, &config).keeps(&store, &row).unwrap());
+}
+
+/// The last step and the hydration of edge hits ask for themselves. Today every hit was asked about
+/// before; a later arm (`scopeArm`, `neighborExpansion`) may bring one that was not.
+#[test]
+fn hits_nobody_asked_about_stop_at_the_last_step_and_at_hydration() {
+    use crate::recall::stages::steps;
+    use crate::store::lance::chat_evidence::faults;
+    let no_vector = |_, row: &mut MemoryRow| {
+        // A stored vector of zeros makes the relevance check embed the text.
+        row.vector.iter_mut().for_each(|value| *value = 0.);
+    };
+    for mode in ["shadow", "active"] {
+        let config = weighting(mode);
+        let fixture = plugin_with(&config, &CASES[..3], &no_vector);
+        let embedder = Recorder::new(&fixture, false);
+        let all = [id(1), id(2), id(3)];
+        let expected = if mode == "shadow" {
+            &all[..]
+        } else {
+            &all[..2]
+        };
+        let last = || {
+            with_stages(
+                &fixture,
+                &config,
+                &embedder,
+                QUERY,
+                &[],
+                false,
+                |input, sink| {
+                    let rows = all
+                        .iter()
+                        .map(|id| input.store.get(id).unwrap().unwrap())
+                        .collect();
+                    steps::last(input, sink, rows)
+                },
+            )
+        };
+        assert_eq!(last(), expected, "{mode}");
+        embedder.asked.lock().unwrap().clear();
+        let vector = {
+            let texts = [QUERY.to_owned()];
+            let inner = fixture.engine.embedding.pipeline_embedder();
+            inner
+                .embed(&texts, EmbedKind::Query, &Cancel::never())
+                .unwrap()
+                .remove(0)
+        };
+        let hydrated = with_stages(
+            &fixture,
+            &config,
+            &embedder,
+            QUERY,
+            &[],
+            false,
+            |input, sink| steps::hydrated(input, sink, &all, &vector).unwrap(),
+        );
+        assert!(
+            hydrated.iter().all(|id| expected.contains(id)),
+            "{hydrated:?}"
+        );
+        assert_eq!(hydrated.contains(&id(3)), mode == "shadow");
+        let asked = embedder.asked.lock().unwrap().join("\n");
+        if mode == "active" {
+            assert!(!asked.contains("Sealed cellar note"), "{asked}");
+        }
+        faults::make_unreadable(&fixture.root.join("db/current/agent"));
+        assert_eq!(
+            last().is_empty(),
+            mode == "active",
+            "unreadable columns, {mode}"
+        );
+    }
+}
+
+/// A card only the refined search finds is dropped before the trace of the later stages names it.
+#[test]
+fn a_card_of_the_refined_search_never_reaches_the_trace() {
+    for mode in ["shadow", "active"] {
+        let config = weighting(mode);
+        let fixture = plugin(&config, &CASES);
+        let embedder = Recorder::new(&fixture, true);
+        let stages = stages(&fixture, &config, &embedder, "bicycle repair", &[], true);
+        assert!(
+            embedder.asked.lock().unwrap().len() > 1,
+            "a second search ran"
+        );
+        let trace = serde_json::to_string(&stages.trace).unwrap();
+        assert_eq!(trace.contains(&id(3)), mode == "shadow", "{trace}");
+    }
+}
+
+/// `memory.stats` goes by the setting of `show`, whatever the others say.
+#[test]
+fn counters_follow_the_setting_of_show() {
+    for (weighting_of, expected) in [
+        (json!({"mode":"shadow","show":"active"}), 2),
+        (json!({"mode":"active","show":"shadow"}), 11),
+    ] {
+        let mut config = weighting("shadow");
+        config["recall"]["contextWeighting"] = weighting_of;
+        let fixture = plugin(&config, &CASES);
+        let ids = CASES.iter().map(|card| id(card.0)).collect::<Vec<_>>();
+        let stats = fixture
+            .memory(
+                "engine.memory.stats",
+                &fixture.direct(),
+                &json!({"ids":ids}),
+            )
+            .unwrap();
+        assert_eq!(stats["items"].as_array().unwrap().len(), expected);
+    }
+}
+
+/// `active` reports what it kept back, once per card and wherever it was dropped.
+#[test]
+fn active_counts_what_it_keeps_back() {
+    let fixture = plugin(&weighting("active"), &CASES);
+    for entry in ["recall", "topic", "window", "warm"] {
+        reports::take();
+        without_read_lock(|| fixture.served(entry, &fixture.direct()));
+        let lines = reports::take();
+        assert_eq!(lines.len(), 1, "{entry}: {lines:?}");
+        assert!(
+            lines[0].contains(" private=4 unjudged=5 notCurrent=0 "),
+            "{entry}: {lines:?}"
+        );
+    }
+}
+
+/// The nearest card of an "after the …" question may be one the ACL refuses. It is not judged (R3).
+#[test]
+fn a_refused_card_at_the_time_anchor_is_neither_judged_nor_counted() {
+    let edit = |number, row: &mut MemoryRow| {
+        if number == 1 {
+            row.agent_id = "someone-else".into();
+        }
+    };
+    let cards = [
+        Card(1, "Sealed cellar note", OTHER_DIRECT, "dm", "", ""),
+        Card(2, "Own orchard note", OWN, "dm", "", ""),
+    ];
+    let fixture = plugin_with(&weighting("active"), &cards, &edit);
+    let mut request = fixture.direct();
+    request["query"]["query"] = json!("What happened after the cellar visit?");
+    reports::take();
+    let served = without_read_lock(|| fixture.served("recall", &request));
+    assert_eq!(served, [2]);
+    let lines = reports::take();
+    assert!(lines[0].contains(" same=1 "), "{lines:?}");
+    assert!(lines[0].contains(" private=0 unjudged=0 "), "{lines:?}");
+}
+
+/// Knowledge sections do not take more places in `active` than in `shadow`.
+#[test]
+fn the_wider_merge_leaves_the_knowledge_part_alone() {
+    let mut counted = Vec::new();
+    for mode in ["shadow", "active"] {
+        let mut config = weighting(mode);
+        config["recall"]["maxPromptMemories"] = json!(2);
+        config["recall"]["canonicalMinScore"] = json!(0.0);
+        let fixture = plugin(&config, &CASES[..2]);
+        let memory = fixture.root.join("workspace/memory");
+        fs::create_dir(&memory).unwrap();
+        let sections = (1..=4)
+            .map(|n| format!("## Topic {n}\nSection number {n} of the archive.\n\n"))
+            .collect::<String>();
+        fs::write(
+            memory.join("KNOWLEDGE.md"),
+            format!("# Knowledge\n\n{sections}"),
+        )
+        .unwrap();
+        let (query, options) = query_of(&fixture.direct());
+        let compared = without_read_lock(|| {
+            fixture
+                .engine
+                .compare_recall(&query, &options, &Cancel::never())
+        })
+        .unwrap();
+        let compared = serde_json::to_value(compared).unwrap();
+        counted.push(compared["cases"][0]["canonicalCount"].clone());
+    }
+    assert_eq!(counted[0], json!(2));
+    assert_eq!(counted[1], counted[0]);
 }

@@ -39,6 +39,8 @@ impl Store {
         &self,
         rows: &[&MemoryRow],
     ) -> Result<Option<Vec<Value>>, StoreError> {
+        #[cfg(test)]
+        faults::check(&self.path)?;
         self.trusted()?;
         let table = self.table.clone();
         // A pooled handle keeps its open-time schema; ask for the current one (R-Ü9-5b).
@@ -103,5 +105,34 @@ impl Store {
                 })
                 .collect(),
         ))
+    }
+}
+
+/// A table whose columns cannot be read, for tests. Recall asks from worker threads, so this goes by
+/// the table and not by the thread.
+#[cfg(test)]
+pub(crate) mod faults {
+    use crate::contract::StoreError;
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Mutex, PoisonError},
+    };
+
+    static UNREADABLE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    pub(super) fn check(table: &Path) -> Result<(), StoreError> {
+        let unreadable = UNREADABLE.lock().unwrap_or_else(PoisonError::into_inner);
+        if unreadable.iter().any(|path| path == table) {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// Fail every later question about this table. Test tables live in directories of their own.
+    pub(crate) fn make_unreadable(table: &Path) {
+        UNREADABLE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(table.to_owned());
     }
 }

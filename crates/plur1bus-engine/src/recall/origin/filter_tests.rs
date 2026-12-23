@@ -155,7 +155,15 @@ fn recorded_rankings_keep_order_and_cap() {
 
 #[test]
 fn an_unknown_origin_weighs_as_little_as_a_foreign_direct_chat() {
-    assert_eq!(weight(Relation::Unknown), weight(Relation::ForeignDirect));
+    for (relation, expected) in [
+        (Relation::SameChat, 1.0),
+        (Relation::GroupInDirect, 0.85),
+        (Relation::OtherGroup, 0.5),
+        (Relation::ForeignDirect, 0.35),
+        (Relation::Unknown, 0.35),
+    ] {
+        assert_eq!(weight(relation), expected, "{relation:?}");
+    }
     // A legacy row without any origin, judged banal by a model.
     let verdict = decide(
         DIRECT,
@@ -316,4 +324,39 @@ fn sparing_the_rules_never_changes_an_answer() {
         }
     }
     assert!(released > 0 && released < 600, "{released}");
+}
+
+/// The budget and the renderer read `rerankScore` and `score`; the lowered value stands in both.
+#[test]
+fn a_lowered_score_reaches_both_fields() {
+    let asked = filter(DIRECT, Mode::Active);
+    let columns = json!({"sessionKey":"agent:main:telegram:default:group:tree","origin":"group",
+        "sensitivity":"banal","sensitivitySource":"llm"});
+    let verdict = asked.decide(&row("card", "Die Bank ist blau."), &columns, true);
+    let mut wrappers = vec![
+        json!({"entry":{"id":"a"},"score":0.4,"rerankScore":0.8,"_origin":verdict}),
+        json!({"entry":{"id":"b"},"score":0.6,"_origin":verdict}),
+    ];
+    asked.settle_wrappers(&mut wrappers);
+    assert_eq!(
+        wrappers,
+        [
+            json!({"entry":{"id":"a"},"score":0.8 * 0.85,"rerankScore":0.8 * 0.85}),
+            json!({"entry":{"id":"b"},"score":0.6 * 0.85}),
+        ]
+    );
+}
+
+/// A verdict file beyond the limit is no verdict file, and a missing one is no verdict.
+#[test]
+fn an_oversized_verdict_file_cannot_be_read() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    assert!(read_verdicts(&base, 10).unwrap() == ImportedVerdicts::default());
+    std::fs::create_dir(base.join("_sensitivity")).unwrap();
+    let line = r#"{"id":"card","sensitivity":"confidential"}"#;
+    std::fs::write(base.join("_sensitivity/verdicts.jsonl"), line).unwrap();
+    let limit = line.len() as u64;
+    assert!(read_verdicts(&base, limit).unwrap().objects_to("card"));
+    assert!(read_verdicts(&base, limit - 1).is_err());
 }
