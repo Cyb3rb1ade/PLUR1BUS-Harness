@@ -19,6 +19,12 @@ export const groups = {
   ],
 };
 
+// Cargo features the Linux (required) leg of a shard builds and tests with. A test behind such a feature runs
+// nowhere else; cargo-features.test.mjs fails for a workspace feature that no Linux leg turns on.
+export const linuxFeatures = {
+  engine: ['plur1bus-engine/testkit'],
+};
+
 const macCliUnitTargets = [
   ['plur1bus', 'bin', 'plur1bus'],
   ['plur1bus', 'bin', 'plur1bus-sandbox-limits'],
@@ -67,8 +73,9 @@ export function macCliRoute(metadata, shardPackages) {
 }
 
 export function rustShardMatrix() {
-  const include = Object.entries(groups).map(([shard, packages]) => ({ shard, packages: packages.join(' ') }));
-  include.push({ shard: 'doctests', packages: '' });
+  const include = Object.entries(groups).map(([shard, packages]) =>
+    ({ shard, packages: packages.join(' '), features: (linuxFeatures[shard] ?? []).join(',') }));
+  include.push({ shard: 'doctests', packages: '', features: '' });
   return { include };
 }
 
