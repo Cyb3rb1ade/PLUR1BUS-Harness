@@ -1972,11 +1972,6 @@ A table opened on its own, without a pool, still has only the registry beside it
 parent directory. Lookups by card id (listing, recall mask, reapply) stay on the
 configured base.
 
-Rows without an owner of an unsettled capture turn are removed by its replay and
-stored again. The replay now refuses the turn when one of them was forgotten,
-archived, deleted or replaced in the meantime, and removes none of them. The pin
-removes them without looking.
-
 ### Process schema maintenance (RE-D143)
 
 The existing `engine.admin.migrate` wire method calls the native `SchemaMigrator` with an F7 grant. For each

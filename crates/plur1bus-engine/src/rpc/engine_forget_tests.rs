@@ -85,13 +85,6 @@ layouts! {
     named_leaf_generation:
         "state/db/current", true, true, "state/db/generations/selected/current";
 }
-const FLAT: Layout = Layout {
-    base: "state/db",
-    namespaced: false,
-    generation: false,
-    tables: "state/db",
-};
-
 struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -178,11 +171,6 @@ impl Fixture {
             .into_iter()
             .filter(|row| row.text == text)
             .collect()
-    }
-
-    /// Every persisted column of one row.
-    fn stored(&self, id: &str) -> Value {
-        serde_json::to_value(self.store().get(id).unwrap().unwrap()).unwrap()
     }
 
     fn live(&self, text: &str) -> usize {
@@ -406,80 +394,4 @@ fn unrelated_deletion(layout: Layout) {
     assert_eq!(f.capture("run-1", &said(SECRET))["stored"], 2);
     assert_eq!(f.live(SECRET), 1);
     f.engine.close(None).unwrap();
-}
-
-/// Reopen the settled turn in the replay journal, as an earlier interruption left it.
-fn unsettle(f: &Fixture, ids: &[String]) {
-    let path = f.root.join(f.layout.base).join("_capture-turns/agent.json");
-    let mut journal: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let entries = journal["entries"].as_array_mut().unwrap();
-    assert_eq!(entries.len(), 1);
-    entries[0]["pending"] = json!(ids);
-    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
-}
-
-/// Rows without an owner of an unsettled turn are replaced by its replay, but only while no
-/// row of the turn was forgotten, archived, deleted or replaced.
-#[test]
-fn a_replay_never_revives_a_retired_row() {
-    let status = |status: &str| {
-        Some(RowPatch {
-            status: Some(status.into()),
-            ..RowPatch::default()
-        })
-    };
-    let restored = Some(RowPatch {
-        status: Some("active".into()),
-        epistemic_status: Some("observed".into()),
-        ..RowPatch::default()
-    });
-    let invalidated = Some(RowPatch {
-        epistemic_status: Some("invalidated".into()),
-        ..RowPatch::default()
-    });
-    for (name, forget, patch) in [
-        ("untouched", false, None),
-        ("forgotten", true, None),
-        // A restored backup brings the row back while its deletion record stays.
-        ("forgotten and restored", true, restored),
-        ("archived", false, status("archived")),
-        ("deleted", false, status("deleted")),
-        ("superseded", false, status("superseded")),
-        ("invalidated", false, invalidated),
-    ] {
-        for retired in [REPLY, SECRET] {
-            let f = Fixture::new(FLAT);
-            assert_eq!(f.capture("run-1", &said(SECRET))["stored"], 2);
-            let kept = if retired == REPLY { SECRET } else { REPLY };
-            let (kept, retired) = (f.rows(kept).remove(0), f.rows(retired).remove(0));
-            assert!(retired.owner_user_id.is_empty() && retired.agent_id.is_empty());
-            if forget {
-                f.forget(&retired.id);
-            }
-            if let Some(patch) = &patch {
-                f.store().patch(&retired.id, patch).unwrap();
-            }
-            let before = f.stored(&retired.id);
-            unsettle(&f, &[kept.id.clone(), retired.id.clone()]);
-
-            let replay = f.capture("run-1", &said(SECRET));
-            if name == "untouched" {
-                assert_eq!(replay, json!({"stored":2,"skipped":0}));
-                assert!(f.store().get(&retired.id).unwrap().is_none());
-                assert_eq!((f.live(SECRET), f.live(REPLY)), (1, 1));
-            } else {
-                assert_eq!(replay["stored"], 0, "{name}: {replay}");
-                assert!(!replay["reason"].is_null(), "{name}: {replay}");
-                assert_eq!(f.stored(&retired.id), before, "{name}");
-                assert_eq!(f.rows(&retired.text).len(), 1, "{name}");
-                // The other row of the turn is not lost either.
-                assert_eq!(
-                    f.stored(&kept.id),
-                    serde_json::to_value(&kept).unwrap(),
-                    "{name}"
-                );
-            }
-            f.engine.close(None).unwrap();
-        }
-    }
 }

@@ -164,10 +164,6 @@ impl Drop for Executor {
     }
 }
 
-/// A row still in use. Whoever forgets, archives or replaces a card changes one of these.
-const CAPTURE_REPLAY_LIVE: &str = "(COALESCE(status, '') IN ('', 'active') \
-     AND COALESCE(epistemicStatus, '') <> 'invalidated')";
-
 /// Identifiers per `IN` list of [`Store::get_many`].
 const GET_MANY_CHUNK: usize = 200;
 
@@ -858,15 +854,6 @@ impl Store {
         }
         Ok(self.registry_bases.iter().map(PathBuf::as_path).collect())
     }
-    /// Every card id that a registry of this table records as deleted or being deleted.
-    fn deleted_ids(&self, agent: &str) -> Result<HashSet<String>, StoreError> {
-        let mut ids = HashSet::new();
-        for base in self.registry_bases()? {
-            let registry = super::tombstone::TombstoneRegistry::new(base, agent)?;
-            ids.extend(registry.recall_blocked_origins()?);
-        }
-        Ok(ids)
-    }
     /// Refuse a card text that any registry of this table records as forgotten.
     pub(crate) fn assert_card_write_allowed(&self, row: &MemoryRow) -> Result<(), StoreError> {
         let row = self.tombstone_context(row);
@@ -1365,13 +1352,8 @@ impl Store {
         }))
     }
 
-    /// Remove only a still-private row of the capture turn named by its durable plan, so that
-    /// its replay can store the turn again.
-    ///
-    /// The replay stores every text of the turn, so one row that was forgotten, archived,
-    /// deleted or replaced since refuses the whole turn, before any of its rows is removed. An
-    /// unreadable registry refuses too. The predicates are evaluated by Lance at the deletion
-    /// commit as well.
+    /// Remove only a still-private row of the capture turn named by its durable plan.
+    /// The ownership predicates are evaluated by Lance at the deletion commit too.
     pub(crate) fn delete_capture_replay_row(
         &self,
         id: &str,
@@ -1383,22 +1365,11 @@ impl Store {
             return Err(StoreError::InvalidInput);
         }
         let quote = super::filter::sql_string;
-        let turn = format!(
-            "storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
-            quote(agent), quote(run),
+        let filter = format!(
+            "id = {} AND storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
+            quote(id), quote(agent), quote(run),
         );
-        let retired = |row: &MemoryRow| {
-            !matches!(row.status.as_str(), "" | "active") || row.epistemic_status == "invalidated"
-        };
-        let deleted = self.deleted_ids(agent)?;
-        if self
-            .scan_where(turn.clone(), usize::from(u16::MAX))?
-            .iter()
-            .any(|row| retired(row) || deleted.contains(&row.id))
-        {
-            return Err(StoreError::Corrupt);
-        }
-        let mut filter = format!("id = {} AND {turn} AND {CAPTURE_REPLAY_LIVE}", quote(id));
+        let mut filter = filter;
         for column in self.schema.fields() {
             if let Some(term) = super::plugin_columns::default_predicate(column.name()) {
                 filter.push_str(" AND ");
