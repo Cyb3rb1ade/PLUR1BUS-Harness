@@ -17,7 +17,28 @@ use super::paths::assert_trusted_path;
 mod append;
 #[path = "directory_replace.rs"]
 mod replace;
-pub(crate) use append::{identity as regular_file_identity, unlinked as regular_file_unlinked};
+pub(crate) use append::identity as regular_file_identity;
+
+/// One ordinary child as seen from the held directory.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Leaf {
+    /// Volume and file.
+    pub(crate) identity: (u64, u64),
+    /// Names the file has.
+    pub(crate) links: u64,
+    /// Bytes.
+    pub(crate) len: u64,
+}
+
+impl Leaf {
+    /// The identity of a file with exactly this one name, as `regular_file_identity` asks.
+    pub(crate) fn sole_identity(&self) -> Result<(u64, u64), StoreError> {
+        if self.links != 1 {
+            return Err(StoreError::UntrustedPath);
+        }
+        Ok(self.identity)
+    }
+}
 
 #[cfg(test)]
 #[path = "directory_append_tests.rs"]
@@ -384,6 +405,64 @@ impl TrustedDirectory {
         }
         self.assert_held()?;
         Ok(file)
+    }
+
+    /// Looks at one ordinary child, never following a leaf link.
+    ///
+    /// This is the way to check a file SQLite may hold. Under Unix, closing any descriptor of a
+    /// file releases every POSIX record lock this process has on it, so nothing is opened here:
+    /// the question goes relative to the held directory. Windows locks belong to the handle.
+    #[cfg_attr(
+        unix,
+        allow(
+            clippy::unnecessary_cast,
+            reason = "the widths of the stat fields differ between platforms"
+        )
+    )]
+    pub(crate) fn leaf(&self, name: &str) -> Result<Leaf, StoreError> {
+        valid_child(name)?;
+        self.assert_unchanged()?;
+        #[cfg(unix)]
+        let leaf = {
+            use std::os::fd::AsRawFd;
+            let name = std::ffi::CString::new(name).map_err(|_| StoreError::InvalidInput)?;
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            // SAFETY: the directory descriptor is held, name is NUL-terminated and the pointer
+            // is valid for the one structure fstatat writes.
+            let code = unsafe {
+                libc::fstatat(
+                    self.anchor.as_raw_fd(),
+                    name.as_ptr(),
+                    stat.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if code != 0 {
+                return Err(directory_open_error(std::io::Error::last_os_error()));
+            }
+            // SAFETY: fstatat succeeded, so the structure is filled.
+            let stat = unsafe { stat.assume_init() };
+            if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
+                return Err(StoreError::UntrustedPath);
+            }
+            Leaf {
+                identity: (stat.st_dev as u64, stat.st_ino as u64),
+                links: stat.st_nlink as u64,
+                len: u64::try_from(stat.st_size).map_err(|_| StoreError::UntrustedPath)?,
+            }
+        };
+        #[cfg(windows)]
+        let leaf = {
+            let file = self.open_file(name)?;
+            let (identity, links) = append::identity_and_links(&file)?;
+            Leaf {
+                identity,
+                links,
+                len: file.metadata().map_err(io_error)?.len(),
+            }
+        };
+        self.assert_unchanged()?;
+        Ok(leaf)
     }
 
     #[cfg(windows)]

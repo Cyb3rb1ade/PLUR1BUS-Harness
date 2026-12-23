@@ -26,6 +26,8 @@ pub mod recall_stats;
 pub mod routes;
 pub mod row;
 pub mod schema_version;
+#[cfg(all(test, unix))]
+pub(crate) mod second_writer;
 mod shared_policy;
 /// Authenticated workspace/user physical pool routing.
 pub mod shared_pool;

@@ -188,3 +188,34 @@ with only that lookup restricted to own keys. Two recordings were byte-identical
 --out <file>` checks both source hashes before importing a temporary copy with one appended
 export of `GERMAN_WORDS`. `locale.json` holds the word list, 34 `detectLanguage` and ten
 `resolveLocale` cases. Two recordings were byte-identical.
+
+## Chat origin vectors (RS2-1)
+
+`chat-origin.json` holds recorded decisions of plugin `lib/recall-context.js` (`pin` and `sourceHashes`
+name the installed plugin sources; the SHA-256 of `lib/recall-context.js`, `lib/sensitivity.js` and
+`lib/group-speaker-context.js` at plugin commit `242261c17b`, 7.29.3, equals the recorded hash). The
+engine tests use it as data only: `src/recall/origin/tests.rs` reads the `keys` (19), `singles` (168) and
+`boundaries` (33) sections for chat keys and relations. No recorder ships in this repository and nothing
+in the build or the tests needs an installed plugin engine. The Harness answers `unknown` where the
+recording trusts a card whose `sessionKey` and `origin` disagree (`direct-direct`, `direct-group`); the
+test names both cases. The `rankings` and `attribution` sections are not read yet.
+
+## Confidentiality rule vectors (RS2-2)
+
+`sensitivity-rules.json` holds the rule tables of plugin `lib/sensitivity.js` (seven confidential
+categories, four personal patterns, each with its flags) and 600 recorded decisions of that
+classifier as `[text, level, categories, harnessScannerCategories]`. `sourceHashes` records the
+SHA-256 of `lib/sensitivity.js` (`00f0bc2a...`), which equals the file at plugin commit `242261c17b`
+(7.29.3). The engine reads the file as data only: `src/recall/origin/sensitivity/tests.rs` compares the
+tables in `sensitivity/tables.rs` with the recorded ones and replays every sample. No recorder ships in
+this repository and nothing in the build or the tests needs an installed plugin engine. The last
+element of a sample (`harnessScannerCategories`) is not read.
+
+`alternatives` holds one recorded decision for every alternative of every top-level alternation group of
+those patterns (295 rows `[category, patternIndex, alternative, text, level, categories]`), and
+`wholePatterns` one for each pattern without such a group (5 rows; the sample for the
+private key header is put together in `tests.rs`). `level` and `categories` are what
+`classifySensitivityByRules` of that file returned for `text` under Node v24.21.0; they were not computed
+by the Rust code. `alternativesHeader` names the source file, its SHA-256, the method and the alternatives
+that no sample can tell apart because another pattern of the same category matches the same words
+(`shadowed`): removing one of those changes no decision.

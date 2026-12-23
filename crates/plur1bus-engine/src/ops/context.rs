@@ -16,9 +16,16 @@ use std::{
 /// over exactly those sources ([`OperationContext::admit_sources`]) before reading
 /// any of them. The gate never builds a context or asks the host on its own.
 pub trait ReadGate: Send + Sync {
-    /// Refuse when a store the caller's entry reads carries the newer plugin
-    /// columns, judged with the read path's own request context.
+    /// Refuse when a store the caller's entry reads carries plugin columns
+    /// from 7.21.2 on, judged with the read path's own request context.
     fn admit(&self, context: &RequestContext) -> Result<(), EngineError>;
+
+    /// R-RS2-0b: [`Self::admit`] for an entry whose card text comes from a
+    /// journal. It would still answer when the pools do not open, so a gate that
+    /// opens pools refuses that case here.
+    fn admit_journals(&self, context: &RequestContext) -> Result<(), EngineError> {
+        self.admit(context)
+    }
 }
 
 /// The typed refusal of the native read lock (`E_NOT_AVAILABLE` on the wire).
@@ -116,6 +123,18 @@ impl OperationContext {
         let operation = self.enter(principal, agent)?;
         if let Some(gate) = self.read_gate.get() {
             gate.admit(&operation.context)?;
+        }
+        Ok(operation)
+    }
+    /// R-RS2-0b: [`Self::enter_reading`] for a list answered from a journal.
+    pub(crate) fn enter_reading_journals(
+        &self,
+        principal: &Principal,
+        agent: &AgentContext,
+    ) -> Result<Operation<'_>, EngineError> {
+        let operation = self.enter(principal, agent)?;
+        if let Some(gate) = self.read_gate.get() {
+            gate.admit_journals(&operation.context)?;
         }
         Ok(operation)
     }

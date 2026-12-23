@@ -418,29 +418,6 @@ impl Admissions {
         scope: &str,
         name: &str,
     ) -> Result<bool, EngineError> {
-        Ok(!self.holders(root, scope, name)?.is_empty())
-    }
-    /// The other owner scopes that retain a record for the same agent and turn key: an
-    /// earlier delivery of this very turn under another person key. The Core's journal
-    /// replays a live turn of the local owner as the CLI caller's.
-    pub fn retained_elsewhere(
-        &self,
-        turn: &TurnRecord,
-        scope: &str,
-    ) -> Result<Vec<String>, EngineError> {
-        let Some(root) = self.root()? else {
-            return Ok(Vec::new());
-        };
-        let name = record_file(turn.agent_id.as_str(), &turn_key_of(turn)?)?;
-        self.holders(&root, scope, &name)
-    }
-    fn holders(
-        &self,
-        root: &TrustedDirectory,
-        scope: &str,
-        name: &str,
-    ) -> Result<Vec<String>, EngineError> {
-        let mut holders = Vec::new();
         for entry in std::fs::read_dir(root.path()).map_err(StoreError::from)? {
             let Ok(other) = entry.map_err(StoreError::from)?.file_name().into_string() else {
                 continue;
@@ -457,11 +434,11 @@ impl Admissions {
                     kind: std::io::ErrorKind::NotFound
                 })
             ) {
-                holders.push(other);
+                return Ok(true);
             }
         }
         root.assert_unchanged()?;
-        Ok(holders)
+        Ok(false)
     }
     pub fn begin(
         &self,
@@ -652,6 +629,33 @@ impl Admissions {
         }
         Ok((entries, more))
     }
+    /// The record that `scope` retains for this very turn (agent and turn key), whoever
+    /// delivers it now.
+    pub fn retained_turn(
+        &self,
+        scope: &str,
+        turn: &TurnRecord,
+        cancel: &Cancel,
+    ) -> Result<Option<Record>, EngineError> {
+        let Some((_root, dir)) = self.scope_dir(scope)? else {
+            return Ok(None);
+        };
+        let name = record_file(turn.agent_id.as_str(), &turn_key_of(turn)?)?;
+        match self.structural(&dir, scope, &name, cancel, &mut MAX_BYTES.clone()) {
+            Ok(record) => Ok(Some(record)),
+            Err(EngineError::Store(StoreError::Io {
+                kind: std::io::ErrorKind::NotFound,
+            })) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    /// Whether `scope` retains no record at all any more.
+    pub fn is_empty(&self, scope: &str) -> Result<bool, EngineError> {
+        Ok(match self.root()? {
+            Some(root) => !retains(&root, scope)?,
+            None => true,
+        })
+    }
     /// A well-formed record of this scope under this name; anything else is an error.
     fn structural(
         &self,
@@ -811,11 +815,15 @@ impl Admissions {
         })
     }
     pub fn pending(&self, record: &Record, cancel: &Cancel) -> Result<bool, EngineError> {
+        Ok(self.current(record, cancel)?.is_some())
+    }
+    /// A retained record as it is on disk now.
+    pub fn current(&self, record: &Record, cancel: &Cancel) -> Result<Option<Record>, EngineError> {
         let (scope, name) = self.place(record)?;
         let Some((_root, dir)) = self.scope_dir(&scope)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(read(&dir, &name, cancel)?.is_some())
+        read(&dir, &name, cancel)
     }
 }
 fn optional(

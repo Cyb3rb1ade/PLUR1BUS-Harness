@@ -201,6 +201,17 @@ impl CaptureTicket {
         &self.stale
     }
 
+    /// Every row ID this turn has planned, earlier attempts' included, and not settled or
+    /// released: what a redelivery would find.
+    pub(super) fn unsettled_rows(&self) -> Result<Vec<String>, StoreError> {
+        let progress = self.progress.lock().map_err(|_| StoreError::Corrupt)?;
+        Ok(if progress.settled {
+            Vec::new()
+        } else {
+            progress.rows.clone()
+        })
+    }
+
     /// Persist the complete union of old/new row IDs and fsync before granting row writes.
     /// Invalid IDs/capacity/I/O failures poison this ticket; callers must stop work.
     pub fn plan(&self, ids: &[String], cancel: &Cancel) -> Result<(), EngineError> {
