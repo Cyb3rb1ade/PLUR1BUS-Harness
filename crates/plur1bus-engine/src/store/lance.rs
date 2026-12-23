@@ -180,6 +180,9 @@ pub struct Store {
     executor: Executor,
     directory: super::directory::TrustedDirectory,
     pinned_roots: Vec<Arc<super::directory::TrustedDirectory>>,
+    /// Bases whose sibling registries hold the deletions of this table. Empty for a table
+    /// opened on its own, which then has only the registry beside its parent directory.
+    registry_bases: Vec<PathBuf>,
 }
 impl Store {
     /// Open an existing physical store without migrating its schema.
@@ -304,6 +307,7 @@ impl Store {
             executor,
             directory,
             pinned_roots: Vec::new(),
+            registry_bases: Vec::new(),
         };
         if mode == OpenMode::ReadWrite && path.join("_lexical.lance").exists() {
             store.sync_lexical_index(true)?;
@@ -842,6 +846,38 @@ impl Store {
             .to_owned();
         std::borrow::Cow::Owned(context)
     }
+    /// The bases whose sibling registries guard this table. Deletions are recorded beside the
+    /// configured base, which a namespace or a re-embedding generation separates from the table.
+    fn registry_bases(&self) -> Result<Vec<&Path>, StoreError> {
+        if self.registry_bases.is_empty() {
+            return Ok(vec![self.path.parent().ok_or(StoreError::InvalidInput)?]);
+        }
+        Ok(self.registry_bases.iter().map(PathBuf::as_path).collect())
+    }
+    /// Ask every registry. A deletion on record outweighs one that cannot be read, so a text
+    /// known to be forgotten is settled and not offered again.
+    fn assert_registries(
+        &self,
+        check: impl Fn(&Path) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let mut refused = Ok(());
+        for base in self.registry_bases()? {
+            match check(base) {
+                Ok(()) => {}
+                Err(StoreError::TombstoneBlocked) => return Err(StoreError::TombstoneBlocked),
+                Err(error) => refused = refused.and(Err(error)),
+            }
+        }
+        refused
+    }
+    /// Refuse a card text that any registry of this table records as forgotten.
+    pub(crate) fn assert_card_write_allowed(&self, row: &MemoryRow) -> Result<(), StoreError> {
+        let row = self.tombstone_context(row);
+        self.assert_registries(|base| super::tombstone::assert_card_write_allowed(base, &row))
+    }
+    pub(crate) fn bind_registry_bases(&mut self, bases: Vec<PathBuf>) {
+        self.registry_bases = bases;
+    }
     pub(crate) fn bind_pool_roots(
         &mut self,
         roots: Vec<Arc<super::directory::TrustedDirectory>>,
@@ -1094,10 +1130,7 @@ impl Store {
         binding: &ChatBinding,
     ) -> Result<(), StoreError> {
         self.writable()?;
-        super::tombstone::assert_card_write_allowed(
-            self.path.parent().ok_or(StoreError::InvalidInput)?,
-            self.tombstone_context(next).as_ref(),
-        )?;
+        self.assert_card_write_allowed(next)?;
         self.validate_vector(&next.vector)?;
         let mut values = row::row_values(std::slice::from_ref(next))?;
         let object = values
@@ -1130,10 +1163,7 @@ impl Store {
             return Ok(());
         }
         for row in rows {
-            super::tombstone::assert_card_write_allowed(
-                self.path.parent().ok_or(StoreError::InvalidInput)?,
-                self.tombstone_context(row).as_ref(),
-            )?;
+            self.assert_card_write_allowed(row)?;
             self.validate_vector(&row.vector)?;
         }
         self.merge_rows(rows, row::row_values(rows)?, predecessor)
@@ -1215,11 +1245,10 @@ impl Store {
         let content = patch.text.is_some() || patch.summary.is_some();
         let previous = if content { self.get(id)? } else { None };
         if let Some(existing) = previous.as_ref() {
-            super::tombstone::assert_patch_write_allowed(
-                self.path.parent().ok_or(StoreError::InvalidInput)?,
-                self.tombstone_context(existing).as_ref(),
-                patch,
-            )?;
+            let existing = self.tombstone_context(existing);
+            self.assert_registries(|base| {
+                super::tombstone::assert_patch_write_allowed(base, &existing, patch)
+            })?;
         }
         if let Some(vector) = &patch.vector {
             self.validate_vector(vector)?;

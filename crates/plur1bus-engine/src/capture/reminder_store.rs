@@ -165,10 +165,7 @@ impl ReminderStore {
                 .ok_or(StoreError::Corrupt)?
                 .journal
                 .check(cancel)?;
-            crate::store::tombstone::assert_card_write_allowed(
-                directory.path().parent().ok_or(StoreError::InvalidInput)?,
-                &receipt.row,
-            )?;
+            store.assert_card_write_allowed(&receipt.row)?;
             if let Some(current) = store.get(&receipt.row.id)? {
                 validate_replay_row(&receipt.row, &current)?;
                 return Ok(ReminderCapture::Stored {
@@ -212,10 +209,7 @@ impl ReminderStore {
             {
                 return Err(StoreError::Corrupt.into());
             }
-            crate::store::tombstone::assert_card_write_allowed(
-                directory.path().parent().ok_or(StoreError::InvalidInput)?,
-                &row,
-            )?;
+            store.assert_card_write_allowed(&row)?;
             cancel.check()?;
             if let Some(replay) = &mut replay {
                 replay.journal.plan_reminder(
