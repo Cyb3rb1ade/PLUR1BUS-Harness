@@ -29,6 +29,8 @@ mod recall_namespace_review;
 mod recall_namespace_runtime;
 #[path = "../recall_namespaces.rs"]
 mod recall_namespaces;
+#[path = "../recall_origin_request.rs"]
+mod recall_origin_request;
 #[path = "../recall_query_refiner.rs"]
 mod recall_query_refiner;
 #[path = "../recall_render.rs"]
