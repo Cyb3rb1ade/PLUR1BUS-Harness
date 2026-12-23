@@ -5,7 +5,7 @@ use super::super::admission::{
 };
 use super::super::failure::{self, FailureClass, MAX_RECOVERY_ATTEMPTS};
 use super::super::queue::QueueMeta;
-use super::super::replay_guard::turn_key_of;
+use super::super::replay_guard::{acknowledge, turn_key_of};
 use super::super::shared_scope::PolicyDecision;
 use super::*;
 use crate::neo::turn_batch::MessageMetadata;
@@ -18,15 +18,6 @@ fn maintenance() -> EngineError {
 }
 fn is_maintenance(error: &EngineError) -> bool {
     matches!(error, EngineError::NotAvailable { reason } if reason == "workspace-maintenance")
-}
-/// Whether an unsettled row still carries the one time its capture wrote into it: every
-/// edit, supersession and status change moves one of these.
-fn as_captured(row: &crate::contract::MemoryRow) -> bool {
-    let created = row.created_at.as_f64();
-    created.is_some()
-        && row.updated_at.as_f64() == created
-        && row.version_created_at.as_f64() == created
-        && row.epistemic_status_updated_at.as_f64() == Some(0.0)
 }
 impl CaptureWorker for CapturePipeline {
     fn inventory(&self, cancel: &Cancel) -> Result<(), EngineError> {
@@ -76,32 +67,47 @@ impl CaptureWorker for CapturePipeline {
         context: &RequestContext,
         cancel: &Cancel,
     ) {
-        // Only this caller's own scope, and one that retains this very turn from an earlier
-        // delivery under another person key: join the attempt in flight or start the one
-        // attempt, and wait for it at most as long as the scope's own budget and the turn's
-        // own cancellation allow. Whatever comes of it, the turn goes on.
-        if let Ok(own) = scope_of(context.agent_id.as_str(), &context.owner_user_id) {
-            let elsewhere = self
-                .admissions
-                .retained_elsewhere(turn, &own)
-                .unwrap_or_default();
-            for scope in std::iter::once(own).chain(elsewhere) {
-                if !self.retained.concerns(&scope) {
-                    continue;
-                }
+        // This caller's own scope, and in any other only this very turn: join the attempt in
+        // flight or start the one attempt, and wait for it at most as long as the scope's own
+        // budget and the turn's own cancellation allow. Whatever comes of it, the turn goes on.
+        if let Ok(scope) = scope_of(context.agent_id.as_str(), &context.owner_user_id) {
+            for other in self.retained.concerned() {
                 let wait = cancel.limited_to(Instant::now() + self.scope_budget());
-                // A sweep in flight resumes nothing: after it the turn starts the one
-                // attempt that does (RE-D163).
-                self.retained.recover_own(
-                    &scope,
-                    "capture-recovery",
-                    &wait,
-                    &steps.shutdown,
-                    || {
-                        let (this, steps, key) = (self.clone(), steps.clone(), scope.clone());
-                        move || this.recover_scope(&steps, &key, false)
-                    },
-                );
+                if other == scope {
+                    // A sweep in flight resumes nothing: after it the turn starts the one
+                    // attempt that does (RE-D163).
+                    self.retained.recover_own(
+                        &scope,
+                        "capture-recovery",
+                        &wait,
+                        &steps.shutdown,
+                        || {
+                            let (this, steps, key) = (self.clone(), steps.clone(), scope.clone());
+                            move || this.recover_scope(&steps, &key, false)
+                        },
+                    );
+                } else if matches!(
+                    self.admissions.retained_turn(&other, turn, cancel),
+                    Ok(Some(_))
+                ) {
+                    // The same turn may wait in another person's scope: `memory add` delivers
+                    // it as the local owner's, the Core's journal replays it as the CLI
+                    // caller's. Identical turns wait for each other anyway (the turn lease),
+                    // so this one first has that record, and only that one, recovered for its
+                    // owner.
+                    self.retained.recover_as(
+                        &other,
+                        "capture-recovery",
+                        true,
+                        &wait,
+                        &steps.shutdown,
+                        || {
+                            let (this, steps) = (self.clone(), steps.clone());
+                            let (key, turn) = (other.clone(), turn.clone());
+                            move || this.recover_turn(&steps, &key, &turn)
+                        },
+                    );
+                }
             }
         }
         if let Some(neo) = &self.neo {
@@ -249,7 +255,7 @@ impl CapturePipeline {
                     } else if expire_only {
                         Ok(false)
                     } else {
-                        self.recover_one(steps, &record, &budget)
+                        self.recover_one(steps, &record, &budget, true)
                     };
                     match outcome {
                         Ok(done) => clean &= done,
@@ -287,6 +293,32 @@ impl CapturePipeline {
         clean
     }
 
+    /// Recover the one record of `scope` that another person's delivery repeats; true when
+    /// the scope retains nothing any more. What this delivery runs into is not the owner's
+    /// doing: a transient failure gives the counted attempt back.
+    fn recover_turn(
+        self: &Arc<Self>,
+        steps: &RecoverySteps,
+        scope: &str,
+        turn: &TurnRecord,
+    ) -> bool {
+        let budget = steps
+            .shutdown
+            .limited_to(Instant::now() + self.scope_budget());
+        let outcome = match self.admissions.retained_turn(scope, turn, &budget) {
+            Ok(Some(record)) if expired(record.at_ms, self.host.now_ms()) => {
+                self.close_terminally(steps, &record, "recovery-expired", &budget)
+            }
+            Ok(Some(record)) => self.recover_one(steps, &record, &budget, false),
+            Ok(None) => Ok(true),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = outcome {
+            self.deferred(steps, &error);
+        }
+        self.admissions.is_empty(scope).unwrap_or(false)
+    }
+
     /// A scope stays waiting after its budget, a cancellation or an inventory error.
     fn deferred(&self, steps: &RecoverySteps, error: &EngineError) {
         if !steps.shutdown.is_cancelled() {
@@ -296,13 +328,15 @@ impl CapturePipeline {
 
     /// Recover one retained record; true when it is finished or closed, false when it stays
     /// for a later attempt. The attempt is counted durably before anything else runs
-    /// (RE-D159), so every failure counts; only maintenance gives it back. Only
+    /// (RE-D159), so every failure counts; only maintenance gives it back, and every
+    /// transient failure when the attempt was not the owner's (`own` false). Only
     /// cancellation (the scope's budget or shutdown) is an error.
     fn recover_one(
         self: &Arc<Self>,
         steps: &RecoverySteps,
         record: &Record,
         cancel: &Cancel,
+        own: bool,
     ) -> Result<bool, EngineError> {
         let made = match self.admissions.note_attempt(record, cancel) {
             Ok(None) => return Ok(true),
@@ -336,13 +370,15 @@ impl CapturePipeline {
             Ok(Some(reason)) => reason,
             Err(error) => match failure::classify(&error) {
                 FailureClass::Transient => {
+                    if !own || is_maintenance(&error) {
+                        // No attempt of the owner's: give the counted one back, also when
+                        // this delivery's budget has just run out.
+                        let _ = self.admissions.revert_attempt(record, &acknowledge());
+                    }
                     if let EngineError::Cancelled(cancelled) = error {
                         return Err(EngineError::Cancelled(cancelled));
                     }
-                    if is_maintenance(&error) {
-                        // Maintenance is no attempt: give the counted one back.
-                        let _ = self.admissions.revert_attempt(record, cancel);
-                    } else {
+                    if !is_maintenance(&error) {
                         self.warn(&error, CaptureLogStage::CapturePipeline, 1);
                     }
                     return Ok(false);
@@ -382,10 +418,12 @@ impl CapturePipeline {
         }
     }
 
-    /// Discard a retained record with a fixed reason; rows already written stay, as at the
-    /// pin. True when the record is gone, false when not even the discard succeeded.
+    /// Discard a retained record with a fixed reason. Its unsettled rows are released first
+    /// ([`Self::release_rows`]), so the turn does not hang on rows that only this record could
+    /// account for. True when the record is gone; false when it stays for a later attempt
+    /// because its rows could not be released or not even the discard succeeded.
     fn close_terminally(
-        &self,
+        self: &Arc<Self>,
         steps: &RecoverySteps,
         record: &Record,
         reason: &'static str,
@@ -422,6 +460,24 @@ impl CapturePipeline {
                 Err(error) => self.warn(&error, CaptureLogStage::CapturePipeline, 1),
             }
         }
+        if reason != "workspace-policy-disabled" {
+            let (this, held) = (self.clone(), record.clone());
+            let released = self.in_agent_queue(steps, record, cancel, move |rows, cancel| {
+                // An attempt may have changed the record since it was read.
+                match this.admissions.current(&held, cancel)? {
+                    Some(current) => this.release_rows(&current, rows),
+                    None => Ok(()),
+                }
+            });
+            match released {
+                Ok(()) => {}
+                Err(error @ EngineError::Cancelled(_)) => return Err(error),
+                Err(error) => {
+                    self.warn(&error, CaptureLogStage::CapturePipeline, 1);
+                    return Ok(false);
+                }
+            }
+        }
         match self.admissions.abandon_record(record, cancel) {
             Ok(()) => Ok(true),
             Err(error @ EngineError::Cancelled(_)) => Err(error),
@@ -444,14 +500,46 @@ impl CapturePipeline {
         record: &Record,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
-        let turn = &record.turn;
         let context = self.asked(steps, record, cancel, |this, record, _| {
             let turn = &record.turn;
             RequestContext::build(&turn.principal, &turn.agent, this.host.as_ref())
         })?;
-        let key = turn_key_of(turn)?;
-        let (this, replay, record) = (self.clone(), steps.replay.clone(), record.clone());
-        let agent = turn.agent_id.to_string();
+        let (this, held) = (self.clone(), record.clone());
+        self.in_agent_queue(steps, record, cancel, move |rows, effective| {
+            if !this.admissions.pending(&held, effective)? {
+                return Ok(());
+            }
+            let result = this.capture_attempt(
+                (&held.turn, held.message_metadata.as_deref()),
+                &context,
+                &held.options,
+                rows,
+                effective,
+                true,
+            )?;
+            if this.admissions.pending(&held, effective)? {
+                return Err(StoreError::Unavailable.into());
+            }
+            if result.reason.is_none() {
+                rows.on_rows_settled()?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Run row work of a retained record as one job of its agent's capture queue, holding
+    /// the turn's replay lease.
+    fn in_agent_queue(
+        &self,
+        steps: &RecoverySteps,
+        record: &Record,
+        cancel: &Cancel,
+        work: impl FnOnce(&ReplayRows, &Cancel) -> Result<(), EngineError> + Send + 'static,
+    ) -> Result<(), EngineError> {
+        let key = turn_key_of(&record.turn)?;
+        let replay = steps.replay.clone();
+        let agent = record.turn.agent_id.to_string();
+        let owner = agent.clone();
         let receipt = steps.queue.enqueue(
             &agent,
             QueueMeta {
@@ -459,27 +547,7 @@ impl CapturePipeline {
                 ..QueueMeta::default()
             },
             Box::new(move |effective| {
-                let turn = &record.turn;
-                replay.recover(turn.agent_id.as_str(), &key, &effective, |rows| {
-                    if !this.admissions.pending(&record, &effective)? {
-                        return Ok(());
-                    }
-                    let result = this.capture_attempt(
-                        (turn, record.message_metadata.as_deref()),
-                        &context,
-                        &record.options,
-                        &rows,
-                        &effective,
-                        true,
-                    )?;
-                    if this.admissions.pending(&record, &effective)? {
-                        return Err(StoreError::Unavailable.into());
-                    }
-                    if result.reason.is_none() {
-                        rows.on_rows_settled()?;
-                    }
-                    Ok(())
-                })?;
+                replay.recover(&owner, &key, &effective, |rows| work(&rows, &effective))?;
                 Ok(counts(0, 0, None))
             }),
         );
@@ -564,9 +632,14 @@ impl CapturePipeline {
         };
         // Once an ordinary invocation observes abort/timeout, do not resurrect it on open.
         // A recovery attempt's own bounded deadline instead leaves the work for a retry.
+        // Either way its rows are released while the record still accounts for them; if that
+        // fails the record stays, its scope is marked below, and recovery finishes the turn.
+        let close = |admission: &Admission<'_>| match self.release_rows(&admission.record, replay) {
+            Ok(()) => abandon(admission),
+            Err(error) => self.warn(&error, CaptureLogStage::CapturePipeline, 1),
+        };
         if !recovery && (cancel.is_cancelled() || turn.cancel.is_cancelled()) {
-            self.acknowledge_committed(context, replay, &admission);
-            abandon(&admission);
+            close(&admission);
         }
         // RE-D156: a terminal failure closes the record; only listed transient ones keep it.
         let result = match result {
@@ -574,8 +647,12 @@ impl CapturePipeline {
             Err(error) => match failure::classify(&error) {
                 FailureClass::Transient => Err(error),
                 FailureClass::Terminal(reason) => {
-                    // Rows already written stay.
-                    abandon(&admission);
+                    if reason == "workspace-policy-disabled" {
+                        // Rows already written stay.
+                        abandon(&admission);
+                    } else {
+                        close(&admission);
+                    }
                     self.warn(&error, CaptureLogStage::CapturePipeline, 1);
                     if reason == "workspace-policy-disabled" {
                         // The owner switched capture off mid-turn: written rows stay and the
@@ -623,31 +700,59 @@ impl CapturePipeline {
         }
         result
     }
-    /// An abort between the last row's commit and its acknowledgement leaves a captured
-    /// turn that no redelivery could take over once its record is gone: its rows belong to
-    /// this owner, and the Core's journal replays the turn under another person key. Rows
-    /// that are committed are acknowledged whatever the caller does (as in
-    /// [`ReplayRows::on_rows_settled`]), so every redelivery hears `duplicate-turn`.
-    /// Ownerless rows stay pending: any redelivery takes them back and captures anew.
-    fn acknowledge_committed(
-        &self,
-        context: &RequestContext,
-        replay: &ReplayRows,
-        admission: &Admission<'_>,
-    ) {
-        let record = &admission.record;
-        // The result is set once every planned row was handled, before the record is saved.
-        let complete = record.phase == Phase::PostStore
-            && !record.rows.is_empty()
-            && record
-                .result
-                .as_ref()
-                .is_some_and(|result| result.reason.is_none());
-        if complete && row::owned_by(context) {
-            if let Err(error) = replay.on_rows_settled() {
-                self.warn(&error, CaptureLogStage::CapturePipeline, 1);
+    /// Before an unfinished turn's record goes, leave no rows behind that only this record
+    /// could account for. They name their owner, so they would refuse every redelivery under
+    /// another person key until the replay entry expires, and no one could tell a row this
+    /// turn wrote from one that somebody else changed since.
+    ///
+    /// - The turn is complete: acknowledge it, whatever its caller does (as in
+    ///   [`ReplayRows::on_rows_settled`]).
+    /// - A row is not as this turn wrote it (forgotten, archived, superseded, edited, read):
+    ///   it is no longer this turn's to remove or to write again. The rows stay as they are,
+    ///   the rest of the turn is dropped (RE-D156), and the turn is acknowledged.
+    /// - Otherwise the turn is incomplete and its rows are untouched: take them back. Every
+    ///   column is compared again at the commit. The turn stays planned without rows, which
+    ///   any redelivery captures whole.
+    ///
+    /// Ownerless rows stay as they are: any redelivery takes those back (`capture_inner`).
+    /// No host is asked. An error leaves the turn planned; the record must then stay.
+    fn release_rows(&self, record: &Record, replay: &ReplayRows) -> Result<(), EngineError> {
+        let planned = replay.unsettled_row_ids()?;
+        // Settled, or answered as partly stored and released: the rows are not ours to touch.
+        if planned.is_empty() {
+            return Ok(());
+        }
+        let store = self.stores.get(record.turn.agent_id.as_str())?;
+        let mut unchanged = Vec::new();
+        let mut changed = false;
+        for (id, digest) in &record.rows {
+            if let Some(row) = store.get(id)? {
+                if row.owner_user_id.is_empty() {
+                    return Ok(());
+                }
+                if row_digest(&row)? == *digest {
+                    unchanged.push(row);
+                } else {
+                    changed = true;
+                }
             }
         }
+        let complete = match &record.result {
+            Some(result) => result.reason.is_none(),
+            // Cut off before its result: every planned row is there.
+            None => planned
+                .iter()
+                .all(|id| unchanged.iter().any(|row| row.id == *id)),
+        };
+        if changed || complete {
+            return replay.on_rows_settled();
+        }
+        for row in &unchanged {
+            store.delete_capture_admission_row(row)?;
+            #[cfg(test)]
+            take_back_point();
+        }
+        Ok(())
     }
     fn capture_inner(
         &self,
@@ -728,7 +833,6 @@ impl CapturePipeline {
             let store = self.store(context)?;
             let run = turn.run_id.as_deref().unwrap_or_default();
             // Validate the complete pending set before removing any existing row.
-            let mut redelivered = std::collections::BTreeMap::new();
             for id in &stale {
                 cancel.check()?;
                 if let Some(row) = store.get(id)? {
@@ -745,10 +849,7 @@ impl CapturePipeline {
                         && row.agent_id.is_empty()
                         && row.workspace_id.is_empty()
                         && row.workspace_key.is_empty();
-                    // An aborted turn cleared its record and with it the digests (RE-D67).
-                    // Its redelivery then rests on the WAL plan and the row itself: still
-                    // this exact owner's, and as the capture wrote it.
-                    let owned = (journal_digest || as_captured(&row))
+                    let owned = journal_digest
                         && !context.owner_user_id.is_empty()
                         && row.agent_id == context.agent_id.as_str()
                         && row.owner_user_id == context.owner_user_id
@@ -762,9 +863,6 @@ impl CapturePipeline {
                     {
                         return Err(StoreError::Corrupt.into());
                     }
-                    if owned && !journal_digest {
-                        redelivered.insert(id.clone(), row);
-                    }
                 }
             }
             for id in &stale {
@@ -775,9 +873,6 @@ impl CapturePipeline {
                             return Err(StoreError::Corrupt.into());
                         }
                         store.delete_capture_admission_row(&row)?;
-                    } else if let Some(validated) = redelivered.get(id) {
-                        // Every column is compared at the commit: a later edit stays.
-                        store.delete_capture_admission_row(validated)?;
                     } else {
                         store.delete_capture_replay_row(id, context.agent_id.as_str(), run)?;
                     }
@@ -865,9 +960,13 @@ impl CapturePipeline {
             replay.on_rows_planned(&planned)?;
         }
         let mut committed = Vec::new();
+        // Rows of an unfinished turn are not stored for its caller: they are taken back, or
+        // only recovery will finish them. A count would tell the CLI that the whole text is
+        // kept.
+        let cut_off = |skipped| Ok(aborted(0, skipped));
         for ((prep, vector), id) in selected.into_iter().zip(planned) {
             if cancel.is_cancelled() {
-                return Ok(aborted(committed.len() as u64, skipped));
+                return cut_off(skipped);
             }
             let built = self.row(
                 id,
@@ -898,9 +997,7 @@ impl CapturePipeline {
             };
             match write {
                 Ok(row) => committed.push(row),
-                Err(_) if cancel.is_cancelled() => {
-                    return Ok(aborted(committed.len() as u64, skipped))
-                }
+                Err(_) if cancel.is_cancelled() => return cut_off(skipped),
                 Err(EngineError::Store(StoreError::TombstoneBlocked)) => skipped += 1,
                 Err(error) => {
                     failed += 1;
@@ -1035,5 +1132,22 @@ impl CapturePipeline {
             admission.complete(cancel)?;
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+static TAKE_BACKS_LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Crash tests: abort this process right after the `n`-th row taken back from now on.
+#[cfg(test)]
+pub(crate) fn abort_after_take_backs(n: usize) {
+    TAKE_BACKS_LEFT.store(n, std::sync::atomic::Ordering::SeqCst);
+}
+#[cfg(test)]
+fn take_back_point() {
+    use std::sync::atomic::Ordering;
+    if TAKE_BACKS_LEFT.load(Ordering::SeqCst) != 0
+        && TAKE_BACKS_LEFT.fetch_sub(1, Ordering::SeqCst) == 1
+    {
+        std::process::abort();
     }
 }
