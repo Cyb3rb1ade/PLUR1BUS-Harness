@@ -612,3 +612,73 @@ mod promotion_tests;
 
 #[path = "support/memory_facade.rs"]
 mod facade_tests;
+
+#[path = "support/plugin_binding.rs"]
+mod plugin_binding;
+
+/// R-Ü9-6: the same merge over a table with the plugin columns, the source
+/// carrying this chat binding.
+fn bound_setup(session: &str, addressed: &str) -> (Fixture, Arc<Store>, PathBuf) {
+    let mut f = setup();
+    let dir = f.base.root.path().join("store/alpha");
+    plugin_binding::lock_with_bindings(&dir, &[(SOURCE, session, addressed)]);
+    let store =
+        Arc::new(Store::open(&dir, plur1bus_engine::store::OpenMode::ReadWrite, None).unwrap());
+    let reader = Arc::new(MemoryReader::new(
+        Arc::new(OperationContext::new(f.host.clone())),
+        Arc::new(Sources(store.clone())),
+        f.embed.clone(),
+        f.base.root.path().join("store"),
+    ));
+    f.merge = NativeMerge::new(reader.clone(), f.journal.clone());
+    f.reader = reader;
+    (f, store, dir)
+}
+
+/// The capture folded into the source carries no chat binding, so a bound
+/// source never merges: typed refusal before any inference or write.
+#[test]
+fn ue9_a_bound_source_refuses_the_durable_merge_and_stays_unchanged() {
+    for (session, addressed) in [("chat-a", "alpha"), ("chat-a", ""), ("", "alpha")] {
+        let (f, store, dir) = bound_setup(session, addressed);
+        let before = serde_json::to_value(store.get(SOURCE).unwrap().unwrap()).unwrap();
+        match run(&f, &Cancel::never()) {
+            Err(EngineError::NotAvailable { reason }) => {
+                assert_eq!(reason, "native-merge-chat-binding-mismatch");
+            }
+            other => panic!("{session}/{addressed}: {other:?}"),
+        }
+        assert_eq!(f.host.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(f.embed.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            serde_json::to_value(store.get(SOURCE).unwrap().unwrap()).unwrap(),
+            before
+        );
+        assert_eq!(
+            plugin_binding::binding_of(&dir, SOURCE),
+            (session.to_owned(), addressed.to_owned())
+        );
+        assert_eq!(
+            store
+                .scan(&plur1bus_engine::store::RowFilter::default(), 10)
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+}
+
+/// An unbound source shares the capture's (empty) binding: the merge runs and
+/// the replacement inherits it.
+#[test]
+fn ue9_an_unbound_source_merges_and_the_replacement_inherits_no_binding() {
+    let (f, store, dir) = bound_setup("", "");
+    let result = run(&f, &Cancel::never()).unwrap().unwrap();
+    assert!(store.get(SOURCE).unwrap().is_none());
+    let row = store.get(&result.replacement_id).unwrap().unwrap();
+    assert_eq!(row.text, "A synthetic decision with additional context");
+    assert_eq!(
+        plugin_binding::binding_of(&dir, &result.replacement_id),
+        (String::new(), String::new())
+    );
+}

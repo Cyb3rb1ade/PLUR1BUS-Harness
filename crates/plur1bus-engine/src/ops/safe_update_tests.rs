@@ -15,11 +15,11 @@ struct FailingStore<'a> {
     stage: &'a str,
 }
 impl Database for FailingStore<'_> {
-    fn store(&self, row: &MemoryRow) -> Result<(), StoreError> {
+    fn store(&self, old: &MemoryRow, row: &MemoryRow) -> Result<(), StoreError> {
         if self.stage == "store" {
             Err(StoreError::Corrupt)
         } else {
-            self.store.upsert(std::slice::from_ref(row))
+            self.store.upsert_successor(old, row)
         }
     }
     fn patch(&self, id: &str, patch: &RowPatch) -> Result<(), StoreError> {

@@ -35,7 +35,7 @@ impl JobBody for BenefitBackfill {
         let authority = context.authority()?;
         let (principal, agent) = authority.caller();
         let _operation = self.scope.operations.enter(principal, agent)?;
-        if let Some(skip) = self.scope.check(authority, cancel)? {
+        if let Some(skip) = self.scope.check_publishing(authority, cancel)? {
             return Ok(skip);
         }
         let host = self.scope.operations.host_handle();
