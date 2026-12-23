@@ -1,15 +1,37 @@
 //! How a stored card's chat relates to the asking chat (R2, R9), and the plugin columns it is read from.
 //!
-//! Plugin 7.29.3 `originRelation` is the reference. Three answers are stricter than the plugin, as
-//! rulings R-RS2-c and C5 allow, and each can only move a card away from the same chat:
+//! Plugin 7.29.3 `originRelation` is the reference. Where the Harness answers differently it answers
+//! more strictly ([`Relation::stricter`] is the one place that says what that means):
 //!
 //! - A request without a known chat is foreign to every card (the plugin does not filter then).
-//! - Columns that contradict each other, or are not text, give `unknown`. The plugin's own backfill
-//!   (`docs/session-key-backfill.md`) counts `dm` with a group key and `group` with a direct key as an
-//!   origin conflict, while `originRelation` ignores `origin` once a key reads.
-//! - A key that is present but unreadable never takes the legacy owner shortcut.
+//! - Columns that contradict each other give the strictest of what either column says, at least
+//!   `unknown` (R-RS2-h). The plugin's own backfill (`docs/session-key-backfill.md`) counts `dm` with a
+//!   group key and `group` with a direct key as an origin conflict, while `originRelation` ignores
+//!   `origin` once a key reads.
+//! - An `origin` word that is neither `dm` nor `group`, a column that is not text and a key that is
+//!   present but unreadable are never milder than `unknown` (R-RS2-o, R-RS2-f).
+//! - A direct chat without a bot account is never the same chat (R-RS2-g).
+//!
+//! The owner's own direct chat is a proof, not a flag (R-RS2-i). Nothing outside the origin model
+//! can build one:
+//!
+//! ```compile_fail,E0624
+//! use plur1bus_engine::recall::origin::{OwnerDirect, RequestChat};
+//!
+//! fn forge(asked: &RequestChat) -> Option<OwnerDirect> {
+//!     OwnerDirect::for_proved_owner(asked)
+//! }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use plur1bus_engine::recall::origin::{relation, RequestChat, RowOrigin};
+//!
+//! fn claim(asked: &RequestChat) {
+//!     relation(&RowOrigin::new("", "dm"), asked, true);
+//! }
+//! ```
 
-use super::chat::{ChatKey, ChatKind};
+use super::chat::{ChatKey, ChatKind, RequestChat};
 use crate::text::js::{js_to_lower_case, js_trim};
 use serde_json::Value;
 
@@ -40,16 +62,64 @@ impl Relation {
             Self::Unknown => "unknown",
         }
     }
+
+    /// Where the relation stands from mildest to strictest, after the R7 weights: same chat 1,
+    /// group in direct 0.85, other group and unknown 0.5, foreign direct 0.35. `unknown` stands above
+    /// `otherGroup` at equal weight because it also says that the origin is in doubt.
+    fn strictness(self) -> u8 {
+        match self {
+            Self::SameChat => 0,
+            Self::GroupInDirect => 1,
+            Self::OtherGroup => 2,
+            Self::Unknown => 3,
+            Self::ForeignDirect => 4,
+        }
+    }
+
+    /// The stricter of two answers about one card.
+    #[must_use]
+    pub fn stricter(self, other: Self) -> Self {
+        if other.strictness() > self.strictness() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// Proof that the asking chat is the agent owner's own direct chat (R8).
+///
+/// Only code of the origin model can build one, and nothing does yet: where the owner is read from is
+/// open (O2, RS2-5). A proof is bound to the chat it was made for and counts for no other.
+#[derive(Debug)]
+pub struct OwnerDirect {
+    chat: RequestChat,
+}
+
+impl OwnerDirect {
+    /// The one way in. The caller has proved that the sender is the peer and the agent's owner. A chat
+    /// that cannot be a person's own direct chat (group, channel, unknown, `cli`) gets no proof.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "RS2-5 calls this once the owner port (V5) exists")
+    )]
+    pub(super) fn for_proved_owner(request: &RequestChat) -> Option<Self> {
+        request.owner_direct_eligible().then(|| Self {
+            chat: request.clone(),
+        })
+    }
 }
 
 /// The `origin` column of a plugin row.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum OriginColumn {
-    /// Empty, absent, or a word other than `dm` and `group`.
+    /// Empty or absent.
     #[default]
     Missing,
     Dm,
     Group,
+    /// Something is there and it is neither word: other text, or not text at all.
+    Unreadable,
 }
 
 /// The provenance columns of one stored row: `sessionKey` and `origin`.
@@ -59,55 +129,56 @@ enum OriginColumn {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RowOrigin {
     chat: ChatKey,
-    /// `sessionKey` holds text, readable or not.
+    /// `sessionKey` holds something, readable or not.
     stamped: bool,
     origin: OriginColumn,
-    /// A provenance column holds something other than text, or the row is not an object.
-    damaged: bool,
 }
 
 impl RowOrigin {
-    /// From the two column texts. An empty text is an absent column.
+    /// From the two column texts. A blank text is an absent column.
     #[must_use]
     pub fn new(session_key: &str, origin: &str) -> Self {
         Self {
             chat: ChatKey::from_session_key(session_key),
             stamped: !js_trim(session_key).is_empty(),
-            origin: match js_to_lower_case(origin).as_str() {
+            origin: match js_to_lower_case(js_trim(origin)).as_str() {
+                "" => OriginColumn::Missing,
                 "dm" => OriginColumn::Dm,
                 "group" => OriginColumn::Group,
-                _ => OriginColumn::Missing,
+                _ => OriginColumn::Unreadable,
             },
-            damaged: false,
         }
     }
 
-    /// From a row as the store reads it (a JSON object keyed by column name). A column that is
-    /// absent or null is missing; one that is not text, or a row that is not an object, is damaged.
+    /// From a row as the store reads it (a JSON object keyed by column name). A column that is absent
+    /// or null is missing; one that is not text is unreadable, and so are both of a row that is not an
+    /// object. What the other column says still counts.
     #[must_use]
     pub fn from_json_row(row: &Value) -> Self {
         let Some(row) = row.as_object() else {
-            return Self::damaged();
+            return Self {
+                chat: ChatKey::unknown(),
+                stamped: true,
+                origin: OriginColumn::Unreadable,
+            };
         };
         let column = |name: &str| match row.get(name) {
             None | Some(Value::Null) => Some(""),
             Some(Value::String(text)) => Some(text.as_str()),
             Some(_) => None,
         };
-        match (column("sessionKey"), column("origin")) {
-            (Some(session_key), Some(origin)) => Self::new(session_key, origin),
-            _ => Self::damaged(),
+        let (session_key, origin) = (column("sessionKey"), column("origin"));
+        let mut read = Self::new(session_key.unwrap_or(""), origin.unwrap_or(""));
+        if session_key.is_none() {
+            read.stamped = true;
         }
+        if origin.is_none() {
+            read.origin = OriginColumn::Unreadable;
+        }
+        read
     }
 
-    fn damaged() -> Self {
-        Self {
-            damaged: true,
-            ..Self::default()
-        }
-    }
-
-    /// Whether the two columns agree on direct versus group. The plugin's backfill allows `dm` with
+    /// Whether the two columns disagree on direct versus group. The plugin's backfill allows `dm` with
     /// `direct` and `group` with `group` or `channel`; a missing origin contradicts nothing.
     fn contradicts(&self) -> bool {
         matches!(
@@ -118,36 +189,65 @@ impl RowOrigin {
     }
 }
 
+/// What a readable key says on its own (R2).
+fn by_key(own: &ChatKey, asked: &ChatKey) -> Relation {
+    if own.kind() == ChatKind::Direct {
+        // Whose chat it is cannot be told when either side has no account (R-RS2-g).
+        if own.same_direct_peer(asked) && !(own.has_account() && asked.has_account()) {
+            Relation::Unknown
+        } else if own == asked {
+            Relation::SameChat
+        } else {
+            Relation::ForeignDirect
+        }
+    } else if own == asked {
+        Relation::SameChat
+    } else if asked.kind() == ChatKind::Direct {
+        Relation::GroupInDirect
+    } else {
+        Relation::OtherGroup
+    }
+}
+
+/// What the `origin` column says on its own, without an owner proof (R9).
+fn by_origin(origin: OriginColumn, asked: ChatKind) -> Relation {
+    match (origin, asked) {
+        (OriginColumn::Dm, ChatKind::Group | ChatKind::Channel) => Relation::ForeignDirect,
+        (OriginColumn::Group, ChatKind::Direct) => Relation::GroupInDirect,
+        _ => Relation::Unknown,
+    }
+}
+
 /// The relation of a row to the chat of a request.
 ///
-/// `owner_direct` is the result of a separate owner proof (R8, RS2-5): the request is a direct chat
-/// with a proved sender who is the agent's owner. It lets a legacy `dm` row with no key count as this
-/// chat and does nothing else. No caller passes `true` before that proof exists.
+/// `owner` is the result of a separate owner proof (R8, RS2-5). It lets a legacy `dm` row with no key
+/// count as this chat and does nothing else.
 ///
 /// The answer restricts; it never grants. The request ACL decides what a request may read, and a
 /// relation is only ever applied to a row the ACL has already shown.
 #[must_use]
-pub fn relation(row: &RowOrigin, request: &ChatKey, owner_direct: bool) -> Relation {
-    if row.damaged || row.contradicts() {
-        return Relation::Unknown;
-    }
-    let own = &row.chat;
-    if own.is_known() {
-        return if request.is_known() && own.as_str() == request.as_str() {
-            Relation::SameChat
-        } else if own.kind() == ChatKind::Direct {
-            Relation::ForeignDirect
-        } else if request.kind() == ChatKind::Direct {
-            Relation::GroupInDirect
+pub fn relation(row: &RowOrigin, request: &RequestChat, owner: Option<&OwnerDirect>) -> Relation {
+    let asked = request.chat();
+    let column = by_origin(row.origin, asked.kind());
+    if row.chat.is_known() {
+        let key = by_key(&row.chat, asked);
+        return if row.contradicts() {
+            key.stricter(column).stricter(Relation::Unknown)
+        } else if row.origin == OriginColumn::Unreadable {
+            key.stricter(Relation::Unknown)
         } else {
-            Relation::OtherGroup
+            key
         };
     }
-    // No readable key: a store from before session keys, or a key of another shape.
-    match (row.origin, request.kind()) {
-        (OriginColumn::Dm, ChatKind::Direct) if owner_direct && !row.stamped => Relation::SameChat,
-        (OriginColumn::Dm, ChatKind::Group | ChatKind::Channel) => Relation::ForeignDirect,
-        (OriginColumn::Group, ChatKind::Direct) => Relation::GroupInDirect,
-        _ => Relation::Unknown,
+    // A key that is there but cannot be read is a doubt of its own.
+    if row.stamped {
+        return column.stricter(Relation::Unknown);
+    }
+    // No key at all: a store from before session keys.
+    let proved = owner.is_some_and(|proof| proof.chat == *request);
+    if proved && row.origin == OriginColumn::Dm && asked.kind() == ChatKind::Direct {
+        Relation::SameChat
+    } else {
+        column
     }
 }

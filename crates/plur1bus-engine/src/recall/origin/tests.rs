@@ -25,8 +25,22 @@ fn chat(session_key: &str) -> ChatKey {
     ChatKey::from_session_key(session_key)
 }
 
+/// A request chat with the parts of a key. Production code can only build one from a request.
+fn asked(session_key: &str) -> RequestChat {
+    RequestChat::of(chat(session_key))
+}
+
 fn rel(session_key: &str, origin: &str, request: &str) -> Relation {
-    relation(&RowOrigin::new(session_key, origin), &chat(request), false)
+    relation(&RowOrigin::new(session_key, origin), &asked(request), None)
+}
+
+/// The relation with an owner proof, as far as the request chat can carry one.
+fn rel_owner(row: &RowOrigin, request: &RequestChat) -> Relation {
+    relation(
+        row,
+        request,
+        OwnerDirect::for_proved_owner(request).as_ref(),
+    )
 }
 
 const DIRECT: &str = "agent:main:telegram:default:direct:alpha";
@@ -35,16 +49,27 @@ const CHANNEL: &str = "agent:main:telegram:default:channel:garden";
 
 // R1: the chat key of a session key.
 
+/// Recorded keys with a segment that has no planned place; the plugin drops it (R-RS2-f).
+const SURPLUS_KEY_OVERRIDES: [&str; 2] = ["t:extra:part:dm:alpha", "agent::a:group:b"];
+
 #[test]
 fn session_keys_match_the_recorded_plugin_vectors() {
     let f = fixtures();
     let cases = f["keys"].as_array().unwrap();
     assert_eq!(cases.len(), 19);
+    let mut overridden = 0;
     for case in cases {
         let got = chat(s(&case["sessionKey"]));
+        if SURPLUS_KEY_OVERRIDES.contains(&s(&case["sessionKey"])) {
+            assert_ne!(got.as_str(), s(&case["chatKey"]), "{case}");
+            assert_eq!(got, ChatKey::unknown(), "{case}");
+            overridden += 1;
+            continue;
+        }
         assert_eq!(got.as_str(), s(&case["chatKey"]), "{case}");
         assert_eq!(kind_name(got.kind()), s(&case["kind"]), "{case}");
     }
+    assert_eq!(overridden, SURPLUS_KEY_OVERRIDES.len());
 }
 
 #[test]
@@ -88,9 +113,10 @@ fn direct_chats_belong_to_a_bot_account_and_groups_span_accounts() {
     let g_two = "agent:other:telegram:two:group:garden";
     assert_eq!(chat(g_one), chat(g_two));
     assert_eq!(rel(g_one, "group", g_two), Relation::SameChat);
-    // A key without an account names the empty account, not every account.
+    // A key without an account names the empty account, not every account. Whose chat it is cannot
+    // be told against the same peer (R-RS2-g).
     assert_eq!(chat("telegram:dm:alpha").as_str(), "telegram::direct:alpha");
-    assert_eq!(rel("telegram:dm:alpha", "dm", one), Relation::ForeignDirect);
+    assert_eq!(rel("telegram:dm:alpha", "dm", one), Relation::Unknown);
 }
 
 #[test]
@@ -192,7 +218,7 @@ fn a_group_and_a_channel_of_one_peer_are_two_chats() {
 #[test]
 fn an_unknown_request_chat_counts_as_foreign() {
     for request in ["", "agent:main:main", "session:abc", "p:dm:"] {
-        let request = chat(request);
+        let request = asked(request);
         assert!(!request.is_known());
         for (key, origin, expected) in [
             (DIRECT, "dm", Relation::ForeignDirect),
@@ -203,8 +229,7 @@ fn an_unknown_request_chat_counts_as_foreign() {
             ("", "", Relation::Unknown),
         ] {
             let row = RowOrigin::new(key, origin);
-            for owner_direct in [false, true] {
-                let got = relation(&row, &request, owner_direct);
+            for got in [relation(&row, &request, None), rel_owner(&row, &request)] {
                 assert_eq!(got, expected, "{key:?} {origin:?}");
                 assert_ne!(got, Relation::SameChat);
             }
@@ -215,7 +240,7 @@ fn an_unknown_request_chat_counts_as_foreign() {
 #[test]
 fn missing_origin_is_unknown_and_never_the_same_chat() {
     for request in [DIRECT, GROUP, CHANNEL, ""] {
-        for origin in ["", "foo", " dm", "dm ", "other"] {
+        for origin in ["", "foo", "other"] {
             let got = rel("", origin, request);
             assert_eq!(got, Relation::Unknown, "{origin:?} in {request:?}");
         }
@@ -223,7 +248,7 @@ fn missing_origin_is_unknown_and_never_the_same_chat() {
 }
 
 #[test]
-fn columns_that_contradict_each_other_are_unknown() {
+fn columns_that_contradict_each_other_are_never_the_same_chat() {
     // The plugin's own backfill (docs/session-key-backfill.md) lets `dm` go with `direct` and
     // `group` with `group` or `channel`, and reports every other pair as an origin conflict.
     for request in [DIRECT, GROUP, CHANNEL, ""] {
@@ -234,10 +259,10 @@ fn columns_that_contradict_each_other_are_unknown() {
             (CHANNEL, "dm"),
             (CHANNEL, "DM"),
         ] {
-            assert_eq!(
-                rel(key, origin, request),
-                Relation::Unknown,
-                "{key} {origin}"
+            let got = rel(key, origin, request);
+            assert!(
+                matches!(got, Relation::Unknown | Relation::ForeignDirect),
+                "{key} {origin} in {request}: {got:?}"
             );
         }
     }
@@ -245,7 +270,6 @@ fn columns_that_contradict_each_other_are_unknown() {
     for (key, origin) in [
         (DIRECT, "dm"),
         (DIRECT, ""),
-        (DIRECT, "other"),
         (GROUP, "group"),
         (GROUP, ""),
         (CHANNEL, "group"),
@@ -257,10 +281,10 @@ fn columns_that_contradict_each_other_are_unknown() {
 
 #[test]
 fn a_column_that_is_not_text_is_unknown() {
-    let request = chat(DIRECT);
+    let request = asked(DIRECT);
     let good = json!({ "sessionKey": DIRECT, "origin": "dm" });
     assert_eq!(
-        relation(&RowOrigin::from_json_row(&good), &request, false),
+        relation(&RowOrigin::from_json_row(&good), &request, None),
         Relation::SameChat
     );
     for row in [
@@ -271,14 +295,32 @@ fn a_column_that_is_not_text_is_unknown() {
         json!("not a row"),
         json!(null),
     ] {
-        let got = relation(&RowOrigin::from_json_row(&row), &request, true);
+        let got = rel_owner(&RowOrigin::from_json_row(&row), &request);
         assert_eq!(got, Relation::Unknown, "{row}");
+    }
+    // A damaged column never hides what the other one says.
+    for (row, expected) in [
+        (
+            json!({ "sessionKey": DIRECT, "origin": 7 }),
+            Relation::ForeignDirect,
+        ),
+        (
+            json!({ "sessionKey": 7, "origin": "dm" }),
+            Relation::ForeignDirect,
+        ),
+        (
+            json!({ "sessionKey": 7, "origin": "group" }),
+            Relation::Unknown,
+        ),
+    ] {
+        let got = relation(&RowOrigin::from_json_row(&row), &asked(GROUP), None);
+        assert_eq!(got, expected, "{row}");
     }
 }
 
 #[test]
 fn plugin_columns_are_read_from_a_row_and_other_fields_are_ignored() {
-    let request = chat(GROUP);
+    let request = asked(GROUP);
     for (row, expected) in [
         (
             json!({ "sessionKey": GROUP, "origin": "group" }),
@@ -304,7 +346,7 @@ fn plugin_columns_are_read_from_a_row_and_other_fields_are_ignored() {
             Relation::ForeignDirect,
         ),
     ] {
-        let got = relation(&RowOrigin::from_json_row(&row), &request, false);
+        let got = relation(&RowOrigin::from_json_row(&row), &request, None);
         assert_eq!(got, expected, "{row}");
     }
 }
@@ -313,43 +355,48 @@ fn plugin_columns_are_read_from_a_row_and_other_fields_are_ignored() {
 
 #[test]
 fn a_legacy_row_is_the_same_chat_only_with_an_owner_proof_in_a_direct_chat() {
-    let direct = chat(DIRECT);
+    let direct = asked(DIRECT);
     let legacy = RowOrigin::new("", "dm");
-    assert_eq!(relation(&legacy, &direct, false), Relation::Unknown);
-    assert_eq!(relation(&legacy, &direct, true), Relation::SameChat);
+    assert_eq!(relation(&legacy, &direct, None), Relation::Unknown);
+    assert_eq!(rel_owner(&legacy, &direct), Relation::SameChat);
     assert_eq!(
-        relation(&RowOrigin::new("", "DM"), &direct, true),
+        rel_owner(&RowOrigin::new("", "DM"), &direct),
         Relation::SameChat
     );
-    // Not in a group, not in a channel, not without a chat.
-    for request in [chat(GROUP), chat(CHANNEL)] {
-        assert_eq!(relation(&legacy, &request, true), Relation::ForeignDirect);
-        assert_eq!(relation(&legacy, &request, false), Relation::ForeignDirect);
+    // Not in a group, not in a channel, not without a chat; a proof made elsewhere counts for nothing.
+    let proof = OwnerDirect::for_proved_owner(&direct);
+    for request in [asked(GROUP), asked(CHANNEL)] {
+        assert_eq!(
+            relation(&legacy, &request, proof.as_ref()),
+            Relation::ForeignDirect
+        );
+        assert_eq!(relation(&legacy, &request, None), Relation::ForeignDirect);
     }
-    assert_eq!(
-        relation(&legacy, &ChatKey::unknown(), true),
-        Relation::Unknown
-    );
+    for request in [
+        asked(""),
+        asked("agent:main:telegram:default:direct:beta"),
+        asked("agent:main:cli:default:direct:alpha"),
+    ] {
+        assert_eq!(
+            relation(&legacy, &request, proof.as_ref()),
+            Relation::Unknown,
+            "{request:?}"
+        );
+    }
     // A legacy group row never becomes the same chat, owner or not.
     let group_row = RowOrigin::new("", "group");
-    assert_eq!(relation(&group_row, &direct, true), Relation::GroupInDirect);
-    assert_eq!(
-        relation(&group_row, &direct, false),
-        Relation::GroupInDirect
-    );
-    assert_eq!(relation(&group_row, &chat(GROUP), true), Relation::Unknown);
-    assert_eq!(
-        relation(&group_row, &chat(CHANNEL), true),
-        Relation::Unknown
-    );
+    assert_eq!(rel_owner(&group_row, &direct), Relation::GroupInDirect);
+    assert_eq!(relation(&group_row, &direct, None), Relation::GroupInDirect);
+    assert_eq!(rel_owner(&group_row, &asked(GROUP)), Relation::Unknown);
+    assert_eq!(rel_owner(&group_row, &asked(CHANNEL)), Relation::Unknown);
 }
 
 #[test]
 fn a_key_that_is_present_but_unreadable_never_takes_the_owner_shortcut() {
-    let direct = chat(DIRECT);
+    let direct = asked(DIRECT);
     for key in [" ", "agent:x:main", "p:a:dm:", "legacy", "session:abc"] {
         let row = RowOrigin::new(key, "dm");
-        let got = relation(&row, &direct, true);
+        let got = rel_owner(&row, &direct);
         // An all-blank key is no key at all; every other text is a stamp that cannot be read.
         let expected = if key.trim().is_empty() {
             Relation::SameChat
@@ -367,7 +414,7 @@ fn no_text_in_a_row_or_a_request_can_make_a_legacy_row_the_same_chat() {
     for request in requests {
         for origin in origins {
             for key in ["", "  "] {
-                let got = relation(&RowOrigin::new(key, origin), &chat(request), false);
+                let got = rel(key, origin, request);
                 assert_ne!(got, Relation::SameChat, "{origin:?} in {request:?}");
             }
         }
@@ -375,23 +422,54 @@ fn no_text_in_a_row_or_a_request_can_make_a_legacy_row_the_same_chat() {
     // A keyed row is the same chat only through an equal key.
     for key in [DIRECT, GROUP, CHANNEL] {
         for request in [DIRECT, GROUP, CHANNEL, "p:a:dm:owner", ""] {
-            let same =
-                relation(&RowOrigin::new(key, ""), &chat(request), false) == Relation::SameChat;
+            let same = rel(key, "", request) == Relation::SameChat;
             assert_eq!(same, chat(key) == chat(request) && chat(key).is_known());
         }
     }
 }
 
+/// R-RS2-i: the proof exists for a known direct chat only, and never for the command line.
 #[test]
 fn only_a_known_direct_chat_can_carry_an_owner_proof() {
-    assert!(chat(DIRECT).owner_direct_eligible());
-    assert!(chat("p:dm:alpha").owner_direct_eligible());
-    for not_direct in [chat(GROUP), chat(CHANNEL), ChatKey::unknown()] {
-        assert!(!not_direct.owner_direct_eligible());
+    for eligible in [DIRECT, "p:a:dm:alpha"] {
+        assert!(asked(eligible).owner_direct_eligible(), "{eligible}");
+        assert!(OwnerDirect::for_proved_owner(&asked(eligible)).is_some());
     }
     // The shared command-line surface is the main session of the host; it is never a person's chat.
-    assert!(!chat("agent:main:cli:default:direct:alpha").owner_direct_eligible());
-    assert!(!chat("cli:dm:alpha").owner_direct_eligible());
+    for other in [
+        GROUP,
+        CHANNEL,
+        "",
+        "agent:main:cli:default:direct:alpha",
+        "cli:default:dm:alpha",
+    ] {
+        assert!(!asked(other).owner_direct_eligible(), "{other}");
+        assert!(
+            OwnerDirect::for_proved_owner(&asked(other)).is_none(),
+            "{other}"
+        );
+    }
+}
+
+/// R-RS2-h: the order is the one of the R7 weights, `foreignDirect` strictest.
+#[test]
+fn the_strictness_order_is_fixed_in_one_place() {
+    let mildest_first = [
+        Relation::SameChat,
+        Relation::GroupInDirect,
+        Relation::OtherGroup,
+        Relation::Unknown,
+        Relation::ForeignDirect,
+    ];
+    for (at, left) in mildest_first.into_iter().enumerate() {
+        for (other, right) in mildest_first.into_iter().enumerate() {
+            assert_eq!(
+                left.stricter(right),
+                mildest_first[at.max(other)],
+                "{left:?} {right:?}"
+            );
+        }
+    }
 }
 
 // The vectors recorded against an installed plugin 7.29.2 engine, as data only.
@@ -402,11 +480,11 @@ fn recorded_single_row_relations() {
     let cases = f["singles"].as_array().unwrap();
     assert_eq!(cases.len(), 168);
     for case in cases {
-        let request = chat(s(&f["sessions"][s(&case["chat"])]));
+        let request = asked(s(&f["sessions"][s(&case["chat"])]));
         let candidate = &f["candidates"][s(&case["name"])];
         let row = RowOrigin::new(s(&candidate[0]), s(&candidate[1]));
         assert_eq!(
-            relation(&row, &request, false).as_str(),
+            relation(&row, &request, None).as_str(),
             s(&case["relation"]),
             "{case}"
         );
@@ -414,9 +492,12 @@ fn recorded_single_row_relations() {
 }
 
 /// Recorded boundary cases where the plugin trusts a card whose two columns disagree.
-/// The Harness answers `unknown` for both (R-RS2-c); everything else must equal the recording.
-const CONTRADICTION_OVERRIDES: [(&str, &str); 2] =
-    [("direct-direct", "unknown"), ("direct-group", "unknown")];
+/// The Harness takes the strictest answer of both columns (R-RS2-h); everything else must equal the
+/// recording.
+const CONTRADICTION_OVERRIDES: [(&str, &str); 2] = [
+    ("direct-direct", "unknown"),
+    ("direct-group", "foreignDirect"),
+];
 
 #[test]
 fn recorded_boundary_relations() {
@@ -429,14 +510,20 @@ fn recorded_boundary_relations() {
             continue;
         };
         let entry = &case["entry"];
-        let request = chat(s(&f["sessions"][s(&case["chat"])]));
+        let request = asked(s(&f["sessions"][s(&case["chat"])]));
         let row = RowOrigin::new(s(&entry["sessionKey"]), s(&entry["origin"]));
-        let owner = case["options"]["ownerDirect"].as_bool().unwrap_or_default();
-        let got = relation(&row, &request, owner).as_str();
+        let got = if case["options"]["ownerDirect"].as_bool().unwrap_or_default() {
+            rel_owner(&row, &request)
+        } else {
+            relation(&row, &request, None)
+        }
+        .as_str();
         let id = s(&entry["id"]);
         match CONTRADICTION_OVERRIDES.iter().find(|(name, _)| *name == id) {
             Some((_, expected)) => {
-                assert_ne!(got, s(&item[1]), "{case}");
+                if *expected != s(&item[1]) {
+                    assert_ne!(got, s(&item[1]), "{case}");
+                }
                 assert_eq!(got, *expected, "{case}");
                 overridden += 1;
             }
@@ -446,4 +533,151 @@ fn recorded_boundary_relations() {
     }
     assert_eq!(compared, 27);
     assert_eq!(overridden, CONTRADICTION_OVERRIDES.len());
+}
+
+// R-RS2-f: nothing of a key is dropped silently.
+
+#[test]
+fn a_key_with_a_surplus_or_empty_segment_names_no_chat() {
+    for key in [
+        "agent:main:telegram:a:b:direct:55",
+        "agent:main:telegram:a:zzz:qqq:direct:55",
+        "agent:main:telegram:a:b:group:garden",
+        "agent:main:telegram:a:b:channel:garden",
+        "telegram::group:garden",
+        "telegram::direct:55",
+        "agent:main:agent:other:telegram:a:direct:55",
+    ] {
+        assert_eq!(chat(key), ChatKey::unknown(), "{key}");
+        let got = rel(key, "", "agent:main:telegram:a:direct:55");
+        assert_eq!(got, Relation::Unknown, "{key}");
+    }
+    // One account segment is the planned form, for a group key too.
+    assert_eq!(
+        chat("agent:main:telegram:a:group:garden").as_str(),
+        "telegram:group:garden"
+    );
+}
+
+#[test]
+fn an_unreadable_key_is_never_milder_than_unknown() {
+    let surplus = "agent:main:telegram:a:b:direct:55";
+    for request in [DIRECT, GROUP, CHANNEL, ""] {
+        for origin in ["", "group", "dm", "cron"] {
+            let got = rel(surplus, origin, request);
+            let in_group = request == GROUP || request == CHANNEL;
+            let expected = if origin == "dm" && in_group {
+                Relation::ForeignDirect
+            } else {
+                Relation::Unknown
+            };
+            assert_eq!(got, expected, "{origin:?} in {request:?}");
+        }
+    }
+}
+
+// R-RS2-g: a direct chat without an account is never the same chat.
+
+#[test]
+fn a_direct_key_without_an_account_is_never_the_same_chat() {
+    const WITH: &str = "agent:main:telegram:a:direct:55";
+    const WITHOUT: &str = "agent:main:telegram:direct:55";
+    for (card, request) in [(WITHOUT, WITH), (WITH, WITHOUT), (WITHOUT, WITHOUT)] {
+        for origin in ["", "dm"] {
+            assert_eq!(
+                rel(card, origin, request),
+                Relation::Unknown,
+                "{card} in {request}"
+            );
+        }
+    }
+    // Where the account decides nothing, the card stays a foreign direct chat.
+    for request in [GROUP, CHANNEL, "agent:main:telegram:a:direct:56"] {
+        assert_eq!(
+            rel(WITHOUT, "dm", request),
+            Relation::ForeignDirect,
+            "{request}"
+        );
+    }
+}
+
+// R-RS2-h: a contradiction never makes an answer milder.
+
+/// The order of the R7 weights, mildest first, written out a second time.
+fn strictness(relation: Relation) -> u8 {
+    match relation {
+        Relation::SameChat => 0,
+        Relation::GroupInDirect => 1,
+        Relation::OtherGroup => 2,
+        Relation::Unknown => 3,
+        Relation::ForeignDirect => 4,
+    }
+}
+
+#[test]
+fn a_contradiction_gives_the_strictest_relation_of_both_columns_at_least_unknown() {
+    const OTHER_DIRECT: &str = "agent:main:telegram:default:direct:beta";
+    for (key, origin, request, expected) in [
+        (DIRECT, "group", DIRECT, Relation::Unknown),
+        (DIRECT, "group", GROUP, Relation::ForeignDirect),
+        (DIRECT, "group", CHANNEL, Relation::ForeignDirect),
+        (DIRECT, "group", OTHER_DIRECT, Relation::ForeignDirect),
+        (DIRECT, "group", "", Relation::ForeignDirect),
+        (GROUP, "dm", GROUP, Relation::ForeignDirect),
+        (GROUP, "dm", CHANNEL, Relation::ForeignDirect),
+        (GROUP, "dm", DIRECT, Relation::Unknown),
+        (GROUP, "dm", "", Relation::Unknown),
+        (CHANNEL, "dm", CHANNEL, Relation::ForeignDirect),
+        (CHANNEL, "dm", DIRECT, Relation::Unknown),
+    ] {
+        assert_eq!(
+            rel(key, origin, request),
+            expected,
+            "{key} {origin} in {request}"
+        );
+    }
+}
+
+#[test]
+fn no_origin_word_makes_a_keyed_row_milder_than_its_key_alone() {
+    for key in [DIRECT, GROUP, CHANNEL, "agent:main:telegram:direct:alpha"] {
+        for request in [DIRECT, GROUP, CHANNEL, ""] {
+            let alone = strictness(rel(key, "", request));
+            for origin in ["dm", "group", "DM", " group ", "cron", "main", "d m"] {
+                let got = strictness(rel(key, origin, request));
+                assert!(got >= alone, "{key} {origin:?} in {request:?}");
+            }
+        }
+    }
+}
+
+// R-RS2-o: the origin column is trimmed, and a word it cannot read is never the same chat.
+
+#[test]
+fn a_padded_origin_counts_like_the_bare_word() {
+    for padded in [" dm", "dm ", "\u{a0}DM\u{feff}", "\tdm\n"] {
+        assert_eq!(
+            rel(GROUP, padded, GROUP),
+            Relation::ForeignDirect,
+            "{padded:?}"
+        );
+        assert_eq!(
+            rel("", padded, GROUP),
+            Relation::ForeignDirect,
+            "{padded:?}"
+        );
+    }
+    assert_eq!(rel(DIRECT, " group ", DIRECT), Relation::Unknown);
+    assert_eq!(rel(DIRECT, "   ", DIRECT), Relation::SameChat);
+}
+
+#[test]
+fn an_unknown_origin_word_is_unknown_and_never_the_same_chat() {
+    for word in ["cron", "other", "owner", "direct", "d m"] {
+        assert_eq!(rel(DIRECT, word, DIRECT), Relation::Unknown, "{word}");
+        assert_eq!(rel(GROUP, word, GROUP), Relation::Unknown, "{word}");
+        assert_eq!(rel(GROUP, word, DIRECT), Relation::Unknown, "{word}");
+        assert_eq!(rel(DIRECT, word, GROUP), Relation::ForeignDirect, "{word}");
+        assert_eq!(rel("", word, GROUP), Relation::Unknown, "{word}");
+    }
 }

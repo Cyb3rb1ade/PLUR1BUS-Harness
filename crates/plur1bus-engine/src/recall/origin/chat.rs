@@ -1,10 +1,35 @@
-//! The chat a session key or a request names, and its comparison key (R1).
+//! The chat a session key or a request names, and its parts (R1).
 //!
 //! The key follows plugin 7.29.3 `chatContextFromSessionKey` (`lib/recall-context.js`): an `agent:<id>:`
 //! prefix, a trailing `:thread:…` and a trailing `:topic:…` are not part of the chat, `dm` means
 //! `direct`, a direct chat belongs to one bot account (`<provider>:<account>:direct:<peer>`) and a group
 //! or channel is the same for every account (`<provider>:<group|channel>:<peer>`). The whole key is
 //! trimmed and lower-cased the way JavaScript does it, so a stored key and a request compare equal.
+//!
+//! One thing is stricter than the plugin, which reads only the second segment before the kind word:
+//! a key with more than one segment between the provider and the kind word, or with an empty one,
+//! names no chat (R-RS2-f). Nothing before the kind word is dropped silently.
+//!
+//! A card's chat ([`ChatKey`]) and the asking chat ([`RequestChat`]) are different types (R-RS2-p). The
+//! first is read from stored text. The second is built only from the request context the host proved,
+//! so no free text can stand in for it.
+//!
+//! ```compile_fail,E0308
+//! use plur1bus_engine::recall::origin::{relation, ChatKey, RowOrigin};
+//!
+//! let claimed = ChatKey::from_session_key("agent:main:telegram:bot:direct:alpha");
+//! relation(&RowOrigin::new("", "dm"), &claimed, None);
+//! ```
+//!
+//! The same call with the request type compiles:
+//!
+//! ```no_run
+//! use plur1bus_engine::recall::origin::{relation, RequestChat, RowOrigin};
+//!
+//! fn ask(asked: &RequestChat) {
+//!     relation(&RowOrigin::new("", "dm"), asked, None);
+//! }
+//! ```
 //!
 //! What the Harness sends as `chat.id` is the id of the channel adapter (`packages/channels-*/src/channel.ts`).
 //! It equals a plugin peer only where both are the same text. Adapters append their thread to it
@@ -53,25 +78,29 @@ impl ChatKind {
     }
 }
 
-/// A chat, as far as it can be told: a kind and the key two chats are compared by.
+/// The chat a stored card names, as far as it can be told.
 ///
-/// An unknown chat has an empty key and is equal only to another unknown chat; relations never treat
-/// that equality as "the same chat".
+/// Two chats are the same only if kind, provider, account and peer are each equal (R-RS2-q); the key
+/// text is for traces and recorded vectors. The account is part of a direct chat only. An unknown chat
+/// has no parts, and relations never treat two of them as "the same chat".
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ChatKey {
     kind: ChatKind,
+    provider: String,
+    account: String,
+    peer: String,
     key: String,
 }
 
 impl ChatKey {
-    /// No chat. Reads of it are foreign to every card (R-RS2-c).
+    /// No chat.
     #[must_use]
     pub fn unknown() -> Self {
         Self::default()
     }
 
     /// The chat of a plugin session key (R1). Anything that does not name a chat gives
-    /// [`Self::unknown`]: empty, no kind word, no peer, or a key of another shape.
+    /// [`Self::unknown`]: empty, no kind word, no peer, or a segment that has no planned place.
     #[must_use]
     pub fn from_session_key(session_key: &str) -> Self {
         let lowered = js_to_lower_case(js_trim(session_key));
@@ -89,48 +118,32 @@ impl ChatKey {
         };
         let peer = parts[at + 1..].join(":");
         let provider = parts[0];
+        // `<provider>:<kind>` or `<provider>:<account>:<kind>`, nothing else (R-RS2-f).
+        let account = match parts[1..at] {
+            [] => "",
+            [account] if !account.is_empty() => account,
+            _ => return Self::unknown(),
+        };
         if provider.is_empty() || peer.is_empty() {
             return Self::unknown();
         }
-        let account = if at >= 2 { parts[1] } else { "" };
         Self::compose(kind, provider, account, &peer)
-    }
-
-    /// The chat of a request, from its proved principal (R1). Only a proved principal names a chat;
-    /// an inferred one, a missing channel or chat id, a kind other than `direct`, `dm`, `group`,
-    /// `channel`, or a provider or account with a colon gives [`Self::unknown`].
-    #[must_use]
-    pub fn from_request(request: &RequestContext) -> Self {
-        if request.trust() != "proved" {
-            return Self::unknown();
-        }
-        let Some(kind) = ChatKind::from_word(request.chat_kind_wire()) else {
-            return Self::unknown();
-        };
-        let text = |value: &str| js_to_lower_case(js_trim(value));
-        let (provider, account, peer) = (
-            text(request.channel()),
-            text(request.account_id()),
-            text(request.chat_id()),
-        );
-        if provider.is_empty() || peer.is_empty() || provider.contains(':') {
-            return Self::unknown();
-        }
-        // The account is part of a direct key only; a colon in it would let a key read as another one.
-        if kind == ChatKind::Direct && account.contains(':') {
-            return Self::unknown();
-        }
-        Self::compose(kind, &provider, &account, &peer)
     }
 
     fn compose(kind: ChatKind, provider: &str, account: &str, peer: &str) -> Self {
         // Direct chats are per bot account. A group or channel is one chat for every account.
-        let key = if kind == ChatKind::Direct {
-            format!("{provider}:{account}:direct:{peer}")
+        let (account, key) = if kind == ChatKind::Direct {
+            (account, format!("{provider}:{account}:direct:{peer}"))
         } else {
-            format!("{provider}:{}:{peer}", kind.as_str())
+            ("", format!("{provider}:{}:{peer}", kind.as_str()))
         };
-        Self { kind, key }
+        Self {
+            kind,
+            provider: provider.to_owned(),
+            account: account.to_owned(),
+            peer: peer.to_owned(),
+            key,
+        }
     }
 
     /// The kind of chat.
@@ -139,7 +152,7 @@ impl ChatKey {
         self.kind
     }
 
-    /// The comparison key; empty for an unknown chat.
+    /// The key text; empty for an unknown chat. Never compare chats by it.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.key
@@ -151,6 +164,95 @@ impl ChatKey {
         self.kind != ChatKind::Unknown
     }
 
+    /// Whether both are direct chats of one peer at one provider, so only the account can tell them apart.
+    pub(super) fn same_direct_peer(&self, other: &Self) -> bool {
+        self.kind == ChatKind::Direct
+            && other.kind == ChatKind::Direct
+            && self.provider == other.provider
+            && self.peer == other.peer
+    }
+
+    /// Whether this chat names a bot account. Only direct chats carry one.
+    pub(super) fn has_account(&self) -> bool {
+        !self.account.is_empty()
+    }
+}
+
+/// The chat of the request that is asking. Built only from the proved request context.
+///
+/// ```compile_fail,E0599
+/// use plur1bus_engine::recall::origin::RequestChat;
+///
+/// let claimed = RequestChat::from_session_key("agent:main:telegram:bot:direct:alpha");
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequestChat {
+    chat: ChatKey,
+}
+
+impl RequestChat {
+    /// The chat of a request, from its proved principal (R1). Only a proved principal names a chat.
+    /// An inferred one, a missing channel or chat id, a kind other than `direct`, `dm`, `group`,
+    /// `channel`, a provider with a colon, and a direct chat without an account or with a colon in it
+    /// give an unknown chat, which no card is the same chat as.
+    #[must_use]
+    pub fn from_request(request: &RequestContext) -> Self {
+        let unknown = Self {
+            chat: ChatKey::unknown(),
+        };
+        if request.trust() != "proved" {
+            return unknown;
+        }
+        let Some(kind) = ChatKind::from_word(request.chat_kind_wire()) else {
+            return unknown;
+        };
+        let text = |value: &str| js_to_lower_case(js_trim(value));
+        let (provider, account, peer) = (
+            text(request.channel()),
+            text(request.account_id()),
+            text(request.chat_id()),
+        );
+        if provider.is_empty() || peer.is_empty() || provider.contains(':') {
+            return unknown;
+        }
+        // The account is part of a direct chat only: without one it is not known whose chat this is
+        // (R-RS2-g), and a colon in it would let a key read as another one.
+        if kind == ChatKind::Direct && (account.is_empty() || account.contains(':')) {
+            return unknown;
+        }
+        Self {
+            chat: ChatKey::compose(kind, &provider, &account, &peer),
+        }
+    }
+
+    /// A request chat with the parts of a key, for tests of the relation alone.
+    #[cfg(test)]
+    pub(super) fn of(chat: ChatKey) -> Self {
+        Self { chat }
+    }
+
+    pub(super) fn chat(&self) -> &ChatKey {
+        &self.chat
+    }
+
+    /// The kind of chat.
+    #[must_use]
+    pub fn kind(&self) -> ChatKind {
+        self.chat.kind
+    }
+
+    /// The key text; empty for an unknown chat.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.chat.key
+    }
+
+    /// Whether a chat is named.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        self.chat.is_known()
+    }
+
     /// Whether this chat may carry an owner proof at all (R8, the structural part only).
     ///
     /// True for a known direct chat that is not the shared command-line surface, which stands for the
@@ -159,7 +261,7 @@ impl ChatKey {
     /// a key, a name or a transport's text proves that.
     #[must_use]
     pub fn owner_direct_eligible(&self) -> bool {
-        self.kind == ChatKind::Direct && !self.key.starts_with("cli:")
+        self.chat.kind == ChatKind::Direct && self.chat.provider != "cli"
     }
 }
 
