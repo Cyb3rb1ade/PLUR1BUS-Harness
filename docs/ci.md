@@ -355,6 +355,14 @@ Every `ci.yml` job has an explicit budget; new Core shards allow 20 minutes per 
 justify changing them. The [P5 handoff](handoffs/2026-10-21-gp5-p5-core-shards.md) lists all budgets, the global Top 20,
 the measured partition and its limits. The projected balance is not a hosted before/after result.
 
+**Cargo features in the Rust shards.** The Linux shards (`ubuntu-24.04`, gated through `rust-workspace`) build and test
+with the features `linuxFeatures` in `scripts/ci/rust-workspace-shards.mjs` lists for them; today that is
+`plur1bus-engine/testkit`, which only adds fixtures and optional observers, so the engine shard uses one build for all
+its tests. The macOS and Windows legs keep the default features. `scripts/ci/cargo-features.test.mjs` fails when a
+workspace feature is on in no Linux shard, when the workflow stops passing the list to Cargo, and when a shipped build or
+a non-dev dependency turns `testkit` on. `plur1bus-engine/real-models` is its one recorded gap: those targets need the
+pinned model files and run in no CI job. `unit`'s Clippy run uses the default features.
+
 The Rust engine crate (`crates/plur1bus-engine`, RE-00, PR #759) brings the Lance, DataFusion and Arrow closure into the
 workspace build. `unit (ubuntu-24.04)` took 20 min 45 s on `main` (scheduled run 40077418934, head 955161d3) and
 36 min 08 s on the PR's first run with a cold cache for that closure (run 40060694169), within the 65-minute job
