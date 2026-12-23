@@ -236,7 +236,8 @@ fn snapshot(root: &Path) -> Value {
 /// What the Core's journal replay counts as handled; anything else keeps the line.
 fn handled(result: &Value) -> bool {
     result["reason"] == "duplicate-turn"
-        || (result.get("reason").is_none() && result["stored"].as_u64().unwrap() > 0)
+        || (result.get("reason").is_none()
+            && result["stored"].as_u64().unwrap() + result["skipped"].as_u64().unwrap() > 0)
 }
 /// Redeliver: the line drains at the first delivery and the turn is there exactly once.
 fn assert_drained_once(case: &str, root: &Path, engine: &ProcessEngine, line: &TurnRecord) {
@@ -329,15 +330,18 @@ enum Change {
     Superseded,
     Retrieved,
 }
-fn change(root: &Path, engine: &ProcessEngine, change: Change) {
-    let row = rows(root, "agent").remove(0);
+fn change(root: &Path, engine: &ProcessEngine, change: Change) -> String {
+    let row = rows(root, "agent")
+        .into_iter()
+        .find(|row| row.text == USER)
+        .unwrap();
     if matches!(change, Change::Forgotten) {
         let turn = serde_json::to_value(live(root)).unwrap();
         let request = json!({"id":row.id,"p":turn["principal"],"a":turn["agent"]});
         methods::dispatch(engine, "engine.memory.forget", &request, &Cancel::never())
             .map_err(|error| error.reason)
             .unwrap();
-        return;
+        return row.id;
     }
     let store = Store::open(&root.join("db/current/agent"), OpenMode::ReadWrite, None).unwrap();
     if matches!(change, Change::Archived) {
@@ -347,7 +351,7 @@ fn change(root: &Path, engine: &ProcessEngine, change: Change) {
             ..RowFilter::default()
         };
         assert_eq!(store.archive_gc_row(&filter, &row).unwrap(), 1);
-        return;
+        return row.id;
     }
     let later = row.updated_at.as_f64().unwrap() + 1.0;
     let patch = match change {
@@ -369,11 +373,24 @@ fn change(root: &Path, engine: &ProcessEngine, change: Change) {
         },
     };
     store.patch(&row.id, &patch).unwrap();
+    row.id
+}
+
+/// The rows of `now` that `before` does not hold; every row of `before` is there unchanged.
+fn added(case: &str, before: &Value, now: &Value) -> Vec<String> {
+    let (before, now) = (before.as_array().unwrap(), now.as_array().unwrap());
+    for row in before {
+        assert!(now.contains(row), "{case}: changed or gone: {}", row["id"]);
+    }
+    now.iter()
+        .filter(|row| !before.contains(row))
+        .map(|row| row["text"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 /// A row that somebody forgot, archived, edited, superseded or read since is not this turn's
-/// any more: it stays exactly as it is, no redelivery writes it anew, and the line still
-/// leaves the journal. The rest of the turn is dropped, as for every such row (RE-D156).
+/// any more: it stays exactly as it is and no redelivery writes its text anew. The rest of
+/// the turn is captured, and the line leaves the journal.
 #[test]
 fn a_row_changed_since_is_never_taken_back_or_written_anew() {
     for changed in [
@@ -390,14 +407,20 @@ fn a_row_changed_since_is_never_taken_back_or_written_anew() {
                 let root = scratch.path();
                 // The record is retained, so the change can come before anything settles it.
                 let engine = cut_off(root, &live(root), after, false);
-                change(root, &engine, changed);
-                let before = snapshot(root);
+                let id = change(root, &engine, changed);
+                let stored = |root: &Path| {
+                    let mut all = rows(root, "agent");
+                    let at = all.iter().position(|row| row.id == id).expect("kept");
+                    let row = serde_json::to_value(all.remove(at)).unwrap();
+                    (row, all.into_iter().map(|row| row.text).collect::<Vec<_>>())
+                };
+                let (before, _) = stored(root);
                 let mut last = Value::Null;
                 for _ in 0..2 {
                     last = capture(&engine, line(root));
                 }
                 assert!(handled(&last), "{case}: {last}");
-                assert_eq!(snapshot(root), before, "{case}");
+                assert_eq!(stored(root), (before, vec![ASSISTANT.into()]), "{case}");
                 assert_eq!(pending_admissions(root), 0, "{case}");
             }
         }
@@ -432,7 +455,373 @@ fn an_abort_leaves_a_row_forgotten_during_the_turn() {
         let kept = snapshot(root);
         assert_eq!(kept[0]["status"], "deleted", "{case}");
         assert!(handled(&capture(&engine, line(root))), "{case}");
-        assert_eq!(snapshot(root), kept, "{case}");
+        assert_eq!(added(case, &kept, &snapshot(root)), [ASSISTANT], "{case}");
+        assert_eq!(capture(&engine, line(root))["reason"], "duplicate-turn");
+    }
+}
+
+/// How a row without an owner, planned by a turn whose record is gone, differs from what
+/// the capture wrote. Only the replay WAL still names it; no digest is left.
+fn retirements() -> Vec<(&'static str, bool, Option<crate::store::RowPatch>)> {
+    use crate::store::RowPatch;
+    let status = |status: &str| RowPatch {
+        status: Some(status.into()),
+        ..RowPatch::default()
+    };
+    vec![
+        ("forgotten", true, None),
+        // A restored backup brings the row back while its deletion record stays.
+        (
+            "forgotten and restored",
+            true,
+            Some(RowPatch {
+                status: Some("active".into()),
+                epistemic_status: Some("observed".into()),
+                ..RowPatch::default()
+            }),
+        ),
+        ("archived", false, Some(status("archived"))),
+        ("deleted", false, Some(status("deleted"))),
+        ("superseded", false, Some(status("superseded"))),
+        (
+            "invalidated",
+            false,
+            Some(RowPatch {
+                epistemic_status: Some("invalidated".into()),
+                ..RowPatch::default()
+            }),
+        ),
+        (
+            "edited text",
+            false,
+            Some(RowPatch {
+                text: Some("Somebody wrote this instead.".into()),
+                ..RowPatch::default()
+            }),
+        ),
+        (
+            "edited importance",
+            false,
+            Some(RowPatch {
+                importance: Some(0.95),
+                ..RowPatch::default()
+            }),
+        ),
+        (
+            "moved to another scope",
+            false,
+            Some(RowPatch {
+                scope: Some("workspace".into()),
+                ..RowPatch::default()
+            }),
+        ),
+        (
+            "moved to another run",
+            false,
+            Some(RowPatch {
+                source_turn_id: Some("another-run".into()),
+                ..RowPatch::default()
+            }),
+        ),
+        (
+            "stored by another agent",
+            false,
+            Some(RowPatch {
+                stored_by: Some("other".into()),
+                ..RowPatch::default()
+            }),
+        ),
+        (
+            "bound to a workspace",
+            false,
+            Some(RowPatch {
+                workspace_key: Some("workspace:v1:fixture".into()),
+                ..RowPatch::default()
+            }),
+        ),
+        (
+            "touched",
+            false,
+            Some(RowPatch {
+                updated_at: Some(1_768_305_600_001.0),
+                ..RowPatch::default()
+            }),
+        ),
+        (
+            "refined",
+            false,
+            Some(RowPatch {
+                importance_status: Some("done".into()),
+                ..RowPatch::default()
+            }),
+        ),
+        ("edited in a column the engine does not show", false, None),
+    ]
+}
+/// Reopen the settled turn in the replay journal, as an earlier interruption left it.
+fn unsettle(root: &Path, ids: &[String]) {
+    let path = root.join("db/_capture-turns/agent.json");
+    let mut journal: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let entries = journal["entries"].as_array_mut().unwrap();
+    assert_eq!(entries.len(), 1);
+    entries[0]["pending"] = json!(ids);
+    fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
+}
+
+fn edit_session_key(root: &Path, id: &str) {
+    let path = root.join("db/current/agent");
+    let filter = format!("id = '{id}'");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(path.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        let edited = table
+            .update()
+            .only_if(filter)
+            .column("sessionKey", "'somebody'")
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(edited.rows_updated, 1);
+    });
+}
+
+/// Without an owner and without a record only the replay WAL names the rows of an unsettled
+/// turn. Untouched ones are replaced; a changed one stays as it is, its text is left out, and
+/// the turn is finished at once instead of being refused until its entry expires.
+#[test]
+fn a_replay_leaves_every_ownerless_row_changed_since() {
+    for (name, forget, patch) in retirements() {
+        for changed in [USER, ASSISTANT] {
+            for present in [true, false] {
+                let case = format!("{name}, {changed}, other row there: {present}");
+                let scratch = scratch();
+                let root = scratch.path();
+                // No row is ever a duplicate: only the planned rows can keep a text out.
+                let engine =
+                    ProcessEngine::new(host_with_threshold(root, 1.01), Some(Seam::FlatEmbedder))
+                        .unwrap();
+                assert_eq!(capture(&engine, ownerless(root))["stored"], 2, "{case}");
+                let all = rows(root, "agent");
+                let ids = all.iter().map(|row| row.id.clone()).collect::<Vec<_>>();
+                let row = all.iter().find(|row| row.text == changed).unwrap();
+                let other = all.iter().find(|row| row.text != changed).unwrap();
+                assert!(row.owner_user_id.is_empty() && row.agent_id.is_empty());
+                if forget {
+                    let turn = serde_json::to_value(ownerless(root)).unwrap();
+                    let request = json!({"id":row.id,"p":turn["principal"],"a":turn["agent"]});
+                    methods::dispatch(&engine, "engine.memory.forget", &request, &Cancel::never())
+                        .map_err(|error| error.reason)
+                        .unwrap();
+                }
+                let store =
+                    Store::open(&root.join("db/current/agent"), OpenMode::ReadWrite, None).unwrap();
+                if let Some(patch) = &patch {
+                    store.patch(&row.id, patch).unwrap();
+                }
+                if name.starts_with("edited in a column") {
+                    edit_session_key(root, &row.id);
+                }
+                if !present {
+                    store.delete(&[other.id.as_str()]).unwrap();
+                }
+                let before = serde_json::to_value(store.get(&row.id).unwrap().unwrap()).unwrap();
+                drop(store);
+                unsettle(root, &ids);
+
+                let replay = capture(&engine, ownerless(root));
+                assert_eq!(replay, json!({"stored":1,"skipped":1}), "{case}");
+                let now = rows(root, "agent");
+                assert_eq!(now.len(), 2, "{case}: {:?}", texts(root));
+                let kept = now.iter().find(|now| now.id == row.id).unwrap();
+                assert_eq!(serde_json::to_value(kept).unwrap(), before, "{case}");
+                let new = now.iter().find(|now| now.id != row.id).unwrap();
+                assert_eq!(new.text, other.text, "{case}");
+                assert_eq!(new.status, "active", "{case}");
+                assert_eq!(
+                    capture(&engine, ownerless(root))["reason"],
+                    "duplicate-turn"
+                );
+                assert_eq!(pending_admissions(root), 0, "{case}");
+            }
+        }
+    }
+}
+
+/// What was deleted is only known from the registry. While it cannot be read, nothing is
+/// replaced and nothing written; the turn stays planned.
+#[test]
+fn a_replay_waits_for_a_readable_deletion_registry() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = cut_off(root, &ownerless(root), 1, true);
+    let before = snapshot(root);
+    let registry = crate::store::tombstone::TombstoneRegistry::new(&root.join("db"), "agent")
+        .unwrap()
+        .path()
+        .to_path_buf();
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(&registry, "not a record\n{}\n").unwrap();
+    assert!(!handled(&capture(&engine, ownerless(root))));
+    assert_eq!(snapshot(root), before);
+    fs::remove_file(&registry).unwrap();
+    assert_drained_once("readable again", root, &engine, &ownerless(root));
+}
+
+/// Of a message stored in parts, one changed part keeps the others: none is removed, and a
+/// part that was never written is captured now. Only where the changed row no longer tells
+/// which part it was, a missing part is left out rather than the changed one brought back.
+#[test]
+fn a_replay_leaves_the_rows_of_a_message_with_a_changed_part() {
+    const REWRITTEN: &str = "Somebody wrote this instead.";
+    for rewritten in [false, true] {
+        for missing in [false, true] {
+            let case = format!("rewritten {rewritten}, last part missing {missing}");
+            let scratch = scratch();
+            let root = scratch.path();
+            let engine =
+                ProcessEngine::new(host_with_threshold(root, 1.01), Some(Seam::FlatEmbedder))
+                    .unwrap();
+            assert!(handled(&capture(&engine, long(root, ownerless))), "{case}");
+            let all = rows(root, "agent");
+            let mut parts = all.iter().filter(|row| !row.chunk_group_id.is_empty());
+            let (changed, gone) = (parts.next().unwrap(), parts.next().unwrap());
+            let store =
+                Store::open(&root.join("db/current/agent"), OpenMode::ReadWrite, None).unwrap();
+            let patch = crate::store::RowPatch {
+                status: Some("archived".into()),
+                text: rewritten.then(|| REWRITTEN.into()),
+                ..Default::default()
+            };
+            store.patch(&changed.id, &patch).unwrap();
+            if missing {
+                store.delete(&[gone.id.as_str()]).unwrap();
+            }
+            drop(store);
+            let before = snapshot(root);
+            unsettle(
+                root,
+                &all.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+            );
+            let replay = capture(&engine, long(root, ownerless));
+            assert!(handled(&replay), "{case}: {replay}");
+            let new = added(&case, &before, &snapshot(root));
+            if missing && !rewritten {
+                assert_eq!(new, [gone.text.as_str()], "{case}");
+            } else {
+                assert!(new.is_empty(), "{case}: {new:?}");
+            }
+        }
+    }
+}
+
+/// The same when the abort itself finds the changed part: it takes none of that message's
+/// rows back, and the redelivery adds the parts that were never written.
+#[test]
+fn an_abort_leaves_the_rows_of_a_message_with_a_changed_part() {
+    let whole = texts(scratch_whole().path());
+    for (case, line) in LINES {
+        let scratch = scratch();
+        let root = scratch.path();
+        let archived = root.to_path_buf();
+        let archive: AtDeath = Box::new(move || {
+            let store = Store::open(
+                &archived.join("db/current/agent"),
+                OpenMode::ReadWrite,
+                None,
+            )
+            .unwrap();
+            let patch = crate::store::RowPatch {
+                status: Some("archived".into()),
+                ..Default::default()
+            };
+            store
+                .patch(&rows(&archived, "agent").remove(0).id, &patch)
+                .unwrap();
+        });
+        let turn = long(root, live);
+        let (engine, _, first) = cut_off_with(root, &turn, after_rows(3), true, Some(archive));
+        assert_eq!(first["stored"], 0, "{case}: {first}");
+        let kept = snapshot(root);
+        assert_eq!(kept.as_array().unwrap().len(), 3, "{case}");
+        assert!(handled(&capture(&engine, long(root, line))), "{case}");
+        let new = added(case, &kept, &snapshot(root));
+        assert_eq!(new.len(), whole.len() - 3, "{case}: {new:?}");
+        assert_eq!(texts(root), whole, "{case}");
+    }
+}
+
+/// A finished turn of the same run, whatever became of its rows, is nobody's obstacle.
+#[test]
+fn a_changed_row_of_another_turn_with_the_same_run_does_not_block() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = reopen(root);
+    let mut value = serde_json::to_value(ownerless(root)).unwrap();
+    value["messages"] = json!([{"role":"user","content":"An earlier turn of the very same run."}]);
+    assert_eq!(
+        capture(&engine, serde_json::from_value(value).unwrap())["stored"],
+        1
+    );
+    let finished = rows(root, "agent").remove(0);
+    let store = Store::open(&root.join("db/current/agent"), OpenMode::ReadWrite, None).unwrap();
+    let patch = crate::store::RowPatch {
+        status: Some("archived".into()),
+        ..Default::default()
+    };
+    store.patch(&finished.id, &patch).unwrap();
+    drop(store);
+    engine.close(None).unwrap();
+    drop(engine);
+    let engine = {
+        let (engine, _, _) = cut_off_with(root, &ownerless(root), after_rows(2), true, None);
+        engine
+    };
+    assert_eq!(rows(root, "agent").len(), 2);
+    assert!(handled(&capture(&engine, ownerless(root))));
+    assert_eq!(rows(root, "agent").len(), 3);
+    assert_eq!(
+        capture(&engine, ownerless(root))["reason"],
+        "duplicate-turn"
+    );
+}
+
+/// What an earlier version left behind: rows that name their owner, planned by a turn whose
+/// record is gone. They stay their owner's; whoever repeats the turn only adds what is missing.
+#[test]
+fn rows_an_earlier_version_left_planned_no_longer_hold_the_line() {
+    for missing in [false, true] {
+        for (key, line) in LINES {
+            let case = format!("{key}, second row missing: {missing}");
+            let scratch = scratch();
+            let root = scratch.path();
+            let engine =
+                ProcessEngine::new(host_with_threshold(root, 1.01), Some(Seam::FlatEmbedder))
+                    .unwrap();
+            assert_eq!(capture(&engine, live(root))["stored"], 2);
+            let all = rows(root, "agent");
+            if missing {
+                let gone = all.iter().find(|row| row.text == ASSISTANT).unwrap();
+                Store::open(&root.join("db/current/agent"), OpenMode::ReadWrite, None)
+                    .unwrap()
+                    .delete(&[gone.id.as_str()])
+                    .unwrap();
+            }
+            let before = snapshot(root);
+            unsettle(
+                root,
+                &all.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+            );
+            assert!(handled(&capture(&engine, line(root))), "{case}");
+            let rest: &[&str] = if missing { &[ASSISTANT] } else { &[] };
+            assert_eq!(added(&case, &before, &snapshot(root)), rest, "{case}");
+            assert_eq!(capture(&engine, line(root))["reason"], "duplicate-turn");
+        }
     }
 }
 

@@ -6,9 +6,12 @@ use super::super::admission::{
 use super::super::failure::{self, FailureClass, MAX_RECOVERY_ATTEMPTS};
 use super::super::queue::QueueMeta;
 use super::super::replay_guard::{acknowledge, turn_key_of};
+use super::super::replayed;
 use super::super::shared_scope::PolicyDecision;
 use super::*;
+use crate::contract::MemoryRow;
 use crate::neo::turn_batch::MessageMetadata;
+use crate::store::tombstone::TombstoneRegistry;
 use std::time::{Duration, Instant};
 
 fn maintenance() -> EngineError {
@@ -707,12 +710,11 @@ impl CapturePipeline {
     ///
     /// - The turn is complete: acknowledge it, whatever its caller does (as in
     ///   [`ReplayRows::on_rows_settled`]).
-    /// - A row is not as this turn wrote it (forgotten, archived, superseded, edited, read):
-    ///   it is no longer this turn's to remove or to write again. The rows stay as they are,
-    ///   the rest of the turn is dropped (RE-D156), and the turn is acknowledged.
-    /// - Otherwise the turn is incomplete and its rows are untouched: take them back. Every
-    ///   column is compared again at the commit. The turn stays planned without rows, which
-    ///   any redelivery captures whole.
+    /// - Otherwise take back the rows that are exactly as this turn wrote them. A row that is
+    ///   not (forgotten, archived, superseded, edited, read) is no longer this turn's to
+    ///   remove and stays, with the other rows of its message ([`replayed::split`]). The turn
+    ///   stays planned, so any redelivery captures it without the texts of the rows that
+    ///   stayed (`capture_inner`).
     ///
     /// Ownerless rows stay as they are: any redelivery takes those back (`capture_inner`).
     /// No host is asked. An error leaves the turn planned; the record must then stay.
@@ -723,32 +725,28 @@ impl CapturePipeline {
             return Ok(());
         }
         let store = self.stores.get(record.turn.agent_id.as_str())?;
-        let mut unchanged = Vec::new();
-        let mut changed = false;
+        let mut present = Vec::new();
+        let mut found = Vec::new();
         for (id, digest) in &record.rows {
             if let Some(row) = store.get(id)? {
                 if row.owner_user_id.is_empty() {
                     return Ok(());
                 }
-                if row_digest(&row)? == *digest {
-                    unchanged.push(row);
-                } else {
-                    changed = true;
-                }
+                present.push(id);
+                let as_captured = row_digest(&row)? == *digest;
+                found.push((row, as_captured));
             }
         }
         let complete = match &record.result {
             Some(result) => result.reason.is_none(),
             // Cut off before its result: every planned row is there.
-            None => planned
-                .iter()
-                .all(|id| unchanged.iter().any(|row| row.id == *id)),
+            None => planned.iter().all(|id| present.contains(&id)),
         };
-        if changed || complete {
+        if complete {
             return replay.on_rows_settled();
         }
-        for row in &unchanged {
-            store.delete_capture_admission_row(row)?;
+        for row in &replayed::split(found).0 {
+            take_back(&store, row)?;
             #[cfg(test)]
             take_back_point();
         }
@@ -823,6 +821,10 @@ impl CapturePipeline {
             return Ok(counts(0, 0, None));
         }
         let mut early_store = None;
+        // Planned rows of an earlier attempt that stay because they, or others of their
+        // message, are no longer as it wrote them or not this caller's. The texts they stand
+        // for are not written again.
+        let mut kept = Vec::new();
         let mut stale = replay.stale_row_ids().to_vec();
         for id in admission.record.rows.keys() {
             if !stale.contains(id) {
@@ -831,51 +833,27 @@ impl CapturePipeline {
         }
         if !stale.is_empty() {
             let store = self.store(context)?;
-            let run = turn.run_id.as_deref().unwrap_or_default();
-            // Validate the complete pending set before removing any existing row.
+            let deleted = TombstoneRegistry::new(&self.base_db, context.agent_id.as_str())?
+                .recall_blocked_origins()?;
+            let mut found = Vec::new();
             for id in &stale {
                 cancel.check()?;
-                if let Some(row) = store.get(id)? {
-                    if admission
-                        .record
-                        .rows
-                        .get(id)
-                        .is_some_and(|expected| row_digest(&row).as_ref() != Ok(expected))
-                    {
-                        return Err(StoreError::Corrupt.into());
-                    }
-                    let journal_digest = admission.record.rows.contains_key(id);
-                    let legacy = row.owner_user_id.is_empty()
-                        && row.agent_id.is_empty()
-                        && row.workspace_id.is_empty()
-                        && row.workspace_key.is_empty();
-                    let owned = journal_digest
-                        && !context.owner_user_id.is_empty()
-                        && row.agent_id == context.agent_id.as_str()
-                        && row.owner_user_id == context.owner_user_id
-                        && row.workspace_id == context.workspace_key
-                        && row.workspace_key == context.workspace_key;
-                    if (run.is_empty() && !journal_digest)
-                        || row.stored_by != context.agent_id.as_str()
-                        || row.source_turn_id != run
-                        || row.scope != "agent-private"
-                        || !(legacy || owned)
-                    {
-                        return Err(StoreError::Corrupt.into());
-                    }
-                }
+                let Some(row) = store.get(id)? else {
+                    continue;
+                };
+                let as_captured = !deleted.contains(id)
+                    && match admission.record.rows.get(id) {
+                        Some(expected) => row_digest(&row)? == *expected,
+                        None => replayed::looks_as_captured(&row, turn),
+                    };
+                found.push((row, as_captured));
             }
-            for id in &stale {
+            let (replaced, stay) = replayed::split(found);
+            kept = stay;
+            for row in replaced {
                 admission.check(cancel)?;
-                if let Some(row) = store.get(id)? {
-                    if let Some(expected) = admission.record.rows.get(id) {
-                        if row_digest(&row)? != *expected {
-                            return Err(StoreError::Corrupt.into());
-                        }
-                        store.delete_capture_admission_row(&row)?;
-                    } else {
-                        store.delete_capture_replay_row(id, context.agent_id.as_str(), run)?;
-                    }
+                if !take_back(&store, &row)? {
+                    kept.push(row);
                 }
             }
             admission.record.rows.clear();
@@ -915,7 +893,10 @@ impl CapturePipeline {
         if cancel.is_cancelled() {
             return Ok(aborted(0, 0));
         }
-        let (prepared, embed_failed) = self.embed(expansion.items, context, cancel);
+        let expanded = expansion.items.len();
+        let items = replayed::without_kept(expansion.items, &kept);
+        let left_out = expanded - items.len();
+        let (prepared, embed_failed) = self.embed(items, context, cancel);
         failed += embed_failed;
         if cancel.is_cancelled() {
             return Ok(aborted(0, 0));
@@ -951,7 +932,7 @@ impl CapturePipeline {
                 }
             }
         }
-        let mut skipped = (prepared_count - selected.len()) as u64;
+        let mut skipped = (left_out + prepared_count - selected.len()) as u64;
         let planned = selected
             .iter()
             .map(|_| uuid::Uuid::new_v4().to_string())
@@ -1149,5 +1130,16 @@ fn take_back_point() {
         && TAKE_BACKS_LEFT.fetch_sub(1, Ordering::SeqCst) == 1
     {
         std::process::abort();
+    }
+}
+
+/// Remove a row of an unfinished turn if it is still exactly as read. The commit compares
+/// every column, also those `MemoryRow` does not show; false when the row stays because one
+/// of them differs.
+fn take_back(store: &Store, row: &MemoryRow) -> Result<bool, StoreError> {
+    match store.delete_capture_admission_row(row) {
+        Ok(()) => Ok(true),
+        Err(StoreError::Corrupt) if store.get(&row.id)?.is_some() => Ok(false),
+        Err(error) => Err(error),
     }
 }

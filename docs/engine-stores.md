@@ -2156,10 +2156,11 @@ filesystem I/O, an unavailable or busy store, cancellation and shutdown, an
 unavailable or failing host or embedding provider, a lost or busy lease and
 maintenance. A transient failure keeps the work pending; everything else closes
 the affected post-store step with a fixed reason, or closes a record whose
-primary work cannot continue (for example a row a human edited since). Two
-consequences follow from that: a terminal failure in the primary phase (such as
-a stale row that was edited, shared or rebound since) keeps the rows already
-written and drops the rest of the turn; a missing or edited row in the
+primary work cannot continue. Two
+consequences follow from that: a terminal failure in the primary phase closes the
+record (what becomes of its rows: "A turn cut off after its rows", RE-D162; a row
+that was edited, shared or rebound since is no failure any more); a missing or
+edited row in the
 post-store preflight closes both post-store steps (classifier with reminders,
 and the Neo episode) for all rows of the turn. A reminder refused for its
 content (an out-of-range time, empty text, an invalidated or foreign key match,
@@ -2595,19 +2596,37 @@ first compares the turn's rows with the digests in the record:
   acknowledgement and without a host call. Every redelivery hears
   `duplicate-turn`. The post-store steps (reminders, Neo episode) are dropped, as
   for any abort after the settlement.
-- A row is not as the turn wrote it, in any column: it was forgotten, archived,
-  superseded, edited or read since. No row of the turn is removed or written
-  again. The rest of the turn is dropped, as for every such row (RE-D156), and the
-  entry is settled.
-- Otherwise the turn is incomplete and untouched: the engine takes its own rows
-  back. The delete compares every column again at its commit. The planned entry
-  without rows lets any redelivery capture the turn whole, as its own. The aborted
-  capture reports `stored: 0`, so its caller does not take a part for the whole.
+- Otherwise the turn is incomplete: the engine takes back the rows that are still
+  exactly as it wrote them. The delete compares every column again at its commit.
+  A row that differs in any column was forgotten, archived, superseded, edited or
+  read since, and stays with the other rows of its message. The entry stays
+  planned, so any redelivery captures the turn. The aborted capture reports
+  `stored: 0`, so its caller does not take a part for the whole.
 
 If any of this fails, the record stays and its scope is marked. Killed half way,
 the next start resumes the record. Ownerless rows are left as they are, because
 any redelivery takes those back itself. A policy revocation keeps its own rule
 (rows stay, the entry is released).
+
+What a repetition does with planned rows it finds (`capture::replayed`), be it a
+recovery or a redelivery:
+
+- Exactly as captured: replaced, as at the pin. With a record, the digest decides.
+  Without one, only an ownerless row of this agent and run qualifies, and only if
+  its status, scope, importance, timestamps and text are still those of the
+  capture and no deletion record names it.
+- Anything else stays as it is, in every column, and its text is not written
+  again. The other texts of the turn are captured and the turn is finished.
+- A long message is stored in several rows. If one of them stays, all of them stay,
+  and only parts that were never written are captured. If the row that stays
+  matches no part any more, because its text was rewritten, nothing tells which part
+  it was; missing parts of that message are then left out.
+
+A turn can therefore consist of rows of different ages, and of rows of two person
+keys. It is never refused because of a changed row, and a repetition never brings
+back what somebody forgot, archived or replaced. This supersedes RE-D156 where it
+dropped the rest of such a turn. An unreadable deletion registry refuses the
+repetition; the entry stays planned.
 
 A retained record can also be met by a redelivery under another person key, for
 example when the Core went away without an abort. That redelivery then has this
@@ -2620,10 +2639,8 @@ All of this rests on a unique run ID, which Core sessions and `memory add` set.
 Without a run ID and a session key, two people who send the same text to the same
 agent share a turn key, and the second one hears `duplicate-turn`.
 
-Lines that hung before this change are not healed: their record is already gone.
-They are refused until their planned entry is seven days old; the next Core start
-after that captures them, and with the default `duplicateThreshold` finds the
-stored rows as duplicates.
+Lines that hung before this change drain at the next Core start: the stored rows
+stay their owner's, and only what is missing is captured.
 
 ### Bounds that close the capture recovery (RE-D163)
 

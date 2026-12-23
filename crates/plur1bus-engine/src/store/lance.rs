@@ -1337,42 +1337,6 @@ impl Store {
         }))
     }
 
-    /// Remove only a still-private row of the capture turn named by its durable plan.
-    /// The ownership predicates are evaluated by Lance at the deletion commit too.
-    pub(crate) fn delete_capture_replay_row(
-        &self,
-        id: &str,
-        agent: &str,
-        run: &str,
-    ) -> Result<(), StoreError> {
-        self.writable()?;
-        if !super::filter::uuid(id) || agent.is_empty() || run.is_empty() {
-            return Err(StoreError::InvalidInput);
-        }
-        let quote = super::filter::sql_string;
-        let filter = format!(
-            "id = {} AND storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
-            quote(id), quote(agent), quote(run),
-        );
-        let mut filter = filter;
-        for column in self.schema.fields() {
-            if let Some(term) = super::plugin_columns::default_predicate(column.name()) {
-                filter.push_str(" AND ");
-                filter.push_str(&term);
-            }
-        }
-        self.executor.run(super::plugin_columns::delete_capture(
-            self.table.clone(),
-            self.schema.clone(),
-            filter,
-        ))?;
-        self.maintain_lexical(Ok(()))?;
-        if self.get(id)?.is_some() {
-            return Err(StoreError::Corrupt);
-        }
-        Ok(())
-    }
-
     /// Purge only expired rows in the physical agent table with the exact proved background owner.
     pub(crate) fn purge_job_expired(
         &self,
