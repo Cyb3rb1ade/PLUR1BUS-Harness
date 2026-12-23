@@ -1743,3 +1743,7 @@ mod ops_tests;
 #[cfg(test)]
 #[path = "engine_snapshot_tests.rs"]
 mod snapshot_tests;
+
+#[cfg(test)]
+#[path = "engine_forget_tests.rs"]
+mod forget_tests;

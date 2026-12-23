@@ -163,6 +163,9 @@ impl NamespaceStores {
         // New generation data is always below the selected directory. A generation
         // ID that happens to equal a namespace does not redefine the layout root.
         layout.base = root.path().to_owned();
+        layout
+            .registries
+            .extend([generations.path().to_owned(), root.path().to_owned()]);
         Self::build(
             layout,
             &[base, generations, root],
@@ -282,8 +285,9 @@ fn open_route(
         Err(error) => return Err(error.into()),
     }
     let mode = if legacy { OpenMode::ReadOnly } else { mode };
-    let pool =
-        StorePool::open(&path, mode, Some(identity), capacity)?.with_parent_pins(pins.clone())?;
+    let pool = StorePool::open(&path, mode, Some(identity), capacity)?
+        .with_parent_pins(pins.clone())?
+        .with_registry_bases(layout.registry_bases(&path));
     Ok(StoreRoute {
         namespace,
         pool: Arc::new(pool),
@@ -300,6 +304,19 @@ impl Layout {
             base,
             config.get("namespaces").filter(|value| !value.is_null()),
         )
+    }
+
+    /// Every base whose sibling registry can hold a deletion of the tables below `route`.
+    ///
+    /// `forget` records a deletion beside the configured base, whatever namespace or generation
+    /// is active. The other levels cover registries that an earlier configuration of the same
+    /// tables wrote, when one of these directories was the configured base itself.
+    fn registry_bases(&self, route: &Path) -> Vec<PathBuf> {
+        let mut bases = self.registries.clone();
+        if !bases.iter().any(|base| base == route) {
+            bases.push(route.to_owned());
+        }
+        bases
     }
 
     fn root_pin(&self) -> Result<Option<Arc<TrustedDirectory>>, StoreError> {
@@ -324,6 +341,9 @@ impl StoreRoutes for NamespaceStores {
 
 struct Layout {
     base: PathBuf,
+    /// Bases whose sibling registries hold deletions of these tables, see
+    /// [`Layout::registry_bases`]. The configured base comes first: `forget` writes there.
+    registries: Vec<PathBuf>,
     writer: Option<String>,
     read: Vec<Option<String>>,
     legacy: Vec<String>,
@@ -333,6 +353,7 @@ impl Layout {
         let Some(config) = config else {
             return Ok(Self {
                 base: base.to_owned(),
+                registries: vec![base.to_owned()],
                 writer: None,
                 read: vec![None],
                 legacy: Vec::new(),
@@ -362,8 +383,13 @@ impl Layout {
         if cross {
             read.extend(legacy.iter().cloned().map(Some));
         }
+        let mut registries = vec![base.to_owned()];
+        if parent != base {
+            registries.push(parent.clone());
+        }
         Ok(Self {
             base: parent,
+            registries,
             writer: Some(writer.to_owned()),
             read,
             legacy,

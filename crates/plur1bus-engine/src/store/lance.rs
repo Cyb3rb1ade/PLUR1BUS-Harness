@@ -164,6 +164,10 @@ impl Drop for Executor {
     }
 }
 
+/// A row still in use. Whoever forgets, archives or replaces a card changes one of these.
+const CAPTURE_REPLAY_LIVE: &str = "(COALESCE(status, '') IN ('', 'active') \
+     AND COALESCE(epistemicStatus, '') <> 'invalidated')";
+
 /// Identifiers per `IN` list of [`Store::get_many`].
 const GET_MANY_CHUNK: usize = 200;
 
@@ -180,6 +184,9 @@ pub struct Store {
     executor: Executor,
     directory: super::directory::TrustedDirectory,
     pinned_roots: Vec<Arc<super::directory::TrustedDirectory>>,
+    /// Bases whose sibling registries hold the deletions of this table. Empty for a table
+    /// opened on its own, which then has only the registry beside its parent directory.
+    registry_bases: Vec<PathBuf>,
 }
 impl Store {
     /// Open an existing physical store without migrating its schema.
@@ -304,6 +311,7 @@ impl Store {
             executor,
             directory,
             pinned_roots: Vec::new(),
+            registry_bases: Vec::new(),
         };
         if mode == OpenMode::ReadWrite && path.join("_lexical.lance").exists() {
             store.sync_lexical_index(true)?;
@@ -842,6 +850,33 @@ impl Store {
             .to_owned();
         std::borrow::Cow::Owned(context)
     }
+    /// The bases whose sibling registries guard this table. Deletions are recorded beside the
+    /// configured base, which a namespace or a re-embedding generation separates from the table.
+    fn registry_bases(&self) -> Result<Vec<&Path>, StoreError> {
+        if self.registry_bases.is_empty() {
+            return Ok(vec![self.path.parent().ok_or(StoreError::InvalidInput)?]);
+        }
+        Ok(self.registry_bases.iter().map(PathBuf::as_path).collect())
+    }
+    /// Every card id that a registry of this table records as deleted or being deleted.
+    fn deleted_ids(&self, agent: &str) -> Result<HashSet<String>, StoreError> {
+        let mut ids = HashSet::new();
+        for base in self.registry_bases()? {
+            let registry = super::tombstone::TombstoneRegistry::new(base, agent)?;
+            ids.extend(registry.recall_blocked_origins()?);
+        }
+        Ok(ids)
+    }
+    /// Refuse a card text that any registry of this table records as forgotten.
+    pub(crate) fn assert_card_write_allowed(&self, row: &MemoryRow) -> Result<(), StoreError> {
+        let row = self.tombstone_context(row);
+        self.registry_bases()?
+            .into_iter()
+            .try_for_each(|base| super::tombstone::assert_card_write_allowed(base, &row))
+    }
+    pub(crate) fn bind_registry_bases(&mut self, bases: Vec<PathBuf>) {
+        self.registry_bases = bases;
+    }
     pub(crate) fn bind_pool_roots(
         &mut self,
         roots: Vec<Arc<super::directory::TrustedDirectory>>,
@@ -1094,10 +1129,7 @@ impl Store {
         binding: &ChatBinding,
     ) -> Result<(), StoreError> {
         self.writable()?;
-        super::tombstone::assert_card_write_allowed(
-            self.path.parent().ok_or(StoreError::InvalidInput)?,
-            self.tombstone_context(next).as_ref(),
-        )?;
+        self.assert_card_write_allowed(next)?;
         self.validate_vector(&next.vector)?;
         let mut values = row::row_values(std::slice::from_ref(next))?;
         let object = values
@@ -1130,10 +1162,7 @@ impl Store {
             return Ok(());
         }
         for row in rows {
-            super::tombstone::assert_card_write_allowed(
-                self.path.parent().ok_or(StoreError::InvalidInput)?,
-                self.tombstone_context(row).as_ref(),
-            )?;
+            self.assert_card_write_allowed(row)?;
             self.validate_vector(&row.vector)?;
         }
         self.merge_rows(rows, row::row_values(rows)?, predecessor)
@@ -1215,11 +1244,10 @@ impl Store {
         let content = patch.text.is_some() || patch.summary.is_some();
         let previous = if content { self.get(id)? } else { None };
         if let Some(existing) = previous.as_ref() {
-            super::tombstone::assert_patch_write_allowed(
-                self.path.parent().ok_or(StoreError::InvalidInput)?,
-                self.tombstone_context(existing).as_ref(),
-                patch,
-            )?;
+            let existing = self.tombstone_context(existing);
+            for base in self.registry_bases()? {
+                super::tombstone::assert_patch_write_allowed(base, &existing, patch)?;
+            }
         }
         if let Some(vector) = &patch.vector {
             self.validate_vector(vector)?;
@@ -1337,8 +1365,13 @@ impl Store {
         }))
     }
 
-    /// Remove only a still-private row of the capture turn named by its durable plan.
-    /// The ownership predicates are evaluated by Lance at the deletion commit too.
+    /// Remove only a still-private row of the capture turn named by its durable plan, so that
+    /// its replay can store the turn again.
+    ///
+    /// The replay stores every text of the turn, so one row that was forgotten, archived,
+    /// deleted or replaced since refuses the whole turn, before any of its rows is removed. An
+    /// unreadable registry refuses too. The predicates are evaluated by Lance at the deletion
+    /// commit as well.
     pub(crate) fn delete_capture_replay_row(
         &self,
         id: &str,
@@ -1350,11 +1383,22 @@ impl Store {
             return Err(StoreError::InvalidInput);
         }
         let quote = super::filter::sql_string;
-        let filter = format!(
-            "id = {} AND storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
-            quote(id), quote(agent), quote(run),
+        let turn = format!(
+            "storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
+            quote(agent), quote(run),
         );
-        let mut filter = filter;
+        let retired = |row: &MemoryRow| {
+            !matches!(row.status.as_str(), "" | "active") || row.epistemic_status == "invalidated"
+        };
+        let deleted = self.deleted_ids(agent)?;
+        if self
+            .scan_where(turn.clone(), usize::from(u16::MAX))?
+            .iter()
+            .any(|row| retired(row) || deleted.contains(&row.id))
+        {
+            return Err(StoreError::Corrupt);
+        }
+        let mut filter = format!("id = {} AND {turn} AND {CAPTURE_REPLAY_LIVE}", quote(id));
         for column in self.schema.fields() {
             if let Some(term) = super::plugin_columns::default_predicate(column.name()) {
                 filter.push_str(" AND ");

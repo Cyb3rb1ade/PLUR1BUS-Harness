@@ -6,7 +6,7 @@ use crate::{
     embedding::{batch::validate_vectors, EmbeddingProvider},
     neo::acl::Visibility,
     recall::{acl, tombstone_mask::TombstoneMask},
-    store::{tombstone::assert_card_write_allowed, Store},
+    store::Store,
     text::js::utf16_slice,
 };
 use serde_json::{Number, Value};
@@ -143,7 +143,7 @@ impl DreamMemory {
         if let Some(found) = existing(&store, &row)? {
             return Ok(found);
         }
-        match assert_card_write_allowed(&self.base, &row) {
+        match store.assert_card_write_allowed(&row) {
             Ok(()) => {}
             Err(StoreError::TombstoneBlocked) => return Ok(false),
             Err(error) => return Err(error.into()),

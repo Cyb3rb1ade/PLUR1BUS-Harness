@@ -474,7 +474,7 @@ row without `id` or `vector` is corrupt. Like Node's scans, the filters `status 
 also match NULL and empty values. `Store::delete` refuses an ID that is not a UUID before deleting anything, as Node's
 `MemoryDB.delete` throws for one, and deletes every ID, in lists of at most 100. Updates use
 native partial Lance updates, so concurrent changes to different columns do not overwrite each other. Content writes
-and content patches consult the actual tombstone registry; legacy rows with blank agent metadata use the physical
+and content patches consult the actual tombstone registries (RE-D177); legacy rows with blank agent metadata use the physical
 namespace solely for this guard. Stored fields remain unchanged. Registry repair only quarantines and truncates an
 incomplete final record under the shared lock; complete corrupt records fail closed. Table compaction runs only
 through the capture compactor (`Store::optimize_fragments` under its per-table busy claim, RE-D161); expiry purge preserves `neverForget` and core rows, with the existing
@@ -1934,6 +1934,48 @@ retain the outer generation directory pins through the actual store operation.
 The process parity run uses deterministic receipt IDs with its explicitly authorized fixture clock. Other
 runs allocate UUIDs normally. The pinned Node recording for list/show/forget matches the Rust process, including
 the receipt, post-delete visibility and the remaining ordered cards.
+
+### Where a deletion is recorded and looked up (RE-D177)
+
+`forget` records a deletion in `_tombstones/<agent>.jsonl` beside the configured
+`baseDbPath`, whatever namespace or re-embedding generation is active. Every read
+path, import, sharing, promotion, the jobs, S5 recovery and the reapply after a
+restore look there too.
+
+The write guard of a table (`Store::upsert*`, `Store::patch`) used to derive the
+registry from the table's own directory instead, as the pin does
+(`splitAgentDbPath` in `MemoryDB.store` and `MemoryDB.update`, unchanged in
+7.29.3). Both places agree only while the tables lie directly below the
+configured base:
+
+| Layout | Tables below | Guard looked beside |
+|---|---|---|
+| flat | `<base>` | `<base>` |
+| base ends in the writer namespace | `<base>` | `<base>` |
+| `namespaces`, base is the parent | `<base>/<ns>` | `<base>/<ns>` |
+| `reembedding.activeGeneration` | `<base>/generations/<id>[/<ns>]` | the generation or its namespace |
+
+In the last two rows a forgotten text could be captured again under a new run and
+a card could be corrected to it. An embedding switch leads there without any
+`namespaces` setting. The pin has the same gap in auto-capture; its `memory_store`
+tool and its import check the configured base first.
+
+Now the pools of `NamespaceStores` hand every table the list of registries that
+guard it: beside the configured base, the namespace parent, the `generations`
+directory, the selected generation and the active namespace. A committed deletion
+in any of them blocks. `forget` writes only the first. The others keep the
+effect of registries from an earlier configuration of the same tables, for example
+one whose base was the namespace directory itself. A registry that cannot be read
+as a whole blocks every text of that agent, at each of these places.
+
+A table opened on its own, without a pool, still has only the registry beside its
+parent directory. Lookups by card id (listing, recall mask, reapply) stay on the
+configured base.
+
+Rows without an owner of an unsettled capture turn are removed by its replay and
+stored again. The replay now refuses the turn when one of them was forgotten,
+archived, deleted or replaced in the meantime, and removes none of them. The pin
+removes them without looking.
 
 ### Process schema maintenance (RE-D143)
 
