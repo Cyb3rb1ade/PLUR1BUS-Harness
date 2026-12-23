@@ -45,6 +45,11 @@ impl JobBody for ConsolidateDaily {
         if let Some(skip) = self.scope.check(authority, &cancel)? {
             return Ok(skip);
         }
+        // R-Ü9-8: on a store with the newer plugin columns only the deterministic
+        // maintenance runs. Merge proposals (model resolver, proposal file with
+        // card text) and knowledge promotion (KNOWLEDGE.md) wait; the run ends
+        // skipped with the typed reason so the gated part catches up later.
+        let withheld = self.scope.origin_skip(authority)?;
         let expired = {
             let _mutation = self.scope.operations.mutation()?;
             if let Some(skip) = self.scope.check(authority, &cancel)? {
@@ -65,6 +70,9 @@ impl JobBody for ConsolidateDaily {
             Ok(())
         };
         let propose = || -> Result<(), EngineError> {
+            if withheld.is_some() {
+                return Ok(());
+            }
             if let Some(store) = self.scope.stores.existing_private(authority.request())? {
                 proposals::run(self, authority, &store, context, &cancel, &check)?;
             }
@@ -72,7 +80,7 @@ impl JobBody for ConsolidateDaily {
         };
         let Some(root) = &self.neo_root else {
             propose()?;
-            return Ok(JobReport::completed());
+            return Ok(withheld.clone().unwrap_or_else(JobReport::completed));
         };
         let journal = match CaptureJournal::open(root, host.clone(), self.scope.policy.clone()) {
             Ok(journal) => journal,
@@ -80,7 +88,7 @@ impl JobBody for ConsolidateDaily {
                 kind: std::io::ErrorKind::NotFound,
             }) => {
                 propose()?;
-                return Ok(JobReport::completed());
+                return Ok(withheld.clone().unwrap_or_else(JobReport::completed));
             }
             Err(error) => return Err(error.into()),
         };
@@ -117,6 +125,9 @@ impl JobBody for ConsolidateDaily {
         propose()?;
         check()?;
         let config = crate::config::effective_config(&cfg).map_err(|_| StoreError::InvalidInput)?;
+        if let Some(withheld) = withheld {
+            return Ok(withheld);
+        }
         if !context.partitioned() && config["schicht15"]["enabled"] != false {
             let (promoted, skipped) = super::knowledge_update::promote(
                 self.reader.clone(),

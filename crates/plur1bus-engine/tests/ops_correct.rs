@@ -4,8 +4,12 @@
     clippy::panic,
     reason = "contract fixtures fail immediately"
 )]
+#[allow(dead_code, reason = "only private version fixtures are needed")]
+#[path = "support/plugin_store.rs"]
+mod plugin_store;
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::store::row::arrow_schema;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{EngineError, MemoryRow, StoreError},
@@ -114,6 +118,99 @@ fn normalize(value: &mut Value, root: &str, ids: &BTreeMap<String, String>) {
         _ => {}
     }
 }
+#[test]
+fn d139_explicit_correction_and_safe_update_transfer_only_unchanged_private_provenance() {
+    use plugin_store::{make_fixture, physical_row, Form, ID};
+    use plur1bus_engine::{ops::safe_update::UpdateRequest, store::OpenMode};
+    let golden: Value =
+        serde_json::from_str(include_str!("fixtures/ops/golden/correct.json")).unwrap();
+    let principal = serde_json::from_value(golden["principal"].clone()).unwrap();
+    let agent = serde_json::from_value(golden["agent"].clone()).unwrap();
+    let now = golden["now"].as_i64().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for direct in [true, false] {
+        let root = support::canonical_tempdir();
+        let base = root.path().join("store");
+        let dir = base.join("agent");
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let mut identity = HashEmbedder::new().identity().clone();
+        identity.dimension = 4.into();
+        let donor = base.join("template");
+        drop(Store::create(&donor, &identity, 4).unwrap());
+        rt.block_on(make_fixture(&dir, Form::Current, false));
+        fs::rename(
+            donor.join("_embedding_identity.lance"),
+            dir.join("_embedding_identity.lance"),
+        )
+        .unwrap();
+        let store = Arc::new(Store::open(&dir, OpenMode::ReadWrite, Some(&identity)).unwrap());
+        let mut old = store.get(ID).unwrap().unwrap();
+        old.agent_id = "agent".into();
+        old.stored_by = "agent".into();
+        old.owner_user_id.clear();
+        old.workspace_id.clear();
+        old.workspace_key.clear();
+        old.text = old.summary.clone();
+        old.type_ = "person".into();
+        old.confirmed = false;
+        store.upsert(std::slice::from_ref(&old)).unwrap();
+        let before = rt.block_on(physical_row(&dir, ID));
+        let host = Arc::new(support::TestHost::new(root.path().join("state")));
+        host.set_workspace("agent", workspace);
+        let writer = MemoryWriter::new(
+            Arc::new(OperationContext::new(host)),
+            Arc::new(Stores(store.clone())),
+            base,
+        )
+        .with_corrections(CorrectionServices {
+            embedder: Arc::new(Provider {
+                identity,
+                fail: false,
+                calls: Mutex::new(Vec::new()),
+            }),
+            effects: None,
+        });
+        let next_id = if direct {
+            writer
+                .correct_at(ID, &old.text, &principal, &agent, now)
+                .unwrap()
+                .id
+        } else {
+            let request = UpdateRequest {
+                id: ID,
+                patch: serde_json::from_value(json!({"text":old.text,"vector":old.vector}))
+                    .unwrap(),
+                evidence: serde_json::from_value(
+                    json!({"updateSource":"user_correction","updateEvidence":"synthetic"}),
+                )
+                .unwrap(),
+                skip_drift_gate: false,
+            };
+            writer
+                .safe_update_at(&request, &principal, &agent, &Cancel::never(), now)
+                .unwrap()
+                .new_id
+        };
+        assert_ne!(next_id, ID);
+        assert_eq!(store.get(ID).unwrap().unwrap().status, "superseded");
+        assert_eq!(rt.block_on(physical_row(&dir, ID)), before);
+        let (schema, after) = rt.block_on(physical_row(&dir, &next_id));
+        assert_eq!(schema, before.0);
+        for (index, (column, original)) in after.iter().zip(&before.1).enumerate() {
+            if direct && plugin_store::CONTEXT_SLOTS.contains(&index) {
+                // R-Ü9-7: the correction embeds the text anew, without a header.
+                assert!(plugin_store::cleared_context(column), "column {index}");
+            } else {
+                assert_eq!(
+                    column, original,
+                    "direct correction {direct} column {index}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn corrections_preserve_versions_archives_acl_and_event_oracles() {
     let golden: Value =

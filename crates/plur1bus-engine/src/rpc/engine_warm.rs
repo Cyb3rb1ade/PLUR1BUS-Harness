@@ -1,10 +1,11 @@
 //! Process-only read path for speculative recall. It has no writer or delivery hook.
 
-use super::{composition_invalid, decode, EngineStores, ProcessEngine};
+use super::{composition_invalid, decode, ProcessEngine};
 use crate::{
     context::RequestContext,
     contract::{
         Cancel, EngineError, RecallOptions, RecallOptionsReranker, RecallQuery, RecallResult,
+        StoreError,
     },
     embedding::{identity::try_identity_id, EmbedKind, EmbeddingProvider, Reranker},
     neo::{merged::MetadataReader, prelude},
@@ -27,7 +28,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    cell::OnceCell,
+    cell::{Cell, OnceCell},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -63,6 +64,10 @@ pub(super) fn run(
     if !control.checkpoint(false) || !allowed {
         return result(&control, Value::Null, false);
     }
+    // R-Ü9-5d: warm-up reads exactly these leases; the read lock looks at them,
+    // with this request context, before anything is read.
+    let leased = engine.live_stores.warm_sources(context);
+    engine.live_stores.admit_warm(&leased, context)?;
 
     let embedder =
         engine
@@ -97,7 +102,7 @@ pub(super) fn run(
     };
     let mut vectors = WarmVectors {
         score_scale,
-        stores: &engine.live_stores,
+        leased: Cell::new(Some(leased)),
         context,
         base,
         sources: OnceCell::new(),
@@ -183,7 +188,8 @@ fn unavailable(detail: &str) -> RenderError {
 
 struct WarmVectors<'a> {
     score_scale: ScoreScale,
-    stores: &'a EngineStores,
+    /// The leases the read lock looked at; the only stores warm-up reads.
+    leased: Cell<Option<Result<Vec<ReadSource>, StoreError>>>,
     context: &'a RequestContext,
     base: &'a Path,
     sources: OnceCell<Vec<ReadSource>>,
@@ -200,8 +206,9 @@ impl WarmRecall for WarmVectors<'_> {
     fn has_table(&self) -> Result<bool, RenderError> {
         self.cancel.check().map_err(|_| RenderError::Aborted)?;
         let sources = self
-            .stores
-            .warm_sources(self.context)
+            .leased
+            .take()
+            .ok_or_else(|| unavailable("store leases already acquired"))?
             .map_err(|_| unavailable("store lease unavailable"))?;
         let present = !sources.is_empty();
         self.sources
@@ -369,7 +376,7 @@ impl NeoPrelude for NeoWarm<'_> {
         let root = neo_root(self.config, self.base);
         let reader = match MetadataReader::open(&root, &self.context.workspace_key) {
             Ok(reader) => reader,
-            Err(crate::contract::StoreError::Io {
+            Err(StoreError::Io {
                 kind: std::io::ErrorKind::NotFound,
             }) => {
                 return Ok(JsString::default());

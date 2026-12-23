@@ -1,7 +1,7 @@
 //! Foreground recall over the process pools and the RE-04 T6 runtime (RE-D150).
 //! Node assembler behavior the library does not provide stays absent; see the RX takeover report.
 
-use super::{composition_invalid, engine_warm, ProcessEngine};
+use super::{composition_invalid, engine_stores::CheckedPrivate, engine_warm, ProcessEngine};
 use crate::{
     capture::{
         classify::{forced_tier, Binding, EmotionEngines},
@@ -17,6 +17,7 @@ use crate::{
         Cancel, EngineError, HostServices, MemoryRow, Message, RecallOptions,
         RecallOptionsReranker, RecallQuery, RecallResult, StoreError,
     },
+    recall::namespaces::NamespaceStores,
     recall::{
         acl::{AclSubject, DenialSink},
         budget::{resolve_runtime_recall_budget, RecallBudget},
@@ -77,7 +78,12 @@ struct Foreground<'a> {
 }
 
 enum RecallAccess<'a> {
-    Foreground,
+    /// The process pools and the reminder store, as the read lock looked at them
+    /// with this recall's request context (R-Ü9-5d).
+    Foreground {
+        pools: Result<Arc<NamespaceStores>, EngineError>,
+        reminders: CheckedPrivate,
+    },
     Diagnostic {
         routes: &'a dyn StoreRoutes,
         candidate_pool: usize,
@@ -176,6 +182,9 @@ pub(super) fn compare(
     let Some(routes) = engine.live_stores.diagnostic_routes()? else {
         return Ok(empty_cases("no-store"));
     };
+    // R-Ü9-5d: the read lock looks at exactly these routes, with this context.
+    let routes = Arc::new(routes);
+    engine.live_stores.admit_private(&routes, context)?;
     let raw = serde_json::to_value(host.config()).map_err(|_| composition_invalid())?;
     let overrides = serde_json::to_value(&query.budget).map_err(|_| composition_invalid())?;
     let reranker = if options.reranker == Some(RecallOptionsReranker::Off) {
@@ -230,7 +239,7 @@ pub(super) fn compare(
             now,
             mood.as_ref(),
             RecallAccess::Diagnostic {
-                routes: &routes,
+                routes: routes.as_ref(),
                 candidate_pool,
                 selection: &mut selection,
             },
@@ -437,6 +446,23 @@ fn serve(
         return empty(control, degraded).map(Served::Silent);
     };
     let workspace = workspace.filter(|path| !path.as_os_str().is_empty());
+    // R-Ü9-5d: the read lock looks, with this request context and before any
+    // turn state is written, at the pools retrieval then reads. Pools that do
+    // not open fail inside retrieval as before, which then reads nothing. A
+    // stopped call does no store work; retrieval returns before the pools.
+    let access = if control.checkpoint(false) {
+        let pools = engine.live_stores.recall_pools();
+        let reminders = match &pools {
+            Ok(pools) => engine.live_stores.admit_recall(pools, context)?,
+            Err(_) => CheckedPrivate::none(),
+        };
+        RecallAccess::Foreground { pools, reminders }
+    } else {
+        RecallAccess::Foreground {
+            pools: Err(StoreError::Unavailable.into()),
+            reminders: CheckedPrivate::none(),
+        }
+    };
     let now = host.now_ms();
     // The pin catches mood failures; a foreign or corrupt mood file is not used as authority.
     let (mood, pending) =
@@ -459,7 +485,7 @@ fn serve(
             workspace.as_deref(),
             now,
             mood.as_ref(),
-            RecallAccess::Foreground,
+            access,
         );
     };
     // RE-D230: the turn's mood is computed and held under its writer lease; its durable
@@ -482,7 +508,7 @@ fn serve(
             workspace.as_deref(),
             now,
             mood.as_ref(),
-            RecallAccess::Foreground,
+            access,
         );
         let committed = match worker {
             Ok(worker) => worker
@@ -534,14 +560,20 @@ fn retrieve(
         return empty(control, Value::Null).map(Served::Announced);
     }
     let pools;
-    let routes: &dyn StoreRoutes = match &access {
-        RecallAccess::Foreground => {
-            pools = engine.live_stores.recall_pools()?;
-            pools.as_ref()
+    let (routes, reminders, diagnostic): (&dyn StoreRoutes, _, _) = match access {
+        RecallAccess::Foreground {
+            pools: checked,
+            reminders,
+        } => {
+            pools = checked?;
+            (pools.as_ref(), Some(reminders), None)
         }
-        RecallAccess::Diagnostic { routes, .. } => *routes,
+        RecallAccess::Diagnostic {
+            routes,
+            candidate_pool,
+            selection,
+        } => (routes, None, Some((candidate_pool, selection))),
     };
-    let read_only = matches!(access, RecallAccess::Diagnostic { .. });
     let neo = engine_warm::neo_root(&raw["neo"], base);
     let graph = optional(BoundGraphSource::open(&neo, context))?;
     let patterns = optional(BoundPatternSource::open(&neo, context))?;
@@ -550,9 +582,9 @@ fn retrieve(
     let recall = &raw["recall"];
     let continuity = raw["continuityEngine"]["enabled"] != false;
     let top_n = engine_warm::bounded(&recall["maxPromptMemories"], 12, 1, 100);
-    let top_k = match &access {
-        RecallAccess::Foreground => engine_warm::bounded(&recall["candidateTopK"], 40, 1, 100),
-        RecallAccess::Diagnostic { candidate_pool, .. } => *candidate_pool,
+    let top_k = match &diagnostic {
+        None => engine_warm::bounded(&recall["candidateTopK"], 40, 1, 100),
+        Some((candidate_pool, _)) => *candidate_pool,
     };
     let pipeline = Pipeline {
         emotion: mood.map(|mood| &mood.boost as &dyn EmotionalRecallState),
@@ -629,9 +661,9 @@ fn retrieve(
     render.additions.persona =
         crate::jobs::persona_evolve::read_voice(base, context, raw, &control.cancel)
             .unwrap_or_default();
-    if !read_only {
+    if let Some(reminders) = &reminders {
         match crate::jobs::reminder_dispatch::recall_rows(
-            engine.live_stores.as_ref(),
+            reminders,
             context,
             &tombstones,
             now,
@@ -665,7 +697,7 @@ fn retrieve(
             None => reranker.is_some(),
         },
     };
-    if let RecallAccess::Diagnostic { selection, .. } = access {
+    if let Some((_, selection)) = diagnostic {
         return runtime::run_diagnostic(runtime_request, selection)?
             .to_contract()
             .map(Served::Silent);

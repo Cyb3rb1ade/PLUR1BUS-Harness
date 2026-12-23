@@ -6,6 +6,8 @@
 )]
 #[path = "recall_support.rs"]
 mod support;
+#[path = "support/unimport_archive.rs"]
+mod unimport_archive;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{
@@ -96,6 +98,7 @@ impl ImportReceipts for Receipts {
 type ArchiveHook = Box<dyn FnOnce() + Send>;
 struct Effects {
     after_archive: Mutex<Option<ArchiveHook>>,
+    after_audit: Mutex<Option<ArchiveHook>>,
     case: Value,
     root: PathBuf,
     routes: Arc<Routes>,
@@ -169,7 +172,11 @@ impl UnimportEffects for Effects {
         Ok(path)
     }
     fn audit(&self, workspace: &Path, entry: &Value) -> Result<(), EngineError> {
-        FileUnimportEffects.audit(workspace, entry)
+        FileUnimportEffects.audit(workspace, entry)?;
+        if let Some(hook) = self.after_audit.lock().unwrap().take() {
+            hook();
+        }
+        Ok(())
     }
     fn cleanup(
         &self,
@@ -429,6 +436,7 @@ impl Fixture {
         let cancel = Cancel::never();
         let effects = Arc::new(Effects {
             after_archive: Mutex::new(None),
+            after_audit: Mutex::new(None),
             case: c.clone(),
             root: root.path().to_owned(),
             routes: routes.clone(),

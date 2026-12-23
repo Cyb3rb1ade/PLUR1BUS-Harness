@@ -208,8 +208,8 @@ pub(super) fn values_to_batch(
     schema: SchemaRef,
 ) -> Result<RecordBatch, StoreError> {
     use arrow_array::{
-        ArrayRef, BooleanArray, FixedSizeListArray, Float32Array, Float64Array, LargeStringArray,
-        StringArray,
+        ArrayRef, BooleanArray, FixedSizeListArray, Float32Array, Float64Array, Int64Array,
+        LargeStringArray, StringArray,
     };
     let columns = schema
         .fields()
@@ -242,6 +242,27 @@ pub(super) fn values_to_batch(
                         .map(|row| row[name].as_bool().ok_or(StoreError::Corrupt))
                         .collect::<Result<Vec<_>, _>>()?,
                 )),
+                DataType::Int64 if name == "embeddingContextVersion" => Arc::new(Int64Array::from(
+                    values
+                        .iter()
+                        .map(|row| match row.get(name) {
+                            None => Ok(0),
+                            Some(value) => value.as_i64().ok_or(StoreError::Corrupt),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                )),
+                DataType::Float64 if name == "embeddingContextVersion" => {
+                    Arc::new(Float64Array::from(
+                        values
+                            .iter()
+                            .map(|row| match row.get(name) {
+                                None => Ok(Some(0.)),
+                                Some(serde_json::Value::Null) if field.is_nullable() => Ok(None),
+                                Some(value) => value.as_f64().map(Some).ok_or(StoreError::Corrupt),
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ))
+                }
                 DataType::Float64 => Arc::new(Float64Array::from(
                     values
                         .iter()

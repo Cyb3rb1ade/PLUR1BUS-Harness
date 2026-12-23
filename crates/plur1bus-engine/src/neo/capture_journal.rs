@@ -531,7 +531,9 @@ impl CaptureJournal {
                     let committed = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
                     if committed < bytes.len() {
                         check()?;
-                        directory.truncate_jsonl_tail(
+                        // RY-B2 handoff 4: cut inside the publication, so the file is
+                        // rechecked around the directory sync even without a new row.
+                        publication.truncate_tail(
                             FILES[index],
                             bytes.len() as u64,
                             committed as u64,

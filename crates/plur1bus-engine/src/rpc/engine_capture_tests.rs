@@ -160,6 +160,9 @@ mod durability;
 #[path = "engine_drain_tests.rs"]
 mod drain;
 
+#[path = "engine_capture_abort_tests.rs"]
+mod abort;
+
 #[path = "engine_capture_isolation_tests.rs"]
 mod isolation;
 

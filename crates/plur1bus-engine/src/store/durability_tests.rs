@@ -88,3 +88,26 @@ fn a_capture_without_source_writes_needs_no_full_sync() {
     capture.finish().unwrap();
     assert_eq!(probe.counts().get("full-file"), None);
 }
+
+/// RY-B2 handoff 4 inside a capture: a torn tail cut by a publication that appends no row is
+/// a source write like any other. The capture's one full sync covers it before the answer.
+#[test]
+fn a_tail_cut_inside_a_capture_is_durable_before_the_answer() {
+    use crate::store::directory::TrustedDirectory;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let path = root.join("journal.jsonl");
+    std::fs::write(&path, "{\"id\":\"a\"}\n{\"torn\"").unwrap();
+    let directory = TrustedDirectory::open(&root).unwrap();
+    // Counts this one file only.
+    let probe = Probe::start(&path);
+    let capture = Capture::begin();
+    directory
+        .publish_jsonl(|publication| Ok(publication.truncate_tail("journal.jsonl", 18, 11)?))
+        .unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"id\":\"a\"}\n");
+    assert_eq!(probe.counts().get("ordered-file"), Some(&1));
+    assert_eq!(probe.counts().get("full-file"), None);
+    capture.finish().unwrap();
+    assert_eq!(probe.counts().get("full-file"), Some(&1));
+}

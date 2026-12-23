@@ -417,6 +417,14 @@ fn d139_copied_root_adoption_validates_shared_tables_before_embedding() {
     for (pool_form, verdict, reason) in [
         (Form::Legacy, "ok", Value::Null),
         (Form::Migrated, "ok", Value::Null),
+        (Form::Current, "ok", Value::Null),
+        (Form::UpgradedBase, "ok", Value::Null),
+        (Form::UpgradedPrevious, "ok", Value::Null),
+        (
+            Form::BadContextType,
+            "incompatible",
+            json!("schema-unreadable"),
+        ),
         (Form::Unknown, "incompatible", json!("schema-mismatch")),
         (Form::Corrupt, "incompatible", json!("schema-unreadable")),
     ] {

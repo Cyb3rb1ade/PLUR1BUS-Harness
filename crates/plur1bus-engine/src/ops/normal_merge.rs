@@ -152,6 +152,11 @@ impl NativeMerge {
             )
         };
         let initial = snapshot()?;
+        // R-Ü9-6 before any inference: a bound source is never merged.
+        unbound_source(
+            self.selected_store(ctx, &identity)?.as_ref(),
+            &initial.source.row.id,
+        )?;
         if let Some(plan) = selected {
             if plan.proof.as_ref() != Some(&(initial.proof.clone(), initial.binding.clone()))
                 || !plan

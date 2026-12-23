@@ -48,6 +48,32 @@ impl LanceScope {
         }))
     }
 
+    /// R-Ü9-8: `check` for a job that publishes card-derived text outside the
+    /// store, delivers it or sends card content to a model. On a store with the
+    /// newer plugin columns the job is skipped with the typed reason before any
+    /// work, so it marks nothing as done and catches up once the lock lifts.
+    pub fn check_publishing(
+        &self,
+        authority: &JobAuthority,
+        cancel: &Cancel,
+    ) -> Result<Option<JobReport>, EngineError> {
+        if let Some(skip) = self.check(authority, cancel)? {
+            return Ok(Some(skip));
+        }
+        self.origin_skip(authority)
+    }
+
+    /// The typed skip on a store with the newer plugin columns, else `None`.
+    pub fn origin_skip(&self, authority: &JobAuthority) -> Result<Option<JobReport>, EngineError> {
+        if !self.stores.origin_unverified(authority.request())? {
+            return Ok(None);
+        }
+        Ok(Some(JobReport {
+            outcome: JobOutcome::Skipped,
+            reason: Some(crate::store::lance::ORIGIN_UNVERIFIED.into()),
+        }))
+    }
+
     pub fn filter(authority: &JobAuthority) -> RowFilter {
         RowFilter {
             scope: Some(MemoryScope::AgentPrivate),
