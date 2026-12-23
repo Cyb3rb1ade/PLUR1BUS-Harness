@@ -31,6 +31,8 @@ use super::{batch, dedupe, row_builder};
 
 #[path = "pipeline_capture.rs"]
 mod capture;
+#[cfg(test)]
+pub(crate) use capture::abort_after_take_backs;
 #[path = "pipeline_ports.rs"]
 mod ports;
 #[path = "pipeline_prepare.rs"]
@@ -172,6 +174,12 @@ impl CapturePipeline {
                 )
                 .unwrap(),
         );
+    }
+
+    /// Test support: the callers waiting for an owner scope's recovery right now.
+    #[cfg(test)]
+    pub(crate) fn recovery_joining_for_test(&self) -> usize {
+        self.retained.joining()
     }
 
     /// Supply the configured summary route; absence means Node's route is unavailable.

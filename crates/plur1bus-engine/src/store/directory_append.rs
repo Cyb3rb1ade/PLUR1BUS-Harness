@@ -407,11 +407,6 @@ pub(crate) fn identity(file: &File) -> Result<(u64, u64), StoreError> {
     Ok(identity)
 }
 
-pub(crate) fn unlinked(file: &File) -> Result<bool, StoreError> {
-    let (_, links) = identity_and_links(file)?;
-    Ok(links == 0)
-}
-
 #[cfg(unix)]
 fn identity_and_links(file: &File) -> Result<((u64, u64), u64), StoreError> {
     use std::os::unix::fs::MetadataExt;
@@ -422,7 +417,7 @@ fn identity_and_links(file: &File) -> Result<((u64, u64), u64), StoreError> {
     Ok(((metadata.dev(), metadata.ino()), metadata.nlink()))
 }
 #[cfg(windows)]
-fn identity_and_links(file: &File) -> Result<((u64, u64), u64), StoreError> {
+pub(super) fn identity_and_links(file: &File) -> Result<((u64, u64), u64), StoreError> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,

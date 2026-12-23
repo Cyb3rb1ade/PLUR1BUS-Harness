@@ -1528,7 +1528,7 @@ fn append_plugin_values(path: &Path, values: &[(&str, &str)]) {
     });
 }
 
-/// A seeded store carrying the 7.21.11 columns plus `newer`, behind a fresh engine.
+/// A seeded store carrying only the `newer` columns, behind a fresh engine.
 fn origin_fixture(newer: &[&str]) -> (tempfile::TempDir, ProcessEngine, MemoryRow) {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let root = scratch.path().to_owned();
@@ -1536,7 +1536,6 @@ fn origin_fixture(newer: &[&str]) -> (tempfile::TempDir, ProcessEngine, MemoryRo
     let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
     let (store, row) = seeded(&root, &engine);
     drop(store);
-    append_plugin_columns(&root, &OLDER_PLUGIN_COLUMNS);
     append_plugin_columns(&root, newer);
     (scratch, engine, row)
 }
@@ -1634,20 +1633,28 @@ fn ue9_expand_refuses_a_store_with_any_newer_plugin_column() {
     }
 }
 
-/// Counter-test: without the six columns, including a 7.21.11 table, every
-/// entry reads exactly as before and expand keeps its previous answer.
+/// Counter-test (R-RS2-0): a store without any plugin column reads exactly as
+/// before on every entry and expand keeps its previous answer. A 7.21.11 table
+/// (the ten older columns, none of the six newer ones) refuses on every entry.
 #[test]
-fn ue9_stores_without_the_newer_columns_stay_readable_on_every_entry() {
-    for older in [false, true] {
+fn rs2_0_only_stores_without_plugin_columns_stay_readable_on_every_entry() {
+    let (scratch, engine, row) = plugin_fixture(&OLDER_PLUGIN_COLUMNS);
+    for entry in GATED_ENTRIES {
+        assert_eq!(
+            refusal_reason(&engine, entry, &row).as_deref(),
+            Some(ORIGIN_REASON),
+            "7.21.11 table: {entry}"
+        );
+    }
+    assert_store_still_writable(scratch.path(), &row);
+    {
+        let older = false;
         let scratch =
             tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let root = scratch.path();
         let engine = ProcessEngine::new(host(root, false), Some(Seam::FlatEmbedder)).unwrap();
         let (store, row) = seeded(root, &engine);
         drop(store);
-        if older {
-            append_plugin_columns(root, &OLDER_PLUGIN_COLUMNS);
-        }
         let input = params("synthetic project archive", "user");
         let result = recall(&engine, &input);
         assert_eq!(result["degraded"], Value::Null, "{result}");
@@ -1689,6 +1696,201 @@ fn ue9_stores_without_the_newer_columns_stay_readable_on_every_entry() {
         let reopened =
             Store::open(&root.join("db/current/agent"), OpenMode::ReadOnly, None).unwrap();
         assert!(!reopened.carries_unverified_origin());
+    }
+}
+
+const ORIGIN_REASON: &str = "native-recall-origin-unverified";
+
+/// Every native entry the read lock covers (R-Ü9-5, R-Ü9-5a, R-Ü9-8).
+const GATED_ENTRIES: [&str; 9] = [
+    "recall",
+    "warm",
+    "compare",
+    "expand",
+    "engine.memory.list",
+    "engine.memory.show",
+    "engine.memory.proposals.list",
+    "engine.memory.curation.list",
+    "engine.memory.promote",
+];
+
+/// R-Ü9-6: only the six newer columns make a merge read a chat binding. The
+/// merge tests in `tests/` need the `testkit` feature; this one runs without it.
+#[test]
+fn rs2_0a_merge_bindings_are_read_from_the_newer_columns_only() {
+    let mut layouts = vec![(OLDER_PLUGIN_COLUMNS.to_vec(), false)];
+    for column in NEWER_PLUGIN_COLUMNS {
+        let mut columns = OLDER_PLUGIN_COLUMNS.to_vec();
+        columns.push(column);
+        layouts.push((columns, true));
+    }
+    for (columns, bound) in layouts {
+        let (scratch, _engine, row) = plugin_fixture(&columns);
+        let store = Store::open(
+            &scratch.path().join("db/current/agent"),
+            OpenMode::ReadOnly,
+            None,
+        )
+        .unwrap();
+        let bindings = store.chat_bindings(&[&row.id]).unwrap();
+        assert_eq!(bindings.is_some(), bound, "{:?}", columns.last());
+    }
+}
+
+/// R-RS2-0: a seeded store carrying exactly `columns`, behind a fresh engine.
+fn plugin_fixture(columns: &[&str]) -> (tempfile::TempDir, ProcessEngine, MemoryRow) {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path().to_owned();
+    let engine = ProcessEngine::new(host(&root, false), Some(Seam::FlatEmbedder)).unwrap();
+    let (store, row) = seeded(&root, &engine);
+    drop(store);
+    append_plugin_columns(&root, columns);
+    (scratch, engine, row)
+}
+
+/// The typed reason a gated entry refused with, `None` when it answered.
+fn refusal_reason(engine: &ProcessEngine, entry: &str, row: &MemoryRow) -> Option<String> {
+    let input = params("synthetic project archive", "user");
+    let wire = |result: Result<Value, methods::WireError>| {
+        result.err().map(|error| {
+            assert_eq!(error.error, "E_NOT_AVAILABLE", "{entry}");
+            error.reason.to_string()
+        })
+    };
+    match entry {
+        "recall" => wire(methods::dispatch(
+            engine,
+            "engine.recall",
+            &input,
+            &Cancel::never(),
+        )),
+        "warm" => {
+            let mut warm = input.clone();
+            warm["query"]["warmOnly"] = json!(true);
+            wire(methods::dispatch(
+                engine,
+                "engine.recall",
+                &warm,
+                &Cancel::never(),
+            ))
+        }
+        "compare" => {
+            let (query, options) = query_of(&input);
+            engine
+                .compare_recall(&query, &options, &Cancel::never())
+                .err()
+                .map(|error| methods::WireError::from(error).reason.to_string())
+        }
+        "expand" => {
+            let call = json!({"p": input["query"]["principal"], "a": input["query"]["agent"],
+                "id": row.id});
+            engine
+                .expand_origin_refusal(&call)
+                .map(|error| methods::WireError::from(error).reason.to_string())
+        }
+        method => wire(memory_call(engine, method, row)),
+    }
+}
+
+/// Each of the ten older columns alone, then the full 7.21.11 set.
+fn older_layouts() -> Vec<Vec<&'static str>> {
+    let mut layouts = OLDER_PLUGIN_COLUMNS
+        .iter()
+        .map(|column| vec![*column])
+        .collect::<Vec<_>>();
+    layouts.push(OLDER_PLUGIN_COLUMNS.to_vec());
+    layouts
+}
+
+/// R-RS2-0: the entry refuses every store that carries only older plugin
+/// columns, and the store stays writable and countable.
+fn assert_older_layouts_refuse(entry: &str) {
+    for layout in older_layouts() {
+        let (scratch, engine, row) = plugin_fixture(&layout);
+        assert_eq!(
+            refusal_reason(&engine, entry, &row).as_deref(),
+            Some(ORIGIN_REASON),
+            "{entry} {layout:?}"
+        );
+        assert_store_still_writable(scratch.path(), &row);
+    }
+}
+
+/// R-RS2-0d: each of the sixteen columns alone refuses every gated entry.
+#[test]
+fn rs2_0a_every_single_plugin_column_refuses_every_entry() {
+    for column in OLDER_PLUGIN_COLUMNS.into_iter().chain(NEWER_PLUGIN_COLUMNS) {
+        let (scratch, engine, row) = plugin_fixture(&[column]);
+        for entry in GATED_ENTRIES {
+            assert_eq!(
+                refusal_reason(&engine, entry, &row).as_deref(),
+                Some(ORIGIN_REASON),
+                "{entry} {column}"
+            );
+        }
+        assert_store_still_writable(scratch.path(), &row);
+    }
+}
+
+#[test]
+fn rs2_0_recall_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("recall");
+}
+
+#[test]
+fn rs2_0_warm_up_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("warm");
+}
+
+#[test]
+fn rs2_0_comparison_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("compare");
+}
+
+#[test]
+fn rs2_0_expand_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("expand");
+}
+
+#[test]
+fn rs2_0_memory_list_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("engine.memory.list");
+}
+
+#[test]
+fn rs2_0_memory_show_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("engine.memory.show");
+}
+
+#[test]
+fn rs2_0_proposal_list_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("engine.memory.proposals.list");
+}
+
+#[test]
+fn rs2_0_curation_list_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("engine.memory.curation.list");
+}
+
+#[test]
+fn rs2_0_memory_promote_refuses_a_store_with_only_older_plugin_columns() {
+    assert_older_layouts_refuse("engine.memory.promote");
+}
+
+/// Counting and status stay available on a store with only older columns.
+#[test]
+fn rs2_0_state_and_stats_stay_available_on_a_store_with_only_older_plugin_columns() {
+    let (_scratch, engine, row) = plugin_fixture(&OLDER_PLUGIN_COLUMNS);
+    let query = &params("synthetic project archive", "user")["query"];
+    let request = json!({"p": query["principal"], "a": query["agent"]});
+    let state =
+        methods::dispatch(&engine, "engine.memory.state", &request, &Cancel::never()).unwrap();
+    assert_eq!(state["agentId"], "agent");
+    let mut stats = request.clone();
+    stats["ids"] = json!([row.id]);
+    if let Err(error) = methods::dispatch(&engine, "engine.memory.stats", &stats, &Cancel::never())
+    {
+        assert_ne!(error.reason, ORIGIN_REASON);
     }
 }
 

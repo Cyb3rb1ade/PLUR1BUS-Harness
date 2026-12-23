@@ -1,0 +1,2182 @@
+{
+  "pin": "b892946fde292af99568eb754d06526d80d9b352",
+  "sourceHashes": {
+    "lib/recall-context.js": "fadfe38dfb137da1877c11a4ee14971546007a430b785930cc57cd2ebd8a5f6d",
+    "lib/sensitivity.js": "00f0bc2aef2b4fcf25c9402864111e2e60cd683698b1c5292ef8e99caca9bf82",
+    "lib/group-safety.js": "3ae27ce6eb1c904369efa89d15d7c1d62143c013bab4fb9992cd495b11b1c53e",
+    "lib/group-speaker-context.js": "524433dee35728d16a2425838d3c3aec2908a11b31f1c1fcec8f77e973ef2d97",
+    "lib/categorize.js": "db913b461beaf9d6c853db4b3b39d07905d414fbc494816c89d3b25079e60a8d",
+    "lib/query-echo.js": "740ba94e0ca6172448575940a0ac9c15e027bf1f9129ab015b483b3fdcce4415",
+    "lib/recall-quality.js": "e07062629ce709818005abfabe7f66b0ac6e832e5c590b25a40fc8cfefd89399"
+  },
+  "sessions": {
+    "direct": "agent:fixture:telegram:fixture:direct:alpha",
+    "group": "agent:fixture:telegram:fixture:group:garden",
+    "channel": "agent:fixture:telegram:fixture:channel:garden"
+  },
+  "candidates": {
+    "same-group-thread": [
+      "agent:fixture:telegram:fixture:group:garden:thread:topic-a",
+      "group"
+    ],
+    "same-group-topic": [
+      "agent:fixture:telegram:fixture:group:garden:topic:topic-b",
+      "group"
+    ],
+    "other-group": [
+      "agent:fixture:telegram:fixture:group:tree",
+      "group"
+    ],
+    "direct": [
+      "agent:fixture:telegram:fixture:direct:alpha",
+      "dm"
+    ],
+    "other-direct": [
+      "agent:fixture:telegram:fixture:direct:beta",
+      "dm"
+    ],
+    "legacy-direct": [
+      "",
+      "dm"
+    ],
+    "legacy-group": [
+      "",
+      "group"
+    ],
+    "unknown": [
+      "",
+      ""
+    ]
+  },
+  "keys": [
+    {"sessionKey":"agent:fixture:telegram:fixture:direct:alpha","kind":"direct","chatKey":"telegram:fixture:direct:alpha"},
+    {"sessionKey":"agent:fixture:telegram:fixture:group:garden","kind":"group","chatKey":"telegram:group:garden"},
+    {"sessionKey":"agent:fixture:telegram:fixture:channel:garden","kind":"channel","chatKey":"telegram:channel:garden"},
+    {"sessionKey":" telegram:dm:Alpha ","kind":"direct","chatKey":"telegram::direct:alpha"},
+    {"sessionKey":"agent:other:telegram:other:group:garden","kind":"group","chatKey":"telegram:group:garden"},
+    {"sessionKey":"AGENT:TEST:PROVIDER:ACCOUNT:DIRECT:Über:Τόπος:thread:01","kind":"direct","chatKey":"provider:account:direct:über:τόπος"},
+    {"sessionKey":"t:channel:room:topic:Ü","kind":"channel","chatKey":"t:channel:room"},
+    {"sessionKey":"t:group:one:thread:two:thread:three","kind":"group","chatKey":"t:group:one:thread:two"},
+    {"sessionKey":"t:group:one:topic:a:b","kind":"group","chatKey":"t:group:one:topic:a:b"},
+    {"sessionKey":"t:group:","kind":"unknown","chatKey":""},
+    {"sessionKey":"t:group","kind":"unknown","chatKey":""},
+    {"sessionKey":"agent:fixture:main","kind":"unknown","chatKey":""},
+    {"sessionKey":"","kind":"unknown","chatKey":""},
+    {"sessionKey":"main","kind":"unknown","chatKey":""},
+    {"sessionKey":"t:default:dm:a:b","kind":"direct","chatKey":"t:default:direct:a:b"},
+    {"sessionKey":":channel:room","kind":"unknown","chatKey":""},
+    {"sessionKey":"t:group:room:topic:one:thread:two","kind":"group","chatKey":"t:group:room"},
+    {"sessionKey":"t:extra:part:dm:alpha","kind":"direct","chatKey":"t:extra:direct:alpha"},
+    {"sessionKey":"agent::a:group:b","kind":"group","chatKey":"agent:group:b"}
+  ],
+  "singles": [
+    {"chat":"direct","name":"same-group-thread","level":"","source":"","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-thread","level":"banal","source":"rules","relation":"groupInDirect","ranked":[["same-group-thread","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-thread","level":"banal","source":"llm","relation":"groupInDirect","ranked":[["same-group-thread","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-thread","level":"personal","source":"rules","relation":"groupInDirect","ranked":[["same-group-thread","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-thread","level":"personal","source":"llm","relation":"groupInDirect","ranked":[["same-group-thread","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-thread","level":"confidential","source":"rules","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-thread","level":"confidential","source":"llm","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-topic","level":"","source":"","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-topic","level":"banal","source":"rules","relation":"groupInDirect","ranked":[["same-group-topic","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-topic","level":"banal","source":"llm","relation":"groupInDirect","ranked":[["same-group-topic","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-topic","level":"personal","source":"rules","relation":"groupInDirect","ranked":[["same-group-topic","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-topic","level":"personal","source":"llm","relation":"groupInDirect","ranked":[["same-group-topic","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-topic","level":"confidential","source":"rules","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"same-group-topic","level":"confidential","source":"llm","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-group","level":"","source":"","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-group","level":"banal","source":"rules","relation":"groupInDirect","ranked":[["other-group","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-group","level":"banal","source":"llm","relation":"groupInDirect","ranked":[["other-group","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-group","level":"personal","source":"rules","relation":"groupInDirect","ranked":[["other-group","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-group","level":"personal","source":"llm","relation":"groupInDirect","ranked":[["other-group","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-group","level":"confidential","source":"rules","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-group","level":"confidential","source":"llm","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"direct","level":"","source":"","relation":"sameChat","ranked":[["direct","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"direct","level":"banal","source":"rules","relation":"sameChat","ranked":[["direct","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"direct","level":"banal","source":"llm","relation":"sameChat","ranked":[["direct","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"direct","level":"personal","source":"rules","relation":"sameChat","ranked":[["direct","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"direct","level":"personal","source":"llm","relation":"sameChat","ranked":[["direct","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"direct","level":"confidential","source":"rules","relation":"sameChat","ranked":[["direct","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"direct","level":"confidential","source":"llm","relation":"sameChat","ranked":[["direct","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-direct","level":"","source":"","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-direct","level":"banal","source":"rules","relation":"foreignDirect","ranked":[["other-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-direct","level":"banal","source":"llm","relation":"foreignDirect","ranked":[["other-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-direct","level":"personal","source":"rules","relation":"foreignDirect","ranked":[["other-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-direct","level":"personal","source":"llm","relation":"foreignDirect","ranked":[["other-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-direct","level":"confidential","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"other-direct","level":"confidential","source":"llm","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-direct","level":"","source":"","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-direct","level":"banal","source":"rules","relation":"unknown","ranked":[["legacy-direct","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-direct","level":"banal","source":"llm","relation":"unknown","ranked":[["legacy-direct","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-direct","level":"personal","source":"rules","relation":"unknown","ranked":[["legacy-direct","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-direct","level":"personal","source":"llm","relation":"unknown","ranked":[["legacy-direct","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-direct","level":"confidential","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-direct","level":"confidential","source":"llm","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-group","level":"","source":"","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-group","level":"banal","source":"rules","relation":"groupInDirect","ranked":[["legacy-group","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-group","level":"banal","source":"llm","relation":"groupInDirect","ranked":[["legacy-group","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-group","level":"personal","source":"rules","relation":"groupInDirect","ranked":[["legacy-group","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-group","level":"personal","source":"llm","relation":"groupInDirect","ranked":[["legacy-group","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-group","level":"confidential","source":"rules","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"legacy-group","level":"confidential","source":"llm","relation":"groupInDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"unknown","level":"","source":"","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"unknown","level":"banal","source":"rules","relation":"unknown","ranked":[["unknown","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"unknown","level":"banal","source":"llm","relation":"unknown","ranked":[["unknown","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"unknown","level":"personal","source":"rules","relation":"unknown","ranked":[["unknown","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"unknown","level":"personal","source":"llm","relation":"unknown","ranked":[["unknown","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"unknown","level":"confidential","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","name":"unknown","level":"confidential","source":"llm","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-thread","level":"","source":"","relation":"sameChat","ranked":[["same-group-thread","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-thread","level":"banal","source":"rules","relation":"sameChat","ranked":[["same-group-thread","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-thread","level":"banal","source":"llm","relation":"sameChat","ranked":[["same-group-thread","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-thread","level":"personal","source":"rules","relation":"sameChat","ranked":[["same-group-thread","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-thread","level":"personal","source":"llm","relation":"sameChat","ranked":[["same-group-thread","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-thread","level":"confidential","source":"rules","relation":"sameChat","ranked":[["same-group-thread","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-thread","level":"confidential","source":"llm","relation":"sameChat","ranked":[["same-group-thread","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-topic","level":"","source":"","relation":"sameChat","ranked":[["same-group-topic","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-topic","level":"banal","source":"rules","relation":"sameChat","ranked":[["same-group-topic","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-topic","level":"banal","source":"llm","relation":"sameChat","ranked":[["same-group-topic","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-topic","level":"personal","source":"rules","relation":"sameChat","ranked":[["same-group-topic","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-topic","level":"personal","source":"llm","relation":"sameChat","ranked":[["same-group-topic","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-topic","level":"confidential","source":"rules","relation":"sameChat","ranked":[["same-group-topic","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"same-group-topic","level":"confidential","source":"llm","relation":"sameChat","ranked":[["same-group-topic","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"other-group","level":"","source":"","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-group"]},
+    {"chat":"group","name":"other-group","level":"banal","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-group"]},
+    {"chat":"group","name":"other-group","level":"banal","source":"llm","relation":"otherGroup","ranked":[["other-group","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"other-group","level":"personal","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-group"]},
+    {"chat":"group","name":"other-group","level":"personal","source":"llm","relation":"otherGroup","ranked":[["other-group","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"other-group","level":"confidential","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"other-group","level":"confidential","source":"llm","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"direct","level":"","source":"","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["direct"]},
+    {"chat":"group","name":"direct","level":"banal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["direct"]},
+    {"chat":"group","name":"direct","level":"banal","source":"llm","relation":"foreignDirect","ranked":[["direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"direct","level":"personal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["direct"]},
+    {"chat":"group","name":"direct","level":"personal","source":"llm","relation":"foreignDirect","ranked":[["direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"direct","level":"confidential","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"direct","level":"confidential","source":"llm","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"other-direct","level":"","source":"","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-direct"]},
+    {"chat":"group","name":"other-direct","level":"banal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-direct"]},
+    {"chat":"group","name":"other-direct","level":"banal","source":"llm","relation":"foreignDirect","ranked":[["other-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"other-direct","level":"personal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-direct"]},
+    {"chat":"group","name":"other-direct","level":"personal","source":"llm","relation":"foreignDirect","ranked":[["other-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"other-direct","level":"confidential","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"other-direct","level":"confidential","source":"llm","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"legacy-direct","level":"","source":"","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-direct"]},
+    {"chat":"group","name":"legacy-direct","level":"banal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-direct"]},
+    {"chat":"group","name":"legacy-direct","level":"banal","source":"llm","relation":"foreignDirect","ranked":[["legacy-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"legacy-direct","level":"personal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-direct"]},
+    {"chat":"group","name":"legacy-direct","level":"personal","source":"llm","relation":"foreignDirect","ranked":[["legacy-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"legacy-direct","level":"confidential","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"legacy-direct","level":"confidential","source":"llm","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"legacy-group","level":"","source":"","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-group"]},
+    {"chat":"group","name":"legacy-group","level":"banal","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-group"]},
+    {"chat":"group","name":"legacy-group","level":"banal","source":"llm","relation":"unknown","ranked":[["legacy-group","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"legacy-group","level":"personal","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-group"]},
+    {"chat":"group","name":"legacy-group","level":"personal","source":"llm","relation":"unknown","ranked":[["legacy-group","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"legacy-group","level":"confidential","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"legacy-group","level":"confidential","source":"llm","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"unknown","level":"","source":"","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["unknown"]},
+    {"chat":"group","name":"unknown","level":"banal","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["unknown"]},
+    {"chat":"group","name":"unknown","level":"banal","source":"llm","relation":"unknown","ranked":[["unknown","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"unknown","level":"personal","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["unknown"]},
+    {"chat":"group","name":"unknown","level":"personal","source":"llm","relation":"unknown","ranked":[["unknown","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"unknown","level":"confidential","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","name":"unknown","level":"confidential","source":"llm","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"same-group-thread","level":"","source":"","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["same-group-thread"]},
+    {"chat":"channel","name":"same-group-thread","level":"banal","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["same-group-thread"]},
+    {"chat":"channel","name":"same-group-thread","level":"banal","source":"llm","relation":"otherGroup","ranked":[["same-group-thread","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"same-group-thread","level":"personal","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["same-group-thread"]},
+    {"chat":"channel","name":"same-group-thread","level":"personal","source":"llm","relation":"otherGroup","ranked":[["same-group-thread","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"same-group-thread","level":"confidential","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"same-group-thread","level":"confidential","source":"llm","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"same-group-topic","level":"","source":"","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["same-group-topic"]},
+    {"chat":"channel","name":"same-group-topic","level":"banal","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["same-group-topic"]},
+    {"chat":"channel","name":"same-group-topic","level":"banal","source":"llm","relation":"otherGroup","ranked":[["same-group-topic","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"same-group-topic","level":"personal","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["same-group-topic"]},
+    {"chat":"channel","name":"same-group-topic","level":"personal","source":"llm","relation":"otherGroup","ranked":[["same-group-topic","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"same-group-topic","level":"confidential","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"same-group-topic","level":"confidential","source":"llm","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"other-group","level":"","source":"","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-group"]},
+    {"chat":"channel","name":"other-group","level":"banal","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-group"]},
+    {"chat":"channel","name":"other-group","level":"banal","source":"llm","relation":"otherGroup","ranked":[["other-group","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"other-group","level":"personal","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-group"]},
+    {"chat":"channel","name":"other-group","level":"personal","source":"llm","relation":"otherGroup","ranked":[["other-group","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"other-group","level":"confidential","source":"rules","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"other-group","level":"confidential","source":"llm","relation":"otherGroup","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"direct","level":"","source":"","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["direct"]},
+    {"chat":"channel","name":"direct","level":"banal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["direct"]},
+    {"chat":"channel","name":"direct","level":"banal","source":"llm","relation":"foreignDirect","ranked":[["direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"direct","level":"personal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["direct"]},
+    {"chat":"channel","name":"direct","level":"personal","source":"llm","relation":"foreignDirect","ranked":[["direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"direct","level":"confidential","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"direct","level":"confidential","source":"llm","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"other-direct","level":"","source":"","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-direct"]},
+    {"chat":"channel","name":"other-direct","level":"banal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-direct"]},
+    {"chat":"channel","name":"other-direct","level":"banal","source":"llm","relation":"foreignDirect","ranked":[["other-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"other-direct","level":"personal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["other-direct"]},
+    {"chat":"channel","name":"other-direct","level":"personal","source":"llm","relation":"foreignDirect","ranked":[["other-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"other-direct","level":"confidential","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"other-direct","level":"confidential","source":"llm","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"legacy-direct","level":"","source":"","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-direct"]},
+    {"chat":"channel","name":"legacy-direct","level":"banal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-direct"]},
+    {"chat":"channel","name":"legacy-direct","level":"banal","source":"llm","relation":"foreignDirect","ranked":[["legacy-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"legacy-direct","level":"personal","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-direct"]},
+    {"chat":"channel","name":"legacy-direct","level":"personal","source":"llm","relation":"foreignDirect","ranked":[["legacy-direct","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"legacy-direct","level":"confidential","source":"rules","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"legacy-direct","level":"confidential","source":"llm","relation":"foreignDirect","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"legacy-group","level":"","source":"","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-group"]},
+    {"chat":"channel","name":"legacy-group","level":"banal","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-group"]},
+    {"chat":"channel","name":"legacy-group","level":"banal","source":"llm","relation":"unknown","ranked":[["legacy-group","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"legacy-group","level":"personal","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["legacy-group"]},
+    {"chat":"channel","name":"legacy-group","level":"personal","source":"llm","relation":"unknown","ranked":[["legacy-group","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"legacy-group","level":"confidential","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"legacy-group","level":"confidential","source":"llm","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"unknown","level":"","source":"","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["unknown"]},
+    {"chat":"channel","name":"unknown","level":"banal","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["unknown"]},
+    {"chat":"channel","name":"unknown","level":"banal","source":"llm","relation":"unknown","ranked":[["unknown","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"unknown","level":"personal","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["unknown"]},
+    {"chat":"channel","name":"unknown","level":"personal","source":"llm","relation":"unknown","ranked":[["unknown","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"unknown","level":"confidential","source":"rules","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","name":"unknown","level":"confidential","source":"llm","relation":"unknown","ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]}
+  ],
+  "boundaries": [
+    {"chat":"direct","entry":{"id":"verified-owner","sensitivity":"","sensitivitySource":"llm","origin":"dm"},"options":{"ownerDirect":true},"ranked":[["verified-owner","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"no-proof","sensitivity":"","sensitivitySource":"llm","origin":"dm"},"options":{},"ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"different-peer","sensitivity":"","sensitivitySource":"llm","origin":"dm","sessionKey":"agent:fixture:telegram:fixture:direct:alpha-other"},"options":{"ownerDirect":true},"ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"different-account","sensitivity":"","sensitivitySource":"llm","origin":"dm","sessionKey":"telegram:else:dm:alpha"},"options":{"ownerDirect":true},"ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"owner-in-group","sensitivity":"","sensitivitySource":"llm","origin":"dm"},"options":{"ownerDirect":true},"ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["owner-in-group"]},
+    {"chat":"direct","entry":{"id":"unknown-label","sensitivity":"other","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:tree"},"options":{},"ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","entry":{"id":"normalized-label","sensitivity":" Personal ","sensitivitySource":" LLM ","sessionKey":"agent:fixture:telegram:fixture:group:garden"},"options":{},"ranked":[["normalized-label","otherGroup",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"channel","entry":{"id":"unknown-source","sensitivity":"banal","sensitivitySource":"model","sessionKey":"agent:fixture:telegram:fixture:group:garden"},"options":{},"ranked":[],"counts":{"same":0,"foreignPassed":0,"downweighted":0,"filteredConfidential":1,"filteredSuspect":0,"queued":1,"capped":0},"queued":["unknown-source"]},
+    {"chat":"direct","entry":{"id":"missing-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":null},"options":{},"ranked":[["missing-direct","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"missing-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":null},"options":{},"ranked":[["missing-group","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"native-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":false},"options":{},"ranked":[["native-direct","groupInDirect",0.68,0.68]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"native-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":false},"options":{},"ranked":[["native-group","sameChat",0.8,0.8]],"counts":{"same":1,"foreignPassed":0,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"lance-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":"false"},"options":{},"ranked":[["lance-direct","groupInDirect",0.68,0.68]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"lance-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":"false"},"options":{},"ranked":[["lance-group","sameChat",0.8,0.8]],"counts":{"same":1,"foreignPassed":0,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"mentioned-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":true},"options":{},"ranked":[["mentioned-direct","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"mentioned-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":true},"options":{},"ranked":[["mentioned-group","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"unrecognized-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":"FALSE"},"options":{},"ranked":[["unrecognized-direct","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"unrecognized-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":"FALSE"},"options":{},"ranked":[["unrecognized-group","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"numeric-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":0},"options":{},"ranked":[["numeric-direct","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"numeric-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"user","addressedToAgent":0},"options":{},"ranked":[["numeric-group","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"assistant-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"assistant","addressedToAgent":false},"options":{},"ranked":[["assistant-direct","groupInDirect",0.85,0.85]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"assistant-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","origin":"group","sourceMessageRole":"assistant","addressedToAgent":false},"options":{},"ranked":[["assistant-group","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"channel-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:channel:garden","origin":"","sourceMessageRole":"user","addressedToAgent":false},"options":{},"ranked":[["channel-direct","groupInDirect",0.68,0.68]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"channel-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:channel:garden","origin":"","sourceMessageRole":"user","addressedToAgent":false},"options":{},"ranked":[["channel-group","otherGroup",0.4,0.4]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"direct-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:direct:alpha","origin":"group","sourceMessageRole":"user","addressedToAgent":false},"options":{},"ranked":[["direct-direct","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"direct-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:direct:alpha","origin":"group","sourceMessageRole":"user","addressedToAgent":false},"options":{},"ranked":[["direct-group","foreignDirect",0.35,0.35]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"unstamped-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"","origin":"group","sourceMessageRole":"user","addressedToAgent":"false"},"options":{},"ranked":[["unstamped-direct","groupInDirect",0.68,0.68]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"unstamped-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"","origin":"group","sourceMessageRole":"user","addressedToAgent":"false"},"options":{},"ranked":[["unstamped-group","unknown",0.4,0.4]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"unknown-direct","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"","origin":"","sourceMessageRole":"user","addressedToAgent":false},"options":{},"ranked":[["unknown-direct","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"unknown-group","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"","origin":"","sourceMessageRole":"user","addressedToAgent":false},"options":{},"ranked":[["unknown-group","unknown",0.5,0.5]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"weight-zero","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","addressedToAgent":false},"options":{"unaddressedGroup":0},"ranked":[["weight-zero","groupInDirect",0,0]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"group","entry":{"id":"weight-one","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","addressedToAgent":false},"options":{"unaddressedGroup":1},"ranked":[["weight-one","sameChat",1,1]],"counts":{"same":1,"foreignPassed":0,"downweighted":0,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]},
+    {"chat":"direct","entry":{"id":"weight-custom","sensitivity":"banal","sensitivitySource":"llm","sessionKey":"agent:fixture:telegram:fixture:group:garden","addressedToAgent":false},"options":{"weights":{"groupInDirect":0.5},"unaddressedGroup":0.25},"ranked":[["weight-custom","groupInDirect",0.125,0.125]],"counts":{"same":0,"foreignPassed":1,"downweighted":1,"filteredConfidential":0,"filteredSuspect":0,"queued":0,"capped":0},"queued":[]}
+  ],
+  "rankings": {
+    "pools": {
+      "standard": [
+        {
+          "entry": {
+            "id": "row-0",
+            "sessionKey": "agent:fixture:telegram:fixture:direct:alpha",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "row-1",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "row-2",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "row-3",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "row-4",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "row-5",
+            "sessionKey": "agent:fixture:telegram:fixture:direct:alpha",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "row-6",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "row-7",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "row-8",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        }
+      ],
+      "mixed": [
+        {
+          "entry": {
+            "id": "ordered",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1,
+          "rerankScore": 0.9,
+          "weightedScore": 0.2
+        },
+        {
+          "entry": {
+            "id": "tie-a",
+            "sessionKey": "agent:fixture:telegram:fixture:direct:alpha",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 0.85
+        },
+        {
+          "entry": {
+            "id": "tie-b",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1
+        },
+        {
+          "entry": {
+            "id": "reranked",
+            "sessionKey": "agent:fixture:telegram:fixture:direct:alpha",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 0.1,
+          "rerankScore": 0.9
+        },
+        {
+          "entry": {
+            "id": "below",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 0.125
+        },
+        {
+          "entry": {
+            "id": "absent",
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          }
+        },
+        {
+          "entry": {
+            "id": "zero",
+            "sessionKey": "agent:fixture:telegram:fixture:direct:alpha",
+            "sensitivity": "banal",
+            "sensitivitySource": "llm"
+          },
+          "score": 1,
+          "weightedScore": 0
+        }
+      ]
+    },
+    "cases": [
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 1
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-7",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-8",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 0,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 3
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-7",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-8",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 1,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 9
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 5,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 2
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 1,
+          "maxForeignPerBlock": 0
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-7",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-8",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 0,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 3,
+          "maxForeignPerBlock": 0
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 0,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 7
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 9,
+          "maxForeignPerBlock": 0
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 0,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 7
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 1,
+          "maxForeignPerBlock": 2
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-7",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-8",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 0,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 3,
+          "maxForeignPerBlock": 2
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-7",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-8",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 1,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 9,
+          "maxForeignPerBlock": 2
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 2,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 5
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 1,
+          "maxForeignPerBlock": 5
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-7",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-8",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 0,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 3,
+          "maxForeignPerBlock": 5
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-7",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-8",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 1,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "standard",
+        "options": {
+          "limit": 9,
+          "maxForeignPerBlock": 5
+        },
+        "ranked": [
+          [
+            "row-0",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-5",
+            "sameChat",
+            1,
+            1
+          ],
+          [
+            "row-1",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-2",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-3",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-4",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "row-6",
+            "groupInDirect",
+            0.85,
+            0.85
+          ]
+        ],
+        "counts": {
+          "same": 2,
+          "foreignPassed": 5,
+          "downweighted": 7,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 2
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 1
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 0,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 3
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 1,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 9
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 4,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 1,
+          "maxForeignPerBlock": 0
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 0,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 3,
+          "maxForeignPerBlock": 0
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 0,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 3
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 9,
+          "maxForeignPerBlock": 0
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 0,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 4
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 1,
+          "maxForeignPerBlock": 2
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 0,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 3,
+          "maxForeignPerBlock": 2
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 1,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 9,
+          "maxForeignPerBlock": 2
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 2,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 2
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 1,
+          "maxForeignPerBlock": 5
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 0,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 3,
+          "maxForeignPerBlock": 5
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 1,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      },
+      {
+        "pool": "mixed",
+        "options": {
+          "limit": 9,
+          "maxForeignPerBlock": 5
+        },
+        "ranked": [
+          [
+            "reranked",
+            "sameChat",
+            1,
+            0.9
+          ],
+          [
+            "tie-a",
+            "sameChat",
+            1,
+            0.85
+          ],
+          [
+            "tie-b",
+            "groupInDirect",
+            0.85,
+            0.85
+          ],
+          [
+            "ordered",
+            "groupInDirect",
+            0.85,
+            0.17
+          ],
+          [
+            "below",
+            "groupInDirect",
+            0.85,
+            0.10625
+          ],
+          [
+            "zero",
+            "sameChat",
+            1,
+            0
+          ],
+          [
+            "absent",
+            "groupInDirect",
+            0.85,
+            null
+          ]
+        ],
+        "counts": {
+          "same": 3,
+          "foreignPassed": 4,
+          "downweighted": 4,
+          "filteredConfidential": 0,
+          "filteredSuspect": 0,
+          "queued": 0,
+          "capped": 0
+        },
+        "queued": []
+      }
+    ]
+  },
+  "attribution": {
+    "agent": {
+      "name": "Bot Nord",
+      "id": "fixture-bot"
+    },
+    "owners": [
+      "telegram:fixture-a"
+    ],
+    "location": {
+      "role": "user",
+      "requesterOrigin": {
+        "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+        "chatType": "group",
+        "groupTitle": "Testgarten",
+        "threadId": "herbst"
+      }
+    },
+    "cases": [
+      {
+        "name": "known",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          },
+          "senderName": "Nord",
+          "senderId": "fixture-a",
+          "senderKind": "human",
+          "replyToId": "msg-17"
+        },
+        "fields": {
+          "speakerName": "Nord",
+          "speakerId": "fixture-a",
+          "speakerKind": "human",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": "msg-17"
+        },
+        "prefix": "Nord in „Testgarten“: ",
+        "key": "[\"user\",[\"id\",\"fixture-a\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "owner",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "second-speaker",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          },
+          "senderName": "Süd",
+          "senderId": "fixture-b",
+          "senderKind": "human",
+          "replyToId": "msg-17"
+        },
+        "fields": {
+          "speakerName": "Süd",
+          "speakerId": "fixture-b",
+          "speakerKind": "human",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": "msg-17"
+        },
+        "prefix": "Süd in „Testgarten“: ",
+        "key": "[\"user\",[\"id\",\"fixture-b\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "participant",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "second-thread",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          },
+          "senderName": "Nord",
+          "senderId": "fixture-a",
+          "senderKind": "human",
+          "replyToId": "msg-17",
+          "threadId": "fruehling"
+        },
+        "fields": {
+          "speakerName": "Nord",
+          "speakerId": "fixture-a",
+          "speakerKind": "human",
+          "groupTitle": "Testgarten",
+          "threadId": "fruehling",
+          "replyToId": "msg-17"
+        },
+        "prefix": "Nord in „Testgarten“: ",
+        "key": "[\"user\",[\"id\",\"fixture-a\"],\"agent:fixture:telegram:fixture:group:garden\",\"fruehling\"]",
+        "trust": "owner",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "reply",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          },
+          "senderName": "Nord",
+          "senderId": "fixture-a",
+          "senderKind": "human",
+          "replyToId": "msg-24"
+        },
+        "fields": {
+          "speakerName": "Nord",
+          "speakerId": "fixture-a",
+          "speakerKind": "human",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": "msg-24"
+        },
+        "prefix": "Nord in „Testgarten“: ",
+        "key": "[\"user\",[\"id\",\"fixture-a\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "owner",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "assistant",
+        "message": {
+          "role": "assistant",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          }
+        },
+        "fields": {
+          "speakerName": "Bot Nord",
+          "speakerId": "fixture-bot",
+          "speakerKind": "bot",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": ""
+        },
+        "prefix": "Bot Nord in „Testgarten“: ",
+        "key": "[\"assistant\",[\"id\",\"fixture-bot\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "agent",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "location-only",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group",
+            "groupTitle": "Testgarten",
+            "threadId": "herbst"
+          }
+        },
+        "fields": {
+          "speakerName": "",
+          "speakerId": "",
+          "speakerKind": "",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": ""
+        },
+        "prefix": "In „Testgarten“: ",
+        "key": "[\"user\",[\"name\",\"\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "group-member",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "empty",
+        "message": {
+          "role": "user"
+        },
+        "fields": {
+          "speakerName": "",
+          "speakerId": "",
+          "speakerKind": "",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": ""
+        },
+        "prefix": "In „Testgarten“: ",
+        "key": "[\"user\",[\"name\",\"\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "group-member",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "direct",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "direct"
+          },
+          "senderName": "Nord",
+          "senderId": "fixture-a",
+          "senderKind": "human",
+          "replyToId": "msg-17"
+        },
+        "fields": null,
+        "prefix": "",
+        "key": "",
+        "trust": "group-member",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "name-only",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          },
+          "senderName": "fixture-a"
+        },
+        "fields": {
+          "speakerName": "fixture-a",
+          "speakerId": "",
+          "speakerKind": "",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": ""
+        },
+        "prefix": "fixture-a in „Testgarten“: ",
+        "key": "[\"user\",[\"name\",\"fixture-a\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "group-member",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "same-name",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          },
+          "senderName": "Nord",
+          "senderId": "fixture-b",
+          "senderKind": "human",
+          "replyToId": "msg-17"
+        },
+        "fields": {
+          "speakerName": "Nord",
+          "speakerId": "fixture-b",
+          "speakerKind": "human",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": "msg-17"
+        },
+        "prefix": "Nord in „Testgarten“: ",
+        "key": "[\"user\",[\"id\",\"fixture-b\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "participant",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "other-location",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:tree",
+            "chatType": "group"
+          },
+          "senderName": "Nord",
+          "senderId": "fixture-a",
+          "senderKind": "human",
+          "replyToId": "msg-17"
+        },
+        "fields": {
+          "speakerName": "Nord",
+          "speakerId": "fixture-a",
+          "speakerKind": "human",
+          "groupTitle": "",
+          "threadId": "",
+          "replyToId": "msg-17"
+        },
+        "prefix": "„Nord“: ",
+        "key": "[\"user\",[\"id\",\"fixture-a\"],\"agent:fixture:telegram:fixture:group:garden\",\"\"]",
+        "trust": "owner",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "foreign-source",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          },
+          "senderName": "Nord",
+          "senderId": "fixture-a",
+          "senderKind": "human",
+          "replyToId": "msg-17",
+          "provenance": {
+            "sourceSessionKey": "agent:fixture:telegram:fixture:group:tree"
+          }
+        },
+        "fields": {
+          "speakerName": "Nord",
+          "speakerId": "fixture-a",
+          "speakerKind": "human",
+          "groupTitle": "",
+          "threadId": "",
+          "replyToId": "msg-17"
+        },
+        "prefix": "„Nord“: ",
+        "key": "[\"user\",[\"id\",\"fixture-a\"],\"agent:fixture:telegram:fixture:group:garden\",\"\"]",
+        "trust": "owner",
+        "body": "Die Bank ist blau."
+      },
+      {
+        "name": "normalized",
+        "message": {
+          "role": "user",
+          "requesterOrigin": {
+            "sessionKey": "agent:fixture:telegram:fixture:group:garden",
+            "chatType": "group"
+          },
+          "senderName": " Ｎord   Süd! ",
+          "senderId": "not an id",
+          "senderKind": "human",
+          "replyToId": "msg-17"
+        },
+        "fields": {
+          "speakerName": "Nord Süd",
+          "speakerId": "",
+          "speakerKind": "human",
+          "groupTitle": "Testgarten",
+          "threadId": "herbst",
+          "replyToId": "msg-17"
+        },
+        "prefix": "Nord Süd in „Testgarten“: ",
+        "key": "[\"user\",[\"name\",\"Nord Süd\"],\"agent:fixture:telegram:fixture:group:garden\",\"herbst\"]",
+        "trust": "group-member",
+        "body": "Die Bank ist blau."
+      }
+    ]
+  }
+}

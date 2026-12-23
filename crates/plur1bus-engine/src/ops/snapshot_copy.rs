@@ -2,7 +2,10 @@
 //! snapshot facade (controller F9, `snapshot_create.rs`); this module never publishes or
 //! deletes a snapshot.
 use super::{safe_relative, SnapshotError};
-use crate::{contract::Cancel, store::directory::TrustedDirectory};
+use crate::{
+    contract::{Cancel, StoreError},
+    store::{directory::TrustedDirectory, recall_stats},
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -171,6 +174,15 @@ fn derived_cache(relative: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("llm-result-cache-v1"))
 }
 
+/// A file in the recall counters' directory of the copied store.
+fn counter_file(relative: &str) -> bool {
+    let mut parts = relative.split('/').skip(1);
+    parts
+        .next()
+        .is_some_and(|part| part.eq_ignore_ascii_case("_recall-stats"))
+        && parts.next().is_some()
+}
+
 #[cfg(test)]
 type AfterCopy = Box<dyn FnMut(&str)>;
 
@@ -255,7 +267,20 @@ impl<'a> Copier<'a> {
         {
             return Err(SnapshotError::UnsafePath);
         }
-        let mut input = src.open_file(name)?;
+        // The counters are SQLite files: closing `input` would release the POSIX locks of a
+        // connection this process holds on one. With them held there is none, and no
+        // transaction is under way while the file is read.
+        let counters = counter_file(relative);
+        let databases = counters
+            .then(|| recall_stats::hold_databases(|| check(self.cancel)))
+            .transpose()?;
+        let mut input = match src.open_file(name) {
+            // A transaction's journal, listed and since removed by its commit.
+            Err(StoreError::Io {
+                kind: std::io::ErrorKind::NotFound,
+            }) if counters => return Ok(()),
+            input => input?,
+        };
         let (parent, leaf) = relative.rsplit_once('/').ok_or(SnapshotError::UnsafePath)?;
         let dest = self.destination(parent)?;
         let mut output = dest.create_file(leaf)?;
@@ -272,6 +297,8 @@ impl<'a> Copier<'a> {
             hash.update(&buffer[..n]);
             bytes += n as u64;
         }
+        drop(input);
+        drop(databases);
         output.sync_all().map_err(io)?;
         drop(output);
         src.assert_unchanged()?;
@@ -338,9 +365,16 @@ impl<'a> Copier<'a> {
         if derived_cache(relative) {
             return Ok(());
         }
-        let kind = fs::symlink_metadata(source.path().join(name))
-            .map_err(io)?
-            .file_type();
+        let kind = match fs::symlink_metadata(source.path().join(name)) {
+            Ok(metadata) => metadata.file_type(),
+            // A transaction's journal, listed and since removed by its commit.
+            Err(error)
+                if counter_file(relative) && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return Ok(())
+            }
+            Err(error) => return Err(io(error)),
+        };
         if kind.is_dir() {
             self.copy_directory_inner(&source.open_child(name)?, relative, in_table)
         } else if kind.is_file() {
@@ -428,3 +462,47 @@ impl<'a> Copier<'a> {
 #[cfg(test)]
 #[path = "snapshot_copy_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod lock_tests {
+    #![allow(clippy::unwrap_used, reason = "private fixture")]
+    use super::*;
+    use crate::store::{recall_stats::RecallStats, second_writer::second_process_writes};
+    use std::{sync::mpsc, time::Duration};
+
+    /// The copy reads the counters through its own descriptor, whose close would release the
+    /// transaction's POSIX locks.
+    #[test]
+    fn a_snapshot_copy_leaves_the_recall_transaction_locked() {
+        let physical = |dir: &tempfile::TempDir| fs::canonicalize(dir.path()).unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let base_path = physical(&base);
+        let stats = RecallStats::new(&base_path).unwrap();
+        stats.while_writing("a1", || {});
+        let path = stats.path("a1").unwrap();
+        let (done, copied) = mpsc::channel();
+        let mut copy = None;
+        stats.while_writing("a1", || {
+            let source = base_path.join("_recall-stats");
+            let out = physical(&out);
+            copy = Some(std::thread::spawn(move || {
+                let cancel = Cancel::never();
+                let dest = TrustedDirectory::open(&out).unwrap();
+                let source = TrustedDirectory::open(&source).unwrap();
+                let mut copier = Copier::new(&dest, &cancel).unwrap();
+                copier
+                    .copy_directory(&source, "store/_recall-stats")
+                    .unwrap();
+                done.send(()).unwrap();
+            }));
+            // Long enough for an unhindered copy of this small file to finish.
+            let finished = copied.recv_timeout(Duration::from_millis(500));
+            assert!(!second_process_writes(&path), "copy finished: {finished:?}");
+        });
+        copy.unwrap().join().unwrap();
+        assert!(physical(&out)
+            .join("store/_recall-stats/a1.sqlite")
+            .is_file());
+    }
+}

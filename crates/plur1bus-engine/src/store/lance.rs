@@ -80,7 +80,7 @@ pub(crate) struct ChatBinding {
 }
 
 /// R-Ü9-5 and R-Ü9-8: typed reason of every native read refusal and of every
-/// job skipped on a store with the newer plugin columns, until Ü24 and Ü15.
+/// job skipped on a store with plugin columns from 7.21.2 on, until Ü24 and Ü15.
 pub(crate) const ORIGIN_UNVERIFIED: &str = "native-recall-origin-unverified";
 
 /// Typed refusal of a merge whose sources carry different chat bindings.
@@ -1001,8 +1001,8 @@ impl Store {
     pub(super) fn snapshot_bound_content(&self, patch: &RowPatch) -> bool {
         (patch.text.is_some() || patch.summary.is_some()) && self.has_plugin_columns()
     }
-    /// True when the table carries a column added by newer plugin versions
-    /// (R-Ü9-5). Native content reads refuse such a store until Ü24 and Ü15.
+    /// True when the table carries a plugin column from 7.21.2 on (R-Ü9-5,
+    /// R-RS2-0). Native content reads refuse such a store until Ü24 and Ü15.
     pub fn carries_unverified_origin(&self) -> bool {
         super::plugin_columns::origin_unverified(&self.schema)
     }
@@ -1033,7 +1033,7 @@ impl Store {
         ids: &[&str],
     ) -> Result<Option<Vec<ChatBinding>>, StoreError> {
         self.trusted()?;
-        if !self.carries_unverified_origin() {
+        if !super::plugin_columns::carries_newer(&self.schema) {
             return Ok(None);
         }
         let columns = ["id", "sessionKey", "addressedToAgent"]
@@ -1335,42 +1335,6 @@ impl Store {
             }
             Ok(deleted)
         }))
-    }
-
-    /// Remove only a still-private row of the capture turn named by its durable plan.
-    /// The ownership predicates are evaluated by Lance at the deletion commit too.
-    pub(crate) fn delete_capture_replay_row(
-        &self,
-        id: &str,
-        agent: &str,
-        run: &str,
-    ) -> Result<(), StoreError> {
-        self.writable()?;
-        if !super::filter::uuid(id) || agent.is_empty() || run.is_empty() {
-            return Err(StoreError::InvalidInput);
-        }
-        let quote = super::filter::sql_string;
-        let filter = format!(
-            "id = {} AND storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
-            quote(id), quote(agent), quote(run),
-        );
-        let mut filter = filter;
-        for column in self.schema.fields() {
-            if let Some(term) = super::plugin_columns::default_predicate(column.name()) {
-                filter.push_str(" AND ");
-                filter.push_str(&term);
-            }
-        }
-        self.executor.run(super::plugin_columns::delete_capture(
-            self.table.clone(),
-            self.schema.clone(),
-            filter,
-        ))?;
-        self.maintain_lexical(Ok(()))?;
-        if self.get(id)?.is_some() {
-            return Err(StoreError::Corrupt);
-        }
-        Ok(())
     }
 
     /// Purge only expired rows in the physical agent table with the exact proved background owner.

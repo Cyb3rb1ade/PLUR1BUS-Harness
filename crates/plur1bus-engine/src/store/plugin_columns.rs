@@ -35,9 +35,17 @@ const EXTRAS: [(&str, &str, &str); 6] = [
     ),
 ];
 
-/// R-Ü9-5: any of the six newer columns marks a table whose origin and
-/// confidentiality the engine does not evaluate before Ü24 and Ü15.
+/// R-RS2-0 (extends R-Ü9-5): any plugin column from 7.21.2 on, the ten older
+/// context and speaker columns as well as the six newer ones, marks a table
+/// whose chat origin and confidentiality the engine does not evaluate before
+/// Ü24 and Ü15. The engine never adds one of them to a table that lacks it.
 pub(super) fn origin_unverified(schema: &Schema) -> bool {
+    schema.fields().iter().any(|field| contains(field.name()))
+}
+
+/// R-Ü9-6: the six newer columns, which carry the chat binding a merge
+/// successor inherits. Merges on any other table stay unchanged.
+pub(super) fn carries_newer(schema: &Schema) -> bool {
     schema
         .fields()
         .iter()

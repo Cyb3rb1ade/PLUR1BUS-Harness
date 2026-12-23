@@ -230,62 +230,51 @@ fn d139_capture_replay_matches_all_plugin_defaults_and_preserves_foreign_edits()
         row.workspace_id.clear();
         row.workspace_key.clear();
         row.source_turn_id = "capture-run".into();
-        for legacy in [false, true] {
-            let rollback = || {
-                if legacy {
-                    store.delete_capture_replay_row(NEW, "agent", "capture-run")
-                } else {
-                    store.delete_capture_admission_row(&row)
-                }
-            };
-            store.upsert(std::slice::from_ref(&row)).unwrap();
-            rollback().unwrap();
-            assert!(store.get(NEW).unwrap().is_none());
-            store.upsert(std::slice::from_ref(&row)).unwrap();
-            let column = if form == Form::Fresh {
-                "sessionKey"
-            } else {
-                "sourceMessageId"
-            };
-            let edit = |column: &str, value: &str| {
-                rt.block_on(async {
-                    let table = lancedb::connect(base.to_str().unwrap())
-                        .execute()
-                        .await
-                        .unwrap()
-                        .open_table("memories")
-                        .execute()
-                        .await
-                        .unwrap();
-                    table
-                        .update()
-                        .only_if(format!("id = '{NEW}'"))
-                        .column(column, value)
-                        .execute()
-                        .await
-                        .unwrap();
-                });
-            };
-            edit(column, "'another-source'");
-            assert!(
-                rollback().is_err(),
-                "external edit {form:?}, legacy {legacy}"
-            );
+        let rollback = || store.delete_capture_admission_row(&row);
+        store.upsert(std::slice::from_ref(&row)).unwrap();
+        rollback().unwrap();
+        assert!(store.get(NEW).unwrap().is_none());
+        store.upsert(std::slice::from_ref(&row)).unwrap();
+        let column = if form == Form::Fresh {
+            "sessionKey"
+        } else {
+            "sourceMessageId"
+        };
+        let edit = |column: &str, value: &str| {
+            rt.block_on(async {
+                let table = lancedb::connect(base.to_str().unwrap())
+                    .execute()
+                    .await
+                    .unwrap()
+                    .open_table("memories")
+                    .execute()
+                    .await
+                    .unwrap();
+                table
+                    .update()
+                    .only_if(format!("id = '{NEW}'"))
+                    .column(column, value)
+                    .execute()
+                    .await
+                    .unwrap();
+            });
+        };
+        edit(column, "'another-source'");
+        assert!(rollback().is_err(), "external edit {form:?}");
+        assert!(store.get(NEW).unwrap().is_some());
+        edit(column, "''");
+        if form != Form::Fresh {
+            edit("embeddingContextVersion", "7");
+            assert!(rollback().is_err(), "version {form:?}");
             assert!(store.get(NEW).unwrap().is_some());
-            edit(column, "''");
-            if form != Form::Fresh {
-                edit("embeddingContextVersion", "7");
-                assert!(rollback().is_err(), "version {form:?}, legacy {legacy}");
+            if form == Form::Current {
+                edit("embeddingContextVersion", "NULL");
+                assert!(rollback().is_err(), "missing version");
                 assert!(store.get(NEW).unwrap().is_some());
-                if form == Form::Current {
-                    edit("embeddingContextVersion", "NULL");
-                    assert!(rollback().is_err(), "missing version, legacy {legacy}");
-                    assert!(store.get(NEW).unwrap().is_some());
-                }
-                edit("embeddingContextVersion", "0");
             }
-            rollback().unwrap();
+            edit("embeddingContextVersion", "0");
         }
+        rollback().unwrap();
     }
 }
 

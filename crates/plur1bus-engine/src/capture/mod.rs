@@ -29,6 +29,7 @@ pub mod post_turn;
 pub mod queue;
 /// Per-agent turn keys, completed turns and pending row plans.
 pub mod replay_guard;
+mod replayed;
 /// Node-order result projection without changes to generated contract types.
 pub mod result;
 /// Retained work by key and the one recovery attempt in flight per key (RE-D162).
