@@ -4630,6 +4630,8 @@ Examples:
 
 [experimental] Import from OpenClaw/Hermes: read-only --detect and the --skills import now; the full import is M7
 
+`import verify` checks the memory stores without changing them: rows by status, embedding identity, columns, deletion records and the companion data an import leaves behind. `--report` and `--against` compare the counts; a difference or an unusable store ends with exit code 1.
+
 **Usage:** `plur1bus import [OPTIONS] <SOURCE_TYPE>`
 
 Examples:
@@ -4648,6 +4650,8 @@ Examples:
   - `backfill`
   - `ssh`:
     SSH identity, connection, host-key trust and supervised-run operations
+  - `verify`:
+    Read-only check of the memory stores, with a count comparison after an import
 
 
 ###### **Options:**
@@ -4694,6 +4698,10 @@ Examples:
 * `--abort-run <RUN_ID>` — Abort an SSH maintenance run through the supervisor
 * `--runs` — List supervised import runs
 * `--rollback-run <RUN_ID>` — Preflight a supervised rollback; --apply dispatches it after a fresh ticket
+* `--store <DIR>` — `verify`: the store tree to check (default: <home>/state/lancedb)
+* `--report <FILE>` — `verify`: report.json of an applied import run, to compare the row counts with
+* `--against <DIR>` — `verify`: the store the import read from (the plugin's baseDbPath), to compare the active rows
+* `--workspace <DIR>` — `verify`: an agent workspace whose episode and learning files to list (repeatable)
 
 
 

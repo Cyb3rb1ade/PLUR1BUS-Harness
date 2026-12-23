@@ -35,6 +35,17 @@ enum Command {
         #[arg(long)]
         store: PathBuf,
     },
+    /// Read-only check of a memory store tree; prints one JSON envelope line.
+    VerifyStore {
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long)]
+        against: Option<PathBuf>,
+        #[arg(long = "workspace")]
+        workspaces: Vec<PathBuf>,
+    },
     /// Serve the authenticated engine RPC endpoint for one Harness home.
     #[command(hide = true)]
     Serve {
@@ -57,6 +68,7 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             instance,
             test_internals,
         } => (home, lifeline, instance, test_internals),
+        Command::VerifyStore { .. } => return Err((2, "handled before".into())),
         Command::OwnerlessInventory { store } => {
             use plur1bus_engine::store::{OpenMode, Store};
             let store = Store::open(&store, OpenMode::ReadOnly, None)
@@ -147,8 +159,53 @@ fn run(command: Command) -> Result<(), (u8, String)> {
     })
 }
 
+/// The envelope shape of the importer (`ok`, `value`, `human`, `exit`), which the CLI forwards.
+fn verify_store(request: &plur1bus_engine::verify::Request) -> ExitCode {
+    // A panic message of the storage library may quote a damaged file.
+    std::panic::set_hook(Box::new(|_| {}));
+    let (envelope, exit) = match plur1bus_engine::verify::verify(request) {
+        Ok(outcome) => (
+            serde_json::json!({"ok":true, "schema":plur1bus_engine::verify::SCHEMA,
+                "value":outcome.value, "human":outcome.human, "exit":outcome.exit}),
+            outcome.exit,
+        ),
+        Err(failure) => {
+            let exit = if failure.error() == "E_INVALID_PARAMS" {
+                2
+            } else {
+                1
+            };
+            (
+                serde_json::json!({"ok":false, "error":failure.error(), "reason":failure.reason(),
+                    "message":failure.message(), "exit":exit}),
+                exit,
+            )
+        }
+    };
+    if writeln!(io::stdout().lock(), "{envelope}").is_err() {
+        return ExitCode::from(1);
+    }
+    ExitCode::from(exit)
+}
+
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
+    let command = match Cli::parse().command {
+        Command::VerifyStore {
+            root,
+            report,
+            against,
+            workspaces,
+        } => {
+            return verify_store(&plur1bus_engine::verify::Request {
+                root,
+                report,
+                against,
+                workspaces,
+            })
+        }
+        command => command,
+    };
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, message)) => {
             // An initialized diagnostic writer may be blocked on stderr after

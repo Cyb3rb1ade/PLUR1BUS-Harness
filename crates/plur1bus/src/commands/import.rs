@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 #[path = "import_ssh.rs"]
 mod ssh;
+#[path = "import_verify.rs"]
+mod verify;
 
 /// The canonical importer family is shared by legacy argv and the generic SSH transport.
 fn family(source: ImportSource) -> Option<&'static str> {
@@ -37,6 +39,7 @@ pub(crate) fn importer_args(a: &ImportArgs, layout: &Layout) -> Vec<OsString> {
         ImportSource::Hermes => "hermes".into(),
         ImportSource::Backfill => "backfill".into(),
         ImportSource::Ssh => "ssh".into(),
+        ImportSource::Verify => "verify".into(),
     }];
     if a.detect {
         v.push("--detect".into());
@@ -131,6 +134,17 @@ pub(crate) fn exit_code(env: &Value) -> i32 {
 }
 
 pub fn run(out: &Out, layout: &Layout, a: ImportArgs) {
+    if let Some(flag) = verify::misplaced_flag(&a) {
+        out.fail(
+            "E_INVALID_PARAMS",
+            &format!("{flag} does not apply to this import source"),
+            json!({ "reason": "flag-not-applicable" }),
+        );
+    }
+    if a.source_type == ImportSource::Verify {
+        verify::run(out, layout, &a);
+        return;
+    }
     if ssh::is_ssh(&a) {
         ssh::run(out, layout, &a);
         return;

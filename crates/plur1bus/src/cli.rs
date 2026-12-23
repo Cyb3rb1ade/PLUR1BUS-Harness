@@ -274,6 +274,8 @@ Examples:
         sub: crate::commands::identity::IdentityCmd,
     },
     /// [experimental] Import from OpenClaw/Hermes: read-only --detect and the --skills import now; the full import is M7
+    ///
+    /// `import verify` checks the memory stores without changing them: rows by status, embedding identity, columns, deletion records and the companion data an import leaves behind. `--report` and `--against` compare the counts; a difference or an unusable store ends with exit code 1.
     Import(ImportArgs),
     /// [experimental] Remove the installation (service, daemon, binary, runtime); the data stays unless --purge
     ///
@@ -437,6 +439,18 @@ pub struct ImportArgs {
     /// Preflight a supervised rollback; --apply dispatches it after a fresh ticket
     #[arg(long, value_name = "RUN_ID")]
     pub rollback_run: Option<String>,
+    /// `verify`: the store tree to check (default: <home>/state/lancedb)
+    #[arg(long, value_name = "DIR")]
+    pub store: Option<PathBuf>,
+    /// `verify`: report.json of an applied import run, to compare the row counts with
+    #[arg(long, value_name = "FILE")]
+    pub report: Option<PathBuf>,
+    /// `verify`: the store the import read from (the plugin's baseDbPath), to compare the active rows
+    #[arg(long, value_name = "DIR")]
+    pub against: Option<PathBuf>,
+    /// `verify`: an agent workspace whose episode and learning files to list (repeatable)
+    #[arg(long = "workspace", value_name = "DIR")]
+    pub workspaces: Vec<PathBuf>,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,6 +460,8 @@ pub enum ImportSource {
     Backfill,
     /// SSH identity, connection, host-key trust and supervised-run operations
     Ssh,
+    /// Read-only check of the memory stores, with a count comparison after an import
+    Verify,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
