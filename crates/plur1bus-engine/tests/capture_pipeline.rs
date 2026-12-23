@@ -392,7 +392,6 @@ fn actual_acceptance_to_lance_rows_equal_node_without_replaying_fixture_rows() {
 const FIRST_TEXT: &str = "The release planning meeting takes place every Thursday morning.";
 const SECOND_TEXT: &str = "The staging database uses a dedicated replica for backups.";
 const OWN_ROW: &str = "11111111-1111-4111-8111-111111111111";
-const OTHER_ROW: &str = "22222222-2222-4222-8222-222222222222";
 
 struct BoundaryClassifier {
     root: std::path::PathBuf,
@@ -589,29 +588,17 @@ impl BoundaryFixture {
             .scan(&store::RowFilter::default(), 100)
             .unwrap()
     }
-    fn pending(&self, ids: &[String]) {
-        use plur1bus_engine::capture::wal::{Admission, CaptureWal};
-        let wal = CaptureWal::new(self.wal_root.clone(), Arc::new(|| 1_710_000_000_000)).unwrap();
-        let Admission::Pending(ticket) = wal
-            .begin(
-                "capture-agent",
-                &replay_guard::turn_key_of(&self.turn).unwrap(),
-                &Cancel::never(),
-            )
-            .unwrap()
-        else {
-            unreachable!()
-        };
-        ticket.plan(ids, &Cancel::never()).unwrap();
-    }
 }
 fn physical_temp() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
+/// A planned ID never authorizes a removal by itself: a row that is not, or not provably, this
+/// turn's own stays in every column. It does not hold up the turn; only its text is left out.
 #[test]
-fn replay_refuses_foreign_changed_or_unattributable_rows_before_any_delete() {
+fn replay_never_removes_foreign_changed_or_unattributable_rows() {
     for kind in [
+        "untouched",
         "foreign-agent",
         "foreign-turn",
         "shared",
@@ -621,40 +608,62 @@ fn replay_refuses_foreign_changed_or_unattributable_rows_before_any_delete() {
     ] {
         let root = physical_temp();
         let mut fixture = BoundaryFixture::new(root.path(), "");
-        let mut row = row_builder::schema_defaults(vec![1.0; 384]);
-        row.id = OWN_ROW.into();
-        row.stored_by = "capture-agent".into();
-        row.source_turn_id = "capture-boundary".into();
-        let mut other = row.clone();
-        other.id = OTHER_ROW.into();
+        if kind == "missing-run" {
+            fixture.turn.run_id = None;
+        }
+        // Rows as the capture itself writes them, then planned again.
+        assert_eq!(
+            serde_json::to_value(fixture.run().unwrap()).unwrap()["stored"],
+            2,
+            "{kind}"
+        );
+        let store = fixture.stores.get("capture-agent").unwrap();
+        let rows = fixture.rows();
+        let own = rows.iter().find(|row| row.text == FIRST_TEXT).unwrap();
+        let mut other = rows
+            .iter()
+            .find(|row| row.text == SECOND_TEXT)
+            .unwrap()
+            .clone();
         match kind {
             "foreign-agent" => other.stored_by = "foreign".into(),
             "foreign-turn" => other.source_turn_id = "different-turn".into(),
             "shared" => other.scope = "user".into(),
             "owner" => other.owner_user_id = "different-owner".into(),
             "workspace" => other.workspace_id = "different-workspace".into(),
-            "missing-run" => {
-                fixture.turn.run_id = None;
-                other.source_turn_id.clear();
-                row.source_turn_id.clear();
-            }
-            _ => unreachable!(),
+            _ => {}
         }
-        fixture
-            .stores
-            .get("capture-agent")
-            .unwrap()
-            .upsert(&[row, other])
-            .unwrap();
-        fixture.pending(&[OWN_ROW.into(), OTHER_ROW.into()]);
-        let before = std::fs::read(fixture.wal_root.join("capture-agent.json")).unwrap();
-        assert!(fixture.run().is_err(), "{kind}");
-        assert_eq!(fixture.rows().len(), 2, "{kind}");
+        store.upsert(std::slice::from_ref(&other)).unwrap();
+        let wal = fixture.wal_root.join("capture-agent.json");
+        let mut journal: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&wal).unwrap()).unwrap();
+        journal["entries"][0]["pending"] = serde_json::json!([own.id, other.id]);
+        std::fs::write(&wal, serde_json::to_vec(&journal).unwrap()).unwrap();
+
+        let outcome = serde_json::to_value(fixture.run().unwrap()).unwrap();
+        let replaced = match kind {
+            "untouched" => 2,
+            "missing-run" => 0,
+            _ => 1,
+        };
         assert_eq!(
-            std::fs::read(fixture.wal_root.join("capture-agent.json")).unwrap(),
-            before
+            outcome,
+            serde_json::json!({"stored":replaced,"skipped":2 - replaced}),
+            "{kind}"
         );
-        assert_eq!(fixture.effects.load(Ordering::SeqCst), 0);
+        let after = fixture.rows();
+        assert_eq!(after.len(), 2, "{kind}");
+        let kept = |row: &MemoryRow| {
+            after
+                .iter()
+                .any(|now| serde_json::to_value(now).unwrap() == serde_json::to_value(row).unwrap())
+        };
+        assert_eq!(kept(&other), kind != "untouched", "{kind}");
+        assert_eq!(kept(own), kind == "missing-run", "{kind}");
+        assert!(after.iter().any(|row| row.text == FIRST_TEXT), "{kind}");
+        assert!(after.iter().any(|row| row.text == SECOND_TEXT), "{kind}");
+        let repeated = serde_json::to_value(fixture.run().unwrap()).unwrap();
+        assert_eq!(repeated["reason"], "duplicate-turn", "{kind}");
     }
 }
 

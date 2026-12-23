@@ -555,7 +555,6 @@ fn retirements() -> Vec<(&'static str, bool, Option<crate::store::RowPatch>)> {
                 ..RowPatch::default()
             }),
         ),
-        ("edited in a column the engine does not show", false, None),
     ]
 }
 /// Reopen the settled turn in the replay journal, as an earlier interruption left it.
@@ -566,29 +565,6 @@ fn unsettle(root: &Path, ids: &[String]) {
     assert_eq!(entries.len(), 1);
     entries[0]["pending"] = json!(ids);
     fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
-}
-
-fn edit_session_key(root: &Path, id: &str) {
-    let path = root.join("db/current/agent");
-    let filter = format!("id = '{id}'");
-    tokio::runtime::Runtime::new().unwrap().block_on(async {
-        let table = lancedb::connect(path.to_str().unwrap())
-            .execute()
-            .await
-            .unwrap()
-            .open_table("memories")
-            .execute()
-            .await
-            .unwrap();
-        let edited = table
-            .update()
-            .only_if(filter)
-            .column("sessionKey", "'somebody'")
-            .execute()
-            .await
-            .unwrap();
-        assert_eq!(edited.rows_updated, 1);
-    });
 }
 
 /// Without an owner and without a record only the replay WAL names the rows of an unsettled
@@ -624,9 +600,6 @@ fn a_replay_leaves_every_ownerless_row_changed_since() {
                 if let Some(patch) = &patch {
                     store.patch(&row.id, patch).unwrap();
                 }
-                if name.starts_with("edited in a column") {
-                    edit_session_key(root, &row.id);
-                }
                 if !present {
                     store.delete(&[other.id.as_str()]).unwrap();
                 }
@@ -651,6 +624,64 @@ fn a_replay_leaves_every_ownerless_row_changed_since() {
             }
         }
     }
+}
+
+/// A table the plugin has extended holds a column that no `MemoryRow` shows. Only the delete
+/// itself sees that somebody edited it; the row then stays like every other changed one.
+#[test]
+fn a_replay_leaves_a_row_edited_in_a_plugin_column() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = || host_with_threshold(root, 1.01);
+    let engine = ProcessEngine::new(host(), Some(Seam::FlatEmbedder)).unwrap();
+    assert_eq!(capture(&engine, ownerless(root))["stored"], 2);
+    engine.close(None).unwrap();
+    drop(engine);
+    let all = rows(root, "agent");
+    let edited = all.iter().find(|row| row.text == USER).unwrap();
+    let path = root.join("db/current/agent");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(path.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        let added = vec![("sessionKey".into(), "''".into())];
+        table
+            .add_columns(
+                lancedb::table::NewColumnTransform::SqlExpressions(added),
+                None,
+            )
+            .await
+            .unwrap();
+        let written = table
+            .update()
+            .only_if(format!("id = '{}'", edited.id))
+            .column("sessionKey", "'somebody'")
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(written.rows_updated, 1);
+    });
+    unsettle(
+        root,
+        &all.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+    );
+    let engine = ProcessEngine::new(host(), Some(Seam::FlatEmbedder)).unwrap();
+    assert_eq!(
+        capture(&engine, ownerless(root)),
+        json!({"stored":1,"skipped":1})
+    );
+    let now = rows(root, "agent");
+    assert_eq!(texts(root), [ASSISTANT, USER]);
+    assert!(now.iter().any(|row| row.id == edited.id));
+    assert_eq!(
+        capture(&engine, ownerless(root))["reason"],
+        "duplicate-turn"
+    );
 }
 
 /// What was deleted is only known from the registry. While it cannot be read, nothing is

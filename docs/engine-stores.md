@@ -2614,7 +2614,8 @@ recovery or a redelivery:
 - Exactly as captured: replaced, as at the pin. With a record, the digest decides.
   Without one, only an ownerless row of this agent and run qualifies, and only if
   its status, scope, importance, timestamps and text are still those of the
-  capture and no deletion record names it.
+  capture and no deletion record names it. A turn without a run ID has no such
+  row, because nothing in the row says which turn wrote it.
 - Anything else stays as it is, in every column, and its text is not written
   again. The other texts of the turn are captured and the turn is finished.
 - A long message is stored in several rows. If one of them stays, all of them stay,

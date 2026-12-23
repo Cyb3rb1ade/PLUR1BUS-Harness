@@ -18,8 +18,10 @@ pub(super) fn looks_as_captured(row: &MemoryRow, turn: &TurnRecord) -> bool {
         &row.workspace_id,
         &row.workspace_key,
     ];
+    // Without a run ID the row itself does not say which turn wrote it.
+    let run = turn.run_id.as_deref().filter(|run| !run.is_empty());
     bindings.iter().all(|binding| binding.is_empty())
-        && row.source_turn_id == turn.run_id.as_deref().unwrap_or_default()
+        && run == Some(row.source_turn_id.as_str())
         && row.stored_by == turn.agent_id.as_str()
         && row.scope == "agent-private"
         && row.status == "active"
