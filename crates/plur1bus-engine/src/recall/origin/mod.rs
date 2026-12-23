@@ -2,7 +2,8 @@
 //!
 //! Computes where a stored card comes from (`ChatKey` from a plugin `sessionKey`) and how that origin
 //! relates to the requesting chat (`Relation`), following plugin 7.29.3 `lib/recall-context.js`
-//! (`chatContextFromSessionKey`, `originRelation`) and the controller rulings R-RS2-a to R-RS2-e.
+//! (`chatContextFromSessionKey`, `originRelation`) and the controller rulings R-RS2-a to R-RS2-s. Where
+//! the plugin is milder than a ruling, the ruling wins.
 //!
 //! This is a library with no caller on a read, write or job path. It filters, weights and removes
 //! nothing, so no result changes yet. It only restricts: the request ACL stays the one source of
@@ -14,8 +15,8 @@ mod chat;
 mod relation;
 pub mod sensitivity;
 
-pub use chat::{ChatKey, ChatKind};
-pub use relation::{relation, Relation, RowOrigin};
+pub use chat::{ChatKey, ChatKind, RequestChat};
+pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
 
 #[cfg(test)]
 #[expect(

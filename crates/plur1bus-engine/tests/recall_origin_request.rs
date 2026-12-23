@@ -13,7 +13,7 @@ mod support;
 
 use plur1bus_engine::context::{RequestContext, RouteVocabulary};
 use plur1bus_engine::contract::{AgentContext, Principal};
-use plur1bus_engine::recall::origin::{relation, ChatKey, ChatKind, Relation, RowOrigin};
+use plur1bus_engine::recall::origin::{relation, ChatKind, Relation, RequestChat, RowOrigin};
 use serde_json::json;
 use support::TestHost;
 
@@ -28,22 +28,25 @@ fn principal(channel: &str, account: &str, chat: (&str, &str), trust: &str) -> P
     serde_json::from_value(value).unwrap()
 }
 
-fn request_chat(principal: &Principal) -> ChatKey {
+fn request_chat(principal: &Principal) -> RequestChat {
+    request_chat_with(principal, &RouteVocabulary::seeded())
+}
+
+fn request_chat_with(principal: &Principal, vocabulary: &RouteVocabulary) -> RequestChat {
     let scratch = tempfile::tempdir().unwrap();
     let host = TestHost::new(scratch.path().to_path_buf());
     let agent: AgentContext =
         serde_json::from_value(json!({ "origin": "user", "background": false })).unwrap();
-    let context =
-        RequestContext::build_with(principal, &agent, &host, &RouteVocabulary::seeded()).unwrap();
-    ChatKey::from_request(&context)
+    let context = RequestContext::build_with(principal, &agent, &host, vocabulary).unwrap();
+    RequestChat::from_request(&context)
 }
 
-fn proved(channel: &str, account: &str, id: &str, kind: &str) -> ChatKey {
+fn proved(channel: &str, account: &str, id: &str, kind: &str) -> RequestChat {
     request_chat(&principal(channel, account, (id, kind), "proved"))
 }
 
-fn rel(session_key: &str, origin: &str, request: &ChatKey) -> Relation {
-    relation(&RowOrigin::new(session_key, origin), request, false)
+fn rel(session_key: &str, origin: &str, request: &RequestChat) -> Relation {
+    relation(&RowOrigin::new(session_key, origin), request, None)
 }
 
 const PLUGIN_DIRECT: &str = "agent:main:telegram:default:direct:55736530:thread:55736530:64934";
@@ -106,7 +109,8 @@ fn identity_text_is_trimmed_and_lower_cased_like_the_plugin_key() {
 #[test]
 fn an_unproved_or_unusable_request_names_no_chat() {
     let inferred = principal("telegram", "default", ("55736530", "direct"), "inferred");
-    assert_eq!(request_chat(&inferred), ChatKey::unknown());
+    let none = request_chat(&inferred);
+    assert!(!none.is_known(), "{none:?}");
     for (channel, account, id) in [
         ("telegram", "default", ""),
         ("telegram", "default", "   "),
@@ -115,9 +119,8 @@ fn an_unproved_or_unusable_request_names_no_chat() {
         // A channel outside the route vocabulary is not proved, so it names no chat.
         ("no-such-channel", "default", "55736530"),
     ] {
-        assert_eq!(
-            proved(channel, account, id, "direct"),
-            ChatKey::unknown(),
+        assert!(
+            !proved(channel, account, id, "direct").is_known(),
             "{channel} {account} {id:?}"
         );
     }
@@ -127,7 +130,6 @@ fn an_unproved_or_unusable_request_names_no_chat() {
         proved("telegram", "x", "55736530", "group")
     );
     // An unknown request chat sees every keyed card as foreign.
-    let none = ChatKey::unknown();
     for (key, origin, expected) in [
         (PLUGIN_DIRECT, "dm", Relation::ForeignDirect),
         (PLUGIN_GROUP, "group", Relation::OtherGroup),
@@ -167,5 +169,67 @@ fn only_a_proved_direct_chat_of_a_person_surface_can_carry_an_owner_proof() {
     assert!(proved("telegram", "default", "55736530", "direct").owner_direct_eligible());
     assert!(!proved("telegram", "default", "-100", "group").owner_direct_eligible());
     assert!(!proved("discord", "bot", "c", "channel").owner_direct_eligible());
-    assert!(!ChatKey::unknown().owner_direct_eligible());
+    assert!(!proved("cli", "default", "cli:alpha", "direct").owner_direct_eligible());
+}
+
+/// R-RS2-g: a direct request without a bot account names no chat.
+#[test]
+fn a_direct_request_without_an_account_names_no_chat() {
+    // The user principal needs an account; an inferred-free, userless claim does not.
+    let mut claim = serde_json::to_value(principal(
+        "telegram",
+        "default",
+        ("55736530", "direct"),
+        "proved",
+    ))
+    .unwrap();
+    claim.as_object_mut().unwrap().remove("user");
+    claim["accountId"] = json!("");
+    let chat = request_chat(&serde_json::from_value(claim).unwrap());
+    assert!(!chat.is_known(), "{chat:?}");
+    assert_eq!(
+        rel("agent:main:telegram:direct:55736530", "dm", &chat),
+        Relation::ForeignDirect
+    );
+}
+
+/// R-RS2-q: chats are compared by their parts. A direct chat of an account called `group` has the
+/// same key text as a group of the peer `direct:<id>`.
+#[test]
+fn chats_are_compared_by_their_parts_not_by_key_text() {
+    let request = proved("telegram", "group", "55", "direct");
+    assert_eq!(
+        rel(
+            "agent:main:telegram:default:group:direct:55",
+            "group",
+            &request
+        ),
+        Relation::GroupInDirect
+    );
+}
+
+/// H5: a provider with a colon could read as another provider and account.
+#[test]
+fn a_provider_with_a_colon_names_no_chat() {
+    let vocabulary = RouteVocabulary::seeded();
+    assert_eq!(vocabulary.register("tele:gram").unwrap(), "tele:gram");
+    let chat = request_chat_with(
+        &principal("tele:gram", "default", ("55736530", "direct"), "proved"),
+        &vocabulary,
+    );
+    assert!(!chat.is_known(), "{chat:?}");
+}
+
+/// R-RS2-i: a command-line request is proved where the surface is registered, and still carries no
+/// owner proof.
+#[test]
+fn a_proved_command_line_request_is_not_eligible_for_an_owner_proof() {
+    let vocabulary = RouteVocabulary::seeded();
+    let name = vocabulary.register("cli").unwrap();
+    let chat = request_chat_with(
+        &principal(&name, "default", ("cli:alpha", "direct"), "proved"),
+        &vocabulary,
+    );
+    assert!(chat.is_known(), "{chat:?}");
+    assert!(!chat.owner_direct_eligible());
 }

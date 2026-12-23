@@ -29,9 +29,14 @@ impl MemoryStores {
         self.shared.check_support()
     }
 }
-impl ReadStores for MemoryStores {
-    fn sources(&self, ctx: &RequestContext) -> Result<Vec<ReadSource>, StoreError> {
-        let mut sources = self.private.sources(ctx)?;
+impl MemoryStores {
+    /// The workspace and user pools alone, so a caller can look at them without the
+    /// private routes (R-Ü9-5b). A pool that cannot be opened fails the whole call.
+    pub(crate) fn shared_sources(
+        &self,
+        ctx: &RequestContext,
+    ) -> Result<Vec<ReadSource>, StoreError> {
+        let mut sources = Vec::new();
         for (scope, kind) in [
             (MemoryShareTarget::Workspace, SourceKind::Workspace),
             (MemoryShareTarget::User, SourceKind::User),
@@ -44,6 +49,13 @@ impl ReadStores for MemoryStores {
                 });
             }
         }
+        Ok(sources)
+    }
+}
+impl ReadStores for MemoryStores {
+    fn sources(&self, ctx: &RequestContext) -> Result<Vec<ReadSource>, StoreError> {
+        let mut sources = self.private.sources(ctx)?;
+        sources.extend(self.shared_sources(ctx)?);
         Ok(sources)
     }
 }
