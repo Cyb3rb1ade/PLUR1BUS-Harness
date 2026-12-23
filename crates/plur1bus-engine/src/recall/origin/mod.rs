@@ -8,11 +8,12 @@
 //! This is a library with no caller on a read, write or job path. It filters, weights and removes
 //! nothing, so no result changes yet. It only restricts: the request ACL stays the one source of
 //! visibility, and nothing here, not a session key, not an origin column, not a transport's text,
-//! grants a right or proves an owner. It does not store origin for native rows (open question O3),
-//! does not judge confidentiality (RS2-2) and does not call a model.
+//! grants a right or proves an owner. It does not store origin for native rows (open question O3)
+//! and does not call a model. Confidentiality levels live in `sensitivity` (RS2-2).
 
 mod chat;
 mod relation;
+pub mod sensitivity;
 
 pub use chat::{ChatKey, ChatKind, RequestChat};
 pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
