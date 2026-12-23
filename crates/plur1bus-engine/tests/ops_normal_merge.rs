@@ -619,9 +619,14 @@ mod plugin_binding;
 /// R-Ü9-6: the same merge over a table with the plugin columns, the source
 /// carrying this chat binding.
 fn bound_setup(session: &str, addressed: &str) -> (Fixture, Arc<Store>, PathBuf) {
+    plugin_setup(|dir| plugin_binding::lock_with_bindings(dir, &[(SOURCE, session, addressed)]))
+}
+
+/// The merge fixture over a table that `change` gave plugin columns.
+fn plugin_setup(change: impl FnOnce(&Path)) -> (Fixture, Arc<Store>, PathBuf) {
     let mut f = setup();
     let dir = f.base.root.path().join("store/alpha");
-    plugin_binding::lock_with_bindings(&dir, &[(SOURCE, session, addressed)]);
+    change(&dir);
     let store =
         Arc::new(Store::open(&dir, plur1bus_engine::store::OpenMode::ReadWrite, None).unwrap());
     let reader = Arc::new(MemoryReader::new(
@@ -681,4 +686,16 @@ fn ue9_an_unbound_source_merges_and_the_replacement_inherits_no_binding() {
         plugin_binding::binding_of(&dir, &result.replacement_id),
         (String::new(), String::new())
     );
+}
+
+/// R-Ü9-6 applies to tables with the six newer columns. On a table with only the
+/// older ones the merge runs as on any other store, a stored session key or not.
+#[test]
+fn rs2_0a_a_table_with_only_older_columns_merges_as_before() {
+    let (f, store, _dir) =
+        plugin_setup(|dir| plugin_binding::older_columns_with_session(dir, SOURCE, "chat-a"));
+    let result = run(&f, &Cancel::never()).unwrap().unwrap();
+    assert!(store.get(SOURCE).unwrap().is_none());
+    let row = store.get(&result.replacement_id).unwrap().unwrap();
+    assert_eq!(row.text, "A synthetic decision with additional context");
 }

@@ -61,6 +61,36 @@ fn row(f: &Fixture, id: &str) -> Json {
     row
 }
 
+/// RY-B2 handoff 4: a journal the plan writes no row to, with a torn last line, has its
+/// tail cut and nothing appended. The cut file is still rechecked around the directory
+/// sync: a file swapped in during that sync is refused.
+#[cfg(unix)]
+#[test]
+fn a_tail_cut_that_publishes_no_row_is_rechecked_before_the_directory_sync() {
+    let f = fixture();
+    capture(&f, "first");
+    let candidates = f.dir.path().join(FILES[1]);
+    std::fs::write(&candidates, b"{\"id\":\"torn").unwrap();
+    let probe = crate::store::durability_probe::Probe::start(f.dir.path());
+    let swapped = candidates.clone();
+    probe.after_sync("trusted-directory", move || {
+        let copy = swapped.with_extension("copy");
+        std::fs::copy(&swapped, &copy).unwrap();
+        std::fs::rename(&copy, &swapped).unwrap();
+    });
+    let mut plan = vec![Vec::new(); FILES.len()];
+    plan[0].push(row(&f, "second"));
+    let caller = crate::neo::caller::encode(&f.principal, &f.agent).unwrap();
+    journal_io::write_plan(&f.dir, &f.binding.file, &f.binding.proof, &plan, &caller).unwrap();
+    let result = f.journal.recover(&f.principal, &f.agent, &Cancel::never());
+    assert!(
+        matches!(result, Err(EngineError::Store(StoreError::UntrustedPath))),
+        "{result:?}"
+    );
+    // The tail was cut; nothing was appended to that journal.
+    assert_eq!(std::fs::read(&candidates).unwrap(), b"");
+}
+
 /// Publish one new turn through a durable plan and replay, as a capture does.
 fn capture(f: &Fixture, id: &str) -> usize {
     let mut plan = vec![Vec::new(); FILES.len()];

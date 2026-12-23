@@ -1,6 +1,7 @@
 //! R-Ü9-5 and R-Ü9-5a: temporary native read boundary until Ü24 and Ü15
-//! evaluate origin and confidentiality. Newer plugin versions add six columns
-//! to `memories` that carry chat origin and addressing. The engine passes them
+//! evaluate origin and confidentiality. Plugin versions from 7.21.2 on add
+//! columns to `memories` that carry chat origin, confidentiality, speakers and
+//! addressing (ten from 7.21.2, six more from 7.21.21; R-RS2-0). The engine passes them
 //! through but does not evaluate them yet, so every native entry that returns
 //! card text, summaries or excerpts refuses a request when a store it reads
 //! carries any of them: recall, warm-up, comparison, expand, `memory.list`,
@@ -43,7 +44,7 @@ impl OriginGate {
     }
 
     /// Refuse when a private or shared store the entry reads carries one of the
-    /// six columns (R-Ü9-5b), judged with the caller's own request context. The
+    /// plugin columns (R-Ü9-5b, R-RS2-0), judged with the caller's own request context. The
     /// private routes and the shared pools are looked at independently, so a
     /// shared pool that cannot be opened never hides a private store that
     /// carries them. A private store that cannot be looked at refuses.
@@ -62,6 +63,10 @@ impl OriginGate {
 impl ReadGate for OriginGate {
     fn admit(&self, context: &RequestContext) -> Result<(), EngineError> {
         self.require(context, Reads::Visible)
+    }
+
+    fn admit_journals(&self, context: &RequestContext) -> Result<(), EngineError> {
+        self.require(context, Reads::Journals)
     }
 }
 

@@ -110,7 +110,7 @@ impl MemoryCurationOps for NoJournal {
         // The read lock answers first, as on every other curation list (R-Ü9-5a).
         let admitted = self
             .0
-            .enter_reading(p, a)
+            .enter_reading_journals(p, a)
             .and_then(|operation| self.0.destructive_workspace(&operation.context));
         Err(admitted.err().unwrap_or_else(no_journal))
     }
@@ -250,7 +250,7 @@ impl NativeMemory {
         cancel: &Cancel,
     ) -> Result<crate::contract::MemoryCurationListResult, EngineError> {
         cancel.check()?;
-        let operation = self.context.enter_reading(p, a)?;
+        let operation = self.context.enter_reading_journals(p, a)?;
         let ctx = &operation.context;
         self.context.destructive_workspace(ctx)?;
         let limit = query
