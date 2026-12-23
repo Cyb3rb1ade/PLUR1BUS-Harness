@@ -145,8 +145,14 @@ fn rust_shared_writes_keep_node_schema_and_fence_original_tombstones() {
         .append(&parse_json(&tombstone.to_string()).unwrap())
         .unwrap();
     assert!(matches!(
-        store.upsert_shared(&[(row, sharing)], &base),
+        store.upsert_shared(&[(row.clone(), sharing.clone())], &base),
         Err(StoreError::TombstoneBlocked)
+    ));
+    // A registry that cannot be read is an error, not a deletion.
+    std::fs::write(registry.path(), "{}\n").unwrap();
+    assert!(matches!(
+        store.upsert_shared(&[(row, sharing)], &base),
+        Err(StoreError::Corrupt)
     ));
 }
 

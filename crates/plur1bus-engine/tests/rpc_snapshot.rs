@@ -716,6 +716,42 @@ fn reapply_over_the_grant_soft_deletes_the_active_rows_and_is_idempotent() {
     }
 }
 
+/// A deletion registry that cannot be read stops writes; the process log says which file it is,
+/// once, and never what it holds.
+#[test]
+fn an_unreadable_deletion_registry_is_named_once_in_the_process_log() {
+    let _serial = process_test();
+    let fixture = fixture();
+    let registry = fixture.state().join("_tombstones");
+    private_dir(&registry);
+    let file = registry.join("a1.jsonl");
+    fs::write(&file, "{\"schemaVersion\":1,\"note\":\"PRIVATE-MEMORY\"}\n").unwrap();
+
+    let mut engine = fixture.start();
+    publish_core(fixture.home(), std::process::id());
+    let mut peer = connect(&engine);
+    for id in [2, 3] {
+        let refused = call(&mut peer, id, "engine.tombstones.reapply", json!({}));
+        assert_eq!(reason(&refused), "operation-unavailable");
+    }
+    drop(peer);
+    engine.close_stdin();
+    assert!(engine.wait_for_exit().success());
+    let log = engine.stderr();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| record["event"] == "engine.deletions.unreadable")
+        .collect();
+    assert_eq!(events.len(), 1, "{log}");
+    assert_eq!(events[0]["level"], "error");
+    assert_eq!(
+        events[0]["attrs"],
+        json!({"path":file.to_str().unwrap(),"cause":"damaged"})
+    );
+    assert!(!log.contains("PRIVATE-MEMORY"));
+}
+
 fn node(arguments: &[&str]) -> Value {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let result = std::process::Command::new("node")

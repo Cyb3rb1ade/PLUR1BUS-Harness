@@ -8,7 +8,7 @@ use plur1bus_engine::{
         row_builder,
     },
     context::harness_user_principal,
-    contract::{AgentContext, Cancel, MemoryRow, Principal},
+    contract::{AgentContext, Cancel, EngineError, MemoryRow, Principal, StoreError},
     embedding::EmbeddingProvider,
     store::{
         tombstone::{content_fingerprint, TombstoneRegistry},
@@ -57,7 +57,7 @@ fn fixture() -> Fixture {
 fn agent() -> AgentContext {
     serde_json::from_value(json!({"origin":"user","background":false})).unwrap()
 }
-fn capture(f: &Fixture) -> Result<ReminderCapture, plur1bus_engine::contract::EngineError> {
+fn capture(f: &Fixture) -> Result<ReminderCapture, EngineError> {
     f.service.capture(
         &JsString::from(TEXT),
         "user",
@@ -287,14 +287,14 @@ impl plur1bus_engine::capture::pipeline::CapturePostStore for EffectJournal {
         position: usize,
         effect: plur1bus_engine::capture::pipeline::ReminderEffect,
         _: &Cancel,
-    ) -> Result<(), plur1bus_engine::contract::EngineError> {
+    ) -> Result<(), EngineError> {
         self.effects.insert(position, effect);
         if self.stop_after_plan {
-            return Err(plur1bus_engine::contract::StoreError::Unavailable.into());
+            return Err(StoreError::Unavailable.into());
         }
         Ok(())
     }
-    fn check(&self, cancel: &Cancel) -> Result<(), plur1bus_engine::contract::EngineError> {
+    fn check(&self, cancel: &Cancel) -> Result<(), EngineError> {
         cancel.check()?;
         Ok(())
     }
@@ -358,5 +358,71 @@ fn prepared_reminder_replays_one_original_id_and_preserves_terminal_acknowledgem
                 .unwrap(),
             1
         );
+    }
+}
+
+fn registry(f: &Fixture, text: &str) -> std::path::PathBuf {
+    let base = f.dir.path().join("stores");
+    fs::create_dir_all(&base).unwrap();
+    let marker = json!({"schemaVersion":1,"memoryId":"10000000-0000-4000-8000-000000000001","agentId":"alpha","scope":"agent-private","status":"committed","contentFingerprint":content_fingerprint(text)});
+    TombstoneRegistry::new(&base, "alpha")
+        .unwrap()
+        .append(&parse_json(&marker.to_string()).unwrap())
+        .unwrap()
+}
+
+/// The replay of a prepared reminder neither writes a forgotten one nor reuses its row.
+#[test]
+fn a_forgotten_reminder_is_neither_replayed_nor_reused() {
+    for present in [false, true] {
+        let f = fixture();
+        let mut journal = EffectJournal {
+            at: NOW - 60_000,
+            effects: Default::default(),
+            stop_after_plan: !present,
+        };
+        let call = |journal: &mut EffectJournal| {
+            f.service.capture_recoverable(
+                plur1bus_engine::capture::reminder_store::ReminderInput {
+                    text: &JsString::from(TEXT),
+                    role: "user",
+                    enabled: true,
+                    principal: &f.principal,
+                    agent: &agent(),
+                },
+                0,
+                journal,
+                &Cancel::never(),
+            )
+        };
+        assert_eq!(call(&mut journal).is_ok(), present);
+        journal.stop_after_plan = false;
+        registry(&f, TEXT);
+        assert!(matches!(
+            call(&mut journal),
+            Err(EngineError::Store(StoreError::TombstoneBlocked))
+        ));
+        let store = f.stores.get("alpha").unwrap();
+        assert_eq!(
+            store.count(&RowFilter::default()).unwrap(),
+            usize::from(present)
+        );
+    }
+}
+
+/// A registry that cannot be read is an error of its own, not a forgotten reminder.
+#[test]
+fn an_unreadable_registry_refuses_a_reminder_with_a_store_error() {
+    for existing in [false, true] {
+        let f = fixture();
+        if existing {
+            capture(&f).unwrap();
+        }
+        let file = registry(&f, "Another forgotten text");
+        fs::write(&file, "{}\n").unwrap();
+        assert!(matches!(
+            capture(&f),
+            Err(EngineError::Store(StoreError::Corrupt))
+        ));
     }
 }
