@@ -37,9 +37,11 @@ pub(super) enum Reads {
     /// Warm-up whose sources could not be leased: private routes and shared
     /// pools from the read-only warm pools.
     Warm,
-    /// Listing, showing, proposals, curation, promotion and expand: private
-    /// routes and shared pools.
+    /// Listing, showing, promotion and expand: private routes and shared pools.
     Visible,
+    /// R-RS2-0b: proposals and curation. As [`Self::Visible`], but they answer
+    /// from journals, so private pools that fail to open refuse.
+    Journals,
 }
 
 /// R-Ü9-5d: the private store foreground recall reads its reminder rows from, as
@@ -366,7 +368,9 @@ impl EngineStores {
     /// path before it returns anything: no store root, a closed or cancelled
     /// engine, pools that do not open (the read path opens the same pools), a
     /// shared pool that does not open. A private store that cannot be looked at
-    /// is an error, which the gate turns into the refusal.
+    /// is an error, which the gate turns into the refusal. So are, for
+    /// [`Reads::Journals`], a closed or cancelled engine and private pools that
+    /// fail to open: those lists would answer.
     pub(super) fn origin_unverified_for(
         &self,
         context: &RequestContext,
@@ -375,13 +379,20 @@ impl EngineStores {
         let warm = reads == Reads::Warm;
         let pools = {
             let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
-            if state.closed || self.cancel.is_cancelled() || self.base.is_none() {
+            if self.base.is_none() {
                 return Ok(false);
             }
-            let pools = if warm {
-                self.warm_pools(&mut state).ok().flatten()
-            } else {
-                self.namespaces(&mut state, false).ok().flatten()
+            if reads != Reads::Journals && (state.closed || self.cancel.is_cancelled()) {
+                return Ok(false);
+            }
+            let pools = match reads {
+                Reads::Warm => self.warm_pools(&mut state).ok().flatten(),
+                Reads::Visible => self.namespaces(&mut state, false).ok().flatten(),
+                // `Ok(None)`: there is no store yet, and the list stays open.
+                Reads::Journals => match self.namespaces(&mut state, false) {
+                    Ok(pools) => pools,
+                    Err(_) => return Err(StoreError::Unavailable),
+                },
             };
             match pools {
                 Some(pools) => pools,
@@ -466,13 +477,24 @@ impl MutationStores for EngineStores {
             None => Ok(None),
         }
     }
-    /// The private store and, as for the read gate, the readable shared pools. A
-    /// private store that cannot be looked at fails the job; it is never run on
-    /// a guess. Jobs read private rows, so a shared pool that does not open is
-    /// not a source they could read.
+    /// The private store, every private route a job or the promotion reads,
+    /// read-only ones included, and, as for the read gate, the readable shared
+    /// pools. A writer's store that cannot be looked at fails the job; it is
+    /// never run on a guess. A read route that cannot be leased or looked at
+    /// counts as unverified: nothing is published from it, and a job's own
+    /// upkeep of the writer's store goes on. Jobs read private rows, so a shared
+    /// pool that does not open is not a source they could read.
     fn origin_unverified(&self, context: &RequestContext) -> Result<bool, StoreError> {
         if let Some(store) = self.existing_private(context)? {
             if store.origin_unverified_now()? {
+                return Ok(true);
+            }
+        }
+        if let Some(pools) = self.existing_pools().map_err(store_failure)? {
+            let Ok(sources) = PrivateMemoryStores::new(pools).sources(context) else {
+                return Ok(true);
+            };
+            if refuse_unverified_sources(&sources).is_err() {
                 return Ok(true);
             }
         }

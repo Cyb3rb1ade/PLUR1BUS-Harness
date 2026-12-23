@@ -64,6 +64,10 @@ impl ReadGate for OriginGate {
     fn admit(&self, context: &RequestContext) -> Result<(), EngineError> {
         self.require(context, Reads::Visible)
     }
+
+    fn admit_journals(&self, context: &RequestContext) -> Result<(), EngineError> {
+        self.require(context, Reads::Journals)
+    }
 }
 
 /// The engine serves no native expand. A direct call on such a store gets the

@@ -1988,4 +1988,230 @@ mod ue9_gate {
         let (listed, shown) = read(&reader(false));
         assert!(matches!(listed, Ok(true)) && matches!(shown, Ok(true)));
     }
+
+    /// R-RS2-0d: each of the sixteen columns alone refuses the two copies out
+    /// of the store, share and an accepted proposal.
+    #[test]
+    fn rs2_0a_share_and_accept_refuse_every_single_plugin_column() {
+        for column in OLDER.into_iter().chain(NEWER) {
+            let f = Fixture::new(json!({"neo":{"enabled":false}}));
+            seed(&f);
+            let proposal = proposal_on_a_shared_copy(&f);
+            add_columns(&private_table(&f), &[column]);
+            for (method, request) in [
+                (
+                    "engine.memory.share",
+                    with(f.user("agent"), json!({"id":LIVE,"target":"workspace"})),
+                ),
+                (
+                    "engine.memory.proposals.accept",
+                    with(f.user("agent"), json!({"proposalId":proposal})),
+                ),
+            ] {
+                let refused = f.call(method, &request).unwrap_err();
+                assert_eq!(refused.reason, REFUSED, "{column}: {method}");
+            }
+        }
+    }
+
+    /// Share the seeded card and let another agent propose a change to the copy.
+    fn proposal_on_a_shared_copy(f: &Fixture) -> Value {
+        let shared = f
+            .call(
+                "engine.memory.share",
+                &with(f.user("agent"), json!({"id":LIVE,"target":"user"})),
+            )
+            .unwrap();
+        f.call(
+            "engine.memory.propose",
+            &with(
+                f.user("other"),
+                json!({"sharedId":shared["sharedId"],"newText":"A different decision"}),
+            ),
+        )
+        .unwrap()["proposalId"]
+            .clone()
+    }
+
+    fn answer(f: &Fixture, method: &str, fields: Value) -> Result<Value, WireError> {
+        f.call(method, &with(f.user("agent"), fields))
+    }
+
+    fn promote(f: &Fixture) -> Result<Value, WireError> {
+        answer(f, "engine.memory.promote", json!({"req":{"ids":[LIVE]}}))
+    }
+
+    /// R-RS2-0d: promote with the Neo journal refuses. The pool case has a clean
+    /// private store, so only the lock on the request context can refuse it: the
+    /// promotion leases private sources only.
+    #[test]
+    fn rs2_0a_promotion_with_the_journal_refuses_a_locked_store() {
+        let f = Fixture::new(json!({}));
+        seed(&f);
+        f.call(
+            "engine.memory.share",
+            &with(f.user("agent"), json!({"id":LIVE,"target":"user"})),
+        )
+        .unwrap();
+        assert!(promote(&f).is_ok(), "clean stores are promoted as before");
+        add_columns(&shared_user_table(&f), &["sessionKey"]);
+        assert_eq!(promote(&f).unwrap_err().reason, REFUSED, "shared pool");
+
+        let f = Fixture::new(json!({}));
+        seed(&f);
+        add_columns(&private_table(&f), &["sessionKey"]);
+        assert_eq!(promote(&f).unwrap_err().reason, REFUSED, "private store");
+    }
+
+    const BEHAVIOR_NOW: i64 = 1_794_139_200_000;
+
+    /// A journal-backed fixture: one curation candidate in the caller's Neo
+    /// journal and one pending proposal, both listed.
+    fn journal_fixture() -> Fixture {
+        let f = Fixture::new(json!({}));
+        f.host.set_now_ms(BEHAVIOR_NOW);
+        seed(&f);
+        proposal_on_a_shared_copy(&f);
+        let owner = with(f.user("agent"), json!({"q":{}}));
+        f.call("engine.memory.curation.list", &owner).unwrap();
+        seed_behavior(&f, &owner);
+        assert_eq!(
+            curation(&f).unwrap()["items"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert!(proposals(&f)
+            .unwrap()
+            .to_string()
+            .contains("different decision"));
+        f
+    }
+
+    fn curation(f: &Fixture) -> Result<Value, WireError> {
+        answer(f, "engine.memory.curation.list", json!({"q":{}}))
+    }
+
+    fn proposals(f: &Fixture) -> Result<Value, WireError> {
+        answer(
+            f,
+            "engine.memory.proposals.list",
+            json!({"q":{"status":"pending"}}),
+        )
+    }
+
+    /// R-RS2-0d: curation.list with the Neo journal refuses a locked store.
+    #[test]
+    fn rs2_0a_curation_list_with_the_journal_refuses_a_locked_store() {
+        let f = journal_fixture();
+        add_columns(&private_table(&f), &["sessionKey"]);
+        assert_eq!(curation(&f).unwrap_err().reason, REFUSED);
+    }
+
+    /// The same fixture behind a fresh engine whose store pools cannot be opened:
+    /// the configured generation does not match the active model. The journals
+    /// are untouched.
+    fn with_unopenable_pools(f: Fixture) -> Fixture {
+        let root = f.base.parent().unwrap().to_owned();
+        let host = Arc::new(FakeHost::new(
+            root.join("state"),
+            serde_json::from_value(json!({
+                "baseDbPath": f.base, "namespaces": {"activeWriteNamespace":"current"},
+                "reembedding": {"activeGeneration":"synthetic","fingerprintId":"mismatch",
+                    "dimensions":4},
+            }))
+            .unwrap(),
+        ));
+        for agent in ["agent", "other"] {
+            host.set_workspace(&agent.parse().unwrap(), f.workspace.clone());
+        }
+        host.set_now_ms(BEHAVIOR_NOW);
+        let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        Fixture { engine, host, ..f }
+    }
+
+    /// R-RS2-0b: the two lists answer from journals and would not fail on their
+    /// own, so they refuse when the pools exist and cannot be opened. Promote
+    /// opens the pools itself and fails; it publishes nothing.
+    #[test]
+    fn rs2_0a_journal_lists_refuse_when_the_pools_cannot_be_opened() {
+        let f = with_unopenable_pools(journal_fixture());
+        for (entry, result) in [("curation", curation(&f)), ("proposals", proposals(&f))] {
+            let reason = result.map_err(|error| error.reason).err();
+            assert_eq!(reason, Some(REFUSED), "{entry}");
+        }
+        assert!(promote(&f).is_err());
+        assert!(!f.workspace.join("memory/KNOWLEDGE.md").exists());
+        assert!(answer(&f, "engine.memory.expand", json!({"id":LIVE})).is_err());
+    }
+
+    /// R-RS2-0b: where no store was ever created the two lists answer as before.
+    #[test]
+    fn rs2_0a_journal_lists_answer_when_no_store_exists_yet() {
+        let f = Fixture::new(json!({}));
+        assert!(!f.base.exists());
+        assert_eq!(proposals(&f).unwrap()["items"], json!([]));
+        assert_eq!(curation(&f).unwrap()["items"], json!([]));
+        assert!(!f.base.join("current").exists());
+    }
+
+    /// R-RS2-0c: version history is gated like every read path, although no RPC
+    /// entry reaches it: the request context and the leased sources.
+    #[test]
+    fn rs2_0a_history_is_gated_by_context_and_sources() {
+        use crate::ops::{
+            context::{OperationContext, ReadGate},
+            memory::{MemoryReader, ReadSource, ReadStores, SourceKind},
+        };
+        struct Gate(bool);
+        impl ReadGate for Gate {
+            fn admit(&self, _: &RequestContext) -> Result<(), EngineError> {
+                if self.0 {
+                    Ok(())
+                } else {
+                    Err(crate::ops::context::origin_refusal())
+                }
+            }
+        }
+        struct Leases(PathBuf);
+        impl ReadStores for Leases {
+            fn sources(&self, _: &RequestContext) -> Result<Vec<ReadSource>, StoreError> {
+                Ok(vec![ReadSource {
+                    store: Arc::new(Store::open(&self.0, OpenMode::ReadOnly, None)?),
+                    kind: SourceKind::Private,
+                    optional: false,
+                }])
+            }
+        }
+        let f = Fixture::new(json!({"neo":{"enabled":false}}));
+        seed(&f);
+        let user = f.user("agent");
+        let principal: Principal = serde_json::from_value(user["p"].clone()).unwrap();
+        let agent: AgentContext = serde_json::from_value(user["a"].clone()).unwrap();
+        // Whether `history` and `current_version` answered with the card, or why not.
+        let read = |gate: Option<bool>| {
+            let operations = Arc::new(OperationContext::new(f.host.clone()));
+            if let Some(admits) = gate {
+                operations.set_read_gate(Arc::new(Gate(admits)));
+            }
+            let reader = MemoryReader::new(
+                operations,
+                Arc::new(Leases(private_table(&f))),
+                f.engine.embedding.pipeline_embedder(),
+                f.base.clone(),
+            );
+            let history = reader
+                .history(LIVE, None, &principal, &agent, &Cancel::never())
+                .map(|versions| versions.len() == 1);
+            let current = reader
+                .current_version(LIVE, None, &principal, &agent, &Cancel::never())
+                .map(|row| row.is_some());
+            [history, current]
+                .map(|result| result.map_err(|error| WireError::from(error).reason.to_string()))
+        };
+        let refused = || [Err(REFUSED.to_owned()), Err(REFUSED.to_owned())];
+        assert_eq!(read(Some(true)), [Ok(true), Ok(true)], "clean, gated");
+        assert_eq!(read(Some(false)), refused(), "the context is refused");
+        add_columns(&private_table(&f), &["sessionKey"]);
+        assert_eq!(read(Some(true)), refused(), "a leased source has a column");
+        assert_eq!(read(None), [Ok(true), Ok(true)], "without a lock");
+    }
 }

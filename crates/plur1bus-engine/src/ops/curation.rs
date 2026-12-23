@@ -74,7 +74,7 @@ impl NativeCuration {
     ) -> Result<MemoryCurationListResult, EngineError> {
         cancel.check()?;
         // Curation items carry card text (R-Ü9-5a).
-        let operation = self.context.enter_reading(principal, agent)?;
+        let operation = self.context.enter_reading_journals(principal, agent)?;
         let ctx = &operation.context;
         let path = self.context.destructive_workspace(ctx)?;
         let limit = query

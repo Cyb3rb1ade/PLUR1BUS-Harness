@@ -1528,7 +1528,7 @@ fn append_plugin_values(path: &Path, values: &[(&str, &str)]) {
     });
 }
 
-/// A seeded store carrying the 7.21.11 columns plus `newer`, behind a fresh engine.
+/// A seeded store carrying only the `newer` columns, behind a fresh engine.
 fn origin_fixture(newer: &[&str]) -> (tempfile::TempDir, ProcessEngine, MemoryRow) {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let root = scratch.path().to_owned();
@@ -1536,7 +1536,6 @@ fn origin_fixture(newer: &[&str]) -> (tempfile::TempDir, ProcessEngine, MemoryRo
     let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
     let (store, row) = seeded(&root, &engine);
     drop(store);
-    append_plugin_columns(&root, &OLDER_PLUGIN_COLUMNS);
     append_plugin_columns(&root, newer);
     (scratch, engine, row)
 }
@@ -1715,6 +1714,29 @@ const GATED_ENTRIES: [&str; 9] = [
     "engine.memory.promote",
 ];
 
+/// R-Ü9-6: only the six newer columns make a merge read a chat binding. The
+/// merge tests in `tests/` need the `testkit` feature; this one runs without it.
+#[test]
+fn rs2_0a_merge_bindings_are_read_from_the_newer_columns_only() {
+    let mut layouts = vec![(OLDER_PLUGIN_COLUMNS.to_vec(), false)];
+    for column in NEWER_PLUGIN_COLUMNS {
+        let mut columns = OLDER_PLUGIN_COLUMNS.to_vec();
+        columns.push(column);
+        layouts.push((columns, true));
+    }
+    for (columns, bound) in layouts {
+        let (scratch, _engine, row) = plugin_fixture(&columns);
+        let store = Store::open(
+            &scratch.path().join("db/current/agent"),
+            OpenMode::ReadOnly,
+            None,
+        )
+        .unwrap();
+        let bindings = store.chat_bindings(&[&row.id]).unwrap();
+        assert_eq!(bindings.is_some(), bound, "{:?}", columns.last());
+    }
+}
+
 /// R-RS2-0: a seeded store carrying exactly `columns`, behind a fresh engine.
 fn plugin_fixture(columns: &[&str]) -> (tempfile::TempDir, ProcessEngine, MemoryRow) {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
@@ -1790,6 +1812,22 @@ fn assert_older_layouts_refuse(entry: &str) {
             Some(ORIGIN_REASON),
             "{entry} {layout:?}"
         );
+        assert_store_still_writable(scratch.path(), &row);
+    }
+}
+
+/// R-RS2-0d: each of the sixteen columns alone refuses every gated entry.
+#[test]
+fn rs2_0a_every_single_plugin_column_refuses_every_entry() {
+    for column in OLDER_PLUGIN_COLUMNS.into_iter().chain(NEWER_PLUGIN_COLUMNS) {
+        let (scratch, engine, row) = plugin_fixture(&[column]);
+        for entry in GATED_ENTRIES {
+            assert_eq!(
+                refusal_reason(&engine, entry, &row).as_deref(),
+                Some(ORIGIN_REASON),
+                "{entry} {column}"
+            );
+        }
         assert_store_still_writable(scratch.path(), &row);
     }
 }
