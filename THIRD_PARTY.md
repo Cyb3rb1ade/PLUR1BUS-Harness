@@ -7,7 +7,7 @@ Regenerate on each native packaging target; optional native npm packages differ 
 ```
 pnpm-lock.yaml: e2c3255a258579683b86284c1dbea3b25299f3ecad63a19fde231ec78f2ac468
 Cargo.lock: 73611625a4ea2a275fffe1b013cdac0716e58918294d0886d73e531a0a7fbfd1
-apps/desktop/Cargo.lock: 6753b27bc88c6c980e62de8652f2c2b4b0fe94ce522df9970824161d51c689e5
+apps/desktop/Cargo.lock: 38766c709f92c4c88f27682a03da57376d779cf4aa012fa5192182d37a7aba60
 ```
 
 | Ecosystem | Dependency | Version | Licence | Attribution |
