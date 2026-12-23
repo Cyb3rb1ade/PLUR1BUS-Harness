@@ -867,17 +867,82 @@ fn columns_speak_only_for_the_text_they_were_stored_with() {
     }
 }
 
-/// Hits that come over an edge pass the same check, as end points and as results, and so will those of
-/// any later arm: the check is the last step of the stages.
-#[test]
-fn a_card_found_over_an_edge_is_checked_too() {
+/// The stages of one table alone, with their trace, for what an answer no longer shows.
+fn stages(
+    fixture: &Fixture,
+    config: &Value,
+    embedder: &dyn embedding::EmbeddingProvider,
+    query: &str,
+    edges: &[crate::recall::graph::GraphEdge],
+    // The exact arm with a floor no score reaches, which makes the refiner look at the top hit.
+    refined: bool,
+) -> crate::recall::stages::StageSnapshot {
     use crate::context::RequestContext;
-    use crate::recall::{acl::DenialSink, graph::GraphEdge, origin::OriginFilter, stages::*};
+    use crate::recall::{
+        acl::DenialSink,
+        origin::{OriginFilter, Surface},
+        stages::*,
+    };
 
     struct Denials;
     impl DenialSink for Denials {
         fn denied(&self, _: &str, _: &'static str, _: &RequestContext) {}
     }
+    let request = fixture.direct();
+    let context = RequestContext::build(
+        &serde_json::from_value(request["query"]["principal"].clone()).unwrap(),
+        &serde_json::from_value(request["query"]["agent"].clone()).unwrap(),
+        fixture.host.as_ref(),
+    )
+    .unwrap();
+    let base = fixture.root.join("db");
+    let filter = OriginFilter::new(&context, Surface::Recall, config, &base);
+    let store = Store::open(&base.join("current/agent"), OpenMode::ReadWrite, None).unwrap();
+    run_observed_stage_7(
+        &StageInput {
+            query,
+            store: &store,
+            embedder,
+            context: &context,
+            workspace_dir: None,
+            edges,
+            bound_graph: None,
+            tombstones: None,
+            origin: Some(&filter),
+            limits: StageLimits {
+                score_scale: crate::recall::score::ScoreScale::Legacy,
+                top_n: 12,
+                candidate_top_k: 40,
+                candidate_hard_limit: 100,
+                recall_min_score: if refined { 1.01 } else { 0.9 },
+                canonical_min_score: 0.3,
+                canonical_max_items: 5,
+            },
+            flags: StageFlags {
+                hybrid: refined,
+                canonical: false,
+                associative: !edges.is_empty(),
+                defer_final_cap: true,
+                query_refiner: refined,
+                persist_knowledge: false,
+            },
+            clocks: StageClocks {
+                now_ms: fixture.host.now_ms(),
+                temporal_now_ms: fixture.host.now_ms(),
+                valid_at: None,
+            },
+        },
+        &Denials,
+        Some(crate::recall::namespace_trace::TraceLimits::default()),
+        None,
+    )
+    .unwrap()
+}
+
+/// Hits that come over an edge pass the same check, as end points and as results, and so will those of
+/// any later arm: the check is the last step of the stages.
+#[test]
+fn a_card_found_over_an_edge_is_checked_too() {
     for (mode, expected) in [("shadow", vec![1, 2, 3]), ("active", vec![1, 2])] {
         let far = |number, row: &mut MemoryRow| {
             if number != 1 {
@@ -889,69 +954,16 @@ fn a_card_found_over_an_edge_is_checked_too() {
         };
         let config = weighting(mode);
         let fixture = plugin_with(&config, &CASES[..3], &far);
-        let request = fixture.direct();
-        let context = RequestContext::build(
-            &serde_json::from_value(request["query"]["principal"].clone()).unwrap(),
-            &serde_json::from_value(request["query"]["agent"].clone()).unwrap(),
-            fixture.host.as_ref(),
-        )
-        .unwrap();
-        let base = fixture.root.join("db");
-        let filter = OriginFilter::new(
-            &context,
-            crate::recall::origin::Surface::Recall,
-            &config,
-            &base,
-        );
-        let store = Store::open(&base.join("current/agent"), OpenMode::ReadOnly, None).unwrap();
-        let embedder = fixture.engine.embedding.pipeline_embedder();
-        let edge = |target| GraphEdge {
+        let edge = |target| crate::recall::graph::GraphEdge {
             source: id(1),
             target: id(target),
             strength: 1.,
             directed: false,
             kind: "related".into(),
         };
+        let embedder = fixture.engine.embedding.pipeline_embedder();
         let edges = [edge(2), edge(3)];
-        let stages = run_observed_stage_7(
-            &StageInput {
-                query: QUERY,
-                store: &store,
-                embedder: embedder.as_ref(),
-                context: &context,
-                workspace_dir: None,
-                edges: &edges,
-                bound_graph: None,
-                tombstones: None,
-                origin: Some(&filter),
-                limits: StageLimits {
-                    score_scale: crate::recall::score::ScoreScale::Legacy,
-                    top_n: 12,
-                    candidate_top_k: 40,
-                    candidate_hard_limit: 100,
-                    recall_min_score: 0.9,
-                    canonical_min_score: 0.3,
-                    canonical_max_items: 5,
-                },
-                flags: StageFlags {
-                    hybrid: false,
-                    canonical: false,
-                    associative: true,
-                    defer_final_cap: true,
-                    query_refiner: false,
-                    persist_knowledge: false,
-                },
-                clocks: StageClocks {
-                    now_ms: fixture.host.now_ms(),
-                    temporal_now_ms: fixture.host.now_ms(),
-                    valid_at: None,
-                },
-            },
-            &Denials,
-            Some(crate::recall::namespace_trace::TraceLimits::default()),
-            None,
-        )
-        .unwrap();
+        let stages = stages(&fixture, &config, embedder.as_ref(), QUERY, &edges, false);
         assert_eq!(stages.candidate_ids, [id(1)], "the vector search");
         let mut found = stages
             .ordered_ids
@@ -962,6 +974,45 @@ fn a_card_found_over_an_edge_is_checked_too() {
         assert_eq!(found, expected, "{mode}");
         let trace = serde_json::to_string(&stages.trace).unwrap();
         assert_eq!(trace.contains(&id(3)), mode == "shadow", "{trace}");
+    }
+}
+
+/// The refiner puts words of the top hit into a second query, which goes to the embedding provider, and
+/// the trace lists every candidate. A withheld card is gone before both.
+#[test]
+fn a_withheld_card_reaches_neither_the_refined_query_nor_the_candidate_trace() {
+    use crate::embedding::{EmbedError, EmbeddingProvider, VectorSpaceIdentity};
+
+    struct Recorder(Arc<dyn EmbeddingProvider>, Mutex<Vec<String>>);
+    impl EmbeddingProvider for Recorder {
+        fn identity(&self) -> &VectorSpaceIdentity {
+            self.0.identity()
+        }
+        fn embed(
+            &self,
+            texts: &[String],
+            kind: EmbedKind,
+            cancel: &Cancel,
+        ) -> Result<Vec<Vec<f32>>, EmbedError> {
+            self.1.lock().unwrap().extend_from_slice(texts);
+            self.0.embed(texts, kind, cancel)
+        }
+    }
+    for mode in ["shadow", "active"] {
+        let config = weighting(mode);
+        let fixture = plugin(&config, &CASES);
+        let embedder = Recorder(
+            fixture.engine.embedding.pipeline_embedder(),
+            Mutex::default(),
+        );
+        let query = id(3);
+        let stages = stages(&fixture, &config, &embedder, &query, &[], true);
+        let asked = embedder.1.lock().unwrap().join("\n").to_lowercase();
+        let trace = serde_json::to_string(&stages.trace).unwrap();
+        let shown = mode == "shadow";
+        assert_eq!(asked.contains("cellar"), shown, "{mode}: {asked}");
+        assert_eq!(trace.contains(&id(3)), shown, "{mode}: {trace}");
+        assert_eq!(stages.candidate_ids.contains(&id(3)), shown, "{mode}");
     }
 }
 
