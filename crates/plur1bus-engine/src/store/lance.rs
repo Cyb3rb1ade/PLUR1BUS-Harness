@@ -80,7 +80,7 @@ pub(crate) struct ChatBinding {
 }
 
 /// R-Ü9-5 and R-Ü9-8: typed reason of every native read refusal and of every
-/// job skipped on a store with the newer plugin columns, until Ü24 and Ü15.
+/// job skipped on a store with plugin columns from 7.21.2 on, until Ü24 and Ü15.
 pub(crate) const ORIGIN_UNVERIFIED: &str = "native-recall-origin-unverified";
 
 /// Typed refusal of a merge whose sources carry different chat bindings.
@@ -1037,8 +1037,8 @@ impl Store {
     pub(super) fn snapshot_bound_content(&self, patch: &RowPatch) -> bool {
         (patch.text.is_some() || patch.summary.is_some()) && self.has_plugin_columns()
     }
-    /// True when the table carries a column added by newer plugin versions
-    /// (R-Ü9-5). Native content reads refuse such a store until Ü24 and Ü15.
+    /// True when the table carries a plugin column from 7.21.2 on (R-Ü9-5,
+    /// R-RS2-0). Native content reads refuse such a store until Ü24 and Ü15.
     pub fn carries_unverified_origin(&self) -> bool {
         super::plugin_columns::origin_unverified(&self.schema)
     }
@@ -1069,7 +1069,7 @@ impl Store {
         ids: &[&str],
     ) -> Result<Option<Vec<ChatBinding>>, StoreError> {
         self.trusted()?;
-        if !self.carries_unverified_origin() {
+        if !super::plugin_columns::carries_newer(&self.schema) {
             return Ok(None);
         }
         let columns = ["id", "sessionKey", "addressedToAgent"]

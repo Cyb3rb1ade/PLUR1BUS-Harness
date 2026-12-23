@@ -59,7 +59,7 @@ shrinks, never grows, in this brief.
 ### RY-B2 handoff from #928
 
 - Keep the agent identifier in the dream scheduler's idempotency-key derivation. The native ledger enforces uniqueness across the installation, including during the transition between writers.
-- Verify the SQLite identity on the handle used by the ledger at the writer cutover. The existing check reopens the same trusted path after SQLite opens it.
+- Verify the SQLite identity on the handle used by the ledger at the writer cutover. Partly done (R-RS4-2, variant a): Windows compares the file behind SQLite's own handle; Unix, where SQLite does not hand out its descriptor, asks `SQLITE_FCNTL_HAS_MOVED` before and after the check that reopens the trusted path, and refuses a "moved" or unsupported answer. Still open on Unix: a path that names SQLite's file at both questions and the earlier file at the comparison between them passes; SQLite compares inode numbers without the device, and a locking style without inode records always answers "not moved". Closing this takes an own VFS (`store/dream_ledger.rs`, `verify_open_identity`).
 - Stop and keep the legacy Dream writer retired before sending `legacyWriterRetired: true`. Take an immediate SQLite transaction on the legacy file as a check for a writer still holding a transaction, verify the final legacy counts against the import receipt, and exercise a same-Core writer attempting to resume during cutover.
 - Exercise the JSONL tail-truncation path that publishes no new row. Include it in the source-file identity recheck before the directory sync.
 - Stage the ONNX Runtime shared library in the package-specific library directory, `/usr/lib/plur1bus/` on Linux, and verify the absolute runtime path with the packaged supervisor.
