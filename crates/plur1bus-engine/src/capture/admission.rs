@@ -45,6 +45,10 @@ fn hex(value: &str, len: usize) -> bool {
 fn record_name(name: &str) -> bool {
     name.strip_suffix(".json").is_some_and(|hash| hex(hash, 64))
 }
+/// The file name of a turn's record in its owner scope's directory.
+fn record_file(agent: &str, key: &str) -> Result<String, StoreError> {
+    Ok(format!("{}.json", digest(&(agent, key))?))
+}
 /// A top-level file of one of the two earlier branch formats: `<hash64>.json` (RE-D156) or
 /// `<scope16>-<hash64>.json` (RE-D159).
 fn earlier_format(name: &str) -> bool {
@@ -357,7 +361,7 @@ impl Admissions {
     fn place(&self, record: &Record) -> Result<(String, String), StoreError> {
         Ok((
             scope_of(&record.proof.agent, &record.proof.owner)?,
-            format!("{}.json", digest(&(&record.proof.agent, &record.key))?),
+            record_file(&record.proof.agent, &record.key)?,
         ))
     }
     /// The admission root, if it exists.
@@ -414,6 +418,29 @@ impl Admissions {
         scope: &str,
         name: &str,
     ) -> Result<bool, EngineError> {
+        Ok(!self.holders(root, scope, name)?.is_empty())
+    }
+    /// The other owner scopes that retain a record for the same agent and turn key: an
+    /// earlier delivery of this very turn under another person key. The Core's journal
+    /// replays a live turn of the local owner as the CLI caller's.
+    pub fn retained_elsewhere(
+        &self,
+        turn: &TurnRecord,
+        scope: &str,
+    ) -> Result<Vec<String>, EngineError> {
+        let Some(root) = self.root()? else {
+            return Ok(Vec::new());
+        };
+        let name = record_file(turn.agent_id.as_str(), &turn_key_of(turn)?)?;
+        self.holders(&root, scope, &name)
+    }
+    fn holders(
+        &self,
+        root: &TrustedDirectory,
+        scope: &str,
+        name: &str,
+    ) -> Result<Vec<String>, EngineError> {
+        let mut holders = Vec::new();
         for entry in std::fs::read_dir(root.path()).map_err(StoreError::from)? {
             let Ok(other) = entry.map_err(StoreError::from)?.file_name().into_string() else {
                 continue;
@@ -430,11 +457,11 @@ impl Admissions {
                     kind: std::io::ErrorKind::NotFound
                 })
             ) {
-                return Ok(true);
+                holders.push(other);
             }
         }
         root.assert_unchanged()?;
-        Ok(false)
+        Ok(holders)
     }
     pub fn begin(
         &self,
