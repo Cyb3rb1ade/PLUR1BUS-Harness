@@ -61,6 +61,12 @@ impl ImportedVerdicts {
         self.unreadable_lines
     }
 
+    /// Whether a line about this id keeps the card in its chat.
+    pub(in crate::recall::origin) fn objects_to(&self, id: &str) -> bool {
+        self.verdict(id)
+            .is_some_and(|(level, _)| level > Level::Banal)
+    }
+
     pub(super) fn verdict(&self, id: &str) -> Option<(Level, bool)> {
         self.by_id.get(id).copied()
     }

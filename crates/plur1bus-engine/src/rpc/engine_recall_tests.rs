@@ -1410,6 +1410,7 @@ fn the_acl_runs_on_the_fused_pool_before_the_reranker() {
             edges: &[],
             bound_graph: None,
             tombstones: None,
+            origin: None,
             limits: StageLimits {
                 score_scale: crate::recall::score::ScoreScale::Legacy,
                 top_n: 12,
@@ -2120,3 +2121,6 @@ fn ue9_snapshot_and_restore_keep_all_plugin_values_and_the_read_lock() {
     assert_eq!(refusal.reason, "native-recall-origin-unverified");
     assert_eq!(plugin_values(&table), before);
 }
+
+#[path = "engine_origin_tests.rs"]
+mod rs2_3;

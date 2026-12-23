@@ -140,6 +140,7 @@ pub(crate) fn search_private(
     limits: (f64, usize),
     cancel: &Cancel,
     source: (&Store, &super::tombstone_mask::TombstoneMask, i64),
+    origin: Option<&super::origin::OriginFilter>,
 ) -> Vec<CanonicalHit> {
     let (store, mask, now) = source;
     let (min_score, top_n) = limits;
@@ -188,7 +189,7 @@ pub(crate) fn search_private(
             section
                 .heading
                 .split_once(" · ")
-                .is_some_and(|(_, id)| private_source_live(store, id, context, now, mask))
+                .is_some_and(|(_, id)| private_source_live(store, id, context, now, mask, origin))
         })
         .collect::<Vec<_>>();
     rank(
@@ -205,6 +206,7 @@ fn private_source_live(
     ctx: &RequestContext,
     now: i64,
     mask: &super::tombstone_mask::TombstoneMask,
+    origin: Option<&super::origin::OriginFilter>,
 ) -> bool {
     store.get(id).ok().flatten().is_some_and(|row| {
         row.agent_id == ctx.agent_id.as_str()
@@ -215,6 +217,8 @@ fn private_source_live(
             && row.scope == "agent-private"
             && super::lifecycle::is_recall_entry_live(&row, now, None)
             && mask.masks(&row).is_ok_and(|masked| !masked)
+            // RS2-3: a section made from a card of another chat is that card's text.
+            && origin.is_none_or(|filter| filter.keeps(store, &row).unwrap_or(false))
     })
 }
 

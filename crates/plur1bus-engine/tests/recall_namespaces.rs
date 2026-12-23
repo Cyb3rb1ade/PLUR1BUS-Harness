@@ -306,6 +306,7 @@ fn assert_runtime(name: &str) {
         edges: &[],
         bound_graph: None,
         tombstones: None,
+        origin: None,
         cancel: &Cancel::never(),
         limits: StageLimits {
             score_scale: Default::default(),

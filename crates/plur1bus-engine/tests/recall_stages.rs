@@ -215,6 +215,7 @@ fn assert_scenario(name: &str) {
                 edges: &edges,
                 bound_graph: None,
                 tombstones: None,
+                origin: None,
                 limits: limits_of(&scenario),
                 flags: flags_of(&scenario),
                 clocks: clocks_of(&scenario),
