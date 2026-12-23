@@ -45,7 +45,7 @@ impl JobBody for ConsolidateDaily {
         if let Some(skip) = self.scope.check(authority, &cancel)? {
             return Ok(skip);
         }
-        // R-Ü9-8: on a store with the newer plugin columns only the deterministic
+        // R-Ü9-8: on a store with plugin columns (7.21.2 on) only the deterministic
         // maintenance runs. Merge proposals (model resolver, proposal file with
         // card text) and knowledge promotion (KNOWLEDGE.md) wait; the run ends
         // skipped with the typed reason so the gated part catches up later.

@@ -25,8 +25,8 @@ use uuid::Uuid;
 pub trait MutationStores: Send + Sync {
     /// Lease the active private store only after caller validation.
     fn existing_private(&self, context: &RequestContext) -> Result<Option<Arc<Store>>, StoreError>;
-    /// R-Ü9-8: whether a store this caller's jobs read carries the newer plugin
-    /// columns. The default checks the private store; nothing is created.
+    /// R-Ü9-8: whether a store this caller's jobs read carries plugin columns
+    /// from 7.21.2 on (R-RS2-0). The default checks the private store; nothing is created.
     fn origin_unverified(&self, context: &RequestContext) -> Result<bool, StoreError> {
         match self.existing_private(context)? {
             Some(store) => store.origin_unverified_now(),
