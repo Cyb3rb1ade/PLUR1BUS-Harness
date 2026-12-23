@@ -20,7 +20,7 @@ use rusqlite::FileControl;
 use crate::contract::{Cancel, EngineError, StoreError};
 
 use super::{
-    directory::{regular_file_identity, regular_file_unlinked, TrustedDirectory},
+    directory::{regular_file_identity, TrustedDirectory},
     paths::{secure_dir, secure_file},
 };
 
@@ -88,11 +88,10 @@ fn is_missing(error: &StoreError) -> bool {
 fn check_sidecars(dir: &TrustedDirectory, name: &str) -> Result<(), StoreError> {
     for suffix in ["-journal", "-wal", "-shm"] {
         let child = format!("{name}{suffix}");
-        // Unix open_file reopens relative to the held directory descriptor.
-        // Windows has no handle-relative reopen here, so propagate the original refusal.
+        // Under Unix these are SQLite's lock files too: ask about them, never open them.
         check_sidecar(
             || {
-                let file = dir.open_file(&child)?;
+                let seen = dir.leaf(&child)?;
                 #[cfg(unix)]
                 if name == NATIVE {
                     let step = match suffix {
@@ -104,7 +103,11 @@ fn check_sidecars(dir: &TrustedDirectory, name: &str) -> Result<(), StoreError> 
                         crate::rpc::seams::pause_fixture_step(dir.path(), step)?;
                     }
                 }
-                Ok(file)
+                // Gone or replaced since: the file seen first has no name of its own left.
+                Ok(match optional_file(dir.leaf(&child))? {
+                    Some(now) if now.identity == seen.identity => now.links,
+                    _ => 0,
+                })
             },
             cfg!(unix) && suffix == "-journal",
         )?;
@@ -112,22 +115,18 @@ fn check_sidecars(dir: &TrustedDirectory, name: &str) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// `links` answers how many names the sidecar it found has, or that there is none.
 fn check_sidecar(
-    mut open: impl FnMut() -> Result<std::fs::File, StoreError>,
+    mut links: impl FnMut() -> Result<u64, StoreError>,
     rollback_journal: bool,
 ) -> Result<(), StoreError> {
     for _ in 0..3 {
-        let Some(file) = optional_file(open())? else {
-            return Ok(());
-        };
-        match regular_file_identity(&file) {
-            Ok(_) => return Ok(()),
-            // A committing SQLite connection can unlink the open journal. Check
+        match optional_file(links())? {
+            None | Some(1) => return Ok(()),
+            // A committing SQLite connection can unlink the journal just seen. Check
             // the current pathname again before SQLite can use any replacement.
-            Err(StoreError::UntrustedPath) if rollback_journal && regular_file_unlinked(&file)? => {
-                continue
-            }
-            Err(error) => return Err(error),
+            Some(0) if rollback_journal => {}
+            Some(_) => return Err(StoreError::UntrustedPath),
         }
     }
     Err(StoreError::UntrustedPath)
@@ -142,8 +141,12 @@ fn optional_file<T>(result: Result<T, StoreError>) -> Result<Option<T>, StoreErr
 }
 
 fn open(dir: &TrustedDirectory, name: &str, flags: OpenFlags) -> Result<Connection, StoreError> {
-    let file = dir.open_file(name)?;
-    let identity = regular_file_identity(&file)?;
+    // No descriptor of our own on the database: closing it would release the POSIX locks of
+    // another request's connection.
+    let identity = dir.leaf(name)?.sole_identity()?;
+    // Windows locks belong to the handle, so one may stay open there; it pins the file.
+    #[cfg(windows)]
+    let _pin = dir.open_file(name)?;
     check_sidecars(dir, name)?;
     let db = Connection::open_with_flags(dir.path().join(name), OPEN | flags)?;
     db.busy_timeout(BUSY_TIMEOUT)?;
@@ -171,7 +174,7 @@ fn verify_open_identity(
     identity: (u64, u64),
 ) -> Result<(), StoreError> {
     let path_matches = || {
-        if regular_file_identity(&dir.open_file(name)?)? != identity {
+        if dir.leaf(name)?.sole_identity()? != identity {
             return Err(StoreError::UntrustedPath);
         }
         Ok(())
@@ -595,16 +598,7 @@ pub(crate) fn import_legacy(
     let dir = TrustedDirectory::open(state)?.create_child("dreams")?;
     secure_dir(dir.path())?;
     let _native_access = sequence_native_access(cancel)?;
-    match dir.create_file(NATIVE) {
-        Ok(file) => {
-            regular_file_identity(&file)?;
-            secure_file(&dir.path().join(NATIVE))?;
-        }
-        Err(StoreError::Io {
-            kind: ErrorKind::AlreadyExists,
-        }) => {}
-        Err(err) => return Err(err.into()),
-    }
+    create_native(&dir)?;
     let mut db = open(&dir, NATIVE, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -618,6 +612,27 @@ pub(crate) fn import_legacy(
         dir.sync_entries()?;
     }
     Ok(imported)
+}
+
+/// Creates the empty native ledger if it is missing.
+///
+/// The descriptor that creates the file must be closed before any connection locks it, or the
+/// close releases that lock under Unix. Every import passes here before it opens the ledger.
+fn create_native(dir: &TrustedDirectory) -> Result<(), StoreError> {
+    static CREATING: Mutex<()> = Mutex::new(());
+    let _creating = CREATING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match dir.create_file(NATIVE) {
+        Ok(file) => {
+            regular_file_identity(&file)?;
+            secure_file(&dir.path().join(NATIVE))
+        }
+        Err(StoreError::Io {
+            kind: ErrorKind::AlreadyExists,
+        }) => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 fn recover_hot_native_journal(dir: &TrustedDirectory, cancel: &Cancel) -> Result<(), EngineError> {
@@ -1041,6 +1056,25 @@ mod diary_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_second_open_keeps_the_held_write_transaction() {
+        use crate::store::second_writer::second_process_writes;
+        // A rollback journal locks the database itself, a write-ahead log its `-shm` file.
+        for mode in ["delete", "wal"] {
+            let (_root, dir, _) = native_database();
+            let path = dir.path().join(NATIVE);
+            let first = open(&dir, NATIVE, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+            first.pragma_update(None, "journal_mode", mode).unwrap();
+            first
+                .execute_batch("BEGIN IMMEDIATE; CREATE TABLE held (x);")
+                .unwrap();
+            assert!(!second_process_writes(&path), "control, {mode}");
+            drop(open(&dir, NATIVE, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap());
+            assert!(!second_process_writes(&path), "{mode}");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_connection_holding_another_file_than_the_checked_one_is_refused() {
@@ -1058,6 +1092,7 @@ mod diary_tests {
     #[cfg(unix)]
     #[test]
     fn removed_journals_are_reopened_with_a_bounded_identity_check() {
+        use std::os::unix::fs::MetadataExt;
         let root = tempfile::tempdir().unwrap();
         let file = tempfile::tempfile_in(root.path()).unwrap();
         for (journal, attempts) in [(true, 3), (false, 1)] {
@@ -1065,7 +1100,7 @@ mod diary_tests {
             let result = check_sidecar(
                 || {
                     calls += 1;
-                    file.try_clone().map_err(StoreError::from)
+                    Ok(file.metadata()?.nlink())
                 },
                 journal,
             );
@@ -1080,7 +1115,7 @@ mod diary_tests {
             || {
                 calls += 1;
                 if calls == 1 {
-                    file.try_clone().map_err(StoreError::from)
+                    Ok(file.metadata()?.nlink())
                 } else {
                     Err(StoreError::Io {
                         kind: ErrorKind::NotFound,
@@ -1096,6 +1131,7 @@ mod diary_tests {
     #[cfg(unix)]
     #[test]
     fn replacement_journal_is_checked_for_a_single_link() {
+        use std::os::unix::fs::MetadataExt;
         let root = tempfile::tempdir().unwrap();
         let gone = tempfile::tempfile_in(root.path()).unwrap();
         let current = tempfile::NamedTempFile::new_in(root.path()).unwrap();
@@ -1104,10 +1140,7 @@ mod diary_tests {
                 fs::hard_link(current.path(), root.path().join("second-name")).unwrap();
             }
             let mut opened = [&gone, current.as_file()].into_iter();
-            let result = check_sidecar(
-                || opened.next().unwrap().try_clone().map_err(StoreError::from),
-                true,
-            );
+            let result = check_sidecar(|| Ok(opened.next().unwrap().metadata()?.nlink()), true);
             if hardlinked {
                 assert!(matches!(result, Err(StoreError::UntrustedPath)));
             } else {
