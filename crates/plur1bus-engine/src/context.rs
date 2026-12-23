@@ -178,6 +178,7 @@ pub struct RequestContext {
     account_id: String,
     chat_id: String,
     chat_kind: String,
+    chat_kind_wire: String,
     aliases: WorkspaceAliases,
     trust: String,
 }
@@ -288,6 +289,15 @@ impl RequestContext {
     #[must_use]
     pub fn chat_kind(&self) -> &str {
         &self.chat_kind
+    }
+
+    /// Chat kind as the principal sent it: exactly `direct`, `dm`, `group` or `channel`.
+    ///
+    /// [`Self::chat_kind`] folds `channel` into `group` for the library; the chat-origin model
+    /// ([`crate::recall::origin`]) keeps the four kinds apart. Empty when trust was inferred.
+    #[must_use]
+    pub fn chat_kind_wire(&self) -> &str {
+        &self.chat_kind_wire
     }
 
     /// `proved` or `inferred`.
@@ -538,6 +548,7 @@ struct BuiltIdentity {
     account_id: String,
     chat_id: String,
     chat_kind: String,
+    chat_kind_wire: String,
     trust: &'static str,
 }
 
@@ -549,6 +560,7 @@ impl BuiltIdentity {
             account_id: String::new(),
             chat_id: String::new(),
             chat_kind: "unknown".to_owned(),
+            chat_kind_wire: String::new(),
             trust: "inferred",
         }
     }
@@ -596,6 +608,7 @@ fn proved_identity(claim: &PrincipalClaim, vocabulary: &RouteVocabulary) -> Opti
         account_id,
         chat_id,
         chat_kind: lib_chat_kind(&claim.chat_kind),
+        chat_kind_wire: wire_chat_kind(&claim.chat_kind),
         trust: "proved",
     })
 }
@@ -635,6 +648,7 @@ fn finish(
         account_id: identity.account_id.clone(),
         chat_id: identity.chat_id.clone(),
         chat_kind: identity.chat_kind.clone(),
+        chat_kind_wire: identity.chat_kind_wire.clone(),
         aliases: base.aliases,
         trust: identity.trust.to_owned(),
     })
@@ -720,6 +734,14 @@ fn resolve_with(
         workspace_identity,
         aliases,
     })
+}
+
+/// Only the four literals of the contract schema survive; anything else reads as no kind, like `lib_chat_kind`.
+fn wire_chat_kind(kind: &str) -> String {
+    match kind {
+        "direct" | "dm" | "group" | "channel" => kind.to_owned(),
+        _ => String::new(),
+    }
 }
 
 fn lib_chat_kind(kind: &str) -> String {
