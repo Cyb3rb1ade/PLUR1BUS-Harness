@@ -68,6 +68,10 @@ struct Fixture {
     policy: Arc<Policy>,
 }
 fn setup() -> Fixture {
+    setup_with(None)
+}
+/// R-Ü9-6: optionally give the table the plugin columns and these chat bindings.
+fn setup_with(bindings: Option<&[(&str, &str, &str)]>) -> Fixture {
     let root = support::canonical_tempdir();
     let workspace = root.path().join("workspace");
     let neo = root.path().join("neo");
@@ -104,6 +108,21 @@ fn setup() -> Fixture {
     existing.scope = "user".into();
     existing.text = "Another synthetic decision".into();
     store.upsert(&[new.clone(), existing.clone()]).unwrap();
+    let store = match bindings {
+        None => store,
+        Some(bindings) => {
+            drop(store);
+            plugin_binding::lock_with_bindings(&base.join("alpha"), bindings);
+            Arc::new(
+                Store::open(
+                    &base.join("alpha"),
+                    plur1bus_engine::store::OpenMode::ReadWrite,
+                    None,
+                )
+                .unwrap(),
+            )
+        }
+    };
     let policy = Arc::new(Policy {
         allowed: AtomicBool::new(true),
         stop_after_log: AtomicBool::new(false),
@@ -454,5 +473,7 @@ fn existing_loose_log_modes_are_tightened_without_dropping_old_records() {
 }
 #[path = "support/conflict_application_cases.rs"]
 mod application_cases;
+#[path = "support/plugin_binding.rs"]
+mod plugin_binding;
 #[path = "support/conflict_resolution_cases.rs"]
 mod resolution_cases;

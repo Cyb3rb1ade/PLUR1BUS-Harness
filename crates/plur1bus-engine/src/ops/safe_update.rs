@@ -178,12 +178,12 @@ pub(super) fn authorize(old: &MemoryRow, ctx: &RequestContext) -> Result<(), Eng
     Ok(())
 }
 trait Database {
-    fn store(&self, row: &MemoryRow) -> Result<(), StoreError>;
+    fn store(&self, old: &MemoryRow, row: &MemoryRow) -> Result<(), StoreError>;
     fn patch(&self, id: &str, patch: &RowPatch) -> Result<(), StoreError>;
 }
 impl Database for Store {
-    fn store(&self, row: &MemoryRow) -> Result<(), StoreError> {
-        self.upsert(std::slice::from_ref(row))
+    fn store(&self, old: &MemoryRow, row: &MemoryRow) -> Result<(), StoreError> {
+        self.upsert_successor(old, row)
     }
     fn patch(&self, id: &str, patch: &RowPatch) -> Result<(), StoreError> {
         Store::patch(self, id, patch)
@@ -305,7 +305,7 @@ fn apply(
         (old.id.clone(), old.version_number.as_f64().unwrap_or(1.))
     } else {
         let next = super::safe_update_row::successor(old, p, e, now)?;
-        db.store(&next).map_err(storage)?;
+        db.store(old, &next).map_err(storage)?;
         // No cancellation cut between the two writes: finish superseding once the
         // replacement is durable. A patch error leaves a recoverable active fork.
         db.patch(

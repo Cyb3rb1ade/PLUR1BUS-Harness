@@ -422,7 +422,13 @@ fn d139_rebind_changes_owner_and_keeps_plugin_columns() {
     let agent = serde_json::from_value(golden["agent"].clone()).unwrap();
     let request = serde_json::from_value(case["request"].clone()).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
-    for form in [Form::Fresh, Form::Migrated] {
+    for form in [
+        Form::Fresh,
+        Form::Migrated,
+        Form::Current,
+        Form::UpgradedBase,
+        Form::UpgradedPrevious,
+    ] {
         let temp = support::canonical_tempdir();
         let base = temp.path().join("store");
         let original = temp.path().join("original");
@@ -433,6 +439,17 @@ fn d139_rebind_changes_owner_and_keeps_plugin_columns() {
         let store = Arc::new(Store::open(&copy, OpenMode::ReadWrite, None).unwrap());
         let mut row: MemoryRow = serde_json::from_value(case["initialRows"][0].clone()).unwrap();
         row.id = ID.into();
+        // Exercise owner rebinding without rewriting the synthetic source.
+        if matches!(
+            form,
+            Form::Current | Form::UpgradedBase | Form::UpgradedPrevious
+        ) {
+            let existing = store.get(ID).unwrap().unwrap();
+            row.text = existing.text;
+            row.summary = existing.summary;
+            // R-Ü9-7 would clear the context header for a new vector.
+            row.vector = existing.vector;
+        }
         store.upsert(&[row]).unwrap();
         let workspace = temp.path().join("workspace");
         fs::create_dir(&workspace).unwrap();

@@ -73,7 +73,7 @@ impl JobBody for EmotionRefine {
         let settings = &config["emotion"]["t3"];
         let (principal, agent) = authority.caller();
         let _operation = self.scope.operations.enter(principal, agent)?;
-        if let Some(skip) = self.scope.check(authority, &budget)? {
+        if let Some(skip) = self.scope.check_publishing(authority, &budget)? {
             return Ok(skip);
         }
         let request = authority.request();

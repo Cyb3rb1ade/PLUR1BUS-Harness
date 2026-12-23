@@ -574,6 +574,8 @@ impl MemoryProposalsOps for ProposalsPort {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryProposalListResult, EngineError> {
+        // Listed proposals carry the shared card's current text; the list
+        // applies the read lock with its own request context (R-Ü9-5a, 5d).
         self.served()?.0.list(query, principal, agent)
     }
     fn accept(
@@ -632,6 +634,8 @@ impl MemoryCurationOps for CurationPort {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryCurationListResult, EngineError> {
+        // Curation items carry card text; every list below applies the read
+        // lock with its own request context (R-Ü9-5a, 5d).
         let slot = self.slot()?;
         let budget = slot.budget();
         match slot.facade(principal, agent, Admits::User)? {

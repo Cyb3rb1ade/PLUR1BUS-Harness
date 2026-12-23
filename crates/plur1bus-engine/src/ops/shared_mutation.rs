@@ -139,6 +139,10 @@ impl MemoryWriter {
             return Err(error(MemoryOpErrorCode::Conflict));
         }
         let private = self.stores.existing_private(ctx).map_err(|_| storage())?;
+        // The refresh corrects the private card first and copies it afterwards.
+        if let Some(store) = &private {
+            super::sharing::refuse_copy_out(store)?;
+        }
         let original = private
             .as_ref()
             .map(|store| store.get(&share.source_memory_id))

@@ -1364,6 +1364,18 @@ fn connection_loop(state: &Arc<Shared>, accepted: Accepted, id: u64) {
             break;
         }
         let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+        // R-Ü9-5: expand is not served natively. On a store with the newer plugin
+        // columns a direct call gets recall's typed refusal instead of "not found".
+        if method == "engine.memory.expand" {
+            if let Some(refusal) = state
+                .process
+                .as_ref()
+                .and_then(|process| process.expand_origin_refusal(&params))
+            {
+                connection.reply(request_id, Err(refusal.into()));
+                continue;
+            }
+        }
         let Some(validator) = state.validators.get(method) else {
             connection.reply(request_id, Err(WireError::method_not_found()));
             continue;

@@ -82,6 +82,89 @@ fn actual_node_metadata_hashes_preserve_unknown_nested_and_utf16_fields() {
         );
     }
 }
+/// R-Ü9-7: the target vector is computed without a plugin context header, so
+/// every re-embedded row carries an empty header and version 0. Validation
+/// and replay compare against that expectation; a replay stays idempotent.
+#[test]
+fn ue9_reembedding_clears_the_context_header_and_replays_exactly() {
+    const VERSION: i64 = 9_007_199_254_740_993;
+    let root = root();
+    let config = config(root.path());
+    let cancel = Cancel::never();
+    let access = MigrationAccess::new().unwrap();
+    let mut fields = schema(false).fields().to_vec();
+    fields.push(Arc::new(Field::new(
+        "embeddingContextHeader",
+        DataType::Utf8,
+        false,
+    )));
+    fields.push(Arc::new(Field::new(
+        "embeddingContextVersion",
+        DataType::Int64,
+        false,
+    )));
+    let table = access
+        .create(
+            &config.active_root.join("agent-a"),
+            "memories",
+            Arc::new(Schema::new(fields)),
+            &cancel,
+        )
+        .unwrap();
+    table
+        .add(
+            vec![json!({
+                "id":"11111111-1111-4111-8111-111111111111", "vector":[0.25,0.5,0.75],
+                "embeddingContextHeader":"synthetic chat header",
+                "embeddingContextVersion":VERSION
+            })],
+            &cancel,
+        )
+        .unwrap();
+    let backend = GenerationBackend::new(config).unwrap();
+    let inventory = backend.inventory(&cancel).unwrap();
+    let id = "agent-a/memories";
+    let mut source = backend.read_source(id, 0, 1, &cancel).unwrap();
+    assert_eq!(source[0]["embeddingContextVersion"], VERSION);
+    source[0]["vector"] = json!([0.25, 0.5]);
+    backend
+        .create_generation(
+            "cleared",
+            Some("synthetic-fingerprint"),
+            2,
+            inventory[0]["tables"].as_array().unwrap(),
+            None,
+            &cancel,
+        )
+        .unwrap();
+    backend
+        .write_target("cleared", id, &source, &cancel)
+        .unwrap();
+    let target = backend
+        .read_target(
+            "cleared",
+            id,
+            &["11111111-1111-4111-8111-111111111111".into()],
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(target[0]["embeddingContextHeader"], "");
+    assert_eq!(target[0]["embeddingContextVersion"], 0);
+    backend.validate("cleared", &cancel).unwrap();
+    // A replay of the same source rows, header included, adds nothing.
+    assert_eq!(
+        backend
+            .write_target("cleared", id, &source, &cancel)
+            .unwrap(),
+        json!({"added":0,"existing":1})
+    );
+    let mut other = source.clone();
+    other[0]["vector"] = json!([0.5, 0.25]);
+    assert_eq!(
+        backend.write_target("cleared", id, &other, &cancel),
+        Err(BackendError::Conflict),
+    );
+}
 #[test]
 fn actual_lance_replay_repairs_float32_manifest_and_nested_metadata() {
     let fixture = fixture();

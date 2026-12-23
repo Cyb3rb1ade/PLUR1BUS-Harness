@@ -3,6 +3,34 @@ use super::super::coordinator_ports::*;
 use super::*;
 use crate::contract::{EmbedKind, EngineError, VectorSpaceIdentity};
 use serde_json::Value;
+/// R-Ü9-7: the readback expects an empty header and version 0 on the target,
+/// whatever the source carried. A target that kept the source's version, or
+/// a neighbouring one beyond JS precision, claims a context it lacks.
+#[test]
+fn ue9_readback_expects_a_cleared_context_header() {
+    let source = parse_json(
+        r#"{"id":"a","embeddingContextHeader":"h","embeddingContextVersion":9007199254740993,"vector":[0]}"#,
+    )
+    .unwrap();
+    let source = std::slice::from_ref(&source);
+    for cleared in [
+        r#"{"id":"a","embeddingContextHeader":"","embeddingContextVersion":0,"vector":[1,2]}"#,
+        r#"{"id":"a","embeddingContextHeader":"","embeddingContextVersion":0.0,"vector":[1,2]}"#,
+    ] {
+        compare_readback(source, &[parse_json(cleared).unwrap()], 2).unwrap();
+    }
+    for kept in [
+        r#"{"id":"a","embeddingContextHeader":"","embeddingContextVersion":9007199254740993,"vector":[1,2]}"#,
+        r#"{"id":"a","embeddingContextHeader":"","embeddingContextVersion":9007199254740992,"vector":[1,2]}"#,
+        r#"{"id":"a","embeddingContextHeader":"h","embeddingContextVersion":0,"vector":[1,2]}"#,
+    ] {
+        assert_eq!(
+            compare_readback(source, &[parse_json(kept).unwrap()], 2),
+            Err(invalid("target readback metadata mismatch")),
+            "{kept}"
+        );
+    }
+}
 #[derive(Default)]
 struct Live {
     calls: Vec<String>,
