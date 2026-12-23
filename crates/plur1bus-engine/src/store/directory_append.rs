@@ -123,6 +123,16 @@ impl TrustedDirectory {
         expected: u64,
         committed: u64,
     ) -> Result<(), StoreError> {
+        self.cut_jsonl_tail(name, expected, committed).map(drop)
+    }
+
+    /// [`Self::truncate_jsonl_tail`], returning the identity of the file it cut.
+    fn cut_jsonl_tail(
+        &self,
+        name: &str,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(u64, u64), StoreError> {
         if committed >= expected {
             return Err(StoreError::InvalidInput);
         }
@@ -143,7 +153,8 @@ impl TrustedDirectory {
         file.file.sync_all()?;
         #[cfg(test)]
         super::super::durability_probe::record(self.path(), "append-file");
-        file.check()
+        file.check()?;
+        Ok(file.identity)
     }
     /// Append one bounded ordered JSON record through this held directory and sync its file.
     /// The caller must hold the workspace writer lease and authorize the record first. This
@@ -178,6 +189,19 @@ impl JsonlPublication<'_> {
         let mut file = AppendFile::open(self.directory, name)?;
         self.pin(name, file.identity)?;
         file.append_and_sync_file(line.as_bytes())
+    }
+
+    /// Cut an incomplete final record of `name` inside this publication (RY-B2 handoff 4).
+    /// The cut file is pinned like an appended one, so it is rechecked before and after the
+    /// parent sync even when the publication appends no row to it.
+    pub(crate) fn truncate_tail(
+        &mut self,
+        name: &str,
+        expected: u64,
+        committed: u64,
+    ) -> Result<(), StoreError> {
+        let identity = self.directory.cut_jsonl_tail(name, expected, committed)?;
+        self.pin(name, identity)
     }
 
     pub(crate) fn confirm_existing(&mut self, name: &str) -> Result<(), StoreError> {
