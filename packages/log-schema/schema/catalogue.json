@@ -8238,7 +8238,7 @@
     },
     {
       "event": "engine.deletions.unreadable",
-      "note": "RE-D177: writes of the agent are refused until the named deletion registry can be read. Once per file until it is readable again.",
+      "note": "RE-D242: writes of the agent are refused until the named deletion registry can be read. Once per file until it is readable again.",
       "kinds": [
         "harness"
       ],
@@ -8254,7 +8254,7 @@
         "cause"
       ],
       "activity": false,
-      "since": "RE-D177",
+      "since": "RE-D242",
       "stability": "experimental",
       "examples": [
         {

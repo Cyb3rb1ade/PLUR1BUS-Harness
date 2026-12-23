@@ -474,7 +474,7 @@ row without `id` or `vector` is corrupt. Like Node's scans, the filters `status 
 also match NULL and empty values. `Store::delete` refuses an ID that is not a UUID before deleting anything, as Node's
 `MemoryDB.delete` throws for one, and deletes every ID, in lists of at most 100. Updates use
 native partial Lance updates, so concurrent changes to different columns do not overwrite each other. Content writes
-and content patches consult the actual tombstone registries (RE-D177); legacy rows with blank agent metadata use the physical
+and content patches consult the actual tombstone registries (RE-D242); legacy rows with blank agent metadata use the physical
 namespace solely for this guard. Stored fields remain unchanged. Registry repair only quarantines and truncates an
 incomplete final record under the shared lock; complete corrupt records fail closed. Table compaction runs only
 through the capture compactor (`Store::optimize_fragments` under its per-table busy claim, RE-D161); expiry purge preserves `neverForget` and core rows, with the existing
@@ -1935,7 +1935,7 @@ The process parity run uses deterministic receipt IDs with its explicitly author
 runs allocate UUIDs normally. The pinned Node recording for list/show/forget matches the Rust process, including
 the receipt, post-delete visibility and the remaining ordered cards.
 
-### Where a deletion is recorded and looked up (RE-D177)
+### Where a deletion is recorded and looked up (RE-D242)
 
 `forget` records a deletion in `_tombstones/<agent>.jsonl` beside the configured
 `baseDbPath`, whatever namespace or re-embedding generation is active. Every read

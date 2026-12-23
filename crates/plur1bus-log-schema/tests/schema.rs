@@ -135,7 +135,7 @@ fn every_catalogue_entry_is_consistent() {
             assert!(c.attr_groups.contains_key(&e.attrs), "{}", e.event);
             assert!(matches!(
                 e.since.as_str(),
-                "D111" | "D112" | "RE-08 T2" | "RE-10 T5" | "RE-D177"
+                "D111" | "D112" | "RE-08 T2" | "RE-10 T5" | "RE-D242"
             ));
             if e.stream == "audit" {
                 assert_eq!(e.kinds, ["harness"], "{}", e.event);
