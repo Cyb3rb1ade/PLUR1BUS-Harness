@@ -143,14 +143,12 @@ impl DreamMemory {
         if let Some(found) = existing(&store, &row)? {
             return Ok(found);
         }
-        match store.assert_card_write_allowed(&row) {
-            Ok(()) => {}
-            Err(StoreError::TombstoneBlocked) => return Ok(false),
-            Err(error) => return Err(error.into()),
-        }
         cancel.check()?;
-        store.upsert(&[row])?;
-        Ok(true)
+        match store.upsert(&[row]) {
+            Ok(()) => Ok(true),
+            Err(StoreError::TombstoneBlocked) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 

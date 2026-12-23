@@ -1,7 +1,8 @@
 //! Content-free process diagnostics on stderr, validated by the shared D111 catalogue.
 //!
-//! Callers supply only closed categories and OS errors; foreign error text, paths,
-//! request parameters, credentials and memory content cannot enter a record.
+//! Callers supply only closed categories and OS errors; foreign error text, request
+//! parameters, credentials and memory content cannot enter a record. The only path is that of
+//! a deletion registry that must be repaired.
 
 use std::io::{self, Write};
 use std::sync::{mpsc, OnceLock};
@@ -172,6 +173,21 @@ pub(super) fn dream_ledger_import(imported: crate::store::dream_ledger::Imported
         "engine dream ledger initialized",
         json!({"runs":imported.runs,"schedules":imported.schedules,"candidates":imported.candidates}),
     ));
+}
+
+fn deletions_line(path: &std::path::Path, cause: &'static str) -> Option<String> {
+    render(
+        "engine.deletions.unreadable",
+        "error",
+        "engine deletion registry cannot be read",
+        json!({"path":path.to_string_lossy(),"cause":cause}),
+    )
+}
+
+/// Name a deletion registry that stops the writes of its agent. The path is the one datum an
+/// operator needs to repair it; its content never enters the record.
+pub(crate) fn deletions_unreadable(path: &std::path::Path, cause: &'static str) {
+    write(deletions_line(path, cause));
 }
 
 fn lifecycle_line(state: Lifecycle, reason: Reason) -> Option<String> {
@@ -393,6 +409,20 @@ mod tests {
             assert!(plur1bus_log_schema::validate_line(&line).is_ok());
             assert!(line.starts_with("{\"ts\":"));
             assert!(line.len() < 512);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_deletion_registry_is_a_registered_record_for_every_cause() {
+        for cause in ["damaged", "io", "untrusted-path"] {
+            let line = deletions_line(
+                std::path::Path::new("/home/fixture/state/_tombstones/agent.jsonl"),
+                cause,
+            )
+            .expect("registered record");
+            let value: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(value["attrs"]["cause"], cause);
+            assert_eq!(value["attrs"].as_object().unwrap().len(), 2);
         }
     }
 

@@ -1,6 +1,7 @@
 //! Node-compatible tombstone registry persistence and the shared pre-write guard (RE-02).
 
 use std::{
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -274,11 +275,15 @@ impl TombstoneRegistry {
             .unwrap_or(Path::new("."))
             .join("_tombstones")
             .join(format!("{agent}.jsonl"));
-        assert_trusted_path(&file)?;
-        Ok(Self {
+        let registry = Self {
             file,
             agent: agent.to_owned(),
-        })
+        };
+        if let Err(error) = assert_trusted_path(&registry.file) {
+            registry.report(Some("untrusted-path"));
+            return Err(error);
+        }
+        Ok(registry)
     }
 
     /// The exact Node registry path.
@@ -376,9 +381,42 @@ impl TombstoneRegistry {
             .map_err(io_error)
     }
 
+    /// Tell the process log about a registry that cannot be read: it stops every write of its
+    /// agent, and nothing else names the file. Once per file until it is readable again.
+    fn report(&self, cause: Option<&'static str>) {
+        static REPORTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+        let mut reported = REPORTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match cause {
+            Some(cause) if !reported.contains(&self.file) => {
+                reported.insert(self.file.clone());
+                crate::rpc::diagnostics::deletions_unreadable(&self.file, cause);
+            }
+            Some(_) => {}
+            None => {
+                reported.remove(&self.file);
+            }
+        }
+    }
+
     /// Read valid rows; repair only a final nonparseable non-newline tail, under the shared lock.
     /// Other corrupt lines are retained and counted, never skipped as an empty registry.
     pub fn read(&self, repair_torn_tail: bool) -> Result<RegistryRead, StoreError> {
+        let result = self.read_rows(repair_torn_tail);
+        match &result {
+            // A torn tail is repaired by the next writer, a held lock passes.
+            Ok(rows) if rows.torn_tail => {}
+            Err(StoreError::Busy) => {}
+            Ok(rows) if rows.corrupt_lines == 0 => self.report(None),
+            Ok(_) | Err(StoreError::Corrupt) => self.report(Some("damaged")),
+            Err(StoreError::UntrustedPath) => self.report(Some("untrusted-path")),
+            Err(_) => self.report(Some("io")),
+        }
+        result
+    }
+
+    fn read_rows(&self, repair_torn_tail: bool) -> Result<RegistryRead, StoreError> {
         let mut classified = self.classify_file()?;
         if classified.tail.is_none() {
             return Ok(classified.rows);
@@ -527,6 +565,15 @@ impl TombstoneRegistry {
     }
 }
 
+/// The error of a registry that cannot be consulted. Only a deletion on record answers
+/// `TombstoneBlocked`, which callers settle as done; this one leaves their work pending.
+pub(crate) fn unreadable(error: &StoreError) -> StoreError {
+    match error {
+        StoreError::Busy => StoreError::Busy,
+        _ => StoreError::Corrupt,
+    }
+}
+
 fn assert_write(base: &Path, row: &MemoryRow, text: &str) -> Result<(), StoreError> {
     if text.is_empty() {
         return Ok(());
@@ -546,15 +593,19 @@ fn assert_write(base: &Path, row: &MemoryRow, text: &str) -> Result<(), StoreErr
         },
         owner_user_id: &row.owner_user_id,
     };
-    let registry = TombstoneRegistry::new(base, agent).map_err(|_| StoreError::TombstoneBlocked)?;
-    match registry.find_blocking(text, context) {
-        Ok(None) => Ok(()),
-        _ => Err(StoreError::TombstoneBlocked),
+    let registry = TombstoneRegistry::new(base, agent).map_err(|error| unreadable(&error))?;
+    match registry
+        .find_blocking(text, context)
+        .map_err(|error| unreadable(&error))?
+    {
+        None => Ok(()),
+        Some(_) => Err(StoreError::TombstoneBlocked),
     }
 }
 
 /// Guard a new card by content fingerprint and its exact agent/scope principals.
-/// Registry corruption and read failures conservatively block the write.
+/// A registry that cannot be read refuses the write as well, as `Corrupt` (`Busy` while it is
+/// locked), so that a caller never takes it for a deletion.
 pub fn assert_card_write_allowed(base: &Path, row: &MemoryRow) -> Result<(), StoreError> {
     assert_write(
         base,

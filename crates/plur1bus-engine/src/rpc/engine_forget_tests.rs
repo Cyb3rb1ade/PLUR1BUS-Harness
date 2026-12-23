@@ -8,6 +8,7 @@ use crate::{
     contract::testing::FakeHost,
     rpc::methods::{self, WireError},
     store::{
+        lance::ChatBinding,
         tombstone::{content_fingerprint, TombstoneRegistry},
         OpenMode, RowFilter, RowPatch, Store,
     },
@@ -66,6 +67,14 @@ macro_rules! layouts {
             #[test]
             fn every_registry_above_the_table_counts() {
                 every_registry_counts(LAYOUT);
+            }
+            #[test]
+            fn an_unreadable_registry_is_an_error_at_every_level() {
+                unreadable_registry_is_an_error(LAYOUT);
+            }
+            #[test]
+            fn a_known_deletion_outweighs_a_damaged_registry() {
+                known_deletion_outweighs_damage(LAYOUT);
             }
             #[test]
             fn an_unrelated_deletion_never_blocks() {
@@ -173,6 +182,16 @@ impl Fixture {
             .collect()
     }
 
+    /// The handle that jobs, merges and corrections write through.
+    fn pooled(&self) -> Arc<Store> {
+        self.engine
+            .live_stores
+            .recall_pools()
+            .unwrap()
+            .write_store("agent")
+            .unwrap()
+    }
+
     fn live(&self, text: &str) -> usize {
         self.rows(text)
             .iter()
@@ -221,12 +240,16 @@ impl Fixture {
     }
 
     fn import(&self, text: &str) -> Value {
+        self.try_import(text).unwrap()
+    }
+
+    fn try_import(&self, text: &str) -> Result<Value, WireError> {
         let mut request = caller();
         request["a"]["origin"] = json!("system");
         request["req"] = json!({"agentId":"agent","principal":request["p"],"dryRun":false,
             "importRunId":"fixture-run","cards":[{"idempotencyKey":"note-1","text":text,
             "kind":"fact","provenance":"imported","sourceRef":"fixture:note","createdAt":5_000}]});
-        self.call("engine.memory.import", &request).unwrap()
+        self.call("engine.memory.import", &request)
     }
 
     fn correct(&self, id: &str, text: &str) -> Result<Value, WireError> {
@@ -325,19 +348,23 @@ fn not_promoted(layout: Layout) {
 fn refused_by_the_pooled_store(layout: Layout) {
     let f = forgotten(layout);
     let row = f.rows(SECRET).remove(0);
-    let store = f
-        .engine
-        .live_stores
-        .recall_pools()
-        .unwrap()
-        .write_store("agent")
-        .unwrap();
+    let store = f.pooled();
     let mut again = row.clone();
     again.id = uuid::Uuid::new_v4().to_string();
     assert_eq!(
         store.upsert(&[again.clone()]),
         Err(StoreError::TombstoneBlocked)
     );
+    // A merge that inherits a chat binding inserts through its own entry.
+    assert_eq!(
+        store.upsert_bound(&again, &ChatBinding::default()),
+        Err(StoreError::TombstoneBlocked)
+    );
+    // Rows of old tables name no agent; the table's own agent counts then.
+    let mut unnamed = again.clone();
+    unnamed.agent_id.clear();
+    unnamed.stored_by.clear();
+    assert_eq!(store.upsert(&[unnamed]), Err(StoreError::TombstoneBlocked));
     again.text = "An unrelated note.".into();
     again.summary = again.text.clone();
     store.upsert(&[again.clone()]).unwrap();
@@ -358,17 +385,21 @@ fn refused_by_the_pooled_store(layout: Layout) {
     f.engine.close(None).unwrap();
 }
 
+/// Every base from the table up to the sibling of the store root.
+fn levels(layout: Layout) -> Vec<&'static Path> {
+    Path::new(layout.tables)
+        .ancestors()
+        .take_while(|path| *path != Path::new("state"))
+        .collect()
+}
+
 /// A registry that an earlier layout of the same tables wrote keeps its effect: every
 /// `_tombstones` directory from the table up to the sibling of the store root counts.
 fn every_registry_counts(layout: Layout) {
-    let tables = Path::new(layout.tables);
-    let bases = tables
-        .ancestors()
-        .take_while(|path| *path != Path::new("state"));
-    for base in bases {
+    for base in levels(layout) {
         let f = Fixture::new(layout);
         f.capture("run-1", &said(OTHER));
-        let file = bury(&f.root.join(base), SECRET);
+        bury(&f.root.join(base), SECRET);
         assert_eq!(
             f.capture("run-2", &said(SECRET)),
             json!({"stored":1,"skipped":1}),
@@ -376,13 +407,109 @@ fn every_registry_counts(layout: Layout) {
             base.display()
         );
         assert_eq!(f.live(SECRET), 0);
-        // A registry that cannot be read as a whole refuses every text.
-        std::fs::write(&file, "{\"schemaVersion\":1}\n").unwrap();
+        f.engine.close(None).unwrap();
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Damage {
+    InvalidLine,
+    NotAFile,
+}
+
+/// A registry that cannot be read is no deletion. Nothing is written, but the caller hears an
+/// error and keeps the turn, and the same delivery succeeds once the registry is readable.
+fn unreadable_registry_is_an_error(layout: Layout) {
+    for base in levels(layout) {
+        for damage in [Damage::InvalidLine, Damage::NotAFile] {
+            let at = format!("{} {damage:?}", base.display());
+            let f = Fixture::new(layout);
+            f.capture("run-1", &said(OTHER));
+            let other = f.rows(OTHER).remove(0);
+            let file = bury(&f.root.join(base), "Another forgotten text.");
+            let readable = std::fs::read(&file).unwrap();
+            match damage {
+                Damage::InvalidLine => std::fs::write(&file, "{\"schemaVersion\":1}\n").unwrap(),
+                Damage::NotAFile => {
+                    std::fs::remove_file(&file).unwrap();
+                    std::fs::create_dir(&file).unwrap();
+                }
+            }
+
+            let refused = f.capture("run-2", &said(SECRET));
+            assert_eq!(refused["stored"], 0, "{at}: {refused}");
+            assert_eq!(refused["reason"], "capture-incomplete", "{at}: {refused}");
+            if let Ok(imported) = f.try_import(SECRET) {
+                assert_eq!(imported["created"], 0.0, "{at}");
+                assert_eq!(imported["cards"][0]["reason"], "storage", "{at}");
+            }
+            assert_eq!(
+                f.correct(&other.id, SECRET).unwrap_err().reason,
+                "storage",
+                "{at}"
+            );
+            let store = f.pooled();
+            let mut card = other.clone();
+            card.id = uuid::Uuid::new_v4().to_string();
+            assert_eq!(
+                store.upsert(std::slice::from_ref(&card)),
+                Err(StoreError::Corrupt),
+                "{at} upsert"
+            );
+            assert_eq!(
+                store.upsert_bound(&card, &ChatBinding::default()),
+                Err(StoreError::Corrupt),
+                "{at} upsert_bound"
+            );
+            let rewrite = RowPatch {
+                text: Some(SECRET.into()),
+                ..RowPatch::default()
+            };
+            assert_eq!(
+                store.patch(&other.id, &rewrite),
+                Err(StoreError::Corrupt),
+                "{at} patch"
+            );
+            assert_eq!(f.live(SECRET), 0, "{at}");
+            assert_eq!(f.live(OTHER), 1, "{at}");
+
+            if matches!(damage, Damage::NotAFile) {
+                std::fs::remove_dir(&file).unwrap();
+            }
+            std::fs::write(&file, readable).unwrap();
+            assert_eq!(
+                f.capture("run-2", &said(SECRET)),
+                json!({"stored":2,"skipped":0}),
+                "{at}: the kept turn is delivered again"
+            );
+            assert_eq!(f.live(SECRET), 1, "{at}");
+            f.engine.close(None).unwrap();
+        }
+    }
+}
+
+/// A deletion that is on record blocks, whatever another registry looks like: the forgotten
+/// text is settled as skipped and not delivered forever.
+fn known_deletion_outweighs_damage(layout: Layout) {
+    let levels = levels(layout);
+    for (at, base) in levels.iter().enumerate() {
+        let Some(other) = levels.get(at + 1).or_else(|| levels.first()) else {
+            continue;
+        };
+        if other == base {
+            continue;
+        }
+        let f = Fixture::new(layout);
+        f.capture("run-1", &said(OTHER));
+        let mut card = f.rows(OTHER).remove(0);
+        card.id = uuid::Uuid::new_v4().to_string();
+        card.text = SECRET.into();
+        bury(&f.root.join(base), SECRET);
+        let damaged = bury(&f.root.join(other), "Another forgotten text.");
+        std::fs::write(damaged, "{}\n").unwrap();
         assert_eq!(
-            f.capture("run-3", &said(SECRET))["stored"],
-            0,
-            "{}",
-            base.display()
+            f.pooled().upsert(&[card]),
+            Err(StoreError::TombstoneBlocked)
         );
         f.engine.close(None).unwrap();
     }

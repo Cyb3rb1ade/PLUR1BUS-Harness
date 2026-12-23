@@ -205,10 +205,10 @@ impl Store {
                 registry_base,
                 &sharing.source_agent_id,
             )
-            .map_err(|_| StoreError::TombstoneBlocked)?;
+            .map_err(|error| crate::store::tombstone::unreadable(&error))?;
             if registry
                 .find_by_origin(&sharing.source_memory_id, false)
-                .map_err(|_| StoreError::TombstoneBlocked)?
+                .map_err(|error| crate::store::tombstone::unreadable(&error))?
                 .is_some()
             {
                 return Err(StoreError::TombstoneBlocked);

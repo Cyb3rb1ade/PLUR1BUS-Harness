@@ -854,12 +854,26 @@ impl Store {
         }
         Ok(self.registry_bases.iter().map(PathBuf::as_path).collect())
     }
+    /// Ask every registry. A deletion on record outweighs one that cannot be read, so a text
+    /// known to be forgotten is settled and not offered again.
+    fn assert_registries(
+        &self,
+        check: impl Fn(&Path) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let mut refused = Ok(());
+        for base in self.registry_bases()? {
+            match check(base) {
+                Ok(()) => {}
+                Err(StoreError::TombstoneBlocked) => return Err(StoreError::TombstoneBlocked),
+                Err(error) => refused = refused.and(Err(error)),
+            }
+        }
+        refused
+    }
     /// Refuse a card text that any registry of this table records as forgotten.
     pub(crate) fn assert_card_write_allowed(&self, row: &MemoryRow) -> Result<(), StoreError> {
         let row = self.tombstone_context(row);
-        self.registry_bases()?
-            .into_iter()
-            .try_for_each(|base| super::tombstone::assert_card_write_allowed(base, &row))
+        self.assert_registries(|base| super::tombstone::assert_card_write_allowed(base, &row))
     }
     pub(crate) fn bind_registry_bases(&mut self, bases: Vec<PathBuf>) {
         self.registry_bases = bases;
@@ -1232,9 +1246,9 @@ impl Store {
         let previous = if content { self.get(id)? } else { None };
         if let Some(existing) = previous.as_ref() {
             let existing = self.tombstone_context(existing);
-            for base in self.registry_bases()? {
-                super::tombstone::assert_patch_write_allowed(base, &existing, patch)?;
-            }
+            self.assert_registries(|base| {
+                super::tombstone::assert_patch_write_allowed(base, &existing, patch)
+            })?;
         }
         if let Some(vector) = &patch.vector {
             self.validate_vector(vector)?;
