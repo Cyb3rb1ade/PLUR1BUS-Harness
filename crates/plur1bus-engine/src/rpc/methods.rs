@@ -125,6 +125,21 @@ impl From<EngineError> for WireError {
             {
                 Self::response_too_large()
             }
+            // R-Ü9-5: a typed refusal until Ü24 and Ü15, never a generic one.
+            EngineError::NotAvailable { reason } if reason == super::engine::ORIGIN_UNVERIFIED => {
+                Self::application(
+                    "E_NOT_AVAILABLE",
+                    super::engine::ORIGIN_UNVERIFIED,
+                    super::engine::ORIGIN_UNVERIFIED,
+                )
+            }
+            // R-Ü9-6: a merge of sources with different chat bindings is refused.
+            EngineError::NotAvailable { reason }
+                if reason == crate::store::lance::MERGE_BINDING_MISMATCH =>
+            {
+                let reason = crate::store::lance::MERGE_BINDING_MISMATCH;
+                Self::application("E_NOT_AVAILABLE", reason, reason)
+            }
             EngineError::NotAvailable { reason } => Self::application(
                 "E_NOT_AVAILABLE",
                 match reason.as_str() {

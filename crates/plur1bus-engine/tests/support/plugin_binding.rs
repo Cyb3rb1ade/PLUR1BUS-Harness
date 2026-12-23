@@ -1,0 +1,103 @@
+//! R-Ü9-6 fixtures: give a Rust-created table the sixteen plugin columns, as a
+//! writable open of a newer plugin appends them, and set each row's chat binding.
+#![allow(clippy::unwrap_used, reason = "fixture setup")]
+use std::path::Path;
+
+const OLDER: [&str; 10] = [
+    "sessionKey",
+    "embeddingTextMode",
+    "sensitivity",
+    "sensitivitySource",
+    "speakerName",
+    "speakerId",
+    "speakerKind",
+    "groupTitle",
+    "threadId",
+    "replyToId",
+];
+const NEWER: [&str; 6] = [
+    "sourceMessageId",
+    "reminderDeliveryChannel",
+    "reminderQuestionText",
+    "addressedToAgent",
+    "embeddingContextHeader",
+    "embeddingContextVersion",
+];
+
+/// `bindings`: (row id, sessionKey, addressedToAgent).
+pub fn lock_with_bindings(table_dir: &Path, bindings: &[(&str, &str, &str)]) {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(table_dir.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        for name in OLDER.into_iter().chain(NEWER) {
+            let value = match name {
+                "embeddingContextVersion" => "0",
+                "embeddingTextMode" => "'raw'",
+                _ => "''",
+            };
+            table
+                .add_columns(
+                    lancedb::table::NewColumnTransform::SqlExpressions(vec![(
+                        name.to_owned(),
+                        value.to_owned(),
+                    )]),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        for (id, session, addressed) in bindings {
+            table
+                .update()
+                .only_if(format!("id = '{id}'"))
+                .column("sessionKey", format!("'{session}'"))
+                .column("addressedToAgent", format!("'{addressed}'"))
+                .execute()
+                .await
+                .unwrap();
+        }
+    });
+}
+
+/// The stored (sessionKey, addressedToAgent) of one row.
+pub fn binding_of(table_dir: &Path, id: &str) -> (String, String) {
+    use futures::TryStreamExt;
+    use lancedb::query::{ExecutableQuery, QueryBase, Select};
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(table_dir.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        let batches = table
+            .query()
+            .select(Select::columns(&["sessionKey", "addressedToAgent"]))
+            .only_if(format!("id = '{id}'"))
+            .execute()
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        let batch = batches.iter().find(|b| b.num_rows() == 1).unwrap();
+        let text = |i: usize| {
+            batch
+                .column(i)
+                .as_any()
+                .downcast_ref::<arrow_array::StringArray>()
+                .unwrap()
+                .value(0)
+                .to_owned()
+        };
+        (text(0), text(1))
+    })
+}

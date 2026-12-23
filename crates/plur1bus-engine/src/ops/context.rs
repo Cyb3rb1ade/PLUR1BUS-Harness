@@ -6,9 +6,40 @@ use crate::{
     },
 };
 use std::{
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
+
+/// R-Ü9-5 to R-Ü9-5d: the native read lock as a read path applies it. A gated read
+/// path builds its request context once ([`OperationContext::enter_reading`]) and
+/// hands that context to the gate; where it reads leased sources, it also hands
+/// over exactly those sources ([`OperationContext::admit_sources`]) before reading
+/// any of them. The gate never builds a context or asks the host on its own.
+pub trait ReadGate: Send + Sync {
+    /// Refuse when a store the caller's entry reads carries the newer plugin
+    /// columns, judged with the read path's own request context.
+    fn admit(&self, context: &RequestContext) -> Result<(), EngineError>;
+}
+
+/// The typed refusal of the native read lock (`E_NOT_AVAILABLE` on the wire).
+pub(crate) fn origin_refusal() -> EngineError {
+    EngineError::NotAvailable {
+        reason: crate::store::lance::ORIGIN_UNVERIFIED.into(),
+    }
+}
+
+/// R-Ü9-5d: refuse unless every source a read path is about to read was looked at
+/// and is clean. A source whose table schema cannot be read refuses as well.
+pub(crate) fn refuse_unverified_sources(
+    sources: &[super::memory::ReadSource],
+) -> Result<(), EngineError> {
+    for source in sources {
+        if !matches!(source.store.origin_unverified_now(), Ok(false)) {
+            return Err(origin_refusal());
+        }
+    }
+    Ok(())
+}
 
 /// How long a caller waits for the engine-wide mutation gate before it is refused as busy
 /// (RE-D165). Longer than one budgeted embedding under the gate (15 s); a holder inside a Neo
@@ -45,6 +76,8 @@ pub struct OperationContext {
     /// Signalled when the gate is released or the context closes.
     released: Condvar,
     wait: Mutex<Duration>,
+    /// The native read lock, installed once by the process composition.
+    read_gate: OnceLock<Arc<dyn ReadGate>>,
 }
 
 /// The engine-wide mutation gate, released on drop.
@@ -65,7 +98,36 @@ impl OperationContext {
             drained: Condvar::new(),
             released: Condvar::new(),
             wait: Mutex::new(MUTATION_WAIT),
+            read_gate: OnceLock::new(),
         }
+    }
+    /// Install the native read lock for every gated read path of this context.
+    /// The first installation wins; without one no read path is gated.
+    pub fn set_read_gate(&self, gate: Arc<dyn ReadGate>) {
+        let _ = self.read_gate.set(gate);
+    }
+    /// [`Self::enter`] for an entry that returns card content: the one request
+    /// context of the call is built here and judged by the read lock (R-Ü9-5d).
+    pub fn enter_reading(
+        &self,
+        principal: &Principal,
+        agent: &AgentContext,
+    ) -> Result<Operation<'_>, EngineError> {
+        let operation = self.enter(principal, agent)?;
+        if let Some(gate) = self.read_gate.get() {
+            gate.admit(&operation.context)?;
+        }
+        Ok(operation)
+    }
+    /// R-Ü9-5d: the sources a gated read path leased, looked at before it reads any.
+    pub(crate) fn admit_sources(
+        &self,
+        sources: &[super::memory::ReadSource],
+    ) -> Result<(), EngineError> {
+        if self.read_gate.get().is_some() {
+            refuse_unverified_sources(sources)?;
+        }
+        Ok(())
     }
     /// Replace the gate wait (tests only).
     #[cfg(any(test, feature = "testkit"))]

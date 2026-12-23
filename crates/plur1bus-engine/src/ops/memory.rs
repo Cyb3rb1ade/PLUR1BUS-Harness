@@ -84,7 +84,7 @@ impl MemoryReader {
         agent: &AgentContext,
         now: i64,
     ) -> Result<MemoryListResult, EngineError> {
-        let operation = self.context.enter(principal, agent)?;
+        let operation = self.context.enter_reading(principal, agent)?;
         let ctx = &operation.context;
         let since = query.since.as_ref().and_then(serde_json::Number::as_f64);
         let until = query.until.as_ref().and_then(serde_json::Number::as_f64);
@@ -126,6 +126,8 @@ impl MemoryReader {
             .stores
             .sources(ctx)
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        // R-Ü9-5d: exactly the sources read below, looked at before the first read.
+        self.context.admit_sources(&sources)?;
         sources.sort_by_key(|source| source.kind);
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
@@ -219,11 +221,17 @@ impl MemoryReader {
         agent: &AgentContext,
         now: i64,
     ) -> Result<MemoryCard, EngineError> {
-        let operation = self.context.enter(principal, agent)?;
+        let operation = self.context.enter_reading(principal, agent)?;
         if !valid_id(id) {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
-        let row = self.find_visible_record(id, &operation.context, now)?;
+        let sources = self
+            .stores
+            .sources(&operation.context)
+            .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        // R-Ü9-5d: exactly the sources searched below, looked at before the first read.
+        self.context.admit_sources(&sources)?;
+        let row = self.find_visible_in(sources, id, &operation.context, now)?;
         record_card(
             &row,
             None,
@@ -245,10 +253,20 @@ impl MemoryReader {
         ctx: &RequestContext,
         now: i64,
     ) -> Result<MemoryRecord, EngineError> {
-        let mut sources = self
+        let sources = self
             .stores
             .sources(ctx)
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        self.find_visible_in(sources, id, ctx, now)
+    }
+    /// The newest-preference lookup over already leased sources.
+    fn find_visible_in(
+        &self,
+        mut sources: Vec<ReadSource>,
+        id: &str,
+        ctx: &RequestContext,
+        now: i64,
+    ) -> Result<MemoryRecord, EngineError> {
         sources.sort_by_key(|source| source.kind);
         for source in sources {
             if !reachable(source.kind, ctx) {

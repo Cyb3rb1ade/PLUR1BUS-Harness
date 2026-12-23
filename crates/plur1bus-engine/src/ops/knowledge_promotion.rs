@@ -83,7 +83,13 @@ impl NativePromotion {
         cancel.check()?;
         selection_check()?;
         let (principal, agent) = caller;
-        let operation = self.reader.context.enter(principal, agent)?;
+        // A foreground promotion writes card text into KNOWLEDGE.md (R-Ü9-8); a
+        // scheduled run is gated by its job before it gets here.
+        let operation = if scheduled.is_some() {
+            self.reader.context.enter(principal, agent)?
+        } else {
+            self.reader.context.enter_reading(principal, agent)?
+        };
         let ctx = &operation.context;
         check_authority(ctx, scheduled)?;
         let raw = serde_json::to_value(self.reader.context.host().config())

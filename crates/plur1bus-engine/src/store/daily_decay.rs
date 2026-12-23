@@ -80,30 +80,27 @@ impl Store {
                 last_dynamics_at: Some(now as f64),
                 ..RowPatch::default()
             },
+            Some(expected),
         )
     }
 }
 
 #[cfg(test)]
-use crate::store::row::arrow_schema;
-#[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "this suite uses a subset of the shared physical fixtures"
-)]
-#[path = "../../tests/support/plugin_store.rs"]
-mod plugin_store;
-
-#[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "fixture assertions")]
 #[test]
 fn d139_daily_consolidation_decay_keeps_plugin_columns() {
+    use super::plugin_store::{copy_and_hash, make_fixture, physical_row, Form, ID};
     use super::OpenMode;
-    use plugin_store::{copy_and_hash, make_fixture, physical_row, Form, ID};
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
-    for form in [Form::Fresh, Form::Migrated] {
+    for form in [
+        Form::Fresh,
+        Form::Migrated,
+        Form::Current,
+        Form::UpgradedBase,
+        Form::UpgradedPrevious,
+    ] {
         let original = base.join(format!("{form:?}"));
         let copy = base.join(format!("copy-{form:?}"));
         rt.block_on(make_fixture(&original, form, false));

@@ -183,7 +183,7 @@ impl MemoryWriter {
             self.context.assert_open()?;
             unchanged_source(&store, &old)?;
             store
-                .upsert(std::slice::from_ref(&successor))
+                .upsert_successor(&old, &successor)
                 .map_err(|failure| {
                     error(if matches!(failure, StoreError::TombstoneBlocked) {
                         MemoryOpErrorCode::Conflict

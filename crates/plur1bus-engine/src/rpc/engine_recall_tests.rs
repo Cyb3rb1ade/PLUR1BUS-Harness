@@ -2,7 +2,11 @@
 #![allow(clippy::unwrap_used, reason = "isolated fixture errors are fatal")]
 
 use super::*;
-use crate::{contract::testing::FakeHost, rpc::methods, store::Store};
+use crate::{
+    contract::testing::FakeHost,
+    rpc::methods,
+    store::{OpenMode, RowFilter, Store},
+};
 use std::{fs, path::Path};
 
 fn params(query: &str, origin: &str) -> Value {
@@ -1458,4 +1462,459 @@ fn the_acl_runs_on_the_fused_pool_before_the_reranker() {
     );
     let hidden = recall(&engine, &params(&foreign.id, "user"));
     assert!(!memories(&hidden).contains(&foreign.id));
+}
+
+/// The 7.21.11 columns and the six newer ones, as a writable plugin open appends
+/// them to an older table (string literals, a numeric literal for the version).
+const OLDER_PLUGIN_COLUMNS: [&str; 10] = [
+    "sessionKey",
+    "embeddingTextMode",
+    "sensitivity",
+    "sensitivitySource",
+    "speakerName",
+    "speakerId",
+    "speakerKind",
+    "groupTitle",
+    "threadId",
+    "replyToId",
+];
+const NEWER_PLUGIN_COLUMNS: [&str; 6] = [
+    "sourceMessageId",
+    "reminderDeliveryChannel",
+    "reminderQuestionText",
+    "addressedToAgent",
+    "embeddingContextHeader",
+    "embeddingContextVersion",
+];
+
+fn append_plugin_columns(root: &Path, names: &[&str]) {
+    let values = names
+        .iter()
+        .map(|name| {
+            let value = match *name {
+                "embeddingContextVersion" => "0",
+                "embeddingTextMode" => "'raw'",
+                _ => "''",
+            };
+            (*name, value)
+        })
+        .collect::<Vec<_>>();
+    append_plugin_values(&root.join("db/current/agent"), &values);
+}
+
+/// Append columns with SQL literals, as a writable plugin open does.
+fn append_plugin_values(path: &Path, values: &[(&str, &str)]) {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(path.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        for (name, value) in values {
+            table
+                .add_columns(
+                    lancedb::table::NewColumnTransform::SqlExpressions(vec![(
+                        (*name).to_owned(),
+                        (*value).to_owned(),
+                    )]),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+    });
+}
+
+/// A seeded store carrying the 7.21.11 columns plus `newer`, behind a fresh engine.
+fn origin_fixture(newer: &[&str]) -> (tempfile::TempDir, ProcessEngine, MemoryRow) {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path().to_owned();
+    let host = host(&root, false);
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    let (store, row) = seeded(&root, &engine);
+    drop(store);
+    append_plugin_columns(&root, &OLDER_PLUGIN_COLUMNS);
+    append_plugin_columns(&root, newer);
+    (scratch, engine, row)
+}
+
+fn query_of(params: &Value) -> (RecallQuery, RecallOptions) {
+    (
+        serde_json::from_value(params["query"].clone()).unwrap(),
+        serde_json::from_value(params["options"].clone()).unwrap(),
+    )
+}
+
+fn assert_origin_refusal(error: &EngineError, label: &str) {
+    assert!(
+        matches!(error, EngineError::NotAvailable { reason } if reason == "native-recall-origin-unverified"),
+        "{label}: {error:?}"
+    );
+}
+
+/// R-Ü9-5 leaves the store usable for writing and counting.
+fn assert_store_still_writable(root: &Path, row: &MemoryRow) {
+    let store = Store::open(&root.join("db/current/agent"), OpenMode::ReadWrite, None).unwrap();
+    assert!(store.carries_unverified_origin());
+    let mut next = row.clone();
+    next.id = "00000000-0000-4000-8000-0000000000f9".into();
+    store.upsert(std::slice::from_ref(&next)).unwrap();
+    assert_eq!(store.count(&RowFilter::default()).unwrap(), 2);
+}
+
+#[test]
+fn ue9_recall_refuses_a_store_with_any_newer_plugin_column() {
+    for column in NEWER_PLUGIN_COLUMNS {
+        let (scratch, engine, row) = origin_fixture(&[column]);
+        let refusal = methods::dispatch(
+            &engine,
+            "engine.recall",
+            &params("synthetic project archive", "user"),
+            &Cancel::never(),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.error, "E_NOT_AVAILABLE", "{column}");
+        assert_eq!(
+            refusal.reason, "native-recall-origin-unverified",
+            "{column}"
+        );
+        let (query, options) = query_of(&params("synthetic project archive", "user"));
+        let error = engine.recall(query, options, &Cancel::never()).unwrap_err();
+        assert_origin_refusal(&error, column);
+        assert_store_still_writable(scratch.path(), &row);
+    }
+}
+
+#[test]
+fn ue9_warm_up_refuses_a_store_with_any_newer_plugin_column() {
+    for column in NEWER_PLUGIN_COLUMNS {
+        let (scratch, engine, row) = origin_fixture(&[column]);
+        let mut warm = params("synthetic project archive", "user");
+        warm["query"]["warmOnly"] = json!(true);
+        let refusal =
+            methods::dispatch(&engine, "engine.recall", &warm, &Cancel::never()).unwrap_err();
+        assert_eq!(
+            refusal.reason, "native-recall-origin-unverified",
+            "{column}"
+        );
+        assert_store_still_writable(scratch.path(), &row);
+    }
+}
+
+#[test]
+fn ue9_comparison_refuses_a_store_with_any_newer_plugin_column() {
+    for column in NEWER_PLUGIN_COLUMNS {
+        let (scratch, engine, row) = origin_fixture(&[column]);
+        let (query, options) = query_of(&params("synthetic project archive", "user"));
+        // RecallComparison has no Debug; a served comparison fails the unwrap.
+        let error = engine
+            .compare_recall(&query, &options, &Cancel::never())
+            .err()
+            .unwrap();
+        assert_origin_refusal(&error, column);
+        assert_store_still_writable(scratch.path(), &row);
+    }
+}
+
+#[test]
+fn ue9_expand_refuses_a_store_with_any_newer_plugin_column() {
+    for column in NEWER_PLUGIN_COLUMNS {
+        let (scratch, engine, row) = origin_fixture(&[column]);
+        let request = &params("synthetic project archive", "user")["query"];
+        let call = json!({"p": request["principal"], "a": request["agent"], "id": row.id});
+        let error = engine.expand_origin_refusal(&call).unwrap();
+        assert_origin_refusal(&error, column);
+        let wire = methods::WireError::from(error);
+        assert_eq!(wire.error, "E_NOT_AVAILABLE");
+        assert_eq!(wire.reason, "native-recall-origin-unverified");
+        assert_store_still_writable(scratch.path(), &row);
+    }
+}
+
+/// Counter-test: without the six columns, including a 7.21.11 table, every
+/// entry reads exactly as before and expand keeps its previous answer.
+#[test]
+fn ue9_stores_without_the_newer_columns_stay_readable_on_every_entry() {
+    for older in [false, true] {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = scratch.path();
+        let engine = ProcessEngine::new(host(root, false), Some(Seam::FlatEmbedder)).unwrap();
+        let (store, row) = seeded(root, &engine);
+        drop(store);
+        if older {
+            append_plugin_columns(root, &OLDER_PLUGIN_COLUMNS);
+        }
+        let input = params("synthetic project archive", "user");
+        let result = recall(&engine, &input);
+        assert_eq!(result["degraded"], Value::Null, "{result}");
+        let memories = block(&result, "memories")["text"].as_str().unwrap();
+        assert!(memories.contains(&format!("id=\"{}\"", row.id)), "{older}");
+        let mut warm = input.clone();
+        warm["query"]["warmOnly"] = json!(true);
+        if let Err(error) = methods::dispatch(&engine, "engine.recall", &warm, &Cancel::never()) {
+            assert_ne!(error.reason, "native-recall-origin-unverified", "{older}");
+        }
+        let (query, options) = query_of(&input);
+        let comparison = serde_json::to_value(
+            engine
+                .compare_recall(&query, &options, &Cancel::never())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(comparison["cases"].as_array().unwrap().len(), 3);
+        let call = json!({"p": input["query"]["principal"], "a": input["query"]["agent"]});
+        assert!(engine.expand_origin_refusal(&call).is_none(), "{older}");
+        // R-Ü9-5a: the reading memory entries are unchanged too.
+        let listed = memory_call(&engine, "engine.memory.list", &row).unwrap();
+        assert!(listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == row.id));
+        let shown = memory_call(&engine, "engine.memory.show", &row).unwrap();
+        assert_eq!(shown["text"], row.text);
+        for method in [
+            "engine.memory.proposals.list",
+            "engine.memory.curation.list",
+            "engine.memory.promote",
+        ] {
+            if let Err(error) = memory_call(&engine, method, &row) {
+                assert_ne!(error.reason, "native-recall-origin-unverified", "{method}");
+            }
+        }
+        let reopened =
+            Store::open(&root.join("db/current/agent"), OpenMode::ReadOnly, None).unwrap();
+        assert!(!reopened.carries_unverified_origin());
+    }
+}
+
+/// A memory entry with the recall fixture's caller and the parameters it needs.
+fn memory_call(
+    engine: &ProcessEngine,
+    method: &str,
+    row: &MemoryRow,
+) -> Result<Value, methods::WireError> {
+    let query = &params("synthetic project archive", "user")["query"];
+    let mut request = json!({"p": query["principal"], "a": query["agent"]});
+    match method {
+        "engine.memory.list" => request["q"] = json!({"since":0}),
+        "engine.memory.show" => request["id"] = json!(row.id),
+        "engine.memory.proposals.list" => request["q"] = json!({"status":"pending"}),
+        "engine.memory.promote" => request["req"] = json!({"ids":[row.id]}),
+        _ => request["q"] = json!({}),
+    }
+    methods::dispatch(engine, method, &request, &Cancel::never())
+}
+
+/// R-Ü9-5a: every memory entry that returns card text, summaries or excerpts
+/// refuses a store with a newer column, one test per entry.
+fn assert_memory_entry_locked(method: &str) {
+    for column in NEWER_PLUGIN_COLUMNS {
+        let (scratch, engine, row) = origin_fixture(&[column]);
+        let refusal = memory_call(&engine, method, &row).unwrap_err();
+        assert_eq!(refusal.error, "E_NOT_AVAILABLE", "{method} {column}");
+        assert_eq!(
+            refusal.reason, "native-recall-origin-unverified",
+            "{method} {column}"
+        );
+        assert_store_still_writable(scratch.path(), &row);
+    }
+}
+
+#[test]
+fn ue9_memory_list_refuses_a_store_with_any_newer_plugin_column() {
+    assert_memory_entry_locked("engine.memory.list");
+}
+
+#[test]
+fn ue9_memory_show_refuses_a_store_with_any_newer_plugin_column() {
+    assert_memory_entry_locked("engine.memory.show");
+}
+
+#[test]
+fn ue9_proposal_list_refuses_a_store_with_any_newer_plugin_column() {
+    assert_memory_entry_locked("engine.memory.proposals.list");
+}
+
+#[test]
+fn ue9_curation_list_refuses_a_store_with_any_newer_plugin_column() {
+    assert_memory_entry_locked("engine.memory.curation.list");
+}
+
+/// R-Ü9-8: a promotion would write card text into KNOWLEDGE.md.
+#[test]
+fn ue9_memory_promote_refuses_a_store_with_any_newer_plugin_column() {
+    assert_memory_entry_locked("engine.memory.promote");
+}
+
+/// Counting and status stay available on such a store (R-Ü9-5a).
+#[test]
+fn ue9_state_and_stats_stay_available_on_a_store_with_newer_plugin_columns() {
+    let (_scratch, engine, row) = origin_fixture(&NEWER_PLUGIN_COLUMNS);
+    let query = &params("synthetic project archive", "user")["query"];
+    let request = json!({"p": query["principal"], "a": query["agent"]});
+    let state =
+        methods::dispatch(&engine, "engine.memory.state", &request, &Cancel::never()).unwrap();
+    assert_eq!(state["agentId"], "agent");
+    let mut stats = request.clone();
+    stats["ids"] = json!([row.id]);
+    if let Err(error) = methods::dispatch(&engine, "engine.memory.stats", &stats, &Cancel::never())
+    {
+        assert_ne!(error.reason, "native-recall-origin-unverified");
+    }
+}
+
+/// All sixteen plugin columns of every row, as stored.
+fn plugin_values(path: &Path) -> Vec<Value> {
+    use futures::TryStreamExt;
+    use lancedb::query::{ExecutableQuery, QueryBase, Select};
+    let columns = std::iter::once("id")
+        .chain(OLDER_PLUGIN_COLUMNS)
+        .chain(NEWER_PLUGIN_COLUMNS)
+        .collect::<Vec<_>>();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(path.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        let batches = table
+            .query()
+            .select(Select::columns(&columns))
+            .execute()
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        let mut rows = Vec::new();
+        for batch in &batches {
+            rows.extend(arrow_json_rows(batch));
+        }
+        rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        rows
+    })
+}
+
+/// Decode one Arrow batch to JSON rows (NULLs omitted, as Arrow JSON does).
+fn arrow_json_rows(batch: &arrow_array::RecordBatch) -> Vec<Value> {
+    let mut writer = arrow_json::ArrayWriter::new(Vec::new());
+    writer.write(batch).unwrap();
+    writer.finish().unwrap();
+    let bytes = writer.into_inner();
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// F5: an engine snapshot of a store whose six newer columns all carry values,
+/// restored over the configured base, keeps every value, and the read lock
+/// still holds on the restored store.
+#[test]
+fn ue9_snapshot_and_restore_keep_all_plugin_values_and_the_read_lock() {
+    use crate::ops::snapshot::{
+        snapshot_create::{prepare, CreateRequest, SnapshotRoots},
+        verify_snapshot,
+    };
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let state = root.join("state");
+    let base = state.join("lancedb");
+    let host = host_with(root, &json!({"baseDbPath": base}));
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    let space = engine.embedding().identities().remove(0).space.unwrap();
+    let width = space.dimension.as_u64().unwrap() as usize;
+    let table = base.join("current/agent");
+    let store = Store::create(&table, &space, width).unwrap();
+    let mut row = adopt_tests::row(vec![1.; width]);
+    row.text = "The synthetic project archive keeps one fixture decision.".into();
+    store.upsert(std::slice::from_ref(&row)).unwrap();
+    drop(store);
+    drop(engine);
+    let older = OLDER_PLUGIN_COLUMNS
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                if *name == "embeddingTextMode" {
+                    "'raw'"
+                } else {
+                    "'synthetic-value'"
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    append_plugin_values(&table, &older);
+    append_plugin_values(
+        &table,
+        &[
+            ("sourceMessageId", "'synthetic-message-1'"),
+            ("reminderDeliveryChannel", "'synthetic-channel'"),
+            ("reminderQuestionText", "'Synthetic question?'"),
+            ("addressedToAgent", "'agent'"),
+            ("embeddingContextHeader", "'Synthetic header'"),
+            ("embeddingContextVersion", "3"),
+        ],
+    );
+    let before = plugin_values(&table);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0]["embeddingContextVersion"], json!(3));
+
+    let roots = SnapshotRoots::new(&state);
+    let out = state.join("memory/.snapshots");
+    let report = prepare(
+        &roots,
+        CreateRequest {
+            state_dir: &state,
+            base: &base,
+            out: &out,
+            label: None,
+            now_ms: host.now_ms(),
+            free_bytes: None,
+            progress: None,
+            stopped: None,
+        },
+    )
+    .unwrap()
+    .execute(&Cancel::never())
+    .unwrap();
+    verify_snapshot(&report.dir).unwrap();
+    // Restore: the configured base is replaced by the snapshot's store copy.
+    fs::remove_dir_all(&base).unwrap();
+    copy_tree(&report.dir.join("store"), &base);
+    assert_eq!(plugin_values(&table), before);
+
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    let refusal = methods::dispatch(
+        &engine,
+        "engine.recall",
+        &params("synthetic project archive", "user"),
+        &Cancel::never(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.reason, "native-recall-origin-unverified");
+    let refusal = memory_call(&engine, "engine.memory.show", &row).unwrap_err();
+    assert_eq!(refusal.reason, "native-recall-origin-unverified");
+    assert_eq!(plugin_values(&table), before);
 }

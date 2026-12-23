@@ -29,7 +29,7 @@ impl JobBody for KnowledgeUpdate {
     fn run(&self, context: &JobContext, cancel: &Cancel) -> Result<JobReport, EngineError> {
         let cancel = &cancel.limited_to(Instant::now() + Duration::from_secs(60));
         let authority = context.authority()?;
-        if let Some(skip) = self.scope.check(authority, cancel)? {
+        if let Some(skip) = self.scope.check_publishing(authority, cancel)? {
             return Ok(skip);
         }
         let host = self.scope.operations.host_handle();

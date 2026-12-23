@@ -1,4 +1,4 @@
-//! Opaque columns written by the 7.21.11 Plugin. They are outside the MemoryRow and ACL contracts.
+//! Plugin columns through 7.29.2. They are outside the MemoryRow and ACL contracts.
 use super::row;
 use crate::contract::{MemoryRow, StoreError};
 use arrow_array::RecordBatchIterator;
@@ -22,9 +22,32 @@ const SPEAKERS: [&str; 6] = [
     "threadId",
     "replyToId",
 ];
+const EXTRAS: [(&str, &str, &str); 6] = [
+    ("sourceMessageId", "sourceTurnId", "sourceMessageRole"),
+    ("reminderDeliveryChannel", "reminderStatus", "remindAt"),
+    ("reminderQuestionText", "reminderKey", "dispatchCount"),
+    ("addressedToAgent", "replyToId", "validUntil"),
+    ("embeddingContextHeader", "embeddingTextMode", "sensitivity"),
+    (
+        "embeddingContextVersion",
+        "embeddingTextMode",
+        "sensitivity",
+    ),
+];
+
+/// R-Ü9-5: any of the six newer columns marks a table whose origin and
+/// confidentiality the engine does not evaluate before Ü24 and Ü15.
+pub(super) fn origin_unverified(schema: &Schema) -> bool {
+    schema
+        .fields()
+        .iter()
+        .any(|field| EXTRAS.iter().any(|&(column, _, _)| column == field.name()))
+}
 
 pub(super) fn contains(name: &str) -> bool {
-    CONTEXT.contains(&name) || SPEAKERS.contains(&name)
+    CONTEXT.contains(&name)
+        || SPEAKERS.contains(&name)
+        || EXTRAS.iter().any(|&(column, _, _)| column == name)
 }
 
 pub(super) fn default_text(name: &str) -> &'static str {
@@ -74,6 +97,47 @@ pub(super) fn validate_layout(schema: &Schema) -> Result<(), StoreError> {
             return Err(StoreError::Corrupt);
         }
     }
+    // Fresh nullable fields have a fixed place in the seed. Existing tables
+    // append only the fields they lack, possibly after sharing columns and
+    // earlier upgrades. SQL literal 0 is Int64, the seed's JS number is Float64.
+    let seed_end = schema
+        .fields()
+        .iter()
+        .rposition(|field| field.is_nullable())
+        .ok_or(StoreError::Corrupt)?;
+    for (name, left, right) in EXTRAS {
+        let Ok(slot) = schema.index_of(name) else {
+            continue;
+        };
+        let field = schema.field(slot);
+        let placement = if field.is_nullable() {
+            field_slot(left)? < slot && slot < field_slot(right)?
+        } else {
+            slot > seed_end
+        };
+        let valid_type = if name == "embeddingContextVersion" {
+            if field.is_nullable() {
+                field.data_type() == &DataType::Float64
+            } else {
+                field.data_type() == &DataType::Int64
+            }
+        } else {
+            text(field.data_type())
+        };
+        if !placement || !valid_type {
+            return Err(StoreError::Corrupt);
+        }
+    }
+    for (left, right) in [
+        ("embeddingContextHeader", "embeddingContextVersion"),
+        ("reminderDeliveryChannel", "reminderQuestionText"),
+    ] {
+        if let (Ok(a), Ok(b)) = (schema.index_of(left), schema.index_of(right)) {
+            if a > b || schema.field(a).is_nullable() != schema.field(b).is_nullable() {
+                return Err(StoreError::Corrupt);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -81,11 +145,106 @@ pub(super) fn text(data_type: &DataType) -> bool {
     matches!(data_type, DataType::Utf8 | DataType::LargeUtf8)
 }
 
+/// Only internally generated column names reach this predicate.
+pub(super) fn default_predicate(name: &str) -> Option<String> {
+    if !contains(name) {
+        return None;
+    }
+    let value = if name == "embeddingContextVersion" {
+        "0".to_owned()
+    } else {
+        super::filter::sql_string(default_text(name))
+    };
+    Some(format!("{name} = {value}"))
+}
+
+fn same_layout(current: &lance::Dataset, opened: &Schema) -> Result<(), StoreError> {
+    let actual = Schema::from(current.schema());
+    row::validate_open_schema(&actual, false)?;
+    if actual.fields() != opened.fields() {
+        return Err(StoreError::Busy);
+    }
+    Ok(())
+}
+
+// Bind both the filter and the column set to a single version. An automatic
+// retry could pick up a new column without guarding its value.
+/// Conflicting commits retried on a fresh snapshot, as many as Lance retries by default.
+const PATCH_ATTEMPTS: usize = 10;
+
+pub(super) async fn patch_content(
+    table: lancedb::Table,
+    schema: SchemaRef,
+    predicate: String,
+    values: Vec<(String, String)>,
+) -> Result<usize, StoreError> {
+    let handle = table.dataset().ok_or(StoreError::Unavailable)?;
+    let mut current = handle
+        .get_mut()
+        .await
+        .map_err(|_| StoreError::Unavailable)?;
+    // A concurrent metadata edit can conflict even when the content is
+    // unchanged. Recheck the schema and keep the original content predicate
+    // on every fresh snapshot. A different body must never be rebound here.
+    for attempt in 0..PATCH_ATTEMPTS {
+        if attempt != 0 {
+            current
+                .checkout_latest()
+                .await
+                .map_err(|e| lance_error(&e))?;
+        }
+        same_layout(&current, &schema)?;
+        let mut builder = lance::dataset::UpdateBuilder::new(Arc::new(current.clone()))
+            .conflict_retries(0)
+            .update_where(&predicate)
+            .map_err(|e| lance_error(&e))?;
+        for (name, value) in &values {
+            builder = builder.set(name, value).map_err(|e| lance_error(&e))?;
+        }
+        match builder
+            .build()
+            .map_err(|e| lance_error(&e))?
+            .execute()
+            .await
+            .map_err(|e| lance_error(&e))
+        {
+            Ok(result) => {
+                *current = result.new_dataset.as_ref().clone();
+                return usize::try_from(result.rows_updated).map_err(|_| StoreError::Corrupt);
+            }
+            Err(StoreError::Busy) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(StoreError::Busy)
+}
+
+pub(super) async fn delete_capture(
+    table: lancedb::Table,
+    schema: SchemaRef,
+    predicate: String,
+) -> Result<(), StoreError> {
+    let handle = table.dataset().ok_or(StoreError::Unavailable)?;
+    let mut current = handle
+        .get_mut()
+        .await
+        .map_err(|_| StoreError::Unavailable)?;
+    same_layout(&current, &schema)?;
+    let next = lance::dataset::DeleteBuilder::new(Arc::new(current.clone()), predicate)
+        .conflict_retries(0)
+        .execute()
+        .await
+        .map_err(|e| lance_error(&e))?;
+    *current = next.as_ref().clone();
+    Ok(())
+}
+
 pub(super) async fn merge_preserving(
     table: lancedb::Table,
     schema: SchemaRef,
     rows: Vec<MemoryRow>,
     values: Vec<Value>,
+    predecessor: Option<MemoryRow>,
 ) -> Result<(), StoreError> {
     let columns = schema
         .fields()
@@ -100,12 +259,15 @@ pub(super) async fn merge_preserving(
             .get_mut()
             .await
             .map_err(|_| StoreError::Unavailable)?;
-        let actual = Schema::from(current.schema());
-        row::validate_open_schema(&actual, false)?;
-        if actual.fields() != schema.fields() {
-            return Err(StoreError::Busy);
-        }
-        let values = with_existing(&current, &rows, values.clone(), &columns).await?;
+        same_layout(&current, &schema)?;
+        let values = with_existing(
+            &current,
+            &rows,
+            values.clone(),
+            &columns,
+            predecessor.as_ref(),
+        )
+        .await?;
         let batch = row::values_to_batch(&rows, &values, schema.clone())?;
         let mut merge = MergeInsertBuilder::try_new(Arc::new(current.clone()), vec!["id".into()])
             .map_err(|error| lance_error(&error))?;
@@ -137,20 +299,28 @@ async fn with_existing(
     rows: &[MemoryRow],
     mut values: Vec<Value>,
     columns: &[&str],
+    predecessor: Option<&MemoryRow>,
 ) -> Result<Vec<Value>, StoreError> {
+    let links = columns.contains(&"sourceMessageId");
+    let context = columns.contains(&"embeddingContextHeader");
     let projection = std::iter::once("id")
+        .chain(["text", "summary"].into_iter().filter(|_| links || context))
+        .chain(std::iter::once("vector").filter(|_| context))
         .chain(columns.iter().copied())
         .collect::<Vec<_>>();
     let mut existing = HashMap::new();
     for group in rows.chunks(128) {
         let ids = group
             .iter()
+            .chain(predecessor)
             .map(|row| super::filter::sql_string(&row.id))
             .collect::<Vec<_>>()
             .join(", ");
         let mut scan = dataset.scan();
-        scan.project(&projection)
-            .map_err(|error| lance_error(&error))?;
+        if predecessor.is_none() {
+            scan.project(&projection)
+                .map_err(|error| lance_error(&error))?;
+        }
         scan.filter(&format!("id IN ({ids})"))
             .map_err(|error| lance_error(&error))?;
         let mut stream = scan
@@ -170,17 +340,71 @@ async fn with_existing(
             }
         }
     }
+    if let Some(old) = predecessor {
+        // Never copy a stale or foreign row, or overwrite an occupied target.
+        // Both reads and the guarded merge use this same Lance snapshot.
+        let [next] = rows else {
+            return Err(StoreError::InvalidInput);
+        };
+        let source = existing.remove(&old.id).ok_or(StoreError::Busy)?;
+        let actual = row::decode_row(source.clone())?;
+        if !existing.is_empty()
+            || row::row_values(&[actual])? != row::row_values(std::slice::from_ref(old))?
+        {
+            return Err(StoreError::Busy);
+        }
+        existing.insert(next.id.clone(), source);
+    }
     for (row, value) in rows.iter().zip(&mut values) {
         if let Some(previous) = existing.get(&row.id) {
             let object = value.as_object_mut().ok_or(StoreError::Corrupt)?;
+            // Compare the same Lance snapshot we are merging. Never carry a
+            // direct message reference across a rewrite of its content.
+            let rewritten = links
+                && (previous["text"].as_str().unwrap_or_default() != row.text
+                    || previous["summary"].as_str().unwrap_or_default() != row.summary);
+            // R-Ü9-7: a vector this engine computed (re-embedding, a text
+            // change) has no context header, so the row stops claiming one.
+            let revectored = context
+                && (previous["text"].as_str().unwrap_or_default() != row.text
+                    || !same_vector(&previous["vector"], &row.vector));
             for &name in columns {
                 // Arrow JSON omits NULL. Preserve it as NULL on an existing row,
                 // while leaving absent fields on new rows to the pinned defaults.
-                object.insert(name.to_owned(), previous[name].clone());
+                let retained = match name {
+                    "sourceMessageId" if rewritten => Value::from(""),
+                    "embeddingContextHeader" if revectored => Value::from(""),
+                    "embeddingContextVersion" if revectored => Value::from(0),
+                    _ => previous[name].clone(),
+                };
+                object.insert(name.to_owned(), retained);
             }
         }
     }
     Ok(values)
+}
+
+fn same_vector(stored: &Value, vector: &[f32]) -> bool {
+    stored.as_array().is_some_and(|items| {
+        items.len() == vector.len()
+            && items
+                .iter()
+                .zip(vector)
+                .all(|(item, value)| item.as_f64().is_some_and(|v| v as f32 == *value))
+    })
+}
+
+/// R-Ü9-7: patch literals that clear the context header of a row whose vector
+/// or text this engine rewrites, for the columns the table carries.
+pub(super) fn clear_context_header(schema: &Schema) -> Vec<(String, String)> {
+    [
+        ("embeddingContextHeader", "''"),
+        ("embeddingContextVersion", "0"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| schema.index_of(name).is_ok())
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect()
 }
 
 fn lance_error(error: &lance::Error) -> StoreError {
