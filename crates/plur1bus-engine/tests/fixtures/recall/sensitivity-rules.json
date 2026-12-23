@@ -1,9 +1,9 @@
 {
   "alternativesHeader": {
-    "source": "openclaw-plur1bus-memory lib/sensitivity.js at commit 242261c17b (7.29.3), classifySensitivityByRules",
+    "source": "plugin lib/sensitivity.js at commit 242261c17b (7.29.3), classifySensitivityByRules",
     "sha256": "00f0bc2aef2b4fcf25c9402864111e2e60cd683698b1c5292ef8e99caca9bf82",
     "node": "v24.21.0",
-    "method": "One entry per word alternative of the pattern tables, as [category, patternIndex, alternative, text, level, categories]. The text is built from the alternative; level and categories are the return value of the plugin function for that text, never of the Rust port. wholePatterns holds texts for the patterns without an alternation, as [category, patternIndex, source, text, level, categories]. For the alternatives listed in shadowed no text changes the decision when the alternative is removed, because another pattern of the same category matches the same words.",
+    "method": "One entry per word alternative of the pattern tables, as [category, patternIndex, alternative, text, level, categories]. The text is built from the alternative; level and categories are the return value of the plugin function for that text, never of the Rust port. wholePatterns holds texts for the patterns without an alternation, as [category, patternIndex, source, text, level, categories]. For the alternatives listed in shadowed no text changes the decision when the alternative is removed, because another pattern of the same category matches the same words. The sample for the private key header pattern is not stored here: tests.rs puts it together from two parts, so that no file of the repository holds such a header.",
     "shadowed": [
       "health/1/psychiatr\\w*",
       "health/1/depression",
@@ -315,8 +315,7 @@
     ["finance",3,"\\b\\d{4}[ -]\\d{4}[ -]\\d{4}[ -]\\d{4}\\b","Karte 4111 1111 1111 1111 liegt bereit","confidential",["finance"]],
     ["finance",3,"\\b\\d{4}[ -]\\d{4}[ -]\\d{4}[ -]\\d{4}\\b","4111-1111-1111-1111","confidential",["finance"]],
     ["credentials",0,"\\b(?:passwort|kennwort|password|passcode|pin|geheimzahl|zugangsdaten|login|api[- ]?key|token|secret)\\s*(?:ist|lautet|is|:|=)\\s*\\S{4,}","token = abcdefgh","confidential",["credentials"]],
-    ["credentials",1,"\\b(?:sk|pk|ghp|gho|xox[bp])[-_][A-Za-z0-9]{16,}\\b","ghp_aaaaaaaaaaaaaaaaaaaa","confidential",["credentials"]],
-    ["credentials",2,"-----BEGIN [A-Z ]*PRIVATE KEY-----","-----BEGIN RSA PRIVATE KEY-----","confidential",["credentials"]]
+    ["credentials",1,"\\b(?:sk|pk|ghp|gho|xox[bp])[-_][A-Za-z0-9]{16,}\\b","ghp_aaaaaaaaaaaaaaaaaaaa","confidential",["credentials"]]
   ],
   "pin": "b892946fde292af99568eb754d06526d80d9b352",
   "node": "v24.21.0",

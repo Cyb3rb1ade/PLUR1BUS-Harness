@@ -213,7 +213,8 @@ element of a sample (`harnessScannerCategories`) is not read.
 
 `alternatives` holds one recorded decision for every alternative of every top-level alternation group of
 those patterns (295 rows `[category, patternIndex, alternative, text, level, categories]`), and
-`wholePatterns` one for each pattern without such a group (6 rows). `level` and `categories` are what
+`wholePatterns` one for each pattern without such a group (5 rows; the sample for the
+private key header is put together in `tests.rs`). `level` and `categories` are what
 `classifySensitivityByRules` of that file returned for `text` under Node v24.21.0; they were not computed
 by the Rust code. `alternativesHeader` names the source file, its SHA-256, the method and the alternatives
 that no sample can tell apart because another pattern of the same category matches the same words

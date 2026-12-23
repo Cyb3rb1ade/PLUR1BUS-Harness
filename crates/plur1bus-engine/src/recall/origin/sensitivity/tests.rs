@@ -152,7 +152,7 @@ fn every_word_alternative_decides_like_the_plugin() {
     let alternatives = recorded["alternatives"].as_array().unwrap();
     assert_eq!(alternatives.len(), 295);
     let whole = recorded["wholePatterns"].as_array().unwrap();
-    assert_eq!(whole.len(), 6);
+    assert_eq!(whole.len(), 5);
     let mut differing = Vec::new();
     for entry in alternatives.iter().chain(whole) {
         let category = entry[0].as_str().unwrap();
@@ -184,6 +184,11 @@ fn every_word_alternative_decides_like_the_plugin() {
         differing.len(),
         &differing[..differing.len().min(3)]
     );
+    // The private key header pattern: the sample is put together here, so that no file of the repository
+    // holds such a header. The plugin function answers confidential, `credentials`, for it.
+    let header = classify_by_rules(concat!("-----", "BEGIN RSA PRIVATE KEY-----"));
+    assert_eq!(header.level, Level::Confidential);
+    assert_eq!(header.categories, ["credentials"]);
 }
 
 #[test]

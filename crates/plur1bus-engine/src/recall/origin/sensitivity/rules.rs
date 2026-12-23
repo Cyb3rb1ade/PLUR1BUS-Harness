@@ -34,13 +34,6 @@ pub(super) struct RuleVerdict {
     pub(super) level: Level,
     /// The confidential categories that matched, in the plugin's order and under the plugin's names
     /// (`health`, `finance`, `relationship`, `family`, `credentials`, `address`, `legal`).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "compared with the plugin's recorded categories in tests"
-        )
-    )]
     pub(super) categories: Vec<&'static str>,
 }
 
