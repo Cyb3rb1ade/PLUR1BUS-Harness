@@ -1,0 +1,685 @@
+{
+  "format": "plur1bus-plugin-store-schema/1",
+  "pluginVersion": "7.29.3",
+  "tag": "v7.29.3",
+  "commit": "242261c17b886685960251de58427f4a99c2107d",
+  "sources": [
+    {
+      "path": "engine/store/memory-db.js",
+      "blob": "497b9c81093d078922e88719aeb9cb049da33bf7",
+      "lines": "900-990 (fresh seed row), 766-869 (addColumns list), 996 (_embedding_identity), 1072-1083 and 1414-1419 (scalar indices)"
+    },
+    {
+      "path": "lib/group-speaker-context.js",
+      "blob": "f46cc789373249a70b53b1f6b89e69126d42abf9",
+      "lines": "5-7 (six speaker columns)"
+    },
+    {
+      "path": "lib/source-message-id.js",
+      "blob": "bdb78e5229ebf944a15a9d2473c590357ec87484",
+      "lines": "sourceMessageId is msg-<64 hex>"
+    },
+    {
+      "path": "lib/reminder-store.js",
+      "blob": "03038db273137cebc2cb0e62eff8c621b1e7e6a2",
+      "lines": "44-105 (reminder row)"
+    },
+    {
+      "path": "lib/shared-memory.js",
+      "blob": "9930b461c862052a814ddfb7866a8e922008d507",
+      "lines": "139 (four share columns and their defaults)"
+    },
+    {
+      "path": "lib/memory-request-context.js",
+      "blob": "12fbdcb64914e3fde459a88ec19808cb5bb48707",
+      "lines": "62-64, 92, 97 (pool keys)"
+    },
+    {
+      "path": "engine/store/schema-version.js",
+      "blob": "66ca2164697b1147c78f44d952fc8e72ab216758",
+      "lines": "72-90 (_schema.json)"
+    },
+    {
+      "path": "lib/tombstone.js",
+      "blob": "99922487aaa69b28db53b4897c9d12bd246d9cbc",
+      "lines": "92-130 (record), 239-247 (<parent of base>/_tombstones/<agent>.jsonl)"
+    },
+    {
+      "path": "engine/memory-ops/proposal-store.js",
+      "blob": "6177c41e9caa47182afe953e3fae69c6bae068c1",
+      "lines": "33-37 (<parent of base>/_proposals/<sharer>/<id>.json)"
+    },
+    {
+      "path": "engine/memory-ops/proposals.js",
+      "blob": "8ab1b4e5dc327c652d84d85441653f090f36a716",
+      "lines": "147-163 (proposal record)"
+    },
+    {
+      "path": "engine/create-engine.js",
+      "blob": "f282a7d285cbd97fed04b4fc6ea15b8d2e3b1000",
+      "lines": "955 (neo root is <base>/_neo)"
+    },
+    {
+      "path": "lib/neo-arch.js",
+      "blob": "b10e3e88dcad1408cdb2254329fcb5394fba6d3d",
+      "lines": "90-115 (file names), 278-301 (workspace directory key), 1403-1460 (turn event), 2641-2668 (paths)"
+    },
+    {
+      "path": "lib/episodes.js",
+      "blob": "c5698645a1bb237eddefe70b6ca0af4cfedc383a",
+      "lines": "763-800 (memory/episodes/<year>/<month>/<date>-<slug>.md)"
+    },
+    {
+      "path": "lib/jobs/memory-compaction.js",
+      "blob": "6982bfa5b63a7ca8894b8a8528d7234bed9a77b9",
+      "lines": "1147-1172 (.adaptive-learning/merge-proposals.jsonl)"
+    },
+    {
+      "path": "engine/store/media-db.js",
+      "blob": "b79a8816317ef1c479e8b6856f07cd9ee3ffdc67",
+      "lines": "23-25, 37-53 (_media/<agent>, 768 dimensions, 15 extra columns)"
+    },
+    {
+      "path": "lib/media/blob-store.js",
+      "blob": "313de9f49da16feae5271171b11e2c53221e3fdb",
+      "lines": "4, 176 (blobs/<2 hex>/<sha256>.<ext>)"
+    },
+    {
+      "path": "lib/semantic-lens-index.js",
+      "blob": "81fb38964988221b4fe06f231fdacc3391e001b1",
+      "lines": "78-81, 98-105 (_semantic-lens/<binding>.json)"
+    },
+    {
+      "path": "lib/semantic-lens-writer.js",
+      "blob": "52cc8897dd3bcbea0bc0fc2beab5c1c84fe3db29",
+      "lines": "200-283 (index and links shape)"
+    }
+  ],
+  "columns": [
+    {
+      "name": "id",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "type",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "confirmed",
+      "type": "Boolean",
+      "plugin": false
+    },
+    {
+      "name": "text",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "summary",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "origin",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "vector",
+      "type": "Vector",
+      "plugin": false
+    },
+    {
+      "name": "importance",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "category",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "createdAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "mergedFrom",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "expiresAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "agentId",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "storedBy",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "sourceTurnId",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "sourceMessageId",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "sourceMessageRole",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "sourceTimestamp",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "sourceUrl",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "evidenceQuote",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "scope",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "ownerUserId",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "emotionalValence",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "emotionalIntensity",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "emotionalDominant",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "moodContextAtCapture",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "emotionStatus",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "importanceStatus",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "replayCount",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "lastReplayed",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "retrievalCount",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "lastRetrievedAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "memoryStrength",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "halfLifeDays",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "lastStrengthenedAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "lastDynamicsAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "memoryClass",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "neverForget",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "coreMemoryScore",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "coreMemoryReason",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "versionNumber",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "previousVersion",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "supersededBy",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "updateSource",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "updateEvidence",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "reconsolidationConfidence",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "status",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "versionCreatedAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "updatedAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "workspaceId",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "workspaceKey",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "memoryKind",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "reminderStatus",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "reminderDeliveryChannel",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "remindAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "remindedAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "dispatchedAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "acknowledgedAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "cancelledAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "reminderKey",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "reminderQuestionText",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "dispatchCount",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "lastDispatchAttemptAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "nextDispatchAttemptAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "epistemicStatus",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "epistemicStatusUpdatedAt",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "epistemicStatusActor",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "epistemicStatusReason",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "previousEpistemicStatus",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "validFrom",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "speakerName",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "speakerId",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "speakerKind",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "groupTitle",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "threadId",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "replyToId",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "addressedToAgent",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "validUntil",
+      "type": "Float64",
+      "plugin": false
+    },
+    {
+      "name": "chunkGroupId",
+      "type": "Utf8",
+      "plugin": false
+    },
+    {
+      "name": "sessionKey",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "embeddingTextMode",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "embeddingContextHeader",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "embeddingContextVersion",
+      "type": "Float64",
+      "plugin": true
+    },
+    {
+      "name": "sensitivity",
+      "type": "Utf8",
+      "plugin": true
+    },
+    {
+      "name": "sensitivitySource",
+      "type": "Utf8",
+      "plugin": true
+    }
+  ],
+  "migrationAppend": [
+    {
+      "name": "sourceMessageId",
+      "valueSql": "''"
+    },
+    {
+      "name": "reminderDeliveryChannel",
+      "valueSql": "''"
+    },
+    {
+      "name": "reminderQuestionText",
+      "valueSql": "''"
+    },
+    {
+      "name": "sessionKey",
+      "valueSql": "''"
+    },
+    {
+      "name": "embeddingTextMode",
+      "valueSql": "'raw'"
+    },
+    {
+      "name": "embeddingContextHeader",
+      "valueSql": "''"
+    },
+    {
+      "name": "embeddingContextVersion",
+      "valueSql": "0"
+    },
+    {
+      "name": "sensitivity",
+      "valueSql": "''"
+    },
+    {
+      "name": "sensitivitySource",
+      "valueSql": "''"
+    },
+    {
+      "name": "speakerName",
+      "valueSql": "''"
+    },
+    {
+      "name": "speakerId",
+      "valueSql": "''"
+    },
+    {
+      "name": "speakerKind",
+      "valueSql": "''"
+    },
+    {
+      "name": "groupTitle",
+      "valueSql": "''"
+    },
+    {
+      "name": "threadId",
+      "valueSql": "''"
+    },
+    {
+      "name": "replyToId",
+      "valueSql": "''"
+    },
+    {
+      "name": "addressedToAgent",
+      "valueSql": "''"
+    }
+  ],
+  "sharedColumns": [
+    {
+      "name": "sourceMemoryId",
+      "valueSql": "''"
+    },
+    {
+      "name": "sourceAgentId",
+      "valueSql": "''"
+    },
+    {
+      "name": "shareIdempotencyKey",
+      "valueSql": "''"
+    },
+    {
+      "name": "shareProvenance",
+      "valueSql": "'{}'"
+    }
+  ],
+  "mediaColumns": [
+    {
+      "name": "modality",
+      "valueSql": "''"
+    },
+    {
+      "name": "mediaSha256",
+      "valueSql": "''"
+    },
+    {
+      "name": "blobSha256",
+      "valueSql": "''"
+    },
+    {
+      "name": "blobPath",
+      "valueSql": "''"
+    },
+    {
+      "name": "blobState",
+      "valueSql": "'ok'"
+    },
+    {
+      "name": "mime",
+      "valueSql": "''"
+    },
+    {
+      "name": "blobBytes",
+      "valueSql": "0"
+    },
+    {
+      "name": "origBytes",
+      "valueSql": "0"
+    },
+    {
+      "name": "durationMs",
+      "valueSql": "0"
+    },
+    {
+      "name": "width",
+      "valueSql": "0"
+    },
+    {
+      "name": "height",
+      "valueSql": "0"
+    },
+    {
+      "name": "fingerprintId",
+      "valueSql": "''"
+    },
+    {
+      "name": "derivedTextSource",
+      "valueSql": "''"
+    },
+    {
+      "name": "derivedTextMachine",
+      "valueSql": "false"
+    },
+    {
+      "name": "hostRef",
+      "valueSql": "''"
+    }
+  ],
+  "scalarIndices": [
+    {
+      "column": "id",
+      "type": "BTree"
+    },
+    {
+      "column": "memoryKind",
+      "type": "Bitmap"
+    },
+    {
+      "column": "sourceMessageId",
+      "type": "BTree"
+    }
+  ]
+}
