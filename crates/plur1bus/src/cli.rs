@@ -796,7 +796,7 @@ pub enum MemoryCmd {
     /// [experimental] Clear sensitivity categories from a memory entry
     Unmark {
         id: String,
-        /// specific sensitivity category to clear; clears all manual markings if omitted
+        /// specific sensitivity category to clear; if omitted, every mark of the entry goes, automatic ones included
         #[arg(long)]
         category: Option<String>,
         #[arg(long)]

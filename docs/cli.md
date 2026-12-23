@@ -1238,7 +1238,7 @@ Recall relevant memory blocks through the core (stable, ADR-016 §4)
 
 ###### **Options:**
 
-* `--category <CATEGORY>` — specific sensitivity category to clear; clears all manual markings if omitted
+* `--category <CATEGORY>` — specific sensitivity category to clear; if omitted, every mark of the entry goes, automatic ones included
 * `--agent <AGENT>`
 
 
