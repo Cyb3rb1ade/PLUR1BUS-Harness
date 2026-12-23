@@ -15,7 +15,7 @@
 )]
 
 use super::*;
-use std::sync::mpsc;
+use std::{collections::BTreeMap, sync::mpsc};
 
 /// The budgets of the engines under test: far above the caller's deadline (module text).
 fn patient(host: Arc<FakeHost>) -> Arc<FakeHost> {
@@ -178,6 +178,46 @@ fn neo_workspace(root: &Path) -> PathBuf {
         .unwrap()
 }
 
+/// The pending Neo plans (capture, episode, embedding) of one partition: path and text. A
+/// plan's name ends in the digest of its partition (agent, owner, workspace). So a plan that
+/// a foreign turn leaves behind, because its deadline cut its Neo step after its rows were
+/// stored, is not among them.
+fn neo_plans_of(root: &Path, partition: &str) -> BTreeMap<PathBuf, String> {
+    let end = format!("-pending-{partition}.json");
+    fs::read_dir(root.join("db/_neo/workspaces"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|workspace| {
+            fs::read_dir(workspace.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("native-") && name.ends_with(&end)
+        })
+        .map(|entry| (entry.path(), fs::read_to_string(entry.path()).unwrap()))
+        .collect()
+}
+
+/// The one plan `killed("neo-plan")` leaves behind, and its partition.
+fn killed_plan(root: &Path) -> (String, BTreeMap<PathBuf, String>) {
+    assert_eq!(neo_plans_with_content(root), 1);
+    let partition = fs::read_dir(neo_workspace(root))
+        .unwrap()
+        .flatten()
+        .find_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let digest = name.strip_prefix("native-capture-pending-")?;
+            digest.strip_suffix(".json").map(str::to_owned)
+        })
+        .unwrap();
+    let plan = neo_plans_of(root, &partition);
+    (partition, plan)
+}
+
 fn remove_admissions(root: &Path) {
     let directory = root.join("db/_capture-admissions");
     for entry in fs::read_dir(&directory).unwrap().flatten() {
@@ -224,6 +264,7 @@ fn a_hanging_neo_replay_never_delays_a_foreign_turn() {
     let scratch = killed("neo-plan");
     let root = scratch.path().to_path_buf();
     remove_admissions(&root);
+    let (partition, plan) = killed_plan(&root);
     let engine = engine_on(hanging(&root, patient(neo_host(&root))));
     compose(&engine, &root, "b");
     wait_for(&root.join("hang-entered"), "b: the replay never started");
@@ -233,7 +274,11 @@ fn a_hanging_neo_replay_never_delays_a_foreign_turn() {
         user_turn(&root, "owner-b", "run-b"),
         "b/same agent",
     );
-    assert_eq!(neo_plans_with_content(&root), 1);
+    assert_eq!(
+        neo_plans_of(&root, &partition),
+        plan,
+        "b: the hanging plan changed"
+    );
     fs::remove_file(root.join("hang")).unwrap();
     engine.close(None).unwrap();
 }
@@ -272,11 +317,16 @@ fn a_held_neo_write_lock_never_delays_a_foreign_turn() {
     )
     .unwrap()
     .unwrap();
+    let (partition, plan) = killed_plan(&root);
     let engine = engine_on(patient(neo_host(&root)));
     compose(&engine, &root, "d");
     foreign_turn_is_stored(&engine, turn("other", "run-other"), "d/other agent");
     foreign_turn_is_stored(&engine, foreign_owner_turn(&root, "run-f"), "d/other owner");
-    assert_eq!(neo_plans_with_content(&root), 1);
+    assert_eq!(
+        neo_plans_of(&root, &partition),
+        plan,
+        "d: the held plan changed"
+    );
     drop(held);
     engine.close(None).unwrap();
 }
@@ -378,6 +428,7 @@ fn no_host_lookup_is_made_under_the_neo_workspace_lease() {
     let scratch = killed("neo-plan");
     let root = scratch.path().to_path_buf();
     remove_admissions(&root);
+    let (partition, _) = killed_plan(&root);
     fs::write(root.join("hang"), "").unwrap();
     let engine = engine_on(Arc::new(CrashHost {
         inner: patient(neo_host(&root)),
@@ -395,7 +446,12 @@ fn no_host_lookup_is_made_under_the_neo_workspace_lease() {
     foreign_turn_is_stored(&engine, user_turn(&root, "owner-b", "run-b"), "under-lease");
     assert!(!root.join("hang-entered").exists());
     recovery_settled(&engine);
-    assert_eq!(neo_plans_with_content(&root), 0);
+    let left = neo_plans_of(&root, &partition);
+    assert!(
+        left.values().all(|text| !text.contains(USER)),
+        "the killed plan was not recovered: {:?}",
+        left.keys()
+    );
     fs::remove_file(root.join("hang")).unwrap();
     engine.close(None).unwrap();
 }
