@@ -206,6 +206,7 @@ emitters land in later parts of D111; the names are already reserved.
 | `sandbox.watchdog.failure` | harness | info | sandbox_watchdog_failure | `process`, `version`, `cause`, `operation`, `phase`, `sample`, `elapsedMicros`, `pid`, `returned`, `expected`, `errno`, `probeReturned`, `probeErrno`, `ppid`, `pgid`, `status`, `startSeconds`, `startMicros`, `processRssBytes`, `count`, `rssBytes` | experimental | Retained native-watchdog diagnostic: the supervised ACP connector exited125 with a validated native sampling cause. Production macOS ACP cannot reach this event while macos-acceptance-pending applies (D123 SB-1/SB-3); pure consumer tests and native acceptance work retain the format. Detail comes from the target-closed helper fd, never child stderr; transport results and enforcement decisions are unchanged. Example values illustrate the format and are not a diagnosis of a native failure. |
 | `external.agent.refused` | harness | info | external_agent_refused | `process`, `reason`, `cause` | experimental | External ACP launch refused pending macOS acceptance (D123 SB-1/SB-3). Ordinary sandboxed tools retain their independent policy. |
 | `engine.dreams.ledger_imported` | harness | info | engine_dream_ledger_import | `runs`, `schedules`, `candidates` | experimental | RE-10 T5 commits the complete legacy dream ledger once. |
+| `engine.deletions.unreadable` | harness | error | engine_deletions_unreadable | `path`, `cause` | experimental | RE-D242: writes of the agent are refused until the named deletion registry can be read. Once per file until it is readable again. |
 | `engine.process.lifecycle` | harness | info | engine_process_lifecycle | `state`, `reason`, `pid` | experimental | RE-08 T2 process diagnostics with fixed categories only. |
 | `engine.process.error` | harness | warn | engine_process_error | `stage`, `error_kind`, `pid` | experimental | RE-08 T2 process diagnostics with fixed categories only. |
 
@@ -1117,6 +1118,15 @@ Counts of legacy ADR-009 rows imported in one engine transaction.
 | `runs` | `integer` |  |
 | `schedules` | `integer` |  |
 | `candidates` | `integer` |  |
+
+#### `engine_deletions_unreadable`
+
+The deletion registry that stops the writes of its agent, and why it cannot be read; never its content.
+
+| Attribute | Type | Meaning |
+|---|---|---|
+| `path` | `string` |  |
+| `cause` | `damaged` \| `io` \| `untrusted-path` |  |
 
 #### `engine_process_lifecycle`
 
