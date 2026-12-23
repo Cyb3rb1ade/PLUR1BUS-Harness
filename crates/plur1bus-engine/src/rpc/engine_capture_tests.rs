@@ -121,6 +121,9 @@ fn recovery_settled(engine: &ProcessEngine) {
 #[path = "engine_publication_recovery_tests.rs"]
 mod publication_recovery;
 
+#[path = "engine_capture_abort_tests.rs"]
+mod abort;
+
 #[path = "engine_capture_isolation_tests.rs"]
 mod isolation;
 

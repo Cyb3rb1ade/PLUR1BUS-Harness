@@ -861,7 +861,7 @@ The outer admission owns these receipts until classifier and Neo completion; the
 that drops receipts while their capture is still pending. Completion atomically clears private
 payloads. An ordinary invocation that observes caller abort or timeout also clears its private
 recovery payload without new effect work; existing committed rows and legacy WAL retry semantics
-remain. The startup recovery budget is distinct: its expiry retains the original plan for retry. Pending work is never evicted. Limits are 512 active records, 64 MiB total inventory,
+remain (rows with an owner: "A turn cut off after its rows" below RE-D162). The startup recovery budget is distinct: its expiry retains the original plan for retry. Pending work is never evicted. Limits are 512 active records, 64 MiB total inventory,
 10,000 primary row fingerprints, eight reminder receipts per capture, JSON depth 128 and
 50,000 directory entries. A shared capacity lease serializes admission growth.
 
@@ -2492,7 +2492,8 @@ its owner before admission. It parks its admission ticket (it keeps its place,
 nobody waits behind it), resolves its identity with a deadline, and joins the
 attempt of its own scope and its own binding, or starts it; a second attempt is
 never started. It waits at most that key's budget and its own cancellation, and
-never for another owner. Turns of one owner that waited for the same recovery go
+never for another owner, except when another owner scope retains this very turn
+(see "A turn cut off after its rows"). Turns of one owner that waited for the same recovery go
 on in their order. A lookup that gets no answer in time ends only that turn:
 `aborted` when its caller cancelled, otherwise the result of a failed lookup (the
 pin's `detailOf(error)`). The identity lookup of the admission itself has the
@@ -2570,6 +2571,36 @@ bound minus one): the plans are neither closed without an attempt nor retried
 without bound. The inventory's bound of 50 000 scanned entries holds per
 workspace directory, not for all directories together, so one owner's large
 workspace never cuts short the scan of another owner's directory.
+
+#### A turn cut off after its rows
+
+One turn can reach the engine under two person keys. `memory add` gives the live
+capture and its journal line the same run ID; the live capture acts as the local
+owner (`user:v2:`), the Core's journal replay as the CLI caller (`user:v1:`). The
+turn key contains no owner, so both are the same turn to the replay WAL. When the
+Core stops during the live capture, the engine sees an abort, the CLI journals
+the turn, and the next Core replays it. The abort had removed the admission
+record; the WAL still planned rows that name the local owner. The replay was
+refused as another owner's (`not_captured`) at every Core start, so the line
+never left the journal although its turn was stored. What holds now:
+
+- All rows committed, only the acknowledgement cut off: the abort still settles
+  the replay entry, bounded like every acknowledgement and without a host call,
+  before it removes the record. Every redelivery hears `duplicate-turn`. The
+  post-store steps (reminders, Neo episode) are dropped, as for any abort after
+  the settlement. This applies to rows with an owner; a redelivery takes
+  ownerless rows back and captures the turn again, as before.
+- The Core went away without an abort: the record stays in its owner's scope. A
+  turn that finds its own agent and turn key retained in another scope first joins
+  or starts that scope's recovery, within that scope's budget, and then hears
+  `duplicate-turn`. It is the same turn, so this is no wait for foreign work.
+- Cut off between two rows: the owner's own redelivery takes the rows back without
+  the record's digests if they are exactly this owner's, listed in the turn's plan
+  and unchanged since the capture (`updatedAt`, `versionCreatedAt` and
+  `epistemicStatusUpdatedAt`); the delete compares every column. An edited row and
+  a redelivery under another person key are still refused. KNOWN-GAP: a multi-row
+  live turn cut off between two rows therefore keeps its journal line until the
+  Core replays it under the key of the live capture.
 
 ### Bounds that close the capture recovery (RE-D163)
 

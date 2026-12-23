@@ -19,6 +19,15 @@ fn maintenance() -> EngineError {
 fn is_maintenance(error: &EngineError) -> bool {
     matches!(error, EngineError::NotAvailable { reason } if reason == "workspace-maintenance")
 }
+/// Whether an unsettled row still carries the one time its capture wrote into it: every
+/// edit, supersession and status change moves one of these.
+fn as_captured(row: &crate::contract::MemoryRow) -> bool {
+    let created = row.created_at.as_f64();
+    created.is_some()
+        && row.updated_at.as_f64() == created
+        && row.version_created_at.as_f64() == created
+        && row.epistemic_status_updated_at.as_f64() == Some(0.0)
+}
 impl CaptureWorker for CapturePipeline {
     fn inventory(&self, cancel: &Cancel) -> Result<(), EngineError> {
         // Directory entries only (RE-D162): which owner scopes retain a record, and what
@@ -67,11 +76,19 @@ impl CaptureWorker for CapturePipeline {
         context: &RequestContext,
         cancel: &Cancel,
     ) {
-        // Only this caller's own scope: join the attempt in flight or start the one attempt,
-        // and wait for it at most as long as the scope's own budget and the turn's own
-        // cancellation allow. Whatever comes of it, the turn goes on.
-        if let Ok(scope) = scope_of(context.agent_id.as_str(), &context.owner_user_id) {
-            if self.retained.concerns(&scope) {
+        // Only this caller's own scope, and one that retains this very turn from an earlier
+        // delivery under another person key: join the attempt in flight or start the one
+        // attempt, and wait for it at most as long as the scope's own budget and the turn's
+        // own cancellation allow. Whatever comes of it, the turn goes on.
+        if let Ok(own) = scope_of(context.agent_id.as_str(), &context.owner_user_id) {
+            let elsewhere = self
+                .admissions
+                .retained_elsewhere(turn, &own)
+                .unwrap_or_default();
+            for scope in std::iter::once(own).chain(elsewhere) {
+                if !self.retained.concerns(&scope) {
+                    continue;
+                }
                 let wait = cancel.limited_to(Instant::now() + self.scope_budget());
                 // A sweep in flight resumes nothing: after it the turn starts the one
                 // attempt that does (RE-D163).
@@ -548,6 +565,7 @@ impl CapturePipeline {
         // Once an ordinary invocation observes abort/timeout, do not resurrect it on open.
         // A recovery attempt's own bounded deadline instead leaves the work for a retry.
         if !recovery && (cancel.is_cancelled() || turn.cancel.is_cancelled()) {
+            self.acknowledge_committed(context, replay, &admission);
             abandon(&admission);
         }
         // RE-D156: a terminal failure closes the record; only listed transient ones keep it.
@@ -604,6 +622,32 @@ impl CapturePipeline {
             }
         }
         result
+    }
+    /// An abort between the last row's commit and its acknowledgement leaves a captured
+    /// turn that no redelivery could take over once its record is gone: its rows belong to
+    /// this owner, and the Core's journal replays the turn under another person key. Rows
+    /// that are committed are acknowledged whatever the caller does (as in
+    /// [`ReplayRows::on_rows_settled`]), so every redelivery hears `duplicate-turn`.
+    /// Ownerless rows stay pending: any redelivery takes them back and captures anew.
+    fn acknowledge_committed(
+        &self,
+        context: &RequestContext,
+        replay: &ReplayRows,
+        admission: &Admission<'_>,
+    ) {
+        let record = &admission.record;
+        // The result is set once every planned row was handled, before the record is saved.
+        let complete = record.phase == Phase::PostStore
+            && !record.rows.is_empty()
+            && record
+                .result
+                .as_ref()
+                .is_some_and(|result| result.reason.is_none());
+        if complete && row::owned_by(context) {
+            if let Err(error) = replay.on_rows_settled() {
+                self.warn(&error, CaptureLogStage::CapturePipeline, 1);
+            }
+        }
     }
     fn capture_inner(
         &self,
@@ -684,6 +728,7 @@ impl CapturePipeline {
             let store = self.store(context)?;
             let run = turn.run_id.as_deref().unwrap_or_default();
             // Validate the complete pending set before removing any existing row.
+            let mut redelivered = std::collections::BTreeMap::new();
             for id in &stale {
                 cancel.check()?;
                 if let Some(row) = store.get(id)? {
@@ -700,7 +745,10 @@ impl CapturePipeline {
                         && row.agent_id.is_empty()
                         && row.workspace_id.is_empty()
                         && row.workspace_key.is_empty();
-                    let owned = journal_digest
+                    // An aborted turn cleared its record and with it the digests (RE-D67).
+                    // Its redelivery then rests on the WAL plan and the row itself: still
+                    // this exact owner's, and as the capture wrote it.
+                    let owned = (journal_digest || as_captured(&row))
                         && !context.owner_user_id.is_empty()
                         && row.agent_id == context.agent_id.as_str()
                         && row.owner_user_id == context.owner_user_id
@@ -714,6 +762,9 @@ impl CapturePipeline {
                     {
                         return Err(StoreError::Corrupt.into());
                     }
+                    if owned && !journal_digest {
+                        redelivered.insert(id.clone(), row);
+                    }
                 }
             }
             for id in &stale {
@@ -724,6 +775,9 @@ impl CapturePipeline {
                             return Err(StoreError::Corrupt.into());
                         }
                         store.delete_capture_admission_row(&row)?;
+                    } else if let Some(validated) = redelivered.get(id) {
+                        // Every column is compared at the commit: a later edit stays.
+                        store.delete_capture_admission_row(validated)?;
                     } else {
                         store.delete_capture_replay_row(id, context.agent_id.as_str(), run)?;
                     }
