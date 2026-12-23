@@ -65,16 +65,19 @@ function crate(path) {
     }
   }
   const features = Object.fromEntries(Object.entries(entries('features')).map(([key, value]) => [key, strings(value)]));
-  const named = new Set(Object.values(features).flat().filter(item => item.startsWith('dep:')).map(item => item.slice(4)));
+  const implied = Object.values(features).flat();
+  const named = new Set(implied.filter(item => item.startsWith('dep:')).map(item => item.slice(4)));
   for (const dep of dependencies) if (dep.optional && !named.has(dep.key)) features[dep.key] ??= [`dep:${dep.key}`];
   const targets = tables.filter(table => ['test', 'bin', 'example', 'bench'].includes(table.name))
     .map(table => ({ name: strings(table.entries.name)[0], requires: strings(table.entries['required-features']) }));
-  return { name: strings(entries('package').name)[0], dir: path.slice(0, -'/Cargo.toml'.length), features, dependencies, targets };
+  const name = strings(entries('package').name)[0];
+  return { name, dir: path.slice(0, -'/Cargo.toml'.length), features, dependencies, targets };
 }
 
 const crates = new Map(readdirSync(`${root}crates`, { withFileTypes: true })
   .filter(entry => entry.isDirectory() && entry.name !== 'vendor')
-  .map(entry => crate(`crates/${entry.name}/Cargo.toml`)).map(item => [item.name, item]));
+  .map(entry => crate(`crates/${entry.name}/Cargo.toml`))
+  .map(item => [item.name, item]));
 
 // Cargo's feature unification for `cargo test -p <roots> --features <extra>`, over the workspace crates.
 function resolve(packages, roots, extra) {
@@ -162,9 +165,10 @@ test('the Linux shard passes its features to every Cargo test invocation of the 
   assert.match(workflow,
     /^      SHARD_FEATURES: \$\{\{ inputs\.os == 'ubuntu-24\.04' && matrix\.features \|\| '' \}\}$/m);
   const steps = workflow.split(/(?=^      - )/m);
+  const passed = /\n {10}if \[ -n "\$SHARD_FEATURES" \]; then args\+=\(--features "\$SHARD_FEATURES"\); fi\n/;
   for (const name of ['Build Rust library tests', 'Build Rust tests and examples', 'Run Rust package tests']) {
     const step = steps.find(text => text.startsWith(`      - name: ${name}\n`));
-    assert.match(step, /\n {10}if \[ -n "\$SHARD_FEATURES" \]; then args\+=\(--features "\$SHARD_FEATURES"\); fi\n/, name);
+    assert.match(step, passed, name);
   }
   for (const leg of rustShardMatrix().include) {
     assert.equal(leg.features, (linuxFeatures[leg.shard] ?? []).join(','), leg.shard);
@@ -182,7 +186,8 @@ test('nothing that ships is built with a test feature', () => {
       assert.ok(!TEST_ONLY.includes(feature.split('/').at(-1)), `${path}: default turns on ${feature}`);
     }
     for (const dep of item.dependencies.filter(d => !d.dev)) {
-      assert.deepEqual(dep.features.filter(f => TEST_ONLY.includes(f)), [], `${path}: ${dep.name} ships a test feature`);
+      const shipped = dep.features.filter(f => TEST_ONLY.includes(f));
+      assert.deepEqual(shipped, [], `${path}: ${dep.name} ships a test feature`);
     }
     for (const [feature, implied] of Object.entries(item.features)) {
       if (TEST_ONLY.includes(feature)) continue;
