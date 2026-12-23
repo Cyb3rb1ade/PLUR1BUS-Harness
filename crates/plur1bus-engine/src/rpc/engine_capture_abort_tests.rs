@@ -281,6 +281,45 @@ fn a_turn_cut_off_between_its_rows_takes_them_back_and_is_captured_whole() {
     }
 }
 
+/// Only the caller gives up; the host goes on answering, so nothing but the cancellation
+/// itself ends the turn. Wherever it falls between the first row's record and the second row,
+/// no part of the turn is reported as stored, and the redelivery captures it whole.
+#[test]
+fn a_turn_cancelled_between_its_rows_reports_nothing_as_stored() {
+    for at in 1..=40 {
+        let scratch = scratch();
+        let root = scratch.path();
+        let turn = live(root);
+        let (cancel, calls) = (turn.cancel.clone(), AtomicUsize::new(0));
+        let core = Arc::new(DyingCore {
+            inner: neo_host(root),
+            root: root.to_path_buf(),
+            plan: Box::new(move |root| {
+                let recorded = admission_files(root).iter().any(|file| {
+                    fs::read_to_string(file).is_ok_and(|record| !record.contains("\"rows\":{}"))
+                });
+                if recorded && calls.fetch_add(1, Ordering::SeqCst) + 1 == at {
+                    cancel.cancel();
+                }
+                Fate::Alive
+            }),
+            turn: None,
+            at_death: Mutex::new(None),
+            dead: AtomicBool::new(false),
+            replaced: AtomicBool::new(false),
+            next: Mutex::new(None),
+        });
+        let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
+        let first = capture(&engine, turn);
+        if first.get("reason").is_some() {
+            assert_eq!(first["stored"], 0, "{at}: {first}");
+        } else {
+            assert_eq!(first["stored"], 2, "{at}: {first}");
+        }
+        assert_drained_once(&format!("call {at}"), root, &engine, &journaled(root));
+    }
+}
+
 /// An ordinary `memory add` of a longer text is stored in many rows, so it is cut off
 /// between two of them far more easily than a short one.
 #[test]
@@ -410,7 +449,7 @@ fn a_row_changed_since_is_never_taken_back_or_written_anew() {
                 let id = change(root, &engine, changed);
                 let stored = |root: &Path| {
                     let mut all = rows(root, "agent");
-                    let at = all.iter().position(|row| row.id == id).expect("kept");
+                    let at = all.iter().position(|row| row.id == id).unwrap();
                     let row = serde_json::to_value(all.remove(at)).unwrap();
                     (row, all.into_iter().map(|row| row.text).collect::<Vec<_>>())
                 };
