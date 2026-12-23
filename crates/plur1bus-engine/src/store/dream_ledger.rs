@@ -14,6 +14,9 @@ use rusqlite::{
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+#[cfg(unix)]
+use rusqlite::FileControl;
+
 use crate::contract::{Cancel, EngineError, StoreError};
 
 use super::{
@@ -148,16 +151,82 @@ fn open(dir: &TrustedDirectory, name: &str, flags: OpenFlags) -> Result<Connecti
     if name == NATIVE {
         crate::rpc::seams::pause_fixture_step(dir.path(), "dream-native-opened")?;
     }
-    verify_open_identity(dir, name, identity)?;
+    verify_open_identity(&db, dir, name, identity)?;
     Ok(db)
 }
 
+/// Checks that `db` holds the file that had `identity` before SQLite opened the path.
+///
+/// Windows compares the file behind SQLite's own handle. Unix SQLite does not hand out its
+/// descriptor, so the path is compared with `identity` and SQLite is asked, before and after,
+/// whether the path still names the file it holds (`SQLITE_FCNTL_HAS_MOVED`). What is left of the
+/// window on Unix: the path would have to name SQLite's file at both questions and the earlier file
+/// at the comparison between them. SQLite also compares inode numbers without the device, and a
+/// locking style that records no inode always answers "not moved". Closing this needs an own VFS
+/// (RE-11, RY-B2 handoff).
 fn verify_open_identity(
+    db: &Connection,
     dir: &TrustedDirectory,
     name: &str,
     identity: (u64, u64),
 ) -> Result<(), StoreError> {
-    if regular_file_identity(&dir.open_file(name)?)? != identity {
+    let path_matches = || {
+        if regular_file_identity(&dir.open_file(name)?)? != identity {
+            return Err(StoreError::UntrustedPath);
+        }
+        Ok(())
+    };
+    #[cfg(unix)]
+    {
+        while_unmoved(db, path_matches)
+    }
+    #[cfg(windows)]
+    {
+        check_held_identity(db, identity)?;
+        path_matches()
+    }
+}
+
+/// Runs `check` between two questions to SQLite whether its database file has moved.
+#[cfg(unix)]
+fn while_unmoved(
+    db: &Connection,
+    check: impl FnOnce() -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    fn unmoved(db: &Connection) -> Result<(), StoreError> {
+        // Anything but a clear "no", a VFS without this query included, refuses.
+        let mut moved = 1;
+        match db.file_control(Some(rusqlite::MAIN_DB), FileControl::HasMoved(&mut moved)) {
+            Ok(()) if moved == 0 => Ok(()),
+            _ => Err(StoreError::UntrustedPath),
+        }
+    }
+    unmoved(db)?;
+    check()?;
+    unmoved(db)
+}
+
+#[cfg(windows)]
+fn check_held_identity(db: &Connection, identity: (u64, u64)) -> Result<(), StoreError> {
+    use std::os::windows::io::{BorrowedHandle, RawHandle};
+
+    let mut handle: RawHandle = std::ptr::null_mut();
+    // SAFETY: `db` is open and not shared for the whole call, the schema name is NUL-terminated, and
+    // for this opcode SQLite's Windows VFS writes one HANDLE into the pointed-to variable.
+    let code = unsafe {
+        rusqlite::ffi::sqlite3_file_control(
+            db.handle(),
+            c"main".as_ptr(),
+            rusqlite::ffi::SQLITE_FCNTL_WIN32_GET_HANDLE,
+            (&raw mut handle).cast(),
+        )
+    };
+    if code != rusqlite::ffi::SQLITE_OK || handle.is_null() {
+        return Err(StoreError::UntrustedPath);
+    }
+    // SAFETY: the connection owns the handle and outlives this borrow.
+    let held = unsafe { BorrowedHandle::borrow_raw(handle) }.try_clone_to_owned()?;
+    if regular_file_identity(&std::fs::File::from(held))? != identity {
         return Err(StoreError::UntrustedPath);
     }
     Ok(())
@@ -861,11 +930,129 @@ mod diary_tests {
         fs::write(root.path().join(LEGACY), []).unwrap();
         let dir = TrustedDirectory::open(root.path()).unwrap();
         let original = regular_file_identity(&dir.open_file(NATIVE).unwrap()).unwrap();
-        verify_open_identity(&dir, NATIVE, original).unwrap();
+        let db = connect(&dir, NATIVE);
+        verify_open_identity(&db, &dir, NATIVE, original).unwrap();
         assert!(matches!(
-            verify_open_identity(&dir, LEGACY, original),
+            verify_open_identity(&db, &dir, LEGACY, original),
             Err(StoreError::UntrustedPath)
         ));
+    }
+
+    fn native_database() -> (tempfile::TempDir, TrustedDirectory, (u64, u64)) {
+        let root = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        database_at(&root.path().join(NATIVE), 1);
+        let dir = TrustedDirectory::open(root.path()).unwrap();
+        let identity = regular_file_identity(&dir.open_file(NATIVE).unwrap()).unwrap();
+        (root, dir, identity)
+    }
+
+    fn database_at(path: &Path, version: i64) {
+        let db = Connection::open(path).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        secure_file(path).unwrap();
+    }
+
+    /// Opens as `open` does, on the directory's own spelling of the path.
+    fn connect(dir: &TrustedDirectory, name: &str) -> Connection {
+        Connection::open_with_flags(
+            dir.path().join(name),
+            OPEN | OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_untouched_database_passes_the_open_check() {
+        let (_root, dir, identity) = native_database();
+        let db = connect(&dir, NATIVE);
+        verify_open_identity(&db, &dir, NATIVE, identity).unwrap();
+        assert_eq!(version(&db).unwrap(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_database_renamed_or_replaced_after_the_open_is_refused() {
+        for replace in [false, true] {
+            let (root, dir, identity) = native_database();
+            let db = connect(&dir, NATIVE);
+            let path = root.path().join(NATIVE);
+            fs::rename(&path, root.path().join("aside")).unwrap();
+            if replace {
+                database_at(&path, 2);
+            }
+            let result = verify_open_identity(&db, &dir, NATIVE, identity);
+            assert!(
+                matches!(result, Err(StoreError::UntrustedPath)),
+                "replace={replace}: {result:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_connection_to_another_file_than_the_path_names_is_refused() {
+        // SQLite opens a substitute, and the original is back before the check: the path alone
+        // looks untouched.
+        let (root, dir, identity) = native_database();
+        let path = root.path().join(NATIVE);
+        fs::rename(&path, root.path().join("original")).unwrap();
+        database_at(&path, 2);
+        let db = connect(&dir, NATIVE);
+        assert_eq!(version(&db).unwrap(), 2);
+        fs::rename(&path, root.path().join("substitute")).unwrap();
+        fs::rename(root.path().join("original"), &path).unwrap();
+        assert_eq!(
+            regular_file_identity(&dir.open_file(NATIVE).unwrap()).unwrap(),
+            identity
+        );
+        let result = verify_open_identity(&db, &dir, NATIVE, identity);
+        assert!(
+            matches!(result, Err(StoreError::UntrustedPath)),
+            "{result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_database_moved_while_it_is_checked_is_refused() {
+        let (root, dir, _) = native_database();
+        let db = connect(&dir, NATIVE);
+        let result = while_unmoved(&db, || {
+            fs::rename(root.path().join(NATIVE), root.path().join("aside")).unwrap();
+            Ok(())
+        });
+        assert!(
+            matches!(result, Err(StoreError::UntrustedPath)),
+            "{result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_connection_that_cannot_say_whether_its_file_moved_is_refused() {
+        // An in-memory database has no file for SQLite to answer about.
+        let db = Connection::open_in_memory().unwrap();
+        let result = while_unmoved(&db, || Ok(()));
+        assert!(
+            matches!(result, Err(StoreError::UntrustedPath)),
+            "{result:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_connection_holding_another_file_than_the_checked_one_is_refused() {
+        let (root, dir, identity) = native_database();
+        verify_open_identity(&connect(&dir, NATIVE), &dir, NATIVE, identity).unwrap();
+        database_at(&root.path().join(LEGACY), 2);
+        // The path still names the original: only SQLite's handle tells the two apart.
+        let result = verify_open_identity(&connect(&dir, LEGACY), &dir, NATIVE, identity);
+        assert!(
+            matches!(result, Err(StoreError::UntrustedPath)),
+            "{result:?}"
+        );
     }
 
     #[cfg(unix)]
