@@ -959,7 +959,7 @@ apps/desktop/Cargo.lock: 6753b27bc88c6c980e62de8652f2c2b4b0fe94ce522df9970824161
 | cargo | tantivy-tokenizer-api | 0.5.0 | MIT |  |
 | cargo | tantivy | 0.24.2 | MIT | Paul Masurel <paul.masurel@gmail.com> |
 | cargo | tao-macros | 0.1.4 | MIT OR Apache-2.0 | Tauri Programme within The Commons Conservancy |
-| cargo | tao | 0.37.1 | Apache-2.0 | Tauri Programme within The Commons Conservancy, The winit contributors |
+| cargo | tao | 0.37.2 | Apache-2.0 | Tauri Programme within The Commons Conservancy, The winit contributors |
 | cargo | tap | 1.0.1 | MIT | Elliott Linder <elliott.darfink@gmail.com>, myrrlyn <self@myrrlyn.dev> |
 | cargo | tar | 0.4.46 | MIT OR Apache-2.0 | Alex Crichton <alex@alexcrichton.com> |
 | cargo | target-lexicon | 0.12.16 | Apache-2.0 WITH LLVM-exception | Dan Gohman <sunfish@mozilla.com> |
