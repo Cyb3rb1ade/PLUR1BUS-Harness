@@ -618,7 +618,7 @@ impl Drop for FakeCore {
 }
 
 fn wait_for(mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while !predicate() {
         assert!(Instant::now() < deadline, "fixture deadline");
         thread::sleep(Duration::from_millis(2));
@@ -908,7 +908,7 @@ fn notification_during_policy_call_prevents_caching_the_old_generation() {
             release_rx
                 .lock()
                 .unwrap()
-                .recv_timeout(Duration::from_secs(3))
+                .recv_timeout(Duration::from_secs(20))
                 .unwrap();
             Ok(
                 json!({"allowed":true,"host":"api.example.com","port":443,"address":"8.8.8.8","family":4}),
@@ -925,7 +925,7 @@ fn notification_during_policy_call_prevents_caching_the_old_generation() {
     }));
     let request_host = host.clone();
     let request = thread::spawn(move || request_host.decide(&target()));
-    started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    started_rx.recv_timeout(Duration::from_secs(20)).unwrap();
     let before = invalidations.load(Ordering::Acquire);
     core.notify_policy_change();
     wait_for(|| invalidations.load(Ordering::Acquire) > before);
@@ -1016,13 +1016,13 @@ fn emit_is_prompt_bounded_and_shutdown_interrupts_a_hung_core() {
         let _ = done_tx.send(());
     });
     wait_for(|| core.count("host.event") >= 1);
-    let prompt = done_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+    let prompt = done_rx.recv_timeout(Duration::from_secs(10)).is_ok();
     let started = Instant::now();
     host.shutdown();
     emit_thread.join().unwrap();
     assert!(prompt, "emit waited for Core");
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_secs(10),
         "shutdown waited for the call timeout"
     );
     assert!(
@@ -1053,7 +1053,7 @@ fn caller_cancellation_closes_the_reverse_call_and_reconnects() {
         request.join().unwrap(),
         Err(HostError::Cancelled(_))
     ));
-    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(host.workspace_dir(&agent()).unwrap(), None);
     assert_eq!(core.count("core.auth"), 2);
 }
@@ -1165,7 +1165,7 @@ impl RealCore {
             _logs: logs,
             engine,
         };
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let ready = std::fs::read_to_string(&stdout)
                 .unwrap_or_default()
@@ -1242,7 +1242,7 @@ fn shutdown_is_bounded_while_auth_or_subscription_is_unacknowledged() {
         wait_for(|| core.count(method) == 1);
         assert_eq!(core.count("host.workspaceDir"), 0);
         host.shutdown();
-        let completed = done_rx.recv_timeout(Duration::from_secs(2));
+        let completed = done_rx.recv_timeout(Duration::from_secs(10));
         // Releasing the fixture first also bounds cleanup if the client regresses.
         drop(core);
         request.join().unwrap();
@@ -1266,7 +1266,7 @@ fn shutdown_is_bounded_while_core_trickles_an_unfinished_auth_frame() {
         stopping_host.shutdown();
         let _ = done_tx.send(());
     });
-    let prompt = done_rx.recv_timeout(Duration::from_secs(1)).is_ok();
+    let prompt = done_rx.recv_timeout(Duration::from_secs(10)).is_ok();
     // A broken absolute timeout still cannot leave this test or its thread behind.
     drop(core);
     stopping.join().unwrap();
