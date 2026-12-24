@@ -147,7 +147,9 @@ fn rs2_7c_an_application_confirmed_before_the_chat_was_asked_is_finished() {
     }
 }
 
+#[cfg(feature = "testkit")]
 struct Both([Arc<Store>; 2]);
+#[cfg(feature = "testkit")]
 impl ReadStores for Both {
     fn sources(&self, _: &RequestContext) -> Result<Vec<ReadSource>, StoreError> {
         let private = |store: &Arc<Store>| ReadSource {
@@ -159,6 +161,7 @@ impl ReadStores for Both {
     }
 }
 /// The fixture's ledger after a restart, with the new card in a second table, as in another namespace.
+#[cfg(feature = "testkit")]
 fn apart(f: &Fixture) -> recovery_cases::Reopened {
     let mut parts = recovery_cases::reopen(f.root.path(), true);
     let base = f.root.path().join("store");
