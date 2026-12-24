@@ -55,6 +55,30 @@ impl TombstoneMask {
         self.masks_id(field("id"), field("agentId"), field("storedBy"))
     }
 
+    /// Whether any source of a REM pattern is blocked. The registry of the pattern's own agent
+    /// decides; `agent` stands in for a record that names none. Name and description cannot be
+    /// cleaned in part, so one blocked source drops the whole pattern.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::masks`].
+    pub fn masks_pattern(
+        &self,
+        pattern: &serde_json::Value,
+        agent: &str,
+    ) -> Result<bool, StoreError> {
+        let owner = pattern["agentId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(agent);
+        for member in pattern["memberIds"].as_array().into_iter().flatten() {
+            if self.masks_id(member.as_str().unwrap_or_default(), owner, "")? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// A mask over the same base with nothing resolved yet: a second, fresh snapshot.
     #[must_use]
     pub fn refreshed(&self) -> Self {
