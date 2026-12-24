@@ -3160,3 +3160,40 @@ fn dreams_status_replays_the_typescript_durable_projection() {
     let status = core.call(2, "engine.dreams.status", json!({}));
     assert_eq!(status["result"], fixture["expected"], "{status}");
 }
+
+/// The engine installs no logger: what fails while it serves reaches the operator through the
+/// content-free records on stderr. No core listens for the engine's host requests here, so the
+/// capture's identity lookup fails and the turn is not stored.
+#[test]
+fn a_failed_capture_is_named_on_stderr() {
+    let _serial = process_test();
+    let home = first_write_home(false);
+    let mut engine = EngineProcess::start_with_seam(home.path(), "flat-embedder");
+    let mut peer = core_peer(&engine, home.path());
+    let (_, method, params, _) = first_writes().remove(1);
+    let reply = peer.call(2, method, params);
+    let id = reply["result"]["id"].as_str().expect("capture receipt");
+    peer.set_read_timeout(Duration::from_secs(10));
+    let settled = call_skipping_events(
+        &mut peer,
+        3,
+        "engine.capture.wait",
+        &json!({"id":id,"timeoutMs":9_000}),
+    );
+    assert_eq!(settled["result"]["stored"], 0, "{settled}");
+    drop(peer);
+    engine.close_stdin();
+    assert!(engine.wait_for_exit().success());
+    let stderr = engine.stderr();
+    let failed = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|record| record["event"] == "engine.capture.failed")
+        .unwrap_or_else(|| panic!("no capture record; {settled}; stderr: {stderr}"));
+    assert_eq!(failed["source"]["id"], "engine");
+    assert_eq!(failed["attrs"]["operation"], "capture-pipeline", "{failed}");
+    assert_eq!(failed["attrs"]["reason"], "host-failure", "{failed}");
+    for private in ["blue labels", "parity-direct", "lancedb"] {
+        assert!(!stderr.contains(private), "{private}: {stderr}");
+    }
+}

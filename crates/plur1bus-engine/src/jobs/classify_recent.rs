@@ -107,7 +107,7 @@ impl JobBody for ClassifyRecent {
                 Ok(kind) => kind,
                 Err(_) => {
                     cancel.check()?;
-                    log::warn!("classify-recent: completion failed");
+                    crate::rpc::diagnostics::degraded("jobs", "classify-completion-failed");
                     errors += 1;
                     continue;
                 }

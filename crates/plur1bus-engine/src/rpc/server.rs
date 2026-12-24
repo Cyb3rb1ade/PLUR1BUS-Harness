@@ -1672,15 +1672,14 @@ pub(super) fn serve_with_options(
     // The pin initializes fresh bases on process startup so an empty home can still be backed up
     // (RE-D175). Keep library construction read-only. A base failure is reported by operations.
     if let Some(base) = &options.store_base {
-        if let Err(error) = crate::store::schema_version::initialize_base(
+        if crate::store::schema_version::initialize_base(
             base,
             &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             crate::CRATE_VERSION,
-        ) {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "plur1bus-engine: store base not initialized ({error})"
-            );
+        )
+        .is_err()
+        {
+            diagnostics::degraded("store", "base-not-initialized");
         }
     }
     if let Some(restore) = &options.restore {

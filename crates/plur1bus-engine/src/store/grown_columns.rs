@@ -204,7 +204,7 @@ pub(super) fn note_rounding(
         .get_or_insert_with(HashSet::new)
         .insert(table.to_path_buf());
     if first {
-        log::warn!("store: halfLifeDays is rounded to whole days on a grown table");
+        log::info!("store: halfLifeDays is rounded to whole days on a grown table");
     }
     first
 }

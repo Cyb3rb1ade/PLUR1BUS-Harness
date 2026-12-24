@@ -208,7 +208,7 @@ impl JobBody for ReminderDispatch {
                         saved = count == 1;
                         break;
                     }
-                    Err(_) => log::warn!("reminder-dispatch: status write failed"),
+                    Err(_) => crate::rpc::diagnostics::degraded("reminders", "status-write-failed"),
                 }
             }
             unsettled += usize::from(!saved);
