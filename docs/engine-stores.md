@@ -2699,8 +2699,8 @@ first compares the turn's rows with the digests in the record:
 
 If any of this fails, the record stays and its scope is marked, but never past the
 seven days: an expired record is discarded even if its rows could not be released.
-Killed half way, the next start resumes the record. Ownerless rows are left as they are, because
-any redelivery takes those back itself. A policy revocation keeps its own rule
+Killed half way, the next start resumes the record. Ownerless rows are left as they are: until
+the turn is acknowledged, any redelivery takes those back itself, and after that it is a duplicate. A policy revocation keeps its own rule
 (rows stay, the entry is released).
 
 What a repetition does with planned rows it finds (`capture::replayed`), be it a
