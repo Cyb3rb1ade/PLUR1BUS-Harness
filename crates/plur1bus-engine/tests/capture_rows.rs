@@ -63,6 +63,27 @@ fn duplicate_threshold_uses_the_pinned_native_distance_score() {
     }
 }
 
+/// The search is narrowed by a distance, and no distance the score accepts may fall outside.
+#[test]
+fn the_search_reaches_every_distance_the_score_accepts() {
+    for threshold in [
+        -1.0, 0.0, 0.1, 0.2, 0.5, 0.7, 0.9, 0.95, 0.99, 0.999_999, 1.0,
+    ] {
+        let end = dedupe::too_far(threshold);
+        let mut distance = end;
+        for _ in 0..8 {
+            let score = dedupe::distance_to_score(Some(f64::from(distance)));
+            assert!(
+                end.is_infinite() || !dedupe::score_is_duplicate(score, threshold),
+                "{threshold} {distance}"
+            );
+            distance = distance.next_up();
+        }
+    }
+    // Nothing is a duplicate above 1, and the range stays one a search takes.
+    assert!(dedupe::too_far(1.01) >= 0.0);
+}
+
 #[test]
 fn chunk_decider_answer_threshold_and_defaults_equal_node() {
     let fixture: serde_json::Value =

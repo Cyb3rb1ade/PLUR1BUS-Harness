@@ -433,11 +433,8 @@ fn compose(
     let embedder = engine.embedding.pipeline_embedder();
     let policy = workspace_capture_policy(base);
     let mood = engine.mood.pool();
-    let reminders = Arc::new(ReminderStore::new(
-        host.clone(),
-        writer.clone(),
-        embedder.clone(),
-    ));
+    let reminders = ReminderStore::new(host.clone(), writer.clone(), embedder.clone());
+    let reminders = Arc::new(reminders.with_reads(base, engine.live_stores.clone()));
     let classifier = Arc::new(
         NativeCaptureClassifier::new(
             host.clone(),
@@ -457,7 +454,8 @@ fn compose(
         classifier,
         policy.clone(),
     )?
-    .with_compactor(compactor.clone());
+    .with_compactor(compactor.clone())
+    .with_sources(engine.live_stores.clone());
     // As at the pin, Neo state exists only when Neo is enabled. The pin creates the root on
     // its first write, the native hook pins an existing one. Opening the hook recovers
     // nothing; its prepared plans are inventoried with the admissions below.

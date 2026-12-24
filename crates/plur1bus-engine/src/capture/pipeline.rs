@@ -16,6 +16,7 @@ use crate::contract::{
     TurnRecord,
 };
 use crate::embedding::{batch::validate_vectors, EmbeddingProvider};
+use crate::ops::memory::ReadStores;
 use crate::store::{
     fragment_compactor::FragmentCompactor, identity::identity_id, Store, StorePool,
 };
@@ -23,11 +24,12 @@ use crate::store::{
 use super::accept::CaptureWorker;
 use super::chunking::{self, ExpansionMode, PreparedCapture, StorageDecision};
 use super::epistemic_cutoff::ensure_cutoff;
+use super::known_text::KnownText;
 use super::logging::{CaptureLogSink, CaptureLogStage, SafeCaptureLog, StandardCaptureLog};
 use super::replay_guard::ReplayRows;
 use super::result::counts;
 use super::shared_scope::CapturePolicy;
-use super::{batch, dedupe, row_builder};
+use super::{batch, row_builder};
 
 #[path = "pipeline_capture.rs"]
 mod capture;
@@ -77,6 +79,8 @@ pub struct CapturePipeline {
     compactor: Option<Arc<FragmentCompactor>>,
     /// RS1c (R-CAP-8): the Neo embedding drains, after the answers.
     drains: Arc<super::drain_lane::Lane>,
+    /// Every table a request reads, for whether it could read a card with the same text.
+    sources: Option<Arc<dyn ReadStores>>,
 }
 
 impl CapturePipeline {
@@ -133,6 +137,7 @@ impl CapturePipeline {
             foreign: std::sync::atomic::AtomicUsize::new(0),
             compactor: None,
             drains: Arc::default(),
+            sources: None,
         })
     }
 
@@ -212,6 +217,12 @@ impl CapturePipeline {
     #[must_use]
     pub fn with_compactor(mut self, compactor: Arc<FragmentCompactor>) -> Self {
         self.compactor = Some(compactor);
+        self
+    }
+    /// Name the tables requests read from. Without them the agent's own table answers alone.
+    #[must_use]
+    pub fn with_sources(mut self, sources: Arc<dyn ReadStores>) -> Self {
+        self.sources = Some(sources);
         self
     }
     /// Supply a content-free diagnostic sink for this engine's capture work.

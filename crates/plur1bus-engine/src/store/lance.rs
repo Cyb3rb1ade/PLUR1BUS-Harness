@@ -971,18 +971,6 @@ impl Store {
     ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
         self.search_where(vector, limit, filter.to_sql())
     }
-    /// Capture's exact duplicate acquisition. Ordinary search/filter semantics are unchanged.
-    pub fn search_capture_duplicates(
-        &self,
-        vector: &[f32],
-        limit: usize,
-    ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
-        self.search_where(
-            vector,
-            limit,
-            super::filter::CAPTURE_DUPLICATE_FILTER.to_owned(),
-        )
-    }
     fn search_where(
         &self,
         vector: &[f32],

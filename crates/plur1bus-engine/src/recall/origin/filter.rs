@@ -373,6 +373,20 @@ impl OriginFilter {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether the check is applied to this surface, not only counted.
+    pub(crate) fn is_active(&self) -> bool {
+        self.mode == Mode::Active
+    }
+
+    /// Read the imported verdicts now, where the check is applied. They are read when a card needs them,
+    /// and a file that cannot be read is logged; an entry that must not tell whether there was a card
+    /// asks for them first.
+    pub(crate) fn read_verdicts_first(&self) {
+        if self.is_active() {
+            let _ = self.imported();
+        }
+    }
+
     /// Name the tables of this request. Until this call a table answers for itself alone.
     pub(crate) fn attach(&self, sources: RequestTables) {
         // The first call wins; an entry leases its tables once.
@@ -899,6 +913,11 @@ impl OriginFilter {
         #[cfg(test)]
         reports::push(line);
     }
+}
+
+/// Whether a `{entry, score}` wrapper holds a card of another chat to which the check is applied.
+pub(crate) fn is_foreign(wrapper: &Value) -> bool {
+    Verdict::deserialize(&wrapper[MARK]).is_ok_and(Verdict::foreign)
 }
 
 /// Lower a score by a weight below one. A negative score (cosine, some rerankers) times a small weight

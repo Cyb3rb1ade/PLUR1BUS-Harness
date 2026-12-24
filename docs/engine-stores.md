@@ -2699,8 +2699,8 @@ first compares the turn's rows with the digests in the record:
 
 If any of this fails, the record stays and its scope is marked, but never past the
 seven days: an expired record is discarded even if its rows could not be released.
-Killed half way, the next start resumes the record. Ownerless rows are left as they are, because
-any redelivery takes those back itself. A policy revocation keeps its own rule
+Killed half way, the next start resumes the record. Ownerless rows are left as they are: until
+the turn is acknowledged, any redelivery takes those back itself, and after that it is a duplicate. A policy revocation keeps its own rule
 (rows stay, the entry is released).
 
 What a repetition does with planned rows it finds (`capture::replayed`), be it a
@@ -3741,6 +3741,18 @@ The merged card keeps the chat and, if one of its sources is confidential or has
 A merge or conflict receipt that is already there is finished without that question, because an open one blocks every later merge. Its card names the chat only if both sources certainly share it, otherwise it gets the empty text; it keeps a strict level all the same, and counts as confidential if a source lies in another table.
 
 A shared copy has the chat and the level of its original, whose text it has. The copy of an old card gets the empty text, never NULL, because a copy is a new card. The key names a peer or a group, and other people read the shared table: it is a note for the origin check and in no answer, refusal, event, log line or archive. Copies made before this keep the empty text. In `active` a copy with a chat is served in that chat only, to everybody who may read the shared table and asks there; whether sharing should let a card out of its chat is not decided.
+
+### When a text counts as stored already (RS2-7d)
+
+Capture drops a text whose vector is as near to an active card as `duplicateThreshold` asks. Such a card does not count if it was certainly made in another chat than the one that speaks: each chat keeps what was said in it, once. Both chats have to be known. A card without a chat, one from before the origin columns and a request without a proved chat count as before, so an old card does not make every text come twice. The role of the speaker is not compared. `recall::origin::elsewhere` is the one place that says when two chats are different. The direct chats of one person, such as the terminal and Telegram, are two chats there until the owner has decided otherwise.
+
+One scan of the table finds the cards that are near enough, the nearest 640 at most, and reads only their ids and chats. In `active` the cards that remain are read whole. If none of 640 cards with the same text counts, the text is stored.
+
+In `active` a card also counts only if the speaker's request could read it: alive, not forgotten, allowed by the ACL and kept by the origin check. What was just said can therefore always be found, and `skipped` does not tell of a card the speaker may not know. If the check cannot answer, the text is stored. **When a store is switched from `shadow` to `active`**, a text that `shadow` skipped because of a card without a chat cannot be found until it is said again.
+
+A reminder has a key of agent, workspace, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. In `shadow` a reminder with the same key counts from any chat, as before. In `active` the rule for cards applies to it.
+
+The normal store path finds duplicates by the same rule and proposes only cards for a merge that a fact of this request may be folded into. In `active` recall keeps the card of the asking chat of two that say nearly the same, wherever it ranked. `memory.propose` answers for a card that is held back as for one that does not exist, whatever text is proposed, and leaves no file, event or log line that a missing card would not leave.
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 
