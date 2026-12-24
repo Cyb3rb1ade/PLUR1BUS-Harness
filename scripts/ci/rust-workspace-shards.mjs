@@ -79,6 +79,28 @@ export function rustShardMatrix() {
   return { include };
 }
 
+// The Windows engine tests take up to 30 minutes in one job, so Windows runs them as two jobs on two runners:
+// `lib` holds the library tests (the isolation filters alone first), `integration` every binary and test target.
+export const windowsEngineParts = ['lib', 'integration'];
+
+export function windowsShardMatrix() {
+  const include = rustShardMatrix().include.flatMap(leg => leg.shard === 'engine'
+    ? windowsEngineParts.map(part => ({ ...leg, part }))
+    : [leg]);
+  return { include };
+}
+
+// The two parts select `--lib` and `--bins --test '*'`. A new test bundle is a `test` target and lands in the
+// second one by itself; a testable target of another kind would be run by neither, so it fails here.
+export function verifyEngineTargets(metadata) {
+  const engine = metadata.packages.find(pkg => pkg.name === 'plur1bus-engine');
+  if (!Array.isArray(engine?.targets)) throw new Error('Cargo metadata must name the engine targets');
+  const stray = engine.targets
+    .filter(target => target.test && !['lib', 'bin', 'test'].includes(target.kind.join(',')))
+    .map(target => `${target.kind.join(',')} ${target.name}`);
+  if (stray.length) throw new Error(`engine targets no Windows engine part runs: ${stray.join('; ')}`);
+}
+
 export function verifyPartition(metadata, partition = groups) {
   const members = new Set(metadata.workspace_members);
   const known = new Set(metadata.packages.filter(pkg => members.has(pkg.id)).map(pkg => pkg.name));
@@ -116,6 +138,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   } else {
     const metadata = JSON.parse(execFileSync('cargo', args, { cwd, encoding: 'utf8' }));
     const count = verifyPartition(metadata);
+    verifyEngineTargets(metadata);
     console.log(`Rust test shards cover all ${count} workspace packages exactly once; doctests run separately`);
   }
 }
