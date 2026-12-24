@@ -5,9 +5,18 @@
 //! The list is read from the plugin's history (tags v1.0.0 to v7.29.3): every baseline column
 //! except `id`, `text`, `vector`, `importance`, `category` and `createdAt` was appended by some
 //! version, with the literal kind recorded here. Nothing else is accepted.
-use crate::contract::StoreError;
+use crate::contract::{MemoryRow, StoreError};
 use arrow_schema::{DataType, Field, Schema};
 use serde_json::Value;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::{Mutex, PoisonError},
+};
+
+/// The one `Int64` column that fractions are computed for: retrieval reinforcement multiplies
+/// it. It is rounded, not refused, so that the write around it is not lost.
+const HALF_LIFE: &str = "halfLifeDays";
 
 /// Appended with an integer literal.
 const INTEGER: [&str; 24] = [
@@ -111,8 +120,9 @@ fn integer_name(name: &str) -> Option<&'static str> {
         .find(|column| *column == name)
 }
 
-/// The whole number `value` stands for in the `Int64` column `name`. A fraction is refused by
-/// name: it is never cut off or rounded.
+/// The whole number `value` stands for in the `Int64` column `name`. A fraction in
+/// `halfLifeDays` is rounded to the nearest day, at least one; this is the only place that
+/// rounds. In every other column a fraction is refused by name and never cut off.
 pub(super) fn integer(name: &str, value: &Value) -> Result<i64, StoreError> {
     let column = integer_name(name).ok_or(StoreError::Corrupt)?;
     if let Some(flag) = value.as_bool().filter(|_| column == CONFIRMED) {
@@ -124,14 +134,25 @@ pub(super) fn integer(name: &str, value: &Value) -> Result<i64, StoreError> {
     let number = value.as_f64().ok_or(StoreError::Corrupt)?;
     // Above 2^53 a float no longer stands for one whole number.
     const EXACT: f64 = 9_007_199_254_740_992.;
-    if number.fract() != 0. {
-        return Err(StoreError::FractionalValue { column });
-    }
     if number.abs() > EXACT {
         return Err(StoreError::InvalidInput);
     }
+    let number = match number.fract() == 0. {
+        true => number,
+        false if column == HALF_LIFE => number.round().max(1.),
+        false => return Err(StoreError::FractionalValue { column }),
+    };
     #[allow(clippy::cast_possible_truncation, reason = "whole and within 2^53")]
     Ok(number as i64)
+}
+
+/// The literal that compares a stored number: a whole number without a decimal point. Lance
+/// refuses a decimal literal against an `Int64` column, and takes a whole one for `Float64`.
+pub(super) fn sql_number(number: &serde_json::Number) -> String {
+    // `f64` displays a whole value without a point.
+    number
+        .as_f64()
+        .map_or_else(|| number.to_string(), |value| value.to_string())
 }
 
 /// The update literal for a patch of `column`, where the column's storage asks for another one
@@ -147,6 +168,53 @@ pub(super) fn patch_literal(
         }
         _ => Ok(None),
     }
+}
+
+fn half_life_is_integer(schema: &Schema) -> bool {
+    schema
+        .field_with_name(HALF_LIFE)
+        .is_ok_and(|field| field.data_type() == &DataType::Int64)
+}
+
+/// `row` with the half-life this table will hold, for whoever compares it with a stored row.
+pub(super) fn fitted(schema: &Schema, mut row: MemoryRow) -> Result<MemoryRow, StoreError> {
+    if half_life_is_integer(schema) {
+        let days = integer(HALF_LIFE, &Value::Number(row.half_life_days.clone()))?;
+        #[allow(clippy::cast_precision_loss, reason = "within 2^53")]
+        let days = serde_json::Number::from_f64(days as f64);
+        row.half_life_days = days.ok_or(StoreError::InvalidInput)?;
+    }
+    Ok(row)
+}
+
+/// Say once per table and process that half-lives are rounded there. The line names neither
+/// the table nor a value. Returns whether it was written.
+pub(super) fn note_rounding(
+    table: &Path,
+    schema: &Schema,
+    half_lives: impl IntoIterator<Item = f64>,
+) -> bool {
+    static NOTED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+    if !half_life_is_integer(schema) || !half_lives.into_iter().any(|days| days.fract() != 0.) {
+        return false;
+    }
+    let first = NOTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashSet::new)
+        .insert(table.to_path_buf());
+    if first {
+        log::warn!("store: halfLifeDays is rounded to whole days on a grown table");
+    }
+    first
+}
+
+/// Whether the current plugin appends this baseline column to a table that lacks it.
+pub(crate) fn appendable(name: &str) -> bool {
+    name == CONFIRMED
+        || [&INTEGER[..], &DECIMAL[..], &TEXT[..]]
+            .iter()
+            .any(|list| list.contains(&name))
 }
 
 /// The literal for `confirmed`, which is a number where the database adapter added it.

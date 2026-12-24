@@ -62,9 +62,15 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
         if !columns.whole_numbers_only.is_empty() {
             let _ = writeln!(
                 out,
-                "      {}: stored as whole numbers, a fraction is refused on write \
-                 (store-fractional-value); widening to decimals is not available yet",
+                "      {}: stored in whole days, a fraction is rounded to whole days (at least 1)",
                 columns.whole_numbers_only.join(", ")
+            );
+        }
+        if facts.remedy.is_some() {
+            let _ = writeln!(
+                out,
+                "      missing columns: open this store once for writing with the current plugin \
+                 (7.29.3), which appends them, then verify again"
             );
         }
         if !columns.unknown.is_empty() {

@@ -490,7 +490,7 @@ fn columns_appended_by_a_migration_are_ok_and_the_grown_form_is_named() {
     );
     let human = envelope["human"].as_str().unwrap();
     assert!(human.contains("grown form: 2 baseline columns"), "{human}");
-    assert!(human.contains("store-fractional-value"), "{human}");
+    assert!(human.contains("rounded to whole days"), "{human}");
 }
 
 #[test]
@@ -512,6 +512,32 @@ fn a_column_appended_in_an_unproven_form_is_named() {
     assert_eq!(found["status"], "schema-mismatch", "{found}");
     let column = find(&found["columns"]["mismatched"], "column", "memoryStrength");
     assert_eq!(column["problem"], "type");
+}
+
+/// A table that lacks columns the current plugin appends is refused, and the report names the
+/// way out. A lost column that no plugin version appends has none.
+#[test]
+fn missing_columns_that_the_current_plugin_appends_name_the_way_out() {
+    for (column, remedy) in [
+        ("validFrom", json!("open-once-with-current-plugin")),
+        ("category", Value::Null),
+    ] {
+        let installed = installed();
+        installed.with_table(FRESH_AGENT, |table| async move {
+            table.drop_columns(&[column]).await.unwrap();
+        });
+        let (exit, envelope, _) = verify(&[&"--root", &installed.target]);
+        assert_eq!(exit, 1);
+        let found = store(&envelope, ALPHA);
+        assert_eq!(found["status"], "schema-mismatch", "{found}");
+        assert_eq!(found["remedy"], remedy, "{column}: {found}");
+        let human = envelope["human"].as_str().unwrap();
+        assert_eq!(
+            human.contains("once for writing with the current plugin"),
+            !remedy.is_null(),
+            "{column}: {human}"
+        );
+    }
 }
 
 #[test]

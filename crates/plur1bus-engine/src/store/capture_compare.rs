@@ -35,7 +35,16 @@ impl Store {
                     vector.len()
                 ));
             } else {
-                terms.push(format!("{column} = {}", scalar(value)?));
+                let literal = match value {
+                    Value::Number(number) => super::super::grown_columns::sql_number(number),
+                    // A number where the database adapter added the column.
+                    Value::Bool(flag) if column == "confirmed" => {
+                        super::super::grown_columns::confirmed_literal(&self.schema, *flag)
+                            .to_owned()
+                    }
+                    other => scalar(other)?,
+                };
+                terms.push(format!("{column} = {literal}"));
             }
         }
         while terms.len() > 1 {

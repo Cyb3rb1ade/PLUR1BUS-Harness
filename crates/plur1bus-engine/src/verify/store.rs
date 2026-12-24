@@ -101,6 +101,9 @@ pub(super) struct Facts {
     pub vector_dimension: Option<u64>,
     pub embedding_identity: Identity,
     pub columns: Columns,
+    /// What makes a refused table readable, where something does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remedy: Option<&'static str>,
 }
 
 impl Facts {
@@ -111,6 +114,7 @@ impl Facts {
             vector_dimension: None,
             embedding_identity: Identity::without_values("missing"),
             columns: Columns::default(),
+            remedy: None,
         }
     }
 }
@@ -146,6 +150,15 @@ fn inspect_here(directory: &Path) -> Facts {
         Err(StoreError::Corrupt) => "corrupt",
         Err(_) => "unreadable",
     };
+    // Only where nothing but columns the plugin would append is missing.
+    let columns = &facts.columns;
+    if facts.status == "schema-mismatch"
+        && columns.mismatched.iter().all(|mismatch| {
+            mismatch.problem == "missing" && grown_columns::appendable(&mismatch.column)
+        })
+    {
+        facts.remedy = Some("open-once-with-current-plugin");
+    }
     facts
 }
 
@@ -302,6 +315,7 @@ async fn read(directory: &Path) -> Result<Facts, ()> {
         vector_dimension: Some(dimension),
         embedding_identity,
         columns,
+        remedy: None,
     })
 }
 

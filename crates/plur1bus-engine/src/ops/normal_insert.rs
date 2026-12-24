@@ -114,7 +114,9 @@ fn prepare(
         .ordinary(&id, &vector, prepared_at, &encoding, cancel)?
         .into_row()?;
     state::bounded_row(&row, cancel)?;
-    Ok(crate::store::row::persisted_projection(&row)?)
+    Ok(crate::store::row::persisted_projection(
+        &plan.store.fitted(row)?,
+    )?)
 }
 impl SavedInsert {
     fn check(&self, plan: &NormalCandidatePlan, cancel: &Cancel) -> Result<(), EngineError> {

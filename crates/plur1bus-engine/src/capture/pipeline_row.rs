@@ -96,7 +96,8 @@ impl CapturePipeline {
         row.core_memory_reason = dynamics.core_memory_reason;
         row.version_created_at = now.into();
         row.updated_at = now.into();
-        Ok(row)
+        // Its digest must be the digest of the stored row.
+        Ok(self.stores.get(context.agent_id.as_str())?.fitted(row)?)
     }
 }
 

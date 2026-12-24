@@ -74,6 +74,7 @@ impl NormalMergeOrigin {
         ctx: &RequestContext,
         config: &Value,
         dirs: (&TrustedDirectory, &TrustedDirectory),
+        store: &crate::store::Store,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         if !matches!(self.version, 1 | 2)
@@ -119,11 +120,13 @@ impl NormalMergeOrigin {
             return Err(StoreError::Corrupt.into());
         }
         let expected = Record {
-            row: crate::store::row::persisted_projection(&expected.into_row()?)?,
+            row: crate::store::row::persisted_projection(&store.fitted(expected.into_row()?)?)?,
             sharing: None,
         };
         if !expected.same(&MemoryRecord {
-            row: crate::store::row::persisted_projection(&request.replacement)?,
+            row: crate::store::row::persisted_projection(
+                &store.fitted(request.replacement.clone())?,
+            )?,
             sharing: None,
         })? {
             return Err(StoreError::Corrupt.into());

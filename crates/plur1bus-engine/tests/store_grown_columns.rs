@@ -173,23 +173,59 @@ fn whole_numbers_are_written_and_the_table_keeps_its_form() {
     }
 }
 
+/// `halfLifeDays` in an integer column is rounded to the nearest whole day, at least one, for
+/// an upsert and for a patch alike. A decimal column keeps the value.
 #[test]
-fn a_fraction_for_an_integer_column_is_refused_by_name_and_changes_nothing() {
+fn half_life_is_stored_in_whole_days_where_the_column_is_an_integer() {
+    let built = built();
+    for table in &built.tables {
+        let store = built.open(&table.path, OpenMode::ReadWrite).unwrap();
+        let before = schema_text(&store);
+        let decimal = table.stage.starts_with("v7");
+        for (given, whole) in [(40.5, 41.), (40.4, 40.), (0.2, 1.), (600., 600.)] {
+            let expected = if decimal { given } else { whole };
+            let patch = RowPatch {
+                half_life_days: Some(given),
+                ..Default::default()
+            };
+            store.patch(ID_NEW, &patch).unwrap();
+            let row = store.get(ID_NEW).unwrap().unwrap();
+            assert_eq!(
+                row.half_life_days.as_f64(),
+                Some(expected),
+                "{} patch {given}",
+                table.stage
+            );
+            let mut row = row;
+            row.half_life_days = serde_json::Number::from_f64(given).unwrap();
+            store.upsert(&[row]).unwrap();
+            assert_eq!(
+                store.get(ID_NEW).unwrap().unwrap().half_life_days.as_f64(),
+                Some(expected),
+                "{} upsert {given}",
+                table.stage
+            );
+        }
+        assert_eq!(schema_text(&store), before, "{}", table.stage);
+    }
+}
+
+#[test]
+fn a_fraction_for_another_integer_column_is_refused_by_name_and_changes_nothing() {
     let built = built();
     let table = built.table("stock");
     let store = built.open(&table.path, OpenMode::ReadWrite).unwrap();
     let before = store.get(ID_NEW).unwrap().unwrap();
-    let half = serde_json::Number::from_f64(40.5).unwrap();
     let refused = Err(StoreError::FractionalValue {
-        column: "halfLifeDays",
+        column: "retrievalCount",
     });
     let patch = RowPatch {
-        half_life_days: Some(40.5),
+        retrieval_count: Some(1.5),
         ..Default::default()
     };
     assert_eq!(store.patch(ID_NEW, &patch), refused);
     let mut row = before.clone();
-    row.half_life_days = half;
+    row.retrieval_count = serde_json::Number::from_f64(1.5).unwrap();
     assert_eq!(store.upsert(&[row]), refused);
     let after = store.get(ID_NEW).unwrap().unwrap();
     assert_eq!(

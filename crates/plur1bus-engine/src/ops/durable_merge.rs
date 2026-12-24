@@ -240,12 +240,14 @@ impl NativeMerge {
                 CaptureJournal::guard_non_merge_pending(dir, cancel)?;
                 super::conflict_application_state::guard_pending(dir, cancel)?;
                 self.private(&request.source, ctx)?;
+                let store = self.selected_store(ctx, &request.identity)?;
                 let replacement = Record {
-                    row: crate::store::row::persisted_projection(&request.replacement)?,
+                    row: crate::store::row::persisted_projection(
+                        &store.fitted(request.replacement.clone())?,
+                    )?,
                     sharing: None,
                 };
                 self.private(&replacement.record(), ctx)?;
-                let store = self.selected_store(ctx, &request.identity)?;
                 let key = effective_key(request);
                 let identity = protocol::identity(
                     ctx.agent_id.as_str(),
@@ -358,7 +360,14 @@ impl NativeMerge {
                     if let Some(origin) = &saved.normal_origin {
                         let config = serde_json::to_value(self.reader.context.host().config())
                             .map_err(|_| StoreError::Corrupt)?;
-                        origin.validate(request, ctx, &config, (&workspace, &base), cancel)?;
+                        origin.validate(
+                            request,
+                            ctx,
+                            &config,
+                            (&workspace, &base),
+                            &store,
+                            cancel,
+                        )?;
                     }
                     check()
                 };
