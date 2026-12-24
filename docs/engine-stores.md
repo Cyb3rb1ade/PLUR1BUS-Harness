@@ -861,7 +861,7 @@ The outer admission owns these receipts until classifier and Neo completion; the
 that drops receipts while their capture is still pending. Completion atomically clears private
 payloads. An ordinary invocation that observes caller abort or timeout also clears its private
 recovery payload without new effect work; existing committed rows and legacy WAL retry semantics
-remain. The startup recovery budget is distinct: its expiry retains the original plan for retry. Pending work is never evicted. Limits are 512 active records, 64 MiB total inventory,
+remain (rows with an owner: "A turn cut off after its rows" below RE-D162). The startup recovery budget is distinct: its expiry retains the original plan for retry. Pending work is never evicted. Limits are 512 active records, 64 MiB total inventory,
 10,000 primary row fingerprints, eight reminder receipts per capture, JSON depth 128 and
 50,000 directory entries. A shared capacity lease serializes admission growth.
 
@@ -2212,10 +2212,11 @@ filesystem I/O, an unavailable or busy store, cancellation and shutdown, an
 unavailable or failing host or embedding provider, a lost or busy lease and
 maintenance. A transient failure keeps the work pending; everything else closes
 the affected post-store step with a fixed reason, or closes a record whose
-primary work cannot continue (for example a row a human edited since). Two
-consequences follow from that: a terminal failure in the primary phase (such as
-a stale row that was edited, shared or rebound since) keeps the rows already
-written and drops the rest of the turn; a missing or edited row in the
+primary work cannot continue. Two
+consequences follow from that: a terminal failure in the primary phase closes the
+record (what becomes of its rows: "A turn cut off after its rows", RE-D162; a row
+that was edited, shared or rebound since is no failure any more); a missing or
+edited row in the
 post-store preflight closes both post-store steps (classifier with reminders,
 and the Neo episode) for all rows of the turn. A reminder refused for its
 content (an out-of-range time, empty text, an invalidated or foreign key match,
@@ -2338,7 +2339,8 @@ Recovery per owner:
   failure. Where the retry runs and what it holds: RE-D162.
 - Every attempt is counted durably before anything else runs, including the
   host, policy and workspace checks; maintenance gives the counted attempt back,
-  also when it starts between the check and the attempt. After five attempts the
+  also when it starts between the check and the attempt. So does a transient failure
+  of an attempt that another person's delivery started. After five attempts the
   record or plan is closed (`recovery-exhausted`). A crash between counting and
   giving back costs one attempt.
 - Failure classes are refined: an embedding provider's client error (4xx other
@@ -2548,7 +2550,8 @@ its owner before admission. It parks its admission ticket (it keeps its place,
 nobody waits behind it), resolves its identity with a deadline, and joins the
 attempt of its own scope and its own binding, or starts it; a second attempt is
 never started. It waits at most that key's budget and its own cancellation, and
-never for another owner. Turns of one owner that waited for the same recovery go
+never for another owner, except when another owner scope retains this very turn
+(see "A turn cut off after its rows"). Turns of one owner that waited for the same recovery go
 on in their order. A lookup that gets no answer in time ends only that turn:
 `aborted` when its caller cancelled, otherwise the result of a failed lookup (the
 pin's `detailOf(error)`). The identity lookup of the admission itself has the
@@ -2626,6 +2629,94 @@ bound minus one): the plans are neither closed without an attempt nor retried
 without bound. The inventory's bound of 50 000 scanned entries holds per
 workspace directory, not for all directories together, so one owner's large
 workspace never cuts short the scan of another owner's directory.
+
+#### A turn cut off after its rows
+
+One turn can reach the engine under two person keys. `memory add` gives the live
+capture and its journal line the same run ID; the live capture acts as the local
+owner (`user:v2:`), the Core's journal replay as the CLI caller (`user:v1:`). The
+turn key contains no person, so both are the same turn to the replay WAL. When the
+Core stops during the live capture, the engine sees an abort, the CLI journals
+the turn, and the next Core replays it. The abort used to remove the admission
+record while the WAL still planned rows that name the local owner. The replay was
+then refused as another owner's (`not_captured`), at every Core start until the
+planned entry expired after seven days (`REPLAY_GUARD_TTL_MS`).
+
+Principle: a record never goes while rows that only it can account for are still
+planned. Whenever an unfinished turn's record is closed (an abort, a terminal
+failure, or recovery closing it for good: `config-changed`,
+`workspace-identity-changed`, `caller-changed`, `recovery-exhausted`), the engine
+first compares the turn's rows with the digests in the record:
+
+- The turn is stored whole: the replay entry is settled, bounded like every
+  acknowledgement and without a host call. Every redelivery hears
+  `duplicate-turn`. The post-store steps (reminders, Neo episode) are dropped, as
+  for any abort after the settlement.
+- Otherwise the turn is incomplete: the engine takes back the rows that are still
+  exactly as it wrote them. The delete compares every column again at its commit.
+  A row that differs in any column was forgotten, archived, superseded, edited or
+  read since, and stays with the other rows of its message. The entry stays
+  planned, so any redelivery captures the turn. The aborted capture reports
+  `stored: 0`, so its caller does not take a part for the whole.
+
+If any of this fails, the record stays and its scope is marked, but never past the
+seven days: an expired record is discarded even if its rows could not be released.
+Killed half way, the next start resumes the record. Ownerless rows are left as they are, because
+any redelivery takes those back itself. A policy revocation keeps its own rule
+(rows stay, the entry is released).
+
+What a repetition does with planned rows it finds (`capture::replayed`), be it a
+recovery or a redelivery:
+
+- Exactly as captured: replaced, as at the pin. With a record, the digest decides.
+  Without one, only an ownerless row of this agent and run qualifies, and only if
+  its status, scope, importance, timestamps and text are still those of the
+  capture and no deletion record names it. A turn without a run ID has no such
+  row, because nothing in the row says which turn wrote it.
+- Anything else stays as it is, in every column, and its text is not written
+  again. The other texts of the turn are captured and the turn is finished.
+- A long message is stored in several rows. If one of them stays, all of them stay,
+  and only parts that were never written are captured. If the row that stays
+  matches no part any more, because its text was rewritten, nothing tells which part
+  it was; missing parts of that message are then left out.
+
+A turn can therefore consist of rows of different ages, and of rows of two person
+keys. It is never refused because of a changed row, and as long as the replay entry
+lives (seven days) a repetition does not bring back what somebody forgot, archived
+or replaced. After that only the deletion registry still keeps a forgotten text
+out, as at the pin. This supersedes RE-D156 where it
+dropped the rest of such a turn. An unreadable deletion registry refuses the
+repetition; the entry stays planned.
+
+Whether a turn without a result is whole is told by its record, not by the replay
+entry: that one plans the rows of every attempt, also replaced ones, and knows nothing
+of a message whose embedding failed. The optional field `whole` is set with the digest
+of the last row, before that row is written, if no text of the turn failed in this
+attempt. That save happens anyway, so a capture writes and syncs no more often than
+before. A turn cut off before its result is whole when its record says so and every
+recorded row is there. Without the field, as in a record of an earlier version, it is
+taken back. The field goes when an attempt replaces rows and once the result is
+recorded. A binary that does not know it reads a record that has it as malformed, as
+with the fields of RE-D156.
+
+The take-back relies on a redelivery, and only the journal of `memory add` makes
+one. A Core session keeps no journal: if the Core stops between two rows of its
+capture, nothing of that turn is stored, where before one part of it stayed. The
+same holds for a `memory add` that runs into the engine's own deadline.
+
+A retained record can also be met by a redelivery under another person key, for
+example when the Core went away without an abort. That redelivery then has this
+one record recovered for its owner before it goes on, and no other record of that
+scope. A transient failure it runs into gives the counted attempt back, so it
+never spends the owner's attempts. An owner's turn that joins such an attempt
+starts its own afterwards, as after a sweep.
+
+All of this rests on a unique run ID, which Core sessions and `memory add` set.
+Without a run ID and a session key, two people who send the same text to the same
+agent share a turn key, and the second one hears `duplicate-turn`.
+
+Lines that hung before this change drain at the next Core start: the stored rows
+stay their owner's, and only what is missing is captured.
 
 ### Bounds that close the capture recovery (RE-D163)
 

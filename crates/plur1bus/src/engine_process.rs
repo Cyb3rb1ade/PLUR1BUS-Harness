@@ -119,6 +119,13 @@ pub(crate) fn hold_writer(layout: &Layout) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// The engine binary for a one-shot subcommand, found the same way as the supervised engine.
+pub(crate) fn executable() -> Result<std::path::PathBuf, &'static str> {
+    let current = std::env::current_exe().ok();
+    let override_path = std::env::var_os("PLUR1BUS_ENGINE_BIN");
+    executable_path(current.as_deref(), override_path.as_deref())
+}
+
 fn executable_path(
     current: Option<&Path>,
     override_path: Option<&OsStr>,

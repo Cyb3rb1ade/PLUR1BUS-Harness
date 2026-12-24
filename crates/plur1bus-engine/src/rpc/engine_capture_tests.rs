@@ -121,6 +121,9 @@ fn recovery_settled(engine: &ProcessEngine) {
 #[path = "engine_publication_recovery_tests.rs"]
 mod publication_recovery;
 
+#[path = "engine_capture_abort_tests.rs"]
+mod abort;
+
 #[path = "engine_capture_isolation_tests.rs"]
 mod isolation;
 
@@ -866,7 +869,7 @@ fn a_turn_killed_after_its_first_row_is_completed_without_duplicates() {
 }
 
 #[test]
-fn a_human_edited_unsettled_row_closes_its_entry_and_blocks_nobody() {
+fn a_human_edited_unsettled_row_stays_and_blocks_nobody() {
     let scratch = killed("first-row");
     let root = scratch.path().to_path_buf();
     // A human edit of the unsettled row: recovery must not delete or overwrite it.
@@ -880,12 +883,17 @@ fn a_human_edited_unsettled_row_closes_its_entry_and_blocks_nobody() {
     let engine = ProcessEngine::new(host(&root), Some(Seam::FlatEmbedder)).unwrap();
     engine.open(&"agent".parse().unwrap()).unwrap();
     recovery_settled(&engine);
-    // RE-D156: the edit makes the entry unrecoverable, so it is closed terminally.
+    // The edited row stays, its message is not written again, the other one is captured.
     assert_eq!(pending_admissions(&root), 0);
     assert!(engine.capture.degradation().is_none());
     let kept = rows(&root, "agent");
-    assert_eq!(kept.len(), 1);
-    assert_eq!(kept[0].text, row.text);
+    assert_eq!(kept.len(), 2);
+    let edited = kept.iter().find(|kept| kept.id == row.id).unwrap();
+    assert_eq!(
+        serde_json::to_value(edited).unwrap(),
+        serde_json::to_value(&row).unwrap()
+    );
+    assert!(kept.iter().any(|kept| kept.text == ASSISTANT));
     // Nobody is blocked: the same and another agent capture normally.
     assert_eq!(capture(&engine, turn("other", "run-other"))["stored"], 2);
     assert_eq!(capture(&engine, turn("agent", "run-new"))["stored"], 2);

@@ -66,7 +66,7 @@ impl Store {
         if self.get(&expected.id)?.is_some() {
             return Err(StoreError::Corrupt);
         }
-        Ok(())
+        self.maintain_lexical(Ok(()))
     }
 }
 fn scalar(value: &Value) -> Result<String, StoreError> {
@@ -82,6 +82,40 @@ fn scalar(value: &Value) -> Result<String, StoreError> {
 
 #[cfg(test)]
 mod tests {
+    /// A row that is taken back leaves the text index with it, not only at the next write.
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "integration assertion")]
+    fn deletion_keeps_the_text_index_in_step() {
+        use crate::store::{OpenMode, Store};
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let identity = serde_json::from_value(serde_json::json!({"provider":"fixture",
+            "model":"capture-compare","revision":"1","dimension":384,"normalization":"l2",
+            "prefixScheme":"fixture","instruction":"","dtype":"f32","tokenCap":null,
+            "pooling":"mean","artifacts":[]}))
+        .unwrap();
+        let pool =
+            crate::store::StorePool::open(root.path(), OpenMode::ReadWrite, Some(&identity), 8)
+                .unwrap();
+        let store = pool.get("agent").unwrap();
+        let mut row = crate::capture::row_defaults::schema_defaults(vec![0.5; 384]);
+        row.id = uuid::Uuid::new_v4().to_string();
+        row.text = "The archive uses green labels".into();
+        row.stored_by = "agent".into();
+        row.scope = "agent-private".into();
+        store.upsert(std::slice::from_ref(&row)).unwrap();
+        store.ensure_text_index().unwrap();
+        // Read only: opening for writing would reconcile the index itself.
+        let indexed = || {
+            Store::open(&root.path().join("agent"), OpenMode::ReadOnly, None)
+                .unwrap()
+                .lexical_ids("labels", 10)
+                .unwrap()
+        };
+        assert_eq!(indexed(), [row.id.as_str()]);
+        store.delete_capture_admission_row(&row).unwrap();
+        assert!(indexed().is_empty());
+    }
+
     #[test]
     #[allow(clippy::unwrap_used, reason = "integration assertion")]
     fn deletion_compares_current_content_vector_and_authority() {

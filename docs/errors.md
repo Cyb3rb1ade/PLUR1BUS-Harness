@@ -21,7 +21,7 @@ the table.
 | 3 | `E_LOCKED`: the store or the home is held by another process (also `supervise` when a supervisor already runs or the lock is held and no supervisor answers). Retry later. |
 | 70 | Internal: the supervisor ended on a panic. Only seen from `plur1bus supervise` (the OS service), never from an interactive command. |
 | 130 | Interrupted by a signal or Ctrl-C. `plur1bus login` reports it as `E_CANCELLED`, `reason=login-cancelled` (the login was cancelled and nothing was saved); `acp serve` and `core run` end with 130 when their child process was ended by a signal and left no exit code. |
-| 1..255 | `plur1bus import` passes through the exit code of the importer (`E_IMPORT_FAILED` and the importer's own errors), 1 when it names none. |
+| 1..255 | `plur1bus import` passes through the exit code of the importer (`E_IMPORT_FAILED` and the importer's own errors), 1 when it names none. `plur1bus import verify` ends with 1 for a count difference or an unusable store, although its document is not an error document ([import.md §10.7](import.md)). |
 
 ## Error codes
 

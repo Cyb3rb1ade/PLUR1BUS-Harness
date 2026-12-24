@@ -46,7 +46,7 @@ From auftrag §4.2 (binding per brief §1, "everything not touched by D1–D11 r
 | Skill (`SKILL.md`) | A harness **skill**, installed per-agent from its manifest | Frontmatter fields (`name, description, version, author, license, platforms`) map directly (Hermes research Part B1, `skills/productivity/meeting-action-items/SKILL.md:1-16`) |
 | Cron job (OpenClaw `cron_jobs` row, Hermes `jobs.json` record) | A harness **cron job** under the harness scheduler (brief D4/ADR-009), or archived for manual recreation when the source schedule shape has no confident mapping | See §4 (Hermes) and §2.2 (OpenClaw); feature/dreaming crons are never imported as generic jobs — the harness's own dreaming scheduler owns those (brief D4) |
 | Memory card (MEMORY.md/USER.md entries, PLUR1BUS row) | A harness **memory card** with provenance `imported` (direct write, or via the review queue depending on the target agent's feature profile), landing in `memory/KNOWLEDGE.md` for curated agent knowledge (A2, 2026-10-20) and the bound `USER.md` profile mirror for person-scoped content, superseding the former D15 agent-knowledge file split — see §2.2/§3 rows below | §2.2 (OpenClaw — direct PLUR1BUS store take-over, not a card-by-card re-import) and §3 (Hermes — genuinely new cards) |
-| PLUR1BUS store (LanceDB per agent, shared pools, journals, `.adaptive-learning`, tombstones, audit logs, Obsidian vault) | The harness's own PLUR1BUS store for that agent, taken over in place (no re-embedding) when the embedding identity matches, else migrated | §2.1 |
+| PLUR1BUS store (LanceDB per agent, shared pools, journals, `.adaptive-learning`, tombstones, audit logs, Obsidian vault) | The harness's own PLUR1BUS store for that agent, taken over in place (no re-embedding) when the embedding identity matches, else migrated. This is the target: today only the LanceDB partitions are taken over (§2.3) | §2.1 |
 
 ---
 
@@ -103,16 +103,18 @@ Row fields were not individually enumerated from source in this pass (only the t
 
 Auftrag §4.2: "**PLUR1BUS-Stores vollständig** übernehmen … Übernahme ohne Re-Embedding, wenn die Embedding-Identität erhalten bleibt; sonst geführte Re-Embedding-Migration."
 
+**State today.** The table is the target, not the behaviour. The importer copies the LanceDB partitions of agents and shared pools in the flat layout (§8, §10). It copies nothing else: not the journals or the embedding cache, not `.adaptive-learning/`, not the tombstone registries (`_tombstones/`), not `_proposals/`, `_neo/`, `_media/`, `_semantic-lens/`, not `memory/episodes/`, no audit log, no Obsidian vault and no `runs.json`. Partitions in a namespaced or generation layout are skipped (`layout-unsupported`). Keep the source installation; `plur1bus import verify` (§10.7) lists what is left behind.
+
 | Artefact | Location (relative to `~/.openclaw` unless noted) | Source | Take-over rule |
 |---|---|---|---|
 | LanceDB per agent | `baseDbPath` default `~/.openclaw/memory` (sibling of `agents/`/`workspace/`, inside the OpenClaw state root, not inside it) | `openclaw-layout-dreaming-ui.md` §1, cross-checked against `/home/claude/refs/openclaw-plur1bus-memory/docs/configuration.md:57,112,122,143,149,169,209` | Copy the LanceDB directory as-is (copy-never-move) when the target embedding identity matches the stored one (§2.3.1); else feed it through PLUR1BUS's own re-embedding migration (target prepared → dry-run → copy into new generation → switch → old generation kept for rollback), per plur1bus-crons-embedding-portability.md §2 |
 | Shared pools (`workspace`, `user` partitions) | `.plur1bus-shared/` under the workspace, populated only by `/share` | plur1bus-crons-embedding-portability.md §1 (`rem-dream` gap note: "shared workspace/user partitions read only `.plur1bus-shared/`") | Same take-over rule; each pool carries its own embedding identity independently (auftrag §6.2: "wählbar pro Agent/Store") |
-| Journals / embedding cache | SQLite-backed embedding cache, columns `key_hash, provider, model, dimensions, scope_id, cache_version, text_hash, vector, debug_text, created_at, accessed_at, expires_at` | `lib/embedding-cache.js:57-58,216,485` @ `89148f9`, per plur1bus-crons-embedding-portability.md §2 | Copy verbatim; cache keys already include `dimensions`, so a mismatched-identity cache entry simply misses rather than corrupts anything — no migration needed for the cache itself, only for the vector store it accelerates |
-| `.adaptive-learning/` (includes `acl-audit.jsonl`) | under the agent workspace | `lib/acl-middleware.js:183-215` @ `89148f9` (audit log path) | Copy verbatim (audit history); not re-interpreted by the importer |
-| Tombstones | referenced by the `/forget` archive-first mechanism (auftrag §5: "`/forget` archive-first") — exact on-disk shape not opened in this pass | not independently confirmed this pass | Copy verbatim, unread by the importer; flagged in §7 as needing a direct schema check before the importer's test fixtures assert on tombstone content |
-| Audit logs | `.adaptive-learning/acl-audit.jsonl` (ACL denials) and the separate destructive-op log via `appendDestructiveOpLog` (`lib/sql-safety.js:192`, body not read — plur1bus-crons-embedding-portability.md §3 Gaps) | `89148f9` | Copy verbatim; report only counts, never entries (report format, §5.6) |
-| Obsidian vault | Vault directory referenced by `lib/obsidian-bridge.js`, `lib/obsidian/*` @ `89148f9` (paths not independently opened this pass) | plur1bus-crons-embedding-portability.md §4 (symlink-refusal citations touch `lib/obsidian/archive-rotation.js:68-75`, `lib/obsidian-bridge.js:1102,1120`) | Copy verbatim as a directory tree; the importer does not re-render or re-index it — PLUR1BUS's own vault watcher (`registerService`, per openclaw-layout-dreaming-ui.md §4) picks it up once the agent is running under the harness |
-| `runs.json` | per-agent, `completed[runKey]` entries for rem-dream/reflection/compaction plus a 20-hour bootstrap-throttle marker | `lib/neo-arch.js:1916-1925` @ `89148f9`, per plur1bus-crons-embedding-portability.md §1 | Copy verbatim so the harness's re-provisioned feature crons see prior completion state and don't immediately re-run everything; **do not** copy the OpenClaw-plugin-version bootstrap marker itself, since the harness's provisioning path has a different identity and must run its own first-time reconciliation |
+| Journals / embedding cache | SQLite-backed embedding cache, columns `key_hash, provider, model, dimensions, scope_id, cache_version, text_hash, vector, debug_text, created_at, accessed_at, expires_at` | `lib/embedding-cache.js:57-58,216,485` @ `89148f9`, per plur1bus-crons-embedding-portability.md §2 | **Not copied today.** Target: copy verbatim; cache keys already include `dimensions`, so a mismatched-identity cache entry simply misses rather than corrupts anything — no migration needed for the cache itself, only for the vector store it accelerates |
+| `.adaptive-learning/` (includes `acl-audit.jsonl`) | under the agent workspace | `lib/acl-middleware.js:183-215` @ `89148f9` (audit log path) | **Not copied today.** Target: copy verbatim (audit history); not re-interpreted by the importer |
+| Tombstones | referenced by the `/forget` archive-first mechanism (auftrag §5: "`/forget` archive-first") — exact on-disk shape not opened in this pass | not independently confirmed this pass | **Not copied today.** Target: copy verbatim, unread by the importer; flagged in §7 as needing a direct schema check before the importer's test fixtures assert on tombstone content |
+| Audit logs | `.adaptive-learning/acl-audit.jsonl` (ACL denials) and the separate destructive-op log via `appendDestructiveOpLog` (`lib/sql-safety.js:192`, body not read — plur1bus-crons-embedding-portability.md §3 Gaps) | `89148f9` | **Not copied today.** Target: copy verbatim; report only counts, never entries (report format, §5.6) |
+| Obsidian vault | Vault directory referenced by `lib/obsidian-bridge.js`, `lib/obsidian/*` @ `89148f9` (paths not independently opened this pass) | plur1bus-crons-embedding-portability.md §4 (symlink-refusal citations touch `lib/obsidian/archive-rotation.js:68-75`, `lib/obsidian-bridge.js:1102,1120`) | **Not copied today.** Target: copy verbatim as a directory tree; the importer does not re-render or re-index it — PLUR1BUS's own vault watcher (`registerService`, per openclaw-layout-dreaming-ui.md §4) picks it up once the agent is running under the harness |
+| `runs.json` | per-agent, `completed[runKey]` entries for rem-dream/reflection/compaction plus a 20-hour bootstrap-throttle marker | `lib/neo-arch.js:1916-1925` @ `89148f9`, per plur1bus-crons-embedding-portability.md §1 | **Not copied today.** Target: copy verbatim so the harness's re-provisioned feature crons see prior completion state and don't immediately re-run everything; **do not** copy the OpenClaw-plugin-version bootstrap marker itself, since the harness's provisioning path has a different identity and must run its own first-time reconciliation |
 
 #### 2.3.1 Embedding identity match → take over without re-embedding
 
@@ -700,6 +702,35 @@ plur1bus --home <home> import backfill --agent <agent-id> --apply  # apply rebin
 ```
 
 Executes the identity rebind pipeline for a target agent without modifying the engine. In dry run mode, it lists all active identity links and how many memory cards would be rebound from external channel scopes to the harness human identity. With `--apply`, the cards are rebound atomically with audit logging. Outputs envelope `import.backfill/1`.
+
+### 10.7 Checking the stores (`import verify`)
+
+```bash
+plur1bus import verify                                              # the harness store, <home>/state/lancedb
+plur1bus import verify --store <plugin baseDbPath> --workspace <agent workspace>   # before: the source
+plur1bus import verify --report <home>/imports/<runId>/report.json --against <plugin baseDbPath>   # after
+```
+
+The check is read-only: it changes no byte, needs no running core and no network, and its output holds counts, names and states, never card content. The engine binary does the reading (`plur1bus-engine verify-store`; `PLUR1BUS_ENGINE_BIN` overrides where it is looked for). `--json` prints `import.verify/1`.
+
+Per agent and shared pool it reports:
+
+- the state of the table: `ok`, `newer-schema` (unknown columns or a newer `_schema.json`), `schema-mismatch` (known columns in a layout the engine does not accept, listed column by column), `corrupt`, `untrusted-path` or `unreadable`;
+- physical rows and, apart from them, active, archived, superseded, deleted and other rows;
+- the embedding identity and vector dimension;
+- known and unknown columns. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`).
+
+For the tree it reports the deletion records per agent and an inventory of the companion data that the import **does not take over**: tombstones, proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`.
+
+`--report` compares the physical rows of each partition with those recorded by the import run, plus the memory cards the run imported. `report.json` records no active rows, so `--against <source store>` is needed to compare them, and **the active rows are what decides the acceptance**. A partition is a deviation when a count differs, when it is missing, was not taken over (`skipped`, `re-embedding-migration`), or is in the source but not in the report. Run the check right after the import: rows the harness writes later are counted as differences.
+
+A link in the given path is resolved; links inside the tree are not followed. Stop the plugin while the source is checked, so that its counts hold still.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every table is usable and every compared count matches. |
+| 1 | A count differs (`verdict: mismatch`), a table is unusable or none was found (`verdict: failed`), or a given path does not exist (`store-root-missing`, `source-root-missing`, `workspace-missing`, `report-missing`), or the check ended without a result (`verify-crashed`). |
+| 2 | Refused: `report-unreadable`, `report-not-applied` (a dry run), `report-without-stores`, `flag-not-applicable`, `engine-missing`. |
 
 
 ---
