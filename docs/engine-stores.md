@@ -3716,7 +3716,7 @@ One scan of the table finds the cards that are near enough, the nearest 640 at m
 
 In `active` a card also counts only if the speaker's request could read it: alive, not forgotten, allowed by the ACL and kept by the origin check. What was just said can therefore always be found, and `skipped` does not tell of a card the speaker may not know. If the check cannot answer, the text is stored. **When a store is switched from `shadow` to `active`**, a text that `shadow` skipped because of a card without a chat cannot be found until it is said again.
 
-A reminder has a key of agent, workspace, text and time. In `shadow` one reminder stands for the same one from any chat, as before, so nobody is reminded twice. In `active` the rule for cards applies to it.
+A reminder has a key of agent, workspace, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. In `shadow` a reminder with the same key counts from any chat, as before. In `active` the rule for cards applies to it.
 
 The normal store path finds duplicates by the same rule and proposes only cards for a merge that a fact of this request may be folded into. In `active` recall keeps the card of the asking chat of two that say nearly the same, wherever it ranked. `memory.propose` answers for a card that is held back as for one that does not exist, whatever text is proposed, and leaves no file, event or log line that a missing card would not leave.
 
