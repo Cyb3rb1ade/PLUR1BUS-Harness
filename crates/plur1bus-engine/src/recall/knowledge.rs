@@ -461,12 +461,11 @@ mod tests {
 
     #[test]
     fn an_unreadable_registry_withholds_the_copy_and_nothing_else() {
-        let temp =
-            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let base = temp.path().join("db");
         let registry = temp.path().join("_tombstones");
-        std::fs::create_dir_all(&registry).unwrap();
-        std::fs::write(registry.join("agent.jsonl"), "not json\n").unwrap();
+        fs::create_dir_all(&registry).unwrap();
+        fs::write(registry.join("agent.jsonl"), "not json\n").unwrap();
         let mask = TombstoneMask::new(&base);
         assert!(mask.masks_card(ID, "agent").is_err());
 
