@@ -1,14 +1,14 @@
 //! Actual restart, original-caller preflight and primary-commit crash boundaries.
 use super::*;
-struct Reopened {
-    reader: Arc<MemoryReader>,
-    journal: Arc<CaptureJournal>,
-    store: Arc<Store>,
-    host: Arc<support::TestHost>,
+pub(super) struct Reopened {
+    pub(super) reader: Arc<MemoryReader>,
+    pub(super) journal: Arc<CaptureJournal>,
+    pub(super) store: Arc<Store>,
+    pub(super) host: Arc<support::TestHost>,
     principal: Principal,
     agent: AgentContext,
 }
-fn reopen(root: &std::path::Path, allowed: bool) -> Reopened {
+pub(super) fn reopen(root: &std::path::Path, allowed: bool) -> Reopened {
     let workspace = root.join("workspace");
     let base = root.join("store");
     let host = Arc::new(support::TestHost::new(root.join("state")));
@@ -68,7 +68,7 @@ fn receipt(root: &std::path::Path) -> std::path::PathBuf {
     }
     panic!("missing original confirmation receipt");
 }
-fn pending_fixture() -> (Fixture, String) {
+pub(super) fn pending_fixture() -> (Fixture, String) {
     let mut f = owned_fixture();
     let proposal = propose(&f);
     let plan = f

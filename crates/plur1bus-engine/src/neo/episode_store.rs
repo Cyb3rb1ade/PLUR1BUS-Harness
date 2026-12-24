@@ -36,6 +36,22 @@ pub struct EpisodeStore {
     mood: Arc<EmotionalPool>,
     narrative: Option<Arc<dyn LlmPort>>,
 }
+/// What a test does on this thread right before an episode plan is prepared or published.
+#[cfg(test)]
+pub(super) type Publishing = Box<dyn Fn(&str)>;
+#[cfg(test)]
+thread_local! {
+    pub(super) static PUBLISHING: std::cell::RefCell<Option<Publishing>> =
+        const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+fn publishing(step: &str) {
+    PUBLISHING.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(step);
+        }
+    });
+}
 impl EpisodeStore {
     /// Opening holds physical roots but creates no state, episode, lease or provider work.
     pub fn open(
@@ -53,8 +69,8 @@ impl EpisodeStore {
         })
     }
     /// See [`CaptureJournal::sync_sources`].
-    pub(super) fn sync_sources(&self, context: &RequestContext) -> Result<(), StoreError> {
-        self.journal.sync_sources(context)
+    pub(super) fn sync_sources(&self, workspace: &str) -> Result<(), StoreError> {
+        self.journal.sync_sources(workspace)
     }
     /// Use a composition-authorized provider for synchronous narrative enrichment.
     /// Routing and credentials must already be bound by the host; this builder grants none.
@@ -204,6 +220,10 @@ impl EpisodeStore {
                         let Some(mut plan) = plan else {
                             return Ok(recovered);
                         };
+                        // What a provider told about the owner's text is published only if
+                        // capture is still allowed then: every check up to the end asks.
+                        let _afresh = (episodes && self.narrative.is_some())
+                            .then(super::capture_journal::DecideAfresh::begin);
                         super::derived_fields::set(
                             &mut plan,
                             "caller",
@@ -213,8 +233,12 @@ impl EpisodeStore {
                             super::merged_order::field(&plan, "next").ok_or(StoreError::Corrupt)?;
                         checkpoint.validate(next)?;
                         episode_io::preflight(dir, &plan, context, &cancel)?;
+                        #[cfg(test)]
+                        publishing("prepare");
                         check()?;
                         episode_io::write(dir, name, proof, plan.clone())?;
+                        #[cfg(test)]
+                        publishing("publish");
                         Ok(recovered
                             + episode_io::replay(&publication, &plan, checkpoint, &cancel)?)
                     },

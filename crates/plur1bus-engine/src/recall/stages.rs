@@ -895,10 +895,15 @@ fn canonical_hits(
         workspace,
         query_vector,
         input.embedder,
-        input.limits.canonical_min_score,
-        input.limits.canonical_max_items,
+        (
+            input.limits.canonical_min_score,
+            input.limits.canonical_max_items,
+        ),
         input.flags.persist_knowledge,
         cancel,
+        input
+            .tombstones
+            .map(|mask| (mask, input.context.agent_id.as_str())),
     );
     if let Some(mask) = input.tombstones {
         let private = knowledge::search_private(

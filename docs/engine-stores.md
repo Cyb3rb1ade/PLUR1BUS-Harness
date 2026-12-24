@@ -26,6 +26,7 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `workspaces/<canonical>/native-embedding-pending-<binding-sha256>.json` | `neo::embedding_drain` | RE-D66 original caller, exact old/new queue and source revisions, vector manifest and binary prefix SHA256/suffix. Retained until durable publication and index refresh; recovered without provider inference. |
 | `workspaces/<canonical>/native-vector-space.json` | `neo::embedding_drain` | Private physical-workspace/model identity binding for the shared Node Float32 sidecar. Nonempty unbound legacy files require explicit migration; dimension alone does not establish model compatibility. |
 | `workspaces/<canonical>/.native-capture-leases/workspace.lock` | shared native kernel lease | Persistent kernel-held workspace lease plus the actual Node `.neo-write.lock`. Caller cancellation and a 300-second ceiling bound a call; every mutation rechecks both leases, physical identity, current host mapping and capture policy. |
+| `workspaces/<canonical>/.native-capture-leases/embedding-drain.lock` | `neo::embedding_drain` | Persistent kernel-held lease of the one embedding drain that works on the workspace, held while its provider works and always taken before `workspace.lock`. Only drains take it; a capture's drain that finds it held ends without waiting, the job waits up to the Neo budget (20 s by default). The file holds nothing, and the lease ends with its process. |
 | `workspaces/<canonical>/.native-hook-leases/<state-file>.lock` | shared native kernel lease | Persistent inode; kernel-held exclusive lock, cancellation while waiting, no TTL takeover or unlink on release. Process death releases ownership. |
 | `.neo-write.lock/owner.json` | `store::lock` (private `neo_lock` implementation) | The existing Node directory-lock layout, with its own orphan grace and liveness rules below. |
 | Registry and job `.lock` files | `store::lock`, `plur1bus_rpc::process` | Exclusive creation and the Node nonce/process-incarnation ownership protocol described below. |
@@ -843,7 +844,13 @@ primary capture result. Main row/episode work therefore precedes maintenance.
 
 The pipeline narrows the existing cancellation deadline to the configured capture budget
 measured from worker start; it never grants a new budget after primary capture. The hook
-then preserves Node's ten-second margin and requires at least three usable seconds. Missing
+then preserves Node's ten-second margin and requires at least three usable seconds. When the
+usable time ends, no further text goes out; what is embedded by then is published within the
+margin and the rest stays pending, so a backlog shrinks with every drain. Other drains keep a
+quarter of their time for that, at most ten seconds. A drain embeds and publishes in parts of
+at most 50 entries, and of what it has done after ten seconds. To publish a part it waits for
+the workspace until its own time ends, not only for the Neo budget, so a writer that does not
+let go costs it one part at most; the parts before it are published. Missing
 budget, exhausted time, incognito, disabled configuration or cancellation does not invoke
 inference. Background episodes stay disabled as before; configured background Neo drain
 still processes the authenticated queue. Direct hook calls without a deadline do not invent
@@ -852,6 +859,33 @@ one. No detached/LLM job is introduced, and ProcessEngine activation remains sep
 Real Runtime → classifier → Lance → Neo tests cover eight configurations, two normal turns,
 empty following turns, provider failures retaining deferred work, and assertions that every
 Neo embedding follows a real Lance commit and receives only the reduced remaining budget.
+
+A text on record as deleted is not embedded. `forget` writes `_tombstones/<agent>.jsonl` and
+leaves the Neo journals alone, so every drain asks that record, by the fingerprint and scope
+rule under which a capture refuses to store the text again: right before a text goes to the
+provider, and once more before the drain publishes. The first settles the queue entry as
+`skipped` with the reason `deleted_target`; the second publishes neither a vector nor a word
+about the entry, and the next drain settles it. An unreadable record stops the drain. The rule
+compares whole texts: a card that holds a part of a longer message, or a statement Neo derived
+from one, does not match it.
+
+A drain holds the workspace lease while it chooses the entries and again while it publishes,
+not while the provider works, so a capture, a correction or a deletion does not wait for it. A
+result counts only if its queue entry and its target are still exactly what was chosen and the
+binding still proves the same workspace; everything else keeps its present state for a later
+drain. A drain of the Node plugin on the same root holds the Node lock and does not know the
+drain lease: both can then embed the same text, and only one result is published. If Node is
+the first to embed in a new workspace meanwhile, `native-vector-space.json` is missing beside
+its vectors: the publication ends with `vector-space identity mismatch`, the texts the drain
+handed out were embedded for nothing, and every later Rust drain of that workspace refuses in
+the same way.
+
+Only one drain works in a workspace at a time. A capture's drain that finds another one at work
+leaves at once, so a capture never waits for it; after its last publication the one at work
+looks once more for entries of its own person that came meanwhile, within the same maximum and
+as long as it may still embed. Entries that come during that look, and those of another person,
+wait for that person's next capture or for the job. The `embedding-drain` job waits for the
+other drain up to the Neo budget and is otherwise recorded as `skipped/already_running`.
 
 ### Whole-capture admission recovery (RX6 / RE-D67)
 
@@ -3717,9 +3751,21 @@ The engine's own tables have three of these columns, `sessionKey`, `sensitivity`
 
 Each of the three carries the field metadata `plur1bus.origin-columns = 1`. A table counts as the engine's own only if these are its only plugin columns and all three are marked. Everything else with a plugin column is a plugin's table and stays locked for reading. Columns that are there already are never marked. The exact set matters because a plugin that opens such a table appends the columns it misses and leaves the marks in place; from the first appended column on the table is a plugin's, and it can still be written.
 
-NULL in `sessionKey` says that a card is older than the column. The engine never writes it: a card whose chat is not known gets an empty text, also one it derives from others or imports. Rewrites, new versions, compaction and generation copies keep the difference. In `active` a card with an empty text counts as one of an unknown chat and stays back, and a NULL card is served as before the columns, until it is decided what old cards may do; `OriginFilter::applies_to_silent` is the one place. What `origin` says on such a card is not used, because group cards were stored as `dm`. Cards the pinned Node engine writes into such a table are NULL too.
+NULL in `sessionKey` says that a card is older than the column. The engine never writes it: a card whose chat is not known gets an empty text, also one it dreams or imports. Rewrites, new versions, compaction and generation copies keep the difference. In `active` a card with an empty text counts as one of an unknown chat and stays back, and a NULL card is served as before the columns, until it is decided what old cards may do; `OriginFilter::applies_to_silent` is the one place. What `origin` says on such a card is not used, because group cards were stored as `dm`. Cards the pinned Node engine writes into such a table are NULL too.
 
 To go back, stop the engine and drop the three columns, which again changes the schema alone. The table then has the 69 columns it had and an earlier engine reads and writes it; the stored chats are gone. If this engine opens the table for writing again later, it adds the columns anew and every card in it then counts as an old one, also those whose chat was known before. Without that step an earlier engine takes such a private table for a plugin's and refuses to read it, and refuses a shared one, and one a plugin has extended since, as corrupt. `import verify` lists the three columns under `columns.own`.
+
+### What a derived card keeps of its chat (RS2-7c)
+
+A new version of a card, from a correction, a safe update or a resolved conflict, stays in the chat of the old one, wherever it was made. Its level is empty when its text changed, unless a person set a strict one.
+
+Two cards become one only if both were certainly made in the same chat, by the same reading of the key as in the check below. An unknown chat is never the same as another one. So **cards from before the origin columns (NULL) cannot be merged at all, not even with each other**, and neither can cards with an empty text, with a key that names no chat or contradicts `origin`, or a pair of which one lies in another table. A fact of the current request is folded into a card only in that card's chat. The refusal is `native-merge-chat-binding-mismatch`. It comes before the model is asked, is checked again before the receipt, and leaves the table without a commit. It holds in every mode of the origin check, `shadow` included, because a merged text cannot be taken apart again. A table without any origin column says nothing about its cards; merges there go on as before. No product path calls `NativeMerge`, `ConflictLedger` or `safe_update` today. Whoever connects them has to expect the refusal for all old cards, store the fact as a card of its own then, and pass an `origin` that fits the chat of the request.
+
+The merged card keeps the chat and, if one of its sources is confidential or has a level that cannot be read, that level. Any milder level was given to another text and is left out.
+
+A merge or conflict receipt that is already there is finished without that question, because an open one blocks every later merge. Its card names the chat only if both sources certainly share it, otherwise it gets the empty text; it keeps a strict level all the same, and counts as confidential if a source lies in another table.
+
+A shared copy has the chat and the level of its original, whose text it has. The copy of an old card gets the empty text, never NULL, because a copy is a new card. The key names a peer or a group, and other people read the shared table: it is a note for the origin check and in no answer, refusal, event, log line or archive. Copies made before this keep the empty text. In `active` a copy with a chat is served in that chat only, to everybody who may read the shared table and asks there; whether sharing should let a card out of its chat is not decided.
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 

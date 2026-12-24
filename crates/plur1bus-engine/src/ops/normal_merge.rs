@@ -152,10 +152,13 @@ impl NativeMerge {
             )
         };
         let initial = snapshot()?;
-        // R-Ü9-6 before any inference: a bound source is never merged.
-        unbound_source(
+        // Before any inference: only a card of this chat is merged.
+        merge_binding::with_fact(
             self.selected_store(ctx, &identity)?.as_ref(),
             &initial.source.row.id,
+            ctx,
+            None,
+            false,
         )?;
         if let Some(plan) = selected {
             if plan.proof.as_ref() != Some(&(initial.proof.clone(), initial.binding.clone()))

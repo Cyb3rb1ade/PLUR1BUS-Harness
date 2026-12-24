@@ -3,8 +3,8 @@
 //! A capture answers once its source journals and its embedding-queue entries are durable.
 //! The drain that embeds those entries goes to the pipeline's lane:
 //!
-//! - One drain per agent at a time, and none while another works on the same workspace (it
-//!   would only wait for that workspace's lease). No agent waits behind another one's drain
+//! - One drain per agent at a time, and none while another works on the same workspace (only
+//!   one drain at a time works there, and a second one would be left out). No agent waits behind another one's drain
 //!   as long as fewer than [`MAX_RUNNING`] run; past that the agents take turns.
 //! - At most one drain waits per owner ([`Owner`]). A drain works off its owner's whole
 //!   backlog, so a further one that would only wait behind it is merged into it. What waits
@@ -26,8 +26,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Drains that run at the same time in one pipeline. Each keeps an embedding provider and a
-/// workspace lease busy; the rest of the engine must stay responsive beside them.
+/// Drains that run at the same time in one pipeline. Each keeps an embedding provider busy,
+/// and the workspace lease while it chooses and publishes; the rest of the engine must stay
+/// responsive beside them.
 pub(crate) const MAX_RUNNING: usize = 4;
 
 type Key = (PathBuf, String, String);

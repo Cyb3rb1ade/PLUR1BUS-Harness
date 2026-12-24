@@ -52,6 +52,11 @@ path = "tests/hop_budget.rs"
 name = "host_guard_contract"
 path = "tests/host_guard_contract.rs"
 
+# Installs a logger, which belongs to the whole process.
+[[test]]
+name = "shared_copy_log"
+path = "tests/shared_copy_log.rs"
+
 [[test]]
 name = "rpc_fatal_accept"
 path = "tests/rpc_fatal_accept.rs"

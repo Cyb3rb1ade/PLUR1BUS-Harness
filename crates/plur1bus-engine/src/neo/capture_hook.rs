@@ -15,7 +15,8 @@ use crate::{
     },
     context::RequestContext,
     contract::{
-        Cancel, CaptureOptions, EngineError, HostServices, LlmPort, StoreError, TurnRecord,
+        deadline_now, Cancel, CaptureOptions, EngineError, HostServices, LlmPort, StoreError,
+        TurnRecord,
     },
 };
 use std::{
@@ -268,8 +269,8 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
             }
         }
     }
-    fn sync_sources(&self, context: &RequestContext) -> Result<(), EngineError> {
-        Ok(self.episodes.sync_sources(context)?)
+    fn sync_sources(&self, workspace: &str) -> Result<(), EngineError> {
+        Ok(self.episodes.sync_sources(workspace)?)
     }
     fn has_retained(&self) -> bool {
         self.retained.waiting()
@@ -400,8 +401,15 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
             .ok_or_else(|| EngineError::NotAvailable {
                 reason: "neo-embedding-provider-unavailable".into(),
             })?;
-        let budget = cancel.limited_to(Instant::now() + remaining);
-        drain.drain(&turn.principal, &turn.agent, &self.options, &budget)?;
+        // The margin is the time to publish what is embedded by then.
+        let embedding = deadline_now() + remaining;
+        drain.drain_within(
+            &turn.principal,
+            &turn.agent,
+            &self.options,
+            embedding,
+            cancel,
+        )?;
         Ok(())
     }
 }

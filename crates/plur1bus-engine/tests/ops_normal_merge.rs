@@ -627,7 +627,10 @@ fn bound_setup(session: &str, addressed: &str) -> (Fixture, Arc<Store>, PathBuf)
 
 /// The merge fixture over a table that `change` gave plugin columns.
 fn plugin_setup(change: impl FnOnce(&Path)) -> (Fixture, Arc<Store>, PathBuf) {
-    let mut f = setup();
+    changed(setup(), change)
+}
+/// The same fixture over its table after `change`, as after a restart.
+fn changed(mut f: Fixture, change: impl FnOnce(&Path)) -> (Fixture, Arc<Store>, PathBuf) {
     let dir = f.base.root.path().join("store/alpha");
     change(&dir);
     let store =
@@ -643,8 +646,7 @@ fn plugin_setup(change: impl FnOnce(&Path)) -> (Fixture, Arc<Store>, PathBuf) {
     (f, store, dir)
 }
 
-/// The capture folded into the source carries no chat binding, so a bound
-/// source never merges: typed refusal before any inference or write.
+/// A binding that names no chat never merges: typed refusal before any inference or write.
 #[test]
 fn ue9_a_bound_source_refuses_the_durable_merge_and_stays_unchanged() {
     for (session, addressed) in [("chat-a", "alpha"), ("chat-a", ""), ("", "alpha")] {
@@ -676,29 +678,5 @@ fn ue9_a_bound_source_refuses_the_durable_merge_and_stays_unchanged() {
     }
 }
 
-/// An unbound source shares the capture's (empty) binding: the merge runs and
-/// the replacement inherits it.
-#[test]
-fn ue9_an_unbound_source_merges_and_the_replacement_inherits_no_binding() {
-    let (f, store, dir) = bound_setup("", "");
-    let result = run(&f, &Cancel::never()).unwrap().unwrap();
-    assert!(store.get(SOURCE).unwrap().is_none());
-    let row = store.get(&result.replacement_id).unwrap().unwrap();
-    assert_eq!(row.text, "A synthetic decision with additional context");
-    assert_eq!(
-        plugin_binding::binding_of(&dir, &result.replacement_id),
-        (String::new(), String::new())
-    );
-}
-
-/// R-Ü9-6 applies to tables with the six newer columns. On a table with only the
-/// older ones the merge runs as on any other store, a stored session key or not.
-#[test]
-fn rs2_0a_a_table_with_only_older_columns_merges_as_before() {
-    let (f, store, _dir) =
-        plugin_setup(|dir| plugin_binding::older_columns_with_session(dir, SOURCE, "chat-a"));
-    let result = run(&f, &Cancel::never()).unwrap().unwrap();
-    assert!(store.get(SOURCE).unwrap().is_none());
-    let row = store.get(&result.replacement_id).unwrap().unwrap();
-    assert_eq!(row.text, "A synthetic decision with additional context");
-}
+#[path = "support/merge_chat.rs"]
+mod chat_tests;

@@ -4,6 +4,7 @@
 use super::{
     capture_plan,
     derived_fields::{object, text},
+    embedding_plan::Beside,
     journal_io::{self, FILES},
     merged::{optional, Layout},
 };
@@ -126,6 +127,19 @@ pub(crate) fn neo_budget(host: &dyn HostServices) -> Duration {
         .max(1000);
     Duration::from_millis(capture.min(neo))
 }
+/// The limits of a step that needs the workspace: its own, and how long it waits for the
+/// workspace lease and the Neo write lock.
+#[derive(Clone, Copy)]
+pub(in crate::neo) struct Limits<'a> {
+    pub cancel: &'a Cancel,
+    /// Without one the wait ends with the Neo budget ([`neo_budget`]).
+    pub wait: Option<&'a Cancel>,
+}
+impl<'a> From<&'a Cancel> for Limits<'a> {
+    fn from(cancel: &'a Cancel) -> Self {
+        Self { cancel, wait: None }
+    }
+}
 impl CaptureJournal {
     /// The same journal over another view of the host (RE-D163): a recovery attempt
     /// replays a binding with the host's answers taken before any lease.
@@ -198,25 +212,25 @@ impl CaptureJournal {
             file: format!("native-capture-pending-{digest}.json"),
         })
     }
-    /// Make what earlier captures wrote for this caller's workspace durable: every source
+    /// Make what earlier captures wrote for the workspace with this key durable: every source
     /// journal there is, and the directory that names them. Runs inside the caller's
     /// durability scope, whose end is the one full sync. Neither host nor policy is asked:
-    /// nothing is read out or written.
-    pub(in crate::neo) fn sync_sources(&self, context: &RequestContext) -> Result<(), StoreError> {
-        if context.workspace_key.is_empty() {
+    /// nothing is read out or written, and no file has to be writable.
+    pub(in crate::neo) fn sync_sources(&self, workspace: &str) -> Result<(), StoreError> {
+        if workspace.is_empty() {
             return Ok(());
         }
         self.root.assert_unchanged()?;
         let Some(parent) = optional(self.root.open_child("workspaces"))? else {
             return Ok(());
         };
-        let layout = Layout::for_key(&context.workspace_key);
+        let layout = Layout::for_key(workspace);
         let Some(directory) = optional(parent.open_child(&layout.canonical))? else {
             return Ok(());
         };
         let mut found = false;
         for file in FILES {
-            match directory.sync_file_durable(file) {
+            match directory.sync_existing_file(file) {
                 Ok(()) => found = true,
                 Err(StoreError::Io {
                     kind: std::io::ErrorKind::NotFound,
@@ -232,11 +246,14 @@ impl CaptureJournal {
         create: bool,
     ) -> Result<Option<TrustedDirectory>, StoreError> {
         if create {
-            return Ok(Some(
-                self.root
-                    .create_child("workspaces")?
-                    .create_child(&binding.layout.canonical)?,
-            ));
+            let parent = self.root.create_child("workspaces")?;
+            let directory = parent.create_child(&binding.layout.canonical)?;
+            // What a capture finds here may be new and still owe its sync, and a workspace's
+            // own directory is such an entry too. (`workspaces` itself is created once per
+            // installation; its entry is not synced on its own.)
+            parent.settle_entries()?;
+            directory.settle_entries()?;
+            return Ok(Some(directory));
         }
         let Some(parent) = optional(self.root.open_child("workspaces"))? else {
             return Ok(None);
@@ -320,7 +337,7 @@ impl CaptureJournal {
             &directory,
             &turn.principal,
             &turn.agent,
-            cancel,
+            cancel.into(),
             |check| {
                 let check = || -> Result<(), EngineError> {
                     turn.cancel.check()?;
@@ -397,7 +414,8 @@ impl CaptureJournal {
         if journal_io::read_plan(&directory, &binding.file, &binding.proof, cancel)?.is_none() {
             return Ok(0);
         }
-        self.with_locks(&binding, &directory, principal, agent, cancel, |check| {
+        let limits = cancel.into();
+        self.with_locks(&binding, &directory, principal, agent, limits, |check| {
             super::revision_io::guard_pending(&directory, cancel)?;
             self.replay(&binding, &directory, cancel, check)
                 .map(|r| r.total())
@@ -453,10 +471,11 @@ impl CaptureJournal {
         directory: &TrustedDirectory,
         principal: &Principal,
         agent: &AgentContext,
-        cancel: &Cancel,
+        limits: Limits<'_>,
         action: impl FnOnce(&dyn Fn() -> Result<(), EngineError>) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        self.with_leases(binding, directory, principal, agent, cancel, |check| {
+        let cancel = limits.cancel;
+        self.with_leases(binding, directory, principal, agent, limits, |check| {
             // Active durable plans must settle before compaction can remove source evidence.
             match self.cap(binding, directory, cancel, check) {
                 Err(EngineError::Store(StoreError::Busy)) => (),
@@ -473,17 +492,23 @@ impl CaptureJournal {
         directory: &TrustedDirectory,
         principal: &Principal,
         agent: &AgentContext,
-        cancel: &Cancel,
+        limits: Limits<'_>,
         action: impl FnOnce(&dyn Fn() -> Result<(), EngineError>) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(300));
+        let cancel = limits
+            .cancel
+            .limited_to(Instant::now() + Duration::from_secs(300));
         self.check(binding, principal, agent, &cancel)?;
         let locks = directory.create_child(".native-capture-leases")?;
         // RE-D163: a Neo step waits for the workspace lease and the Neo write lock no longer
         // than the pin's Neo budget, whatever its caller's own budget is. A holder that does
         // not let go defers this step (a cancellation, which is transient); it never holds
-        // up the turn's rows or ends the turn as aborted.
-        let wait = cancel.limited_to(Instant::now() + neo_budget(self.host.as_ref()));
+        // up the turn's rows or ends the turn as aborted. An embedding drain holds up nobody
+        // and brings a limit of its own.
+        let wait = match limits.wait {
+            Some(wait) => wait.clone(),
+            None => cancel.limited_to(Instant::now() + neo_budget(self.host.as_ref())),
+        };
         #[cfg(test)]
         use crate::capture::isolation_probe::{budget, event, Phase, Span};
         #[cfg(test)]
@@ -543,6 +568,64 @@ impl CaptureJournal {
         };
         check()?;
         action(&check)
+    }
+    /// Whether a text is on record as deleted for this caller ([`CapturePolicy::forgotten`]).
+    pub(in crate::neo) fn forgotten(
+        &self,
+        context: &RequestContext,
+        text: &str,
+    ) -> Result<bool, EngineError> {
+        self.policy.forgotten(context, text)
+    }
+    /// Run `action` as the only embedding drain of this caller's workspace, in this process
+    /// or another; `None` when another one works there. Only a caller that brings a `wait`
+    /// gives it that long to end. This lease is a drain's own: it is taken before the
+    /// workspace lease and keeps no other writer waiting. It is a lock of the operating
+    /// system, so it ends with its process. The check given to `action` covers the lease, the
+    /// directory, the binding and the policy.
+    pub(in crate::neo) fn with_drain_lease<T>(
+        &self,
+        principal: &Principal,
+        agent: &AgentContext,
+        expected: &RequestContext,
+        wait: Option<&Cancel>,
+        cancel: &Cancel,
+        action: impl FnOnce(&Beside<'_>) -> Result<T, EngineError>,
+    ) -> Result<Option<T>, EngineError> {
+        cancel.check()?;
+        let binding = self.bind(principal, agent)?;
+        if &binding.ctx != expected {
+            return Err(StoreError::InvalidInput.into());
+        }
+        let directory = self
+            .directory(&binding, true)?
+            .ok_or(StoreError::Unavailable)?;
+        let locks = directory.create_child(".native-capture-leases")?;
+        let lease = match wait {
+            None => kernel_lock::try_acquire(&locks, "embedding-drain")?,
+            Some(wait) => match kernel_lock::acquire(&locks, "embedding-drain", wait, &mut || {}) {
+                Err(EngineError::Cancelled(_)) if !cancel.is_cancelled() => None,
+                lease => Some(lease?),
+            },
+        };
+        let Some(lease) = lease else {
+            return Ok(None);
+        };
+        let check = || -> Result<(), EngineError> {
+            self.check(&binding, principal, agent, cancel)?;
+            directory.assert_unchanged()?;
+            locks.assert_unchanged()?;
+            Ok(lease.check(&locks)?)
+        };
+        check()?;
+        action(&Beside {
+            dir: &directory,
+            ctx: &binding.ctx,
+            proof: &binding.proof,
+            check: &check,
+            forgotten: &|text| self.forgotten(&binding.ctx, text),
+        })
+        .map(Some)
     }
     fn replay(
         &self,

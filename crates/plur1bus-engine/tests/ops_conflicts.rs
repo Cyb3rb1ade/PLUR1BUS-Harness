@@ -72,6 +72,14 @@ fn setup() -> Fixture {
 }
 /// R-Ü9-6: optionally give the table the plugin columns and these chat bindings.
 fn setup_with(bindings: Option<&[(&str, &str, &str)]>) -> Fixture {
+    setup_on(|dir| {
+        if let Some(bindings) = bindings {
+            plugin_binding::lock_with_bindings(dir, bindings);
+        }
+    })
+}
+/// The fixture over a table that `change` gave its columns.
+fn setup_on(change: impl FnOnce(&std::path::Path)) -> Fixture {
     let root = support::canonical_tempdir();
     let workspace = root.path().join("workspace");
     let neo = root.path().join("neo");
@@ -108,21 +116,14 @@ fn setup_with(bindings: Option<&[(&str, &str, &str)]>) -> Fixture {
     existing.scope = "user".into();
     existing.text = "Another synthetic decision".into();
     store.upsert(&[new.clone(), existing.clone()]).unwrap();
-    let store = match bindings {
-        None => store,
-        Some(bindings) => {
-            drop(store);
-            plugin_binding::lock_with_bindings(&base.join("alpha"), bindings);
-            Arc::new(
-                Store::open(
-                    &base.join("alpha"),
-                    plur1bus_engine::store::OpenMode::ReadWrite,
-                    None,
-                )
-                .unwrap(),
-            )
-        }
-    };
+    drop(store);
+    change(&base.join("alpha"));
+    let store = Store::open(
+        &base.join("alpha"),
+        plur1bus_engine::store::OpenMode::ReadWrite,
+        None,
+    );
+    let store = Arc::new(store.unwrap());
     let policy = Arc::new(Policy {
         allowed: AtomicBool::new(true),
         stop_after_log: AtomicBool::new(false),

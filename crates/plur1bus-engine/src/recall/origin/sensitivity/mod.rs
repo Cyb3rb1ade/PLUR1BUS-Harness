@@ -198,6 +198,12 @@ impl SensitivityColumns {
         }
     }
 
+    /// Whether the row holds a level that something made from its card has to keep: confidential, or one
+    /// that cannot be read.
+    pub(crate) fn strict(self) -> bool {
+        self.judged == Some(Level::Confidential)
+    }
+
     fn unreadable() -> Self {
         Self {
             judged: Some(Level::Confidential),

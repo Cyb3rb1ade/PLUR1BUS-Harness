@@ -85,7 +85,8 @@ impl CaptureJournal {
         let directory = self
             .directory(&binding, true)?
             .ok_or(StoreError::Unavailable)?;
-        self.with_leases(&binding, &directory, principal, agent, cancel, |check| {
+        let limits = cancel.into();
+        self.with_leases(&binding, &directory, principal, agent, limits, |check| {
             let guarded = || {
                 extra()?;
                 check()
@@ -294,7 +295,8 @@ impl CaptureJournal {
         let directory = self
             .directory(&binding, true)?
             .ok_or(StoreError::Unavailable)?;
-        self.with_locks(&binding, &directory, principal, agent, cancel, |check| {
+        let limits = cancel.into();
+        self.with_locks(&binding, &directory, principal, agent, limits, |check| {
             let guarded = || {
                 extra()?;
                 check()
@@ -304,12 +306,12 @@ impl CaptureJournal {
             action(&directory, &binding.proof, &binding.file, &guarded)
         })
     }
-    pub(in crate::neo) fn with_writer<T>(
+    pub(in crate::neo) fn with_writer<'a, T>(
         &self,
         principal: &Principal,
         agent: &AgentContext,
         expected: &RequestContext,
-        cancel: &Cancel,
+        limits: impl Into<Limits<'a>>,
         extra: &dyn Fn() -> Result<(), EngineError>,
         action: impl FnOnce(
             &TrustedDirectory,
@@ -326,7 +328,9 @@ impl CaptureJournal {
         let directory = self
             .directory(&binding, true)?
             .ok_or(StoreError::Unavailable)?;
-        self.with_locks(&binding, &directory, principal, agent, cancel, |check| {
+        let limits = limits.into();
+        let cancel = limits.cancel;
+        self.with_locks(&binding, &directory, principal, agent, limits, |check| {
             let guarded = || -> Result<(), EngineError> {
                 extra()?;
                 check()

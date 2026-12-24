@@ -189,3 +189,246 @@ fn a_revocation_during_the_drain_stops_the_next_text() {
     assert!(queue.len() > 1, "{queue:?}");
     assert!(queue.iter().all(|status| status == "pending"), "{queue:?}");
 }
+
+/// Whether the caller has to keep its copy: neither stored nor called a duplicate.
+fn refused(answer: &Value) -> bool {
+    answer["stored"] == 0 && answer["reason"] != "duplicate-turn"
+}
+
+fn ordered(probe: &Probe) -> usize {
+    probe.counts().get("ordered-file").copied().unwrap_or(0)
+}
+
+fn directories(probe: &Probe) -> usize {
+    probe.counts().get("full-directory").copied().unwrap_or(0)
+}
+
+/// The one partition below `workspaces` that is not among `known`.
+fn partition(root: &Path, known: &[PathBuf]) -> PathBuf {
+    let mut found: Vec<_> = fs::read_dir(root.join("db/_neo/workspaces"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| !known.contains(path))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
+}
+
+fn in_workspace(root: &Path, name: &str, run: &str) -> TurnRecord {
+    let mut value = user_turn_value(root, "owner-a", run);
+    let workspace = fs::canonicalize(root.join(name)).unwrap();
+    value["principal"]["workspace"] = json!(format!("workspace-dir:v1:{}", workspace.display()));
+    serde_json::from_value(value).unwrap()
+}
+
+/// A sync changes nothing, so a source file that refuses an append does not make a stored
+/// turn unknown. The answer still waits for a full sync that succeeded.
+#[test]
+fn a_stored_turn_is_a_duplicate_while_a_source_file_refuses_appends() {
+    let refusals: &[&str] = if cfg!(unix) {
+        &["read-only", "second-name"]
+    } else {
+        &["read-only"]
+    };
+    for how in refusals {
+        let scratch = scratch();
+        let root = scratch.path();
+        let turn = || user_turn(root, "owner-a", "run-1");
+        {
+            let engine = open(neo_host(root));
+            assert_eq!(capture(&engine, turn())["stored"], 2);
+            engine.close(None).unwrap();
+        }
+        let sources: Vec<_> = fs::read_dir(partition(root, &[]))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|kind| kind == "jsonl"))
+            .collect();
+        assert!(sources.len() > 2, "{sources:?}");
+        let writable = fs::metadata(&sources[0]).unwrap().permissions();
+        for (n, file) in sources.iter().enumerate() {
+            if *how == "read-only" {
+                let mut permissions = writable.clone();
+                permissions.set_readonly(true);
+                fs::set_permissions(file, permissions).unwrap();
+            } else {
+                fs::hard_link(file, root.join(format!("second-{n}"))).unwrap();
+            }
+        }
+        let engine = open(neo_host(root));
+        fail_full_syncs(root, 1);
+        let probe = Probe::start(root);
+        let first = capture(&engine, turn());
+        assert!(refused(&first), "{how}: {first}");
+        let second = capture(&engine, turn());
+        assert_eq!(second["reason"], "duplicate-turn", "{how}");
+        assert_eq!(full(&probe), 1, "{how}");
+        assert_eq!(rows(root, "agent").len(), 2);
+        engine.close(None).unwrap();
+        for file in &sources {
+            fs::set_permissions(file, writable.clone()).unwrap();
+        }
+    }
+}
+
+/// A source that is no file any more cannot be synced, and that is no duplicate.
+#[cfg(unix)]
+#[test]
+fn a_source_that_cannot_be_synced_keeps_the_answer_back() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let turn = || user_turn(root, "owner-a", "run-1");
+    {
+        let engine = open(neo_host(root));
+        assert_eq!(capture(&engine, turn())["stored"], 2);
+        engine.close(None).unwrap();
+    }
+    let source = partition(root, &[]).join("turn-journal.jsonl");
+    let elsewhere = root.join("elsewhere");
+    fs::rename(&source, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &source).unwrap();
+    let engine = open(neo_host(root));
+    for _ in 0..2 {
+        let answer = capture(&engine, turn());
+        assert!(refused(&answer), "{answer}");
+    }
+    fs::rename(&elsewhere, &source).unwrap();
+    assert_eq!(capture(&engine, turn())["reason"], "duplicate-turn");
+}
+
+/// The host names another directory for the agent. What the agent owes in the old workspace
+/// is not settled by a payment in the new one.
+#[test]
+fn a_payment_in_a_new_workspace_does_not_hide_what_the_old_one_owes() {
+    let agent = || "agent".parse().unwrap();
+    // Windows has no directory sync.
+    let entries = usize::from(cfg!(unix));
+    // A sync that failed in this process is made up for from wherever the agent is.
+    {
+        let scratch = scratch();
+        let root = scratch.path();
+        let host = neo_host(root);
+        let engine = open(host.clone());
+        fail_full_syncs(root, 1);
+        let first = capture(&engine, in_workspace(root, "workspace-agent", "run-1"));
+        assert!(refused(&first), "{first}");
+        let old = partition(root, &[]);
+        fs::create_dir_all(root.join("workspace-new")).unwrap();
+        host.set_workspace(&agent(), root.join("workspace-new"));
+        let probe = Probe::start(&old);
+        let moved = capture(&engine, in_workspace(root, "workspace-new", "run-1"));
+        assert_eq!(moved["reason"], "duplicate-turn", "{moved}");
+        assert!(ordered(&probe) > 2, "{:?}", probe.counts());
+        assert_eq!(directories(&probe), entries, "{:?}", probe.counts());
+    }
+    // What a process before this one owes there is unknown until the agent is back.
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = neo_host(root);
+    {
+        let engine = open(host.clone());
+        let first = capture(&engine, in_workspace(root, "workspace-agent", "run-1"));
+        assert_eq!(first["stored"], 2);
+        engine.close(None).unwrap();
+    }
+    let old = partition(root, &[]);
+    let engine = open(host.clone());
+    fs::create_dir_all(root.join("workspace-new")).unwrap();
+    host.set_workspace(&agent(), root.join("workspace-new"));
+    // Nothing is known of the agent yet, and this caller names a workspace it has left.
+    let unknown = capture(&engine, in_workspace(root, "workspace-agent", "run-1"));
+    assert!(refused(&unknown), "{unknown}");
+    let moved = capture(&engine, in_workspace(root, "workspace-new", "run-1"));
+    assert_eq!(moved["reason"], "duplicate-turn", "{moved}");
+    host.set_workspace(&agent(), root.join("workspace-agent"));
+    let back = || capture(&engine, in_workspace(root, "workspace-agent", "run-1"));
+    fail_full_syncs(root, 1);
+    let answer = back();
+    assert!(refused(&answer), "{answer}");
+    let probe = Probe::start(&old);
+    assert_eq!(back()["reason"], "duplicate-turn");
+    let synced = ordered(&probe);
+    assert!(synced > 2, "{:?}", probe.counts());
+    assert_eq!(directories(&probe), entries);
+    // Paid: the next one costs nothing.
+    assert_eq!(back()["reason"], "duplicate-turn");
+    assert_eq!((ordered(&probe), directories(&probe)), (synced, entries));
+    // The caller still names the workspace the agent has left: it is judged by what is known.
+    host.set_workspace(&agent(), root.join("workspace-new"));
+    assert_eq!(back()["reason"], "duplicate-turn");
+}
+
+/// The first full sync of a new workspace fails. The next capture finds its files there and
+/// not empty, but nobody has synced their names yet: it does, before it answers.
+#[cfg(unix)]
+#[test]
+fn a_capture_syncs_the_entries_that_a_failed_one_left_unsynced() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(neo_host(root));
+    let turn = |agent: &str, owner: &str, run: &str| {
+        let mut value = user_turn_value(root, owner, run);
+        let workspace = fs::canonicalize(root.join(format!("workspace-{agent}"))).unwrap();
+        value["principal"]["workspace"] =
+            json!(format!("workspace-dir:v1:{}", workspace.display()));
+        value["agentId"] = json!(agent);
+        value["principal"]["agentId"] = json!(agent);
+        serde_json::from_value(value).unwrap()
+    };
+    let mut known = Vec::new();
+    // Again for a second workspace, whose neighbours are all durable by then.
+    for agent in ["agent", "other"] {
+        fail_full_syncs(root, 1);
+        let first = capture(&engine, turn(agent, "owner-a", "run-1"));
+        assert!(refused(&first), "{first}");
+        let partition = partition(root, &known);
+        let workspaces = partition.parent().unwrap().to_path_buf();
+        let counted = |run: &str| {
+            let below = Probe::start(&partition);
+            let above = Probe::start(&workspaces);
+            let answer = capture(&engine, turn(agent, "owner-b", run));
+            assert_eq!(answer["stored"], 2, "{answer}");
+            (directories(&below), directories(&above))
+        };
+        // The files in the partition, and the partition itself.
+        assert_eq!(counted("run-2"), (1, 2), "{agent}");
+        assert_eq!(counted("run-3"), (0, 0), "{agent}");
+        known.push(partition);
+    }
+}
+
+/// The host does not answer who the caller of a duplicate is. That turn waits; no other turn
+/// of the agent waits behind it.
+#[test]
+fn a_duplicate_that_waits_for_its_identity_holds_up_no_other_turn() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let turn = |run: &str| user_turn(root, "owner-a", run);
+    {
+        let engine = open(neo_host(root));
+        assert_eq!(capture(&engine, turn("run-1"))["stored"], 2);
+        engine.close(None).unwrap();
+    }
+    fs::write(root.join("hang"), "").unwrap();
+    let host = Arc::new(CrashHost {
+        inner: neo_host(root),
+        root: root.to_path_buf(),
+        phase: "hang-first".into(),
+    });
+    let engine = Arc::new(ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap());
+    let repeated = engine.capture(turn("run-1"), options()).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while !root.join("hang-entered").exists() {
+        assert!(std::time::Instant::now() < end, "no lookup hangs");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let other = engine.capture(turn("run-2"), options()).unwrap();
+    let stored = other.done.recv_timeout(Duration::from_secs(20));
+    let waiting = repeated.done.try_recv().is_err();
+    fs::remove_file(root.join("hang")).unwrap();
+    let stored = serde_json::to_value(stored.unwrap()).unwrap();
+    assert_eq!(stored["stored"], 2, "{stored}");
+    assert!(waiting);
+    let repeated = repeated.done.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(repeated.reason.as_deref(), Some("duplicate-turn"));
+}

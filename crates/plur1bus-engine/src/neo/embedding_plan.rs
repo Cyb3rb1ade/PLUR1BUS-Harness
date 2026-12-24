@@ -1,4 +1,11 @@
 //! Bounded live queue selection. Only authorized current target text reaches the provider.
+//!
+//! In three steps: [`choose`] and [`plan`] run under the workspace lease, [`embed`] between
+//! them without it, so nobody waits for a provider to write to the workspace.
+//!
+//! A deletion (`forget`) is recorded beside the cards and leaves the Neo journals alone, so the
+//! record is asked too: right before a text goes out, and once more for everything that is
+//! about to be published, because a deletion does not wait for the workspace lease.
 use super::{
     derived_fields::{field, object, set, text},
     embedding_drain::{DrainOptions, DrainResult},
@@ -9,13 +16,14 @@ use super::{
 };
 use crate::{
     context::RequestContext,
-    contract::{Cancel, EmbedError, EmbedKind, EngineError, StoreError},
+    contract::{deadline_now, Cancel, EmbedError, EmbedKind, EngineError, StoreError},
     embedding::EmbeddingProvider,
+    store::directory::TrustedDirectory,
     text::{js::JsString, json::TolerantJsonValue as Json},
 };
 use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
+    time::Duration,
 };
 pub(super) const TARGETS: [&str; 3] = [
     "memory-candidates.jsonl",
@@ -97,234 +105,386 @@ fn fresh(source: &Json, dimensions: usize, impact: &str, now: &str) -> Result<Js
     }
     Ok(row)
 }
-pub(super) fn build(
+/// The text of a target.
+fn statement(target: &Json) -> JsString {
+    ["statement", "content"]
+        .iter()
+        .filter_map(|key| optional(target, key))
+        .find(|value| truthy(value))
+        .map(string)
+        .unwrap_or_default()
+}
+/// Whether the text of a target is on record as deleted.
+fn forgotten(session: &Session<'_>, target: &Json) -> Result<bool, EngineError> {
+    let text = statement(target).to_utf8_lossy();
+    session.journal.forgotten(session.ctx, &text)
+}
+/// One queue entry of a drain, as it was when it was chosen under the workspace lease.
+pub(super) struct Chosen {
+    item: Json,
+    impact: String,
+    /// The target's journal, its ID and its latest revision, or why there is none to embed.
+    kind: Option<usize>,
+    id: Option<JsString>,
+    target: Result<Json, &'static str>,
+}
+enum Outcome {
+    Embedded(Vec<f32>),
+    /// The queue status and its reason.
+    Settled(&'static str, &'static str),
+}
+/// A chosen entry and what became of it while the workspace lease was free.
+pub(super) struct Attempt {
+    chosen: Chosen,
+    outcome: Outcome,
+}
+
+/// Where [`embed`] works without the workspace lease.
+pub(super) struct Beside<'a> {
+    pub dir: &'a TrustedDirectory,
+    pub ctx: &'a RequestContext,
+    pub proof: &'a Json,
+    /// This drain is the only one here, and the binding and the policy still hold.
+    pub check: &'a dyn Fn() -> Result<(), EngineError>,
+    /// Whether a text is on record as deleted.
+    pub forgotten: &'a dyn Fn(&str) -> Result<bool, EngineError>,
+}
+
+/// The caller's queue as it is now: rows, and the positions of the entries it may see.
+fn queue_of(
+    session: &Session<'_>,
+    cancel: &Cancel,
+) -> Result<(std::sync::Arc<Vec<Json>>, Vec<usize>), EngineError> {
+    // RY-B4: the queue and its ownership facts come from the parse memo.
+    let bytes = journal_io::bytes(session.dir, QUEUE, cancel)?.unwrap_or_default();
+    let (rows, owned) =
+        journal_memo::owned(&session.dir.path().join(QUEUE), &bytes, session.ctx, cancel)?;
+    let mut positions = latest_queue_positions(&rows)?;
+    positions
+        .retain(|&at| owned[at].1 && optional(&rows[at], "scope") == Some(&text("agent_private")));
+    Ok((rows, positions))
+}
+fn is_pending(item: &Json) -> bool {
+    optional(item, "status") == Some(&text("pending"))
+}
+fn dimensions(provider: &dyn EmbeddingProvider) -> Result<usize, StoreError> {
+    let dimension = provider.identity().dimension.as_u64();
+    usize::try_from(dimension.ok_or(StoreError::InvalidInput)?)
+        .map_err(|_| StoreError::InvalidInput)
+}
+/// The vector sidecar as it is now; refused if it belongs to another vector space.
+fn vectors(
+    session: &Session<'_>,
+    provider: Option<&dyn EmbeddingProvider>,
+    space: Option<&str>,
+    cancel: &Cancel,
+) -> Result<Option<Snapshot>, EngineError> {
+    match (provider, space) {
+        (Some(provider), Some(space)) => Ok(Some(Snapshot::open(
+            session.dir,
+            session.proof,
+            space,
+            dimensions(provider)?,
+            cancel,
+        )?)),
+        (None, None) => Ok(None),
+        _ => Err(StoreError::InvalidInput.into()),
+    }
+}
+
+/// Under the workspace lease: the entries this drain works on, in queue order, and how many
+/// pending ones the caller has. A drain that looks `again` leaves the deferred ones alone:
+/// it has just tried them.
+pub(super) fn choose(
     session: &Session<'_>,
     provider: Option<&dyn EmbeddingProvider>,
     space: Option<&str>,
     options: &DrainOptions,
+    again: bool,
     cancel: &Cancel,
-) -> Result<(Option<Json>, DrainResult), EngineError> {
+) -> Result<(Vec<Chosen>, usize), EngineError> {
     (session.check)()?;
-    // RY-B4: the queue and its targets come from the parse memo and are borrowed; a row is
-    // copied only when it changes. The queue's ownership facts are carried forward too.
-    let queue_bytes = journal_io::bytes(session.dir, QUEUE, cancel)?.unwrap_or_default();
-    let (queue_rows, queue_owned) = journal_memo::owned(
-        &session.dir.path().join(QUEUE),
-        &queue_bytes,
-        session.ctx,
-        cancel,
-    )?;
-    let queue = latest_queue_positions(&queue_rows)?;
-    let private_at = |position: usize| {
-        queue_owned[position].1
-            && optional(&queue_rows[position], "scope") == Some(&text("agent_private"))
-    };
+    let (rows, queue) = queue_of(session, cancel)?;
+    // Another vector space is refused before any text goes out.
+    vectors(session, provider, space, cancel)?;
     let target_rows = TARGETS
         .iter()
         .map(|file| journal_io::shared_rows(session.dir, file, cancel))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut targets = Vec::new();
-    for rows in &target_rows {
-        targets.push(
-            journal_io::latest_refs(rows)?
-                .into_iter()
-                .map(|(id, row)| (id, Cow::Borrowed(row)))
-                .collect::<HashMap<_, _>>(),
-        );
+    let targets = target_rows
+        .iter()
+        .map(|rows| journal_io::latest_refs(rows))
+        .collect::<Result<Vec<_>, _>>()?;
+    let limit = options.limit();
+    let mut chosen = Vec::new();
+    for item in queue.iter().map(|&at| &rows[at]) {
+        cancel.check()?;
+        let impact = impact(item);
+        let status = optional(item, "status").map(string).unwrap_or_default();
+        if chosen.len() >= limit
+            || !options.impact.accepts(&impact)
+            || (!status.is_empty()
+                && status != JsString::from("pending")
+                && !(status == JsString::from("deferred") && provider.is_some() && !again))
+        {
+            continue;
+        }
+        let kind = target_index(item);
+        let id = match optional(item, "targetId") {
+            Some(Json::String(id)) => Some(id.clone()),
+            _ => None,
+        };
+        let target = kind
+            .zip(id.as_ref())
+            .and_then(|(kind, id)| targets[kind].get(id).copied())
+            .filter(|target| live(target, session.ctx));
+        let target = match target {
+            None => Err("missing_target"),
+            Some(target) if forgotten(session, target)? => Err("deleted_target"),
+            Some(target) => Ok(target.clone()),
+        };
+        chosen.push(Chosen {
+            item: item.clone(),
+            impact,
+            kind,
+            id,
+            target,
+        });
     }
-    let mut vectors = match (provider, space) {
-        (Some(p), Some(space)) => Some(Snapshot::open(
-            session.dir,
-            session.proof,
-            space,
-            usize::try_from(
-                p.identity()
-                    .dimension
-                    .as_u64()
-                    .ok_or(StoreError::InvalidInput)?,
-            )
-            .map_err(|_| StoreError::InvalidInput)?,
-            cancel,
-        )?),
-        (None, None) => None,
-        _ => return Err(StoreError::InvalidInput.into()),
-    };
-    let limit = if options.max_items == 0 {
-        100
-    } else {
-        options.max_items
-    };
-    let mut attempts = 0;
+    let pending = queue.iter().filter(|&&at| is_pending(&rows[at])).count();
+    Ok((chosen, pending))
+}
+
+/// Whether the row that carries this ID now is still exactly `before`. A row of somebody
+/// else under the ID is no change but a corrupt journal.
+fn unchanged(now: Option<&Json>, before: &Json, ctx: &RequestContext) -> Result<bool, StoreError> {
+    match now {
+        Some(now) if !private(now, ctx) => Err(StoreError::Corrupt),
+        now => Ok(now == Some(before)),
+    }
+}
+
+/// [`statement`] for the embedding trait, which accepts UTF-8; native captured text is UTF-8.
+/// Refuse a lossy source conversion rather than embedding different text than the stored one.
+fn content(target: &Json) -> Result<String, StoreError> {
+    let original = statement(target);
+    let content = original.to_utf8_lossy();
+    if JsString::from(content.as_str()) != original {
+        return Err(StoreError::InvalidInput);
+    }
+    Ok(content)
+}
+
+/// What a drain embeds before it publishes, at most: this many entries, or what it is done
+/// with after this long. A publication that fails costs no more than that. Every publication
+/// reads the vectors and journals of the workspace anew and syncs what it writes, so much
+/// smaller parts would spend a long drain on publishing.
+pub(super) const PART_ITEMS: usize = 50;
+const PART_TIME: Duration = Duration::from_secs(10);
+
+/// Embed the next part of the chosen entries while the workspace lease is free: captures,
+/// corrections and deletions go on meanwhile. Nothing is written. Whatever ends the drain's
+/// embedding empties `rest`.
+///
+/// Every text is compared with its journal and with the deletions on record right before it
+/// goes out, so what was deleted or corrected since is left out. The journals are read
+/// beside their writers: they grow by whole lines or are replaced as a whole, and a read
+/// that such a replacement hits ends the embedding. [`plan`] looks at everything again under
+/// the lease.
+pub(super) fn embed(
+    rest: &mut VecDeque<Chosen>,
+    beside: &Beside<'_>,
+    provider: Option<&dyn EmbeddingProvider>,
+    embedding: &Cancel,
+    cancel: &Cancel,
+) -> Result<Vec<Attempt>, EngineError> {
+    let Beside { dir, ctx, .. } = *beside;
+    let mut attempts = Vec::new();
+    let end = deadline_now() + PART_TIME;
+    while attempts.len() < PART_ITEMS && (attempts.is_empty() || deadline_now() < end) {
+        let Some(chosen) = rest.pop_front() else {
+            break;
+        };
+        cancel.check()?;
+        // Out of time: what is done so far is published, the rest stays pending.
+        if embedding.is_cancelled() {
+            rest.clear();
+            break;
+        }
+        let known = chosen
+            .kind
+            .zip(chosen.id.as_ref().filter(|id| !id.is_empty()));
+        let outcome = match (known, &chosen.target, provider) {
+            (None, _, _) => Outcome::Settled("skipped", "unsupported_target"),
+            (Some(_), Err(reason), _) => Outcome::Settled("skipped", reason),
+            (Some(_), Ok(_), None) => Outcome::Settled("deferred", "embedder_unavailable"),
+            (Some((kind, id)), Ok(target), Some(provider)) => {
+                (beside.check)()?;
+                let read = |file| journal_io::shared_rows(dir, file, cancel);
+                let (Ok(targets), Ok(queue)) = (read(TARGETS[kind]), read(QUEUE)) else {
+                    cancel.check()?;
+                    log::info!(
+                        "neo: a journal was replaced beside an embedding drain, which looks again"
+                    );
+                    rest.clear();
+                    break;
+                };
+                let item = latest_queue_positions(&queue)?
+                    .into_iter()
+                    .map(|at| &queue[at])
+                    .find(|row| journal_io::id(row).ok() == journal_io::id(&chosen.item).ok());
+                if !unchanged(journal_io::latest_of(&targets, id)?, target, ctx)?
+                    || !unchanged(item, &chosen.item, ctx)?
+                {
+                    continue;
+                }
+                let content = content(target)?;
+                // The last word before the text leaves: the reads above took their time.
+                (beside.check)()?;
+                if (beside.forgotten)(&content)? {
+                    Outcome::Settled("skipped", "deleted_target")
+                } else {
+                    #[cfg(test)]
+                    crate::embedding::seam::EmbedHook::run(
+                        std::slice::from_ref(&content),
+                        crate::embedding::seam::Handed::Drain,
+                        embedding,
+                    );
+                    let response = provider.embed(&[content], EmbedKind::Passage, embedding);
+                    cancel.check()?;
+                    (beside.check)()?;
+                    match response {
+                        // Cut off by the time limit, whatever the provider calls it: that says
+                        // nothing about this text. A vector that came back all the same is used.
+                        Err(_) if embedding.is_cancelled() => {
+                            rest.clear();
+                            break;
+                        }
+                        Err(EmbedError::Cancelled(error)) => return Err(error.into()),
+                        Err(EmbedError::InvalidVector) => {
+                            Outcome::Settled("deferred", "invalid_embedding")
+                        }
+                        Err(_) => Outcome::Settled("deferred", "embedder_failed"),
+                        Ok(mut response)
+                            if response.len() == 1
+                                && !response[0].is_empty()
+                                && Some(response[0].len()) == dimensions(provider).ok()
+                                && response[0].iter().all(|value| value.is_finite()) =>
+                        {
+                            Outcome::Embedded(response.swap_remove(0))
+                        }
+                        Ok(_) => Outcome::Settled("deferred", "invalid_embedding"),
+                    }
+                }
+            }
+        };
+        attempts.push(Attempt { chosen, outcome });
+    }
+    Ok(attempts)
+}
+
+/// Under the workspace lease again: a plan of every attempt whose queue entry and target are
+/// still exactly what was chosen. Whatever changed since keeps its present state, and a
+/// later drain works on that.
+pub(super) fn plan(
+    session: &Session<'_>,
+    attempts: Vec<Attempt>,
+    provider: Option<&dyn EmbeddingProvider>,
+    space: Option<&str>,
+    cancel: &Cancel,
+) -> Result<(Option<Json>, DrainResult), EngineError> {
+    (session.check)()?;
+    let (rows, queue) = queue_of(session, cancel)?;
+    let entries = latest_queue_positions(&rows)?
+        .into_iter()
+        .map(|at| Ok((journal_io::id(&rows[at])?, &rows[at])))
+        .collect::<Result<HashMap<_, _>, StoreError>>()?;
+    let target_rows = TARGETS
+        .iter()
+        .map(|file| journal_io::shared_rows(session.dir, file, cancel))
+        .collect::<Result<Vec<_>, _>>()?;
+    let targets = target_rows
+        .iter()
+        .map(|rows| journal_io::latest_refs(rows))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut vectors = vectors(session, provider, space, cancel)?;
     let mut result = DrainResult::default();
     let mut updates: [Vec<Json>; 3] = std::array::from_fn(|_| vec![]);
     let mut vector_groups: [Vec<(JsString, Vec<f32>)>; 3] = std::array::from_fn(|_| vec![]);
     let mut queue_updates = Vec::new();
-    let mut seen_targets = HashSet::new();
     let mut processed = HashSet::new();
-    for &position in &queue {
+    for Attempt { chosen, outcome } in attempts {
         cancel.check()?;
-        let item = &queue_rows[position];
-        if !private_at(position) {
+        let entry = journal_io::id(&chosen.item)?;
+        if !unchanged(entries.get(&entry).copied(), &chosen.item, session.ctx)? {
             continue;
         }
-        let impact = impact(item);
-        let status = optional(item, "status").map(string).unwrap_or_default();
-        if attempts >= limit
-            || !options.impact.accepts(&impact)
-            || (!status.is_empty()
-                && status != JsString::from("pending")
-                && !(status == JsString::from("deferred") && provider.is_some()))
-        {
-            continue;
-        }
-        attempts += 1;
-        let kind = target_index(item);
-        let id = optional(item, "targetId").and_then(|v| {
-            if let Json::String(v) = v {
-                Some(v.clone())
-            } else {
-                None
-            }
-        });
-        let target = kind
-            .zip(id.as_ref())
-            .and_then(|(k, id)| targets[k].get(id))
-            .cloned();
-        let mut output = None;
-        let (next, reason) = if kind.is_none() || id.as_ref().is_none_or(JsString::is_empty) {
-            ("skipped", "unsupported_target")
-        } else if target.as_ref().is_none_or(|t| !live(t, session.ctx)) {
-            ("skipped", "missing_target")
-        } else if let (Some(p), Some(target)) = (provider, target.as_ref()) {
-            (session.check)()?;
-            // Re-read the exact queued source immediately before disclosure. A custom provider
-            // or external editor may have changed a later target since this batch was selected.
-            let k = kind.ok_or(StoreError::Corrupt)?;
-            let target_id = id.as_ref().ok_or(StoreError::Corrupt)?;
-            let baseline = updates[k]
-                .iter()
-                .find(|v| {
-                    field(v, "before").and_then(journal_io::id).ok().as_ref() == Some(target_id)
-                })
-                .map(|v| field(v, "before"))
-                .transpose()?
-                .unwrap_or(&**target);
-            // RY-B4: only this target's latest revision is compared; the other rows are
-            // still read in full and their IDs validated, without copying them.
-            let current = journal_io::shared_rows(session.dir, TARGETS[k], cancel)?;
-            if !journal_io::latest_of(&current, target_id)?
-                .is_some_and(|v| v == baseline && live(v, session.ctx))
-            {
-                return Err(StoreError::Corrupt.into());
-            }
-            let current_queue = journal_io::shared_rows(session.dir, QUEUE, cancel)?;
-            if !latest_queue_positions(&current_queue)?
-                .into_iter()
-                .any(|p| {
-                    let v = &current_queue[p];
-                    v == item && private(v, session.ctx)
-                })
-            {
-                return Err(StoreError::Corrupt.into());
-            }
-            let content = ["statement", "content"]
-                .iter()
-                .filter_map(|k| optional(target, k))
-                .find(|v| truthy(v))
-                .map(string)
-                .unwrap_or_default()
-                .to_utf8_lossy();
-            // The embedding trait accepts UTF-8; native captured text is UTF-8. Refuse a lossy
-            // source conversion rather than embedding different text than the stored target.
-            let original = ["statement", "content"]
-                .iter()
-                .filter_map(|k| optional(target, k))
-                .find(|v| truthy(v))
-                .map(string)
-                .unwrap_or_default();
-            if JsString::from(content.as_str()) != original {
-                return Err(StoreError::InvalidInput.into());
-            }
-            // The last word before the text leaves: the reads above took their time.
-            (session.check)()?;
-            #[cfg(test)]
-            crate::embedding::seam::EmbedHook::run(
-                std::slice::from_ref(&content),
-                crate::embedding::seam::Handed::Drain,
-                cancel,
-            );
-            let response = p.embed(&[content], EmbedKind::Passage, cancel);
-            cancel.check()?;
-            (session.check)()?;
-            match response {
-                Err(EmbedError::Cancelled(error)) => return Err(error.into()),
-                Err(EmbedError::InvalidVector) => ("deferred", "invalid_embedding"),
-                Err(_) => ("deferred", "embedder_failed"),
-                Ok(mut response)
-                    if response.len() == 1
-                        && !response[0].is_empty()
-                        && Some(response[0].len() as u64) == p.identity().dimension.as_u64()
-                        && response[0].iter().all(|v| v.is_finite()) =>
-                {
-                    output = response.pop();
-                    ("done", "low_impact_auto_processed")
+        let now = chosen
+            .kind
+            .zip(chosen.id.as_ref())
+            .and_then(|(kind, id)| targets[kind].get(id).copied());
+        let (next, reason) = match (outcome, &chosen.target, chosen.kind, chosen.id) {
+            (Outcome::Embedded(vector), Ok(target), Some(kind), Some(id)) => {
+                if !unchanged(now, target, session.ctx)? || forgotten(session, target)? {
+                    continue;
                 }
-                Ok(_) => ("deferred", "invalid_embedding"),
+                let after = fresh(target, vector.len(), &chosen.impact, session.now)?;
+                // Multiple impact entries for the same target preserve all vector appends, but
+                // one final metadata revision suffices. Its before-state remains the source.
+                let known = updates[kind].iter_mut().find(|update| {
+                    field(update, "before")
+                        .and_then(journal_io::id)
+                        .ok()
+                        .as_ref()
+                        == Some(&id)
+                });
+                match known {
+                    Some(update) => set(update, "after", after)?,
+                    None => updates[kind].push(changed(TARGETS[kind], target.clone(), after)),
+                }
+                vector_groups[kind].push((id, vector));
+                ("done", "low_impact_auto_processed")
             }
-        } else {
-            ("deferred", "embedder_unavailable")
+            (Outcome::Embedded(_), ..) => return Err(StoreError::Corrupt.into()),
+            (Outcome::Settled(status, reason), ..) => {
+                // The target is there by now: the entry is not settled as skipped.
+                if let ("skipped", Some(now)) = (status, now) {
+                    if live(now, session.ctx) && !forgotten(session, now)? {
+                        continue;
+                    }
+                }
+                (status, reason)
+            }
         };
-        if let (Some(vector), Some(source), Some(kind), Some(id)) = (output, target, kind, id) {
-            let after = fresh(&source, vector.len(), &impact, session.now)?;
-            // Multiple impact entries for the same target preserve all vector appends, but one
-            // final metadata revision suffices. Its before-state remains the original source.
-            if seen_targets.insert((kind, id.clone())) {
-                updates[kind].push(changed(TARGETS[kind], source.into_owned(), after.clone()));
-            } else {
-                let update = updates[kind]
-                    .iter_mut()
-                    .find(|v| field(v, "after").and_then(journal_io::id).ok() == Some(id.clone()))
-                    .ok_or(StoreError::Corrupt)?;
-                set(update, "after", after.clone())?;
-            }
-            targets[kind].insert(id.clone(), Cow::Owned(after));
-            vector_groups[kind].push((id, vector));
-        }
-        let before = item.clone();
-        let mut item = item.clone();
+        let mut item = chosen.item.clone();
         for (key, value) in [
-            ("impact", text(&impact)),
+            ("impact", text(&chosen.impact)),
             ("status", text(next)),
             ("processedAt", text(session.now)),
             ("reason", text(reason)),
         ] {
             set(&mut item, key, value)?;
         }
-        queue_updates.push(changed(QUEUE, before, item));
+        queue_updates.push(changed(QUEUE, chosen.item, item));
         // Its status is now one of done, deferred or skipped, never pending.
-        processed.insert(position);
+        processed.insert(entry);
         match next {
             "done" => result.processed += 1,
             "deferred" => result.deferred += 1,
             _ => result.skipped += 1,
         }
     }
-    result.pending = queue
-        .iter()
-        .filter(|&&position| {
-            !processed.contains(&position)
-                && private_at(position)
-                && optional(&queue_rows[position], "status") == Some(&text("pending"))
-        })
-        .count();
+    for item in queue.iter().map(|&at| &rows[at]) {
+        if is_pending(item) && !processed.contains(&journal_io::id(item)?) {
+            result.pending += 1;
+        }
+    }
     if queue_updates.is_empty() {
         return Ok((None, result));
     }
     if let Some(vectors) = vectors.as_mut() {
-        for group in vector_groups {
-            for (id, vector) in group {
-                vectors.push(&id, &vector)?;
-            }
+        for (id, vector) in vector_groups.into_iter().flatten() {
+            vectors.push(&id, &vector)?;
         }
     }
     let vector_plan = vectors

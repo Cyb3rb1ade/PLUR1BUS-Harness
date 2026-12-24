@@ -1,6 +1,6 @@
 //! Durable ordinary primary insertion. Post-store effects require their own later coordinator.
 use super::*;
-use crate::ops::normal_insert_state as insert_state;
+use crate::{ops::normal_insert_state as insert_state, recall::origin::CardOrigin};
 use uuid::Uuid;
 
 /// Primary persistence only; does not acknowledge curation, knowledge or interference effects.
@@ -411,7 +411,9 @@ impl NativeMerge {
                 self.observe("normal-prepared")?;
                 if plan.store.get_record(&row.row.id)?.is_none() {
                     preflight(0)?;
-                    plan.store.upsert(std::slice::from_ref(&row.row))?;
+                    // A new card of this request, as after a capture.
+                    let stamp = CardOrigin::of(&plan.context).stamp(&plan.store, &row.row.text);
+                    plan.store.upsert_stamped(&row.row, &stamp)?;
                 }
                 self.observe("normal-row-write")?;
                 for (stage, label) in [(1, "normal-verified"), (2, "normal-complete")] {
