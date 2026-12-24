@@ -606,3 +606,115 @@ fn a_drain_lost_after_the_answer_is_caught_up_exactly_once() {
     assert_eq!(rows(root, "agent").len(), 6);
     engine.close(None).unwrap();
 }
+
+/// Delete every card of this turn, as its owner would.
+fn forget_cards(engine: &ProcessEngine, root: &Path, turn: &TurnRecord) -> Vec<MemoryRow> {
+    let caller = serde_json::to_value(turn).unwrap();
+    let cards: Vec<_> = rows(root, "agent")
+        .into_iter()
+        .filter(|card| turn.messages.iter().any(|said| said.content == card.text))
+        .collect();
+    assert_eq!(cards.len(), turn.messages.len());
+    for card in &cards {
+        let request = json!({"id":card.id,"p":caller["principal"],"a":caller["agent"]});
+        methods::dispatch(engine, "engine.memory.forget", &request, &Cancel::never()).unwrap();
+    }
+    cards
+}
+
+/// The IDs of the turn rows with one of these texts, and the IDs that have a vector.
+fn turns_and_vectors(root: &Path, texts: &[MemoryRow]) -> (Vec<String>, Vec<String>) {
+    let turns = fs::read_to_string(find(root, "turn-journal.jsonl").unwrap())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| texts.iter().any(|card| row["content"] == card.text))
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    let index: Value =
+        serde_json::from_slice(&fs::read(find(root, "vector-index.json").unwrap()).unwrap())
+            .unwrap();
+    let vectors = index["entries"].as_object().unwrap().keys().cloned();
+    (turns, vectors.collect())
+}
+
+/// `engine.memory.forget` deletes a card and leaves the Neo journals alone. The drain asks its
+/// record: before the drain starts, and while the text is with the provider.
+#[test]
+fn a_deleted_card_gets_no_neo_vector() {
+    for during in [false, true] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let engine = open(drain_host(root));
+        let subject = format!("deleted-{during}");
+        let turn = about(root, "agent", "owner-a", &subject);
+        let (handed, go) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(!during)),
+        );
+        let (seen, gate) = (handed.clone(), go.clone());
+        // The user's whole message, not what Neo may have derived from it.
+        let _hook = EmbedHook::on(&turn.messages[0].content.clone(), move |by, cancel| {
+            if by == Handed::Drain {
+                seen.fetch_add(1, SeqCst);
+                while !gate.load(SeqCst) && !cancel.is_cancelled() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        drain_lane::gate(&base(root), Some(false));
+        assert_eq!(capture(&engine, turn.clone())["stored"], 2);
+        if during {
+            drain_lane::gate(&base(root), None);
+            let end = Instant::now() + Duration::from_secs(20);
+            while handed.load(SeqCst) == 0 {
+                assert!(Instant::now() < end, "no drain runs");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let cards = forget_cards(&engine, root, &turn);
+        drain_lane::gate(&base(root), None);
+        go.store(true, SeqCst);
+        drained(root);
+        let after = about(root, "agent", "owner-a", "kept");
+        assert_eq!(capture(&engine, after)["stored"], 2);
+        drained(root);
+        assert_eq!(handed.load(SeqCst), usize::from(during));
+        assert!(pending(root).is_empty(), "{:?}", queue(root));
+        let (turns, vectors) = turns_and_vectors(root, &cards);
+        assert_eq!(turns.len(), 2);
+        assert!(!vectors.is_empty());
+        assert!(!turns.iter().any(|id| vectors.contains(id)), "{vectors:?}");
+        engine.close(None).unwrap();
+    }
+}
+
+/// A record of deletions that cannot be read lets no text out.
+#[test]
+fn an_unreadable_record_of_deletions_stops_the_drain() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(drain_host(root));
+    let handed = Arc::new(AtomicUsize::new(0));
+    let seen = handed.clone();
+    let _hook = EmbedHook::on("unread-record", move |by, _| {
+        seen.fetch_add(usize::from(by == Handed::Drain), SeqCst);
+    });
+    drain_lane::gate(&base(root), Some(false));
+    let turn = about(root, "agent", "owner-a", "unread-record");
+    assert_eq!(capture(&engine, turn)["stored"], 2);
+    let registry = crate::store::tombstone::TombstoneRegistry::new(&base(root), "agent").unwrap();
+    let record = registry.path();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, "{}\n").unwrap();
+    drain_lane::gate(&base(root), None);
+    drained(root);
+    assert_eq!(handed.load(SeqCst), 0);
+    assert!(!pending(root).is_empty());
+    fs::remove_file(record).unwrap();
+    let next = capture(&engine, about(root, "agent", "owner-a", "read-again"));
+    assert_eq!(next["stored"], 2);
+    drained(root);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    engine.close(None).unwrap();
+}

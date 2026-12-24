@@ -830,6 +830,15 @@ Real Runtime → classifier → Lance → Neo tests cover eight configurations, 
 empty following turns, provider failures retaining deferred work, and assertions that every
 Neo embedding follows a real Lance commit and receives only the reduced remaining budget.
 
+A text on record as deleted is not embedded. `forget` writes `_tombstones/<agent>.jsonl` and
+leaves the Neo journals alone, so every drain asks that record, by the fingerprint and scope
+rule under which a capture refuses to store the text again: right before a text goes to the
+provider, and once more before the drain publishes. The first settles the queue entry as
+`skipped` with the reason `deleted_target`; the second publishes neither a vector nor a word
+about the entry, and the next drain settles it. An unreadable record stops the drain. The rule
+compares whole texts: a card that holds a part of a longer message, or a statement Neo derived
+from one, does not match it.
+
 ### Whole-capture admission recovery (RX6 / RE-D67)
 
 `CapturePipeline` retains each admitted original TurnRecord, Principal, AgentContext and

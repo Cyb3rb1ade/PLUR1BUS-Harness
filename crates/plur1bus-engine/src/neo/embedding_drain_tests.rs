@@ -19,10 +19,14 @@ use std::{
     },
 };
 
-struct Policy(AtomicBool);
+/// Allows until it is switched off, and knows the texts on record as deleted.
+struct Policy(AtomicBool, Mutex<Vec<String>>);
 impl CapturePolicy for Policy {
     fn allowed(&self, _context: &RequestContext) -> Result<bool, EngineError> {
         Ok(self.0.load(SeqCst))
+    }
+    fn forgotten(&self, _context: &RequestContext, text: &str) -> Result<bool, EngineError> {
+        Ok(self.1.lock().unwrap().iter().any(|gone| gone == text))
     }
 }
 
@@ -85,7 +89,7 @@ fn fixture() -> Fixture {
             "chat":{"id":"fixture","kind":"direct"}}
     }))
     .unwrap();
-    let policy = Arc::new(Policy(AtomicBool::new(true)));
+    let policy = Arc::new(Policy(AtomicBool::new(true), Mutex::default()));
     let f = Fixture {
         root,
         host,
@@ -323,4 +327,58 @@ fn the_capture_hook_publishes_what_its_time_allowed() {
     // Six seconds of sixteen: two calls.
     assert_eq!(provider.texts.lock().unwrap().len(), 2);
     assert_eq!((f.count("done"), f.count("pending")), (2, all - 2));
+}
+
+/// Every text is deleted once, some before the drain and some in the middle of it. What was
+/// on record is not handed out; what was deleted after it had gone out gets neither a vector
+/// nor a word in the queue. The next drain settles that without handing it out again.
+#[test]
+fn a_deleted_text_is_neither_handed_out_nor_published() {
+    let texts = {
+        let f = fixture();
+        let provider = Fixture::provider(|_, _| Ok(()));
+        f.drain(&provider, 60).unwrap();
+        let texts = provider.texts.lock().unwrap().clone();
+        texts
+    };
+    // The last call deletes the first text, which is embedded but not published yet.
+    let last = texts.len() - 1;
+    for (deleted, at) in [(1, 0), (0, 1), (last, 1), (0, texts.len())] {
+        let f = fixture();
+        let all = f.statuses().len();
+        let gone = texts[deleted].clone();
+        let same = texts.iter().filter(|text| **text == gone).count();
+        let (policy, text) = (f.policy.clone(), gone.clone());
+        if at == 0 {
+            policy.1.lock().unwrap().push(text.clone());
+        }
+        let provider = Fixture::provider(move |call, _| {
+            if call == at {
+                policy.1.lock().unwrap().push(text.clone());
+            }
+            Ok(())
+        });
+        let case = format!("text {deleted} at call {at}");
+        let result = f.drain(&provider, 60).unwrap();
+        let out = provider.texts.lock().unwrap().clone();
+        let handed = out.iter().filter(|text| **text == gone).count();
+        assert_eq!(
+            handed,
+            usize::from(deleted + 1 <= at) * same.min(at),
+            "{case}"
+        );
+        assert_eq!(result.processed, all - same, "{case}");
+        assert_eq!(result.pending, handed, "{case}");
+        assert_eq!(result.skipped, same - handed, "{case}");
+        assert_eq!(f.count("pending"), handed, "{case}");
+        let index: Value =
+            serde_json::from_slice(&std::fs::read(f.file("vector-index.json")).unwrap()).unwrap();
+        let vectors = index["entries"].as_object().unwrap().len();
+        assert_eq!(vectors, all - same, "{case}");
+        // Its journal rows are as they were: the drain says nothing about them.
+        let result = f.drain(&provider, 60).unwrap();
+        assert_eq!((result.processed, result.skipped), (0, handed), "{case}");
+        assert_eq!(f.count("pending"), 0, "{case}");
+        assert_eq!(provider.texts.lock().unwrap().len(), out.len(), "{case}");
+    }
 }

@@ -1,4 +1,8 @@
 //! Bounded live queue selection. Only authorized current target text reaches the provider.
+//!
+//! A deletion (`forget`) is recorded beside the cards and leaves the Neo journals alone, so the
+//! record is asked too: right before a text goes out, and once more for everything that is
+//! about to be published, because a deletion does not wait for the workspace lease.
 use super::{
     derived_fields::{field, object, set, text},
     embedding_drain::{DrainOptions, DrainResult},
@@ -97,6 +101,20 @@ fn fresh(source: &Json, dimensions: usize, impact: &str, now: &str) -> Result<Js
     }
     Ok(row)
 }
+/// The text of a target.
+fn statement(target: &Json) -> JsString {
+    ["statement", "content"]
+        .iter()
+        .filter_map(|key| optional(target, key))
+        .find(|value| truthy(value))
+        .map(string)
+        .unwrap_or_default()
+}
+/// Whether the text of a target is on record as deleted.
+fn forgotten(session: &Session<'_>, target: &Json) -> Result<bool, EngineError> {
+    let text = statement(target).to_utf8_lossy();
+    session.journal.forgotten(session.ctx, &text)
+}
 pub(super) fn build(
     session: &Session<'_>,
     provider: Option<&dyn EmbeddingProvider>,
@@ -159,7 +177,8 @@ pub(super) fn build(
     let mut result = DrainResult::default();
     let mut updates: [Vec<Json>; 3] = std::array::from_fn(|_| vec![]);
     let mut vector_groups: [Vec<(JsString, Vec<f32>)>; 3] = std::array::from_fn(|_| vec![]);
-    let mut queue_updates = Vec::new();
+    let mut queue_updates: Vec<(usize, Json)> = Vec::new();
+    let mut embedded = Vec::new();
     let mut seen_targets = HashSet::new();
     let mut processed = HashSet::new();
     for &position in &queue {
@@ -200,6 +219,13 @@ pub(super) fn build(
             ("skipped", "unsupported_target")
         } else if target.as_ref().is_none_or(|t| !live(t, session.ctx)) {
             ("skipped", "missing_target")
+        } else if target
+            .as_ref()
+            .map(|target| forgotten(session, target))
+            .transpose()?
+            .unwrap_or(false)
+        {
+            ("skipped", "deleted_target")
         } else if let (Some(p), Some(target)) = (provider, target.as_ref()) {
             (session.check)()?;
             // Re-read the exact queued source immediately before disclosure. A custom provider
@@ -232,21 +258,10 @@ pub(super) fn build(
             {
                 return Err(StoreError::Corrupt.into());
             }
-            let content = ["statement", "content"]
-                .iter()
-                .filter_map(|k| optional(target, k))
-                .find(|v| truthy(v))
-                .map(string)
-                .unwrap_or_default()
-                .to_utf8_lossy();
             // The embedding trait accepts UTF-8; native captured text is UTF-8. Refuse a lossy
             // source conversion rather than embedding different text than the stored target.
-            let original = ["statement", "content"]
-                .iter()
-                .filter_map(|k| optional(target, k))
-                .find(|v| truthy(v))
-                .map(string)
-                .unwrap_or_default();
+            let original = statement(target);
+            let content = original.to_utf8_lossy();
             if JsString::from(content.as_str()) != original {
                 return Err(StoreError::InvalidInput.into());
             }
@@ -286,6 +301,7 @@ pub(super) fn build(
             let after = fresh(&source, vector.len(), &impact, session.now)?;
             // Multiple impact entries for the same target preserve all vector appends, but one
             // final metadata revision suffices. Its before-state remains the original source.
+            embedded.push((position, kind, id.clone()));
             if seen_targets.insert((kind, id.clone())) {
                 updates[kind].push(changed(TARGETS[kind], source.into_owned(), after.clone()));
             } else {
@@ -308,7 +324,7 @@ pub(super) fn build(
         ] {
             set(&mut item, key, value)?;
         }
-        queue_updates.push(changed(QUEUE, before, item));
+        queue_updates.push((position, changed(QUEUE, before, item)));
         // Its status is now one of done, deferred or skipped, never pending.
         processed.insert(position);
         match next {
@@ -316,6 +332,28 @@ pub(super) fn build(
             "deferred" => result.deferred += 1,
             _ => result.skipped += 1,
         }
+    }
+    // Deleted while the provider worked: no vector and no word about the entry. The next
+    // drain finds the text on record and settles the entry without handing it out.
+    let mut gone = HashSet::new();
+    for (position, kind, id) in embedded {
+        let target = targets[kind].get(&id).ok_or(StoreError::Corrupt)?;
+        if forgotten(session, target)? {
+            processed.remove(&position);
+            queue_updates.retain(|(of, _)| *of != position);
+            result.processed -= 1;
+            gone.insert((kind, id));
+        }
+    }
+    for (kind, id) in &gone {
+        vector_groups[*kind].retain(|(of, _)| of != id);
+        updates[*kind].retain(|update| {
+            field(update, "before")
+                .and_then(journal_io::id)
+                .ok()
+                .as_ref()
+                != Some(id)
+        });
     }
     result.pending = queue
         .iter()
@@ -339,6 +377,7 @@ pub(super) fn build(
         .map(Snapshot::freeze)
         .transpose()?
         .unwrap_or(Json::Null);
+    let queue_updates = queue_updates.into_iter().map(|(_, update)| update);
     let changes = updates.into_iter().flatten().chain(queue_updates).collect();
     let plan = object(vec![
         ("version", embedding_vectors::number(1)),

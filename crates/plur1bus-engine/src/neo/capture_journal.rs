@@ -544,6 +544,14 @@ impl CaptureJournal {
         check()?;
         action(&check)
     }
+    /// Whether a text is on record as deleted for this caller ([`CapturePolicy::forgotten`]).
+    pub(in crate::neo) fn forgotten(
+        &self,
+        context: &RequestContext,
+        text: &str,
+    ) -> Result<bool, EngineError> {
+        self.policy.forgotten(context, text)
+    }
     fn replay(
         &self,
         binding: &Binding,
