@@ -668,12 +668,14 @@ fn a_second_drain_leaves_the_workspace_to_the_first() {
 
 /// A host that replaces the workspace's directory on one of its answers after the provider
 /// has come back.
+#[cfg(unix)]
 struct Moving {
     inner: Arc<FakeHost>,
     directory: PathBuf,
     /// Answers left until then; none are counted before the provider's last call.
     left: Mutex<Option<usize>>,
 }
+#[cfg(unix)]
 impl HostServices for Moving {
     fn workspace_dir(
         &self,
@@ -723,7 +725,9 @@ impl HostServices for Moving {
 
 /// The workspace's directory is replaced by another one of the same name at any moment
 /// between the last embedding and the publication. What was embedded for the old one is not
-/// published for the new one.
+/// published for the new one. (Unix: the drain holds the directory open, which does not keep
+/// it from being renamed there.)
+#[cfg(unix)]
 #[test]
 fn a_workspace_replaced_beside_a_drain_gets_none_of_its_vectors() {
     // The prepared plans in the partition name the directory too, also once they are settled.
