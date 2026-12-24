@@ -215,17 +215,20 @@ fn closing_runs_the_drains_handed_over_within_its_budget_and_takes_no_new_ones()
 }
 
 /// Also with no budget at all: the running drain hears the stop, the waiting one is left
-/// out, nobody waits, neither the closer nor whoever drops the lane.
+/// out, and nobody waits for a drain that takes long to stop, neither the closer nor
+/// whoever drops the lane.
 #[test]
 fn past_the_close_budget_the_lane_stops_at_once() {
     for budget in [Duration::ZERO, Duration::from_millis(20)] {
         let (lane, base) = (Lane::default(), base(&format!("close-{budget:?}")));
         let (started, stopped) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (runs, heard) = (started.clone(), stopped.clone());
+        let (go, slow_to_stop) = std::sync::mpsc::channel::<()>();
         hand(&lane, &base, &owner("a", "p"), move |stop| {
             runs.fetch_add(1, SeqCst);
             until("the drain hears the stop", || stop.is_cancelled());
             heard.fetch_add(1, SeqCst);
+            let _ = slow_to_stop.recv_timeout(Duration::from_secs(10));
         });
         until("the drain runs", || started.load(SeqCst) == 1);
         let late = started.clone();
@@ -236,6 +239,7 @@ fn past_the_close_budget_the_lane_stops_at_once() {
         assert!(!lane.close(budget));
         drop(lane);
         assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+        drop(go);
         finished(&base, "a", "p");
         finished(&base, "a", "q");
         assert_eq!((started.load(SeqCst), stopped.load(SeqCst)), (1, 1));
