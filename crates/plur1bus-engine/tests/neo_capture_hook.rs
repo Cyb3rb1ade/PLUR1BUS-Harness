@@ -158,7 +158,10 @@ fn exercise(cases: &[(bool, bool, bool, bool, bool)], narrative: bool) {
         );
         // RS1c (R-CAP-8): the drain runs after the answer; its effects are checked once the
         // pipeline's drains for the agent have run.
-        let drained = || assert!(worker.await_drains("alpha", Duration::from_secs(20)));
+        let person = harness_user_principal("fixture-user");
+        let drained = || {
+            assert!(worker.await_drains("alpha", &person, Duration::from_secs(20)));
+        };
         let queue = Arc::new(
             CaptureQueue::new(
                 RuntimeConfig::from_value(&json!({})),

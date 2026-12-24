@@ -3,6 +3,7 @@ use super::super::accept::RecoverySteps;
 use super::super::admission::{
     expired, row_digest, scope_of, Admission, Assessment, Begin, Entry, Phase, Record,
 };
+use super::super::drain_lane;
 use super::super::failure::{self, FailureClass, MAX_RECOVERY_ATTEMPTS};
 use super::super::queue::QueueMeta;
 use super::super::replay_guard::{acknowledge, turn_key_of};
@@ -134,6 +135,14 @@ impl CaptureWorker for CapturePipeline {
         })
     }
 
+    fn end_retained(&self) {
+        // Captures still in flight hand over their drains; the lane closes after them.
+        self.retained.close();
+        if let Some(neo) = &self.neo {
+            let _ = neo.close_retained(Duration::ZERO);
+        }
+    }
+
     fn close_retained(&self, budget: Duration) -> bool {
         let started = Instant::now();
         self.retained.close();
@@ -144,10 +153,8 @@ impl CaptureWorker for CapturePipeline {
         let retained = self
             .retained
             .drained(budget.saturating_sub(started.elapsed()));
-        // The first call only signals (no budget): captures still in flight hand over their
-        // drains. The call with the closing budget lets the queued drains run within it.
-        let drains =
-            budget.is_zero() || self.drains.close(budget.saturating_sub(started.elapsed()));
+        // The drains handed over run within what is left. With nothing left they stop now.
+        let drains = self.drains.close(budget.saturating_sub(started.elapsed()));
         retained && neo && drains
     }
 
@@ -641,7 +648,6 @@ impl CapturePipeline {
         cancel: &Cancel,
         recovery: bool,
     ) -> Result<CaptureResult, EngineError> {
-        let started = Instant::now();
         let mut neo_started = false;
         match self.policy.decision(context) {
             Ok(PolicyDecision::Allowed) => {}
@@ -741,13 +747,7 @@ impl CapturePipeline {
         }
         if neo_started && !cancel.is_cancelled() && !turn.cancel.is_cancelled() {
             if let Some(hook) = &self.neo {
-                let timeout =
-                    super::super::queue::RuntimeConfig::from_value(&self.config["runtime"])
-                        .capture_timeout_ms;
-                let end = started
-                    .checked_add(Duration::from_millis(timeout))
-                    .unwrap_or(started);
-                self.drain_after_answer(hook.clone(), turn, context, end);
+                self.drain_after_answer(hook.clone(), turn, context);
             }
         }
         result
@@ -755,24 +755,32 @@ impl CapturePipeline {
 
     /// RS1c (R-CAP-8): the Neo embedding drain no longer delays the answer. It counts as
     /// pending for readers from here on (R-CAP-9), starts once the attempt's sources are
-    /// durable and runs on the pipeline's drain lane, in capture order, with the turn's
-    /// own capture deadline. Its writes are ordered and made durable with one full sync
-    /// at its end, as inside the capture before. A drain that fails is logged as before;
-    /// it never changed the capture's result. Without a lane thread it runs in place.
+    /// durable (never if they could not be made so) and runs on the pipeline's drain lane
+    /// with a capture's time limit, counted from its own start. Its writes are ordered and
+    /// made durable with one full sync at its end, as inside the capture before. A drain
+    /// that fails is logged as before; it never changed the capture's result. Without a
+    /// lane thread it runs in place.
     fn drain_after_answer(
         &self,
         hook: Arc<dyn NeoCaptureHook>,
         turn: &TurnRecord,
         context: &RequestContext,
-        end: Instant,
     ) {
-        let ticket = super::super::drain_lane::Ticket::new(&self.base_db, turn.agent_id.as_str());
+        let owner = drain_lane::Owner {
+            agent: turn.agent_id.to_string(),
+            person: context.owner_user_id.clone(),
+            workspace: context.workspace_key.clone(),
+        };
+        let ticket = drain_lane::Ticket::new(&self.base_db, &owner);
         let (lane, log) = (self.drains.clone(), self.log.clone());
+        let limit = self.scope_budget();
         let (mut turn, context) = (turn.clone(), context.clone());
-        let job: super::super::drain_lane::Job = Box::new(move |stop: &Cancel| {
-            let maintenance = stop.limited_to(end);
+        // The drain reads the queue; a waiting one must not hold the turn's text.
+        turn.messages = Vec::new();
+        let job: drain_lane::Job = Box::new(move |stop: &Cancel| {
+            let maintenance = stop.limited_to(Instant::now() + limit);
             // After the answer the caller's cancellation no longer reaches the drain; the
-            // lane's stop signal and the capture deadline do.
+            // lane's stop signal and its own time limit do.
             turn.cancel = maintenance.clone();
             let durability = crate::store::durability::Capture::begin();
             let drained = hook.after_capture(&turn, &context, &maintenance);
@@ -790,8 +798,12 @@ impl CapturePipeline {
                 ));
             }
         });
-        crate::store::durability::after_finish(Box::new(move || {
-            if let Err((ticket, job)) = lane.submit(ticket, job) {
+        crate::store::durability::after_finish(Box::new(move |synced| {
+            if !synced {
+                drain_lane::left_out(1, "the capture's full sync failed");
+                return;
+            }
+            if let Err((ticket, job)) = lane.submit(owner, ticket, job) {
                 job(&Cancel::never());
                 drop(ticket);
             }

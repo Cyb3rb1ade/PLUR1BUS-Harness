@@ -110,6 +110,11 @@ pub trait CaptureWorker: Send + Sync {
         Ok(())
     }
 
+    /// Start no further recovery attempt; captures in flight go on. Waits for nothing.
+    fn end_retained(&self) {
+        let _ = self.close_retained(Duration::ZERO);
+    }
+
     /// Start no further attempt and wait within `budget` for those in flight.
     fn close_retained(&self, _budget: Duration) -> bool {
         true
@@ -514,7 +519,7 @@ impl CaptureRuntime {
         // Recovery ends first: attempts in flight observe the signal, and none starts from
         // here on. Those in flight are waited for below, after the queue they may use.
         self.0.shutdown.cancel();
-        let _ = self.0.worker.close_retained(Duration::ZERO);
+        self.0.worker.end_retained();
         let pass = self.0.pass.stop();
         let mut settled = self.0.queue.close(budget.saturating_sub(started.elapsed()));
         loop {

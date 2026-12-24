@@ -35,8 +35,8 @@ struct Scope {
     /// The last file of any kind, for an attempt without a source.
     last_file: Option<(PathBuf, File)>,
     directories: Vec<(PathBuf, File)>,
-    /// Work that starts only once the scope's sources are durable (RS1c, R-CAP-8).
-    after: Vec<Box<dyn FnOnce()>>,
+    /// Work that hears whether the scope's sources became durable (RS1c, R-CAP-8).
+    after: Vec<After>,
 }
 
 thread_local! {
@@ -56,10 +56,13 @@ pub(crate) fn active() -> bool {
     SCOPE.with(|scope| scope.borrow().is_some())
 }
 
-/// Run `action` once this thread's capture scope has made its sources durable, whether or
-/// not that succeeded; outside a scope at once. A scope that ends without its final syncs
+/// What runs after a scope's final syncs; it is told whether they succeeded.
+pub(crate) type After = Box<dyn FnOnce(bool)>;
+
+/// Run `action` after the final syncs of this thread's capture scope; outside a scope every
+/// write was synced already and it runs at once. A scope that ends without its final syncs
 /// (a panic) drops the action unrun.
-pub(crate) fn after_finish(action: Box<dyn FnOnce()>) {
+pub(crate) fn after_finish(action: After) {
     let now = SCOPE.with(|scope| match scope.borrow_mut().as_mut() {
         Some(scope) => {
             scope.after.push(action);
@@ -68,7 +71,7 @@ pub(crate) fn after_finish(action: Box<dyn FnOnce()>) {
         None => Some(action),
     });
     if let Some(action) = now {
-        action();
+        action(true);
     }
 }
 
@@ -179,7 +182,7 @@ impl Capture {
         };
         let synced = Self::sync(&scope);
         for action in scope.after.drain(..) {
-            action();
+            action(synced.is_ok());
         }
         synced
     }

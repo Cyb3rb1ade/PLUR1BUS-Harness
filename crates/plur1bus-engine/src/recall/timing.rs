@@ -21,6 +21,8 @@ pub struct PhaseTimer {
     completed: Vec<Phase>,
     errors: Vec<(&'static str, String)>,
     soft_ms: f64,
+    /// Time before the soft budget began to count.
+    soft_from_ms: f64,
     hard_ms: f64,
 }
 
@@ -34,8 +36,21 @@ impl PhaseTimer {
             completed: Vec::new(),
             errors: Vec::new(),
             soft_ms,
+            soft_from_ms: 0.0,
             hard_ms,
         }
+    }
+
+    /// The soft budget begins `ms` later than it did: a wait that is not the recall's own
+    /// work does not cost it a stage. The hard limit stays where it is.
+    pub fn delay_soft_budget(&mut self, ms: f64) {
+        self.soft_from_ms += ms.max(0.0);
+    }
+
+    /// The soft budget itself, in milliseconds.
+    #[must_use]
+    pub fn soft_budget_ms(&self) -> f64 {
+        self.soft_ms
     }
 
     /// Begin an engine-owned phase, closing a different outstanding phase first.
@@ -89,16 +104,10 @@ impl PhaseTimer {
         self.started.elapsed().as_secs_f64() * 1000.0
     }
 
-    /// What is left of the soft budget, in milliseconds; zero once it is spent.
-    #[must_use]
-    pub fn soft_left_ms(&self) -> f64 {
-        (self.soft_ms - self.elapsed_ms()).max(0.0)
-    }
-
     /// Node uses a strict comparison against the soft budget.
     #[must_use]
     pub fn soft_exceeded(&self) -> bool {
-        self.elapsed_ms() > self.soft_ms
+        self.elapsed_ms() - self.soft_from_ms > self.soft_ms
     }
 
     /// Completed phases for bounded namespace timing delivery.

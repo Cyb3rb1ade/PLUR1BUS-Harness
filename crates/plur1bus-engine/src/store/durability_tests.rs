@@ -96,6 +96,29 @@ fn a_capture_without_source_writes_ends_with_one_full_sync_too() {
     assert_eq!(probe.counts().get("full-file"), Some(&1));
 }
 
+/// Work that must follow the capture's durability hears how it went, after the full sync.
+#[test]
+fn work_after_a_capture_runs_after_its_full_sync_and_hears_whether_it_succeeded() {
+    use crate::store::durability_probe::fail_full_syncs;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (a, _, _) = files(&root);
+    let probe = std::rc::Rc::new(Probe::start(&root));
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    for fails in [false, true] {
+        fail_full_syncs(&root, usize::from(fails));
+        let capture = Capture::begin();
+        sync_file(&a, &root.join("a.jsonl"), Kind::Source, "append-file").unwrap();
+        let (counts, out) = (probe.clone(), heard.clone());
+        super::after_finish(Box::new(move |synced| {
+            let full = counts.counts().get("full-file").copied().unwrap_or(0);
+            out.borrow_mut().push((synced, full));
+        }));
+        assert_eq!(capture.finish().is_err(), fails);
+    }
+    assert_eq!(*heard.borrow(), [(true, 1), (false, 1)]);
+}
+
 /// The barrier is a real call on the file: a descriptor that no file system can sync is an
 /// error, not a success. The counts above cannot see that.
 #[test]

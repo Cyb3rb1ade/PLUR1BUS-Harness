@@ -5,6 +5,7 @@ use super::{composition_invalid, engine_stores::CheckedPrivate, engine_warm, Pro
 use crate::{
     capture::{
         classify::{forced_tier, Binding, EmotionEngines},
+        drain_lane,
         emotion_engine::AnalysisOptions,
         emotion_legacy,
         emotion_pool::EmotionalPool,
@@ -73,7 +74,7 @@ struct Foreground<'a> {
     started: Instant,
     caller: &'a Cancel,
     /// RS1c (R-CAP-9): how long the request waited for capture drains, and whether its
-    /// budget ended the wait. The runtime keeps its own clock, so the note is added to it.
+    /// patience ended the wait. The runtime keeps its own clock, so the note is added to it.
     drain_wait: Option<(f64, bool)>,
 }
 
@@ -205,7 +206,7 @@ pub(super) fn compare(
         RecallBudget::resolve(&overrides, &raw),
         caller,
     );
-    await_drains(&raw, base, query.principal.agent_id.as_str(), &mut waiting);
+    await_drains(&raw, base, context, &mut waiting);
     let mut cases = Vec::with_capacity(POOLS.len());
     for candidate_pool in POOLS {
         caller.check()?;
@@ -282,34 +283,43 @@ pub(super) fn compare(
 /// The timing phase of a reader's wait for capture drains (RS1c).
 const DRAIN_WAIT: &str = "neo-drain-wait";
 
-/// RS1c (R-CAP-9): a capture answers before its Neo embedding drain. A reader first waits
-/// for the drains of its agent that are still pending, within what is left of its soft
-/// budget. A drain that outlasts it is noted in the timing (a failed `neo-drain-wait`
-/// phase) and in the log, and the reader goes on without it, as a recall did before when
-/// a capture's drain had run out of its budget.
+/// How long a reader waits for drains at most, whatever its budget is.
+const DRAIN_PATIENCE_MS: f64 = 100.0;
+
+/// RS1c (R-CAP-9): a capture answers before its Neo embedding drain. A reader first waits a
+/// moment for the drains of its own agent and person that are still pending: a quarter of
+/// its soft budget, never more than [`DRAIN_PATIENCE_MS`]. What was captured last is then
+/// usually embedded. The wait is not taken from the soft budget, so it costs no stage; the
+/// caller's hard limit stays. A drain that outlasts it is noted in the timing (a failed
+/// `neo-drain-wait` phase) and in the log, and the reader goes on without it.
 pub(super) fn await_drains(
     raw: &Value,
     base: &Path,
-    agent: &str,
+    context: &RequestContext,
     control: &mut RecallControl,
 ) -> Option<(f64, bool)> {
     if raw["neo"]["enabled"] == false {
         return None;
     }
-    let mut left =
-        std::time::Duration::from_secs_f64((control.timer.soft_left_ms() / 1000.0).min(3600.0));
-    if let Some(hard) = control.cancel.remaining() {
-        left = left.min(hard);
+    let patience = (control.timer.soft_budget_ms() / 4.0).clamp(0.0, DRAIN_PATIENCE_MS);
+    let mut patience = std::time::Duration::from_secs_f64(patience / 1000.0);
+    #[cfg(test)]
+    if let Some(chosen) = drain_lane::patience(base) {
+        patience = chosen;
     }
-    let now = Instant::now();
-    let (waited, expired) =
-        match crate::capture::drain_lane::wait(base, agent, now.checked_add(left).unwrap_or(now)) {
-            crate::capture::drain_lane::Waited::Idle => return None,
-            crate::capture::drain_lane::Waited::Drained(waited) => (waited, false),
-            crate::capture::drain_lane::Waited::Expired(waited) => (waited, true),
-        };
+    if let Some(hard) = control.cancel.remaining() {
+        patience = patience.min(hard);
+    }
+    let end = Instant::now() + patience;
+    let (agent, person) = (context.agent_id.as_str(), &context.owner_user_id);
+    let (waited, expired) = match drain_lane::wait(base, agent, person, end) {
+        drain_lane::Waited::Idle => return None,
+        drain_lane::Waited::Drained(waited) => (waited, false),
+        drain_lane::Waited::Expired(waited) => (waited, true),
+    };
     let ms = waited.as_secs_f64() * 1000.0;
     control.timer.record(DRAIN_WAIT, ms);
+    control.timer.delay_soft_budget(ms);
     if expired {
         control.timer.fail(DRAIN_WAIT);
         log::info!("recall: a capture's embedding drain is still pending after {ms:.0} ms; recall goes on without it");
@@ -318,12 +328,16 @@ pub(super) fn await_drains(
 }
 
 /// Add the drain wait to the runtime's own timing, as the first completed phase and, when
-/// the budget ended it, as a failed phase.
+/// the patience ended it, as a failed phase. The soft budget is reported as it was asked
+/// for, without the time by which the wait delayed it.
 fn note_drain_wait(timing: &mut Value, wait: Option<(f64, bool)>) {
     let Some((ms, expired)) = wait else {
         return;
     };
     let phases = &mut timing["phases"];
+    if let Some(soft) = phases["softBudgetMs"].as_f64() {
+        phases["softBudgetMs"] = json!(((soft - ms) * 1000.0).round() / 1000.0);
+    }
     if let Some(completed) = phases["completed"].as_array_mut() {
         completed.insert(0, json!({"phase":DRAIN_WAIT,"ms":ms}));
     }
@@ -375,7 +389,12 @@ pub(super) fn run(
         return engine_warm::result(&control, degraded, missing_reranker);
     };
     control.timer.record("entry", control.timer.elapsed_ms());
-    let drain_wait = await_drains(&raw, base, &agent, &mut control);
+    let drain_wait = await_drains(&raw, base, &admitted.context, &mut control);
+    let mut overrides = overrides;
+    if let Some((ms, _)) = drain_wait {
+        // The runtime runs on clocks of its own, anchored at the request's entry.
+        overrides["softMs"] = json!(control.timer.soft_budget_ms() + ms);
+    }
     let embedder = engine.embedding.pipeline_embedder();
     let score_scale = ScoreScale::configured(&raw["recall"], embedder.identity())?;
     let request = Foreground {
