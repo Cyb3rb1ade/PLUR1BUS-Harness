@@ -1548,6 +1548,7 @@ fn memory_forget_human_output_prints_bare_id_without_json_quotes() {
         .clone();
     let s = String::from_utf8(out).unwrap();
     assert!(s.contains("forgot m-1"), "expected bare id, got: {s}");
+    assert!(s.contains("The text is not erased."), "{s}");
     assert!(!s.contains("\"m-1\""), "id printed with JSON quotes: {s}");
 }
 

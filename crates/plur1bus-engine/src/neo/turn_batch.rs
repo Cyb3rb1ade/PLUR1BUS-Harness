@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use super::turns::{normalize_statement, stable_turn_id, Role, TurnBuilder, TurnInput};
+use super::turns::{
+    normalize_statement, own_turn_id, stable_turn_id, Role, TurnBuilder, TurnInput,
+};
 use crate::{
     capture::epistemic::is_injected_context,
     contract::{Cancel, EngineError, Message, MessageRole, StoreError},
@@ -66,6 +68,48 @@ pub struct BatchOptions<'a> {
     pub created_at: &'a JsString,
 }
 
+/// What a journal holds under an ID: rows of this person only, or somebody else's too.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Holder {
+    Own,
+    Foreign,
+}
+impl Holder {
+    pub(super) fn of(owned: bool) -> Self {
+        if owned {
+            Self::Own
+        } else {
+            Self::Foreign
+        }
+    }
+}
+
+/// Chooses the ID of each message of one person. This is the only place that knows the rule:
+/// the capture that writes the turns and the episodes that look them up both ask here.
+pub(super) struct PersonIds<'a> {
+    pub owner: &'a str,
+    pub holder: &'a dyn Fn(&JsString) -> Option<Holder>,
+    /// Messages that have no row yet all get the person's own ID.
+    pub separate: bool,
+}
+impl PersonIds<'_> {
+    /// The ID every person shares, as in Node, unless somebody else's row has it. The person's
+    /// own ID is looked for first: a message stored under it stays there, also when the other
+    /// row is gone in the meantime.
+    fn choose(&self, shared: JsString) -> JsString {
+        let own = own_turn_id(&shared, self.owner);
+        if (self.holder)(&own) == Some(Holder::Own) {
+            return own;
+        }
+        match (self.holder)(&shared) {
+            Some(Holder::Own) => shared,
+            Some(Holder::Foreign) => own,
+            None if self.separate => own,
+            None => shared,
+        }
+    }
+}
+
 /// Select actual conversation messages, maintain duplicate ordinals and reply links, and construct
 /// turns. Cancellation never returns a partial batch. Tools without metadata and injected context
 /// cannot advance display positions, duplicate ordinals or the previous-assistant reference.
@@ -100,6 +144,27 @@ pub fn from_host_messages_since(
     metadata: Option<&[MessageMetadata]>,
     options: &BatchOptions<'_>,
     raw_message_start: usize,
+    cancel: &Cancel,
+) -> Result<Vec<Json>, EngineError> {
+    for_person(
+        builder,
+        messages,
+        metadata,
+        options,
+        raw_message_start,
+        None,
+        cancel,
+    )
+}
+
+/// [`from_host_messages_since`] beside the rows of other people. Reply links follow the IDs.
+pub(super) fn for_person(
+    builder: &TurnBuilder,
+    messages: &[Message],
+    metadata: Option<&[MessageMetadata]>,
+    options: &BatchOptions<'_>,
+    raw_message_start: usize,
+    ids: Option<&PersonIds<'_>>,
     cancel: &Cancel,
 ) -> Result<Vec<Json>, EngineError> {
     cancel.check()?;
@@ -169,6 +234,10 @@ pub fn from_host_messages_since(
             tool_ids,
             *ordinal,
         );
+        let id = match ids {
+            Some(ids) => ids.choose(id),
+            None => id,
+        };
         *ordinal = ordinal.checked_add(1).ok_or(StoreError::InvalidInput)?;
         let replies: Vec<JsString> = if role != Role::Assistant {
             previous_assistant.iter().cloned().collect()

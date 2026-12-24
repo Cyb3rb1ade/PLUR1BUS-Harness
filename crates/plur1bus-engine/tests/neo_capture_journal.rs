@@ -264,6 +264,61 @@ fn interrupted_plan_resumes_frozen_records_once_after_policy_is_restored() {
         .unwrap();
     assert_eq!((replay.turns, replay.candidates, replay.queued), (0, 0, 0));
 }
+const SOURCES: [&str; 5] = [
+    "turn-journal.jsonl",
+    "memory-candidates.jsonl",
+    "reaction-ledger.jsonl",
+    "behavior-cards.jsonl",
+    "embedding-queue.jsonl",
+];
+fn journals(directory: &Path) -> Vec<Vec<u8>> {
+    SOURCES
+        .iter()
+        .map(|name| fs::read(directory.join(name)).unwrap())
+        .collect()
+}
+fn counts(
+    result: &plur1bus_engine::neo::capture_journal::JournalResult,
+) -> (usize, usize, usize, usize, usize) {
+    (
+        result.turns,
+        result.candidates,
+        result.reactions,
+        result.behavior,
+        result.queued,
+    )
+}
+/// Every journal still begins with `first`. What follows belongs to `owner` and names none of
+/// the IDs in `first`, neither as its own nor as a source.
+fn assert_own_rows(f: &Fixture, first: &[Vec<u8>], owner: &RequestContext) {
+    let mut foreign = Vec::new();
+    for bytes in first {
+        for line in std::str::from_utf8(bytes).unwrap().lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            foreign.push(row["id"].as_str().unwrap().to_owned());
+        }
+    }
+    for (name, first) in SOURCES.iter().zip(first) {
+        let now = fs::read(f.directory.join(name)).unwrap();
+        assert!(now.starts_with(first), "{name}");
+        let added = std::str::from_utf8(&now[first.len()..]).unwrap();
+        assert!(!added.is_empty(), "{name}");
+        for id in &foreign {
+            assert!(!added.contains(id.as_str()), "{name}: {id}");
+        }
+        for line in added.lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(row["ownerUserId"], owner.owner_user_id, "{name}");
+            assert_eq!(row["visibility"]["ownerUserId"], owner.owner_user_id);
+        }
+    }
+}
+/// The second person's turn, in the same session.
+fn second(f: &Fixture) -> (TurnRecord, RequestContext) {
+    let turn = turn(f.root.path(), "two");
+    let context = RequestContext::build(&turn.principal, &turn.agent, f.host.as_ref()).unwrap();
+    (turn, context)
+}
 #[test]
 fn another_owner_or_changed_host_binding_cannot_reuse_existing_identities() {
     let f = setup();
@@ -276,16 +331,33 @@ fn another_owner_or_changed_host_binding_cannot_reuse_existing_identities() {
         RequestContext::build(&other.principal, &other.agent, f.host.as_ref()).unwrap();
     assert!(f
         .journal
-        .record(&other, &other_context, &Cancel::never())
-        .is_err());
-    assert!(f
-        .journal
         .record(&f.turn, &other_context, &Cancel::never())
         .is_err());
     assert_eq!(
         fs::read(f.directory.join("turn-journal.jsonl")).unwrap(),
         before
     );
+    // Another person who says the same in the same session gets rows of their own. No byte of
+    // the first person's rows changes, and none of their IDs is used again.
+    let first = journals(&f.directory);
+    let result = f
+        .journal
+        .record(&other, &other_context, &Cancel::never())
+        .unwrap();
+    assert_eq!(counts(&result), (5, 5, 2, 2, 12));
+    assert_own_rows(&f, &first, &other_context);
+    let both = journals(&f.directory);
+    for (turn, context) in [(&other, &other_context), (&f.turn, &f.context)] {
+        let again = f.journal.record(turn, context, &Cancel::never()).unwrap();
+        assert_eq!(counts(&again), (0, 0, 0, 0, 0));
+    }
+    assert_eq!(journals(&f.directory), both);
+    assert!(f
+        .journal
+        .record(&other, &f.context, &Cancel::never())
+        .is_err());
+    assert_eq!(journals(&f.directory), both);
+    let before = fs::read(f.directory.join("turn-journal.jsonl")).unwrap();
     let new_workspace = support::canonical_tempdir();
     f.host.set_workspace("alpha", new_workspace.path().into());
     assert!(f
@@ -535,4 +607,238 @@ fn sigkill_after_first_durable_row_releases_both_leases_and_recovers() {
             .unwrap(),
         0
     );
+}
+
+/// Without a clash the IDs are those of the Node plugin; only the message that somebody else
+/// has already said gets another one.
+#[test]
+fn only_a_message_that_somebody_else_said_gets_an_id_of_its_own() {
+    let f = setup();
+    let (mut other, context) = second(&f);
+    other.messages.truncate(2);
+    other.messages[0].content = "A sentence of their own about the harbor".into();
+    f.journal
+        .record(&f.turn, &f.context, &Cancel::never())
+        .unwrap();
+    f.journal
+        .record(&other, &context, &Cancel::never())
+        .unwrap();
+    let ids = |owner: &RequestContext| -> Vec<String> {
+        rows(&f.directory, "turn-journal.jsonl")
+            .iter()
+            .filter(|row| row["ownerUserId"] == owner.owner_user_id)
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let plain = |turn: &TurnRecord, context: &RequestContext| -> Vec<String> {
+        use plur1bus_engine::{neo::turns, text::js::JsString};
+        turn.messages
+            .iter()
+            .map(|message| {
+                turns::stable_turn_id(
+                    &JsString::from(context.workspace_key.as_str()),
+                    &JsString::from("alpha"),
+                    &JsString::from("stable-session"),
+                    if message.role == plur1bus_engine::contract::MessageRole::User {
+                        turns::Role::User
+                    } else {
+                        turns::Role::Assistant
+                    },
+                    &JsString::from(message.content.as_str()),
+                    &[],
+                    0,
+                )
+                .to_utf8_lossy()
+            })
+            .collect()
+    };
+    let (first, theirs) = (ids(&f.context), ids(&context));
+    assert_eq!(first, plain(&f.turn, &f.context));
+    assert_eq!(theirs.len(), 2);
+    assert_eq!(theirs[0], plain(&other, &context)[0]);
+    assert_eq!(first[1], plain(&other, &context)[1]);
+    assert_ne!(theirs[1], first[1]);
+}
+
+/// Everybody after the first one has IDs that differ from each other's too.
+#[test]
+fn a_third_person_gets_ids_that_nobody_else_has() {
+    let f = setup();
+    for (index, name) in ["one", "two", "three", "four"].into_iter().enumerate() {
+        let turn = turn(f.root.path(), name);
+        let context = RequestContext::build(&turn.principal, &turn.agent, f.host.as_ref()).unwrap();
+        for expected in [(5, 5, 2, 2, 12), (0, 0, 0, 0, 0)] {
+            let result = f.journal.record(&turn, &context, &Cancel::never()).unwrap();
+            assert_eq!(counts(&result), expected, "{name}");
+        }
+        let mut ids: Vec<_> = rows(&f.directory, "turn-journal.jsonl")
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 5 * (index + 1));
+    }
+}
+
+/// An ID that holds a row of this person and one of somebody else is not theirs alone: whoever
+/// looks it up can get the other row. The message is written once more under an ID of its own.
+#[test]
+fn an_id_shared_by_two_owners_is_not_used_again() {
+    let f = setup();
+    f.journal
+        .record(&f.turn, &f.context, &Cancel::never())
+        .unwrap();
+    let path = f.directory.join("turn-journal.jsonl");
+    let mut foreign = rows(&f.directory, "turn-journal.jsonl").remove(0);
+    foreign["ownerUserId"] = json!("foreign-owner");
+    let before = fs::read_to_string(&path).unwrap() + &foreign.to_string() + "\n";
+    fs::write(&path, &before).unwrap();
+    for expected in [1, 0] {
+        let result = f
+            .journal
+            .record(&f.turn, &f.context, &Cancel::never())
+            .unwrap();
+        assert_eq!(result.turns, expected);
+    }
+    let after = fs::read_to_string(&path).unwrap();
+    let added: Value = serde_json::from_str(after.strip_prefix(&before).unwrap()).unwrap();
+    assert_eq!(added["ownerUserId"], f.context.owner_user_id);
+    assert_eq!(added["content"], foreign["content"]);
+    assert_ne!(added["id"], foreign["id"]);
+}
+
+/// Rows without an owner, as the Node plugin writes them, belong to nobody here. They are not
+/// adopted and not changed, and the message is stored all the same, for each person.
+#[test]
+fn rows_without_an_owner_are_neither_adopted_nor_in_the_way() {
+    let f = setup();
+    f.journal
+        .record(&f.turn, &f.context, &Cancel::never())
+        .unwrap();
+    for name in SOURCES {
+        let old: String = rows(&f.directory, name)
+            .into_iter()
+            .map(|mut row| {
+                for key in ["ownerUserId", "workspaceIdentity", "scope"] {
+                    for part in ["visibility", "origin"] {
+                        row[part].as_object_mut().unwrap().remove(key);
+                    }
+                    row.as_object_mut().unwrap().remove(key);
+                }
+                format!("{row}\n")
+            })
+            .collect();
+        assert!(!old.contains("ownerUserId"), "{name}");
+        fs::write(f.directory.join(name), old).unwrap();
+    }
+    let (other, context) = second(&f);
+    for (turn, context) in [(&other, &context), (&f.turn, &f.context)] {
+        let before = journals(&f.directory);
+        let result = f.journal.record(turn, context, &Cancel::never()).unwrap();
+        assert_eq!(counts(&result), (5, 5, 2, 2, 12));
+        assert_own_rows(&f, &before, context);
+        let after = journals(&f.directory);
+        let again = f.journal.record(turn, context, &Cancel::never()).unwrap();
+        assert_eq!(counts(&again), (0, 0, 0, 0, 0));
+        assert_eq!(journals(&f.directory), after);
+    }
+}
+
+/// The first person's rows can go away between two attempts of the second one. The second
+/// attempt still finds the rows of the first attempt.
+#[test]
+fn a_repeated_turn_finds_its_own_rows_after_the_other_persons_are_gone() {
+    let f = setup();
+    let (other, context) = second(&f);
+    f.journal
+        .record(&f.turn, &f.context, &Cancel::never())
+        .unwrap();
+    let first = journals(&f.directory);
+    f.journal
+        .record(&other, &context, &Cancel::never())
+        .unwrap();
+    for (name, first) in SOURCES.iter().zip(&first) {
+        let path = f.directory.join(name);
+        let now = fs::read(&path).unwrap();
+        fs::write(&path, &now[first.len()..]).unwrap();
+    }
+    let left = journals(&f.directory);
+    let again = f
+        .journal
+        .record(&other, &context, &Cancel::never())
+        .unwrap();
+    assert_eq!(counts(&again), (0, 0, 0, 0, 0));
+    assert_eq!(journals(&f.directory), left);
+}
+
+/// The first person's turns are gone and something derived from them is not: its ID comes from
+/// the turn's, so the second person's turn needs its own all the same.
+#[test]
+fn derived_rows_without_their_turn_do_not_stop_another_person() {
+    for kept in &SOURCES[1..] {
+        let f = setup();
+        let (other, context) = second(&f);
+        f.journal
+            .record(&f.turn, &f.context, &Cancel::never())
+            .unwrap();
+        for name in &SOURCES {
+            if name != kept {
+                fs::write(f.directory.join(name), "").unwrap();
+            }
+        }
+        let first = journals(&f.directory);
+        let result = f
+            .journal
+            .record(&other, &context, &Cancel::never())
+            .unwrap();
+        assert_eq!(counts(&result), (5, 5, 2, 2, 12), "{kept}");
+        assert_own_rows(&f, &first, &context);
+        let both = journals(&f.directory);
+        let again = f
+            .journal
+            .record(&other, &context, &Cancel::never())
+            .unwrap();
+        assert_eq!(counts(&again), (0, 0, 0, 0, 0));
+        assert_eq!(journals(&f.directory), both);
+    }
+}
+
+/// A process that dies after the plan is written finishes it with the IDs in the plan.
+#[test]
+fn an_interrupted_plan_keeps_the_ids_that_it_chose() {
+    let f = setup();
+    let (other, context) = second(&f);
+    f.journal
+        .record(&f.turn, &f.context, &Cancel::never())
+        .unwrap();
+    let first = journals(&f.directory);
+    let policy = Arc::new(StopAfterPlan(f.directory.clone()));
+    let journal = CaptureJournal::open(f.root.path(), f.host.clone(), policy).unwrap();
+    assert!(journal.record(&other, &context, &Cancel::never()).is_err());
+    assert_eq!(journals(&f.directory), first);
+    let reopened = CaptureJournal::open(f.root.path(), f.host.clone(), f.policy.clone()).unwrap();
+    assert!(
+        reopened
+            .recover(&other.principal, &other.agent, &Cancel::never())
+            .unwrap()
+            > 0
+    );
+    assert_own_rows(&f, &first, &context);
+    let both = journals(&f.directory);
+    let again = reopened.record(&other, &context, &Cancel::never()).unwrap();
+    assert_eq!(counts(&again), (0, 0, 0, 0, 0));
+    assert_eq!(journals(&f.directory), both);
+}
+/// Refuses from the moment the plan of a capture is on the disk.
+struct StopAfterPlan(PathBuf);
+impl CapturePolicy for StopAfterPlan {
+    fn allowed(&self, _: &RequestContext) -> Result<bool, EngineError> {
+        let planned = fs::read_dir(&self.0).unwrap().flatten().any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("native-capture-pending-")
+                && fs::read_to_string(entry.path()).is_ok_and(|text| text.contains("turn_"))
+        });
+        Ok(!planned)
+    }
 }

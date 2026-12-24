@@ -643,8 +643,22 @@ Twelve creation and 31 binding/expiry vectors were recorded twice from the froze
 `CaptureJournal` consumes the existing role/content TurnRecord and explicit expected RequestContext.
 It creates no files for incognito, cancelled or policy-denied capture. Newly captured turns, candidates,
 reactions, behavior and embedding-queue entries carry canonical ownership and agent-private visibility;
-a workspace association does not authorize sharing. Same-ID foreign or ownerless records are refused,
-and candidate-content deduplication is restricted to the proved owner/agent/workspace.
+a workspace association does not authorize sharing. Candidate-content deduplication is restricted to
+the proved owner/agent/workspace.
+
+The ID of a turn does not contain the person, as in the Node plugin. Two people who say the same in one
+session therefore meet at one ID. The row of the first one is neither reused nor changed. The second
+person's turn gets an ID with the person in it (`turns::own_turn_id`), and so does everything whose ID
+comes from the turn's: candidates, reactions, behavior cards and queue entries. The same holds beside a
+row without an owner. The choice is made in one place (`turn_batch::PersonIds`), for the capture and for
+the episodes that look the turns up later:
+
+1. A row of this person under their own ID: that ID, also when the other row is gone by now.
+2. A row of somebody else under the shared ID: the person's own ID.
+3. Otherwise the shared ID, the same as in the Node plugin.
+
+If somebody else's turn is gone and a row derived from it is left, the turns that are new get the
+person's own IDs. A collision that remains after that is still refused.
 
 A frozen plan retains original timestamps across interruption. Complete JSONL records are individually
 fsynced; only an incomplete final line may be truncated during recovery under both writer leases.
@@ -837,7 +851,8 @@ Neo embedding follows a real Lance commit and receives only the reduced remainin
 
 A text on record as deleted is not embedded. `forget` writes `_tombstones/<agent>.jsonl` and
 leaves the Neo journals alone, so every drain asks that record, by the fingerprint and scope
-rule under which a capture refuses to store the text again: right before a text goes to the
+rule under which a capture refuses to store the text again (a media marker before the text,
+which the card leaves out and the Neo turn keeps, does not count): right before a text goes to the
 provider, and once more before the drain publishes. The first settles the queue entry as
 `skipped` with the reason `deleted_target`; the second publishes neither a vector nor a word
 about the entry, and the next drain settles it. An unreadable record stops the drain. The rule
@@ -1976,6 +1991,30 @@ the receipt, post-delete visibility and the remaining ordered cards.
 `baseDbPath`, whatever namespace or re-embedding generation is active. Every read
 path, import, sharing, promotion, the jobs, S5 recovery and the reapply after a
 restore look there too.
+
+A tombstone also names the message its card came from, in `refs.neo`. A card and the Neo turn
+of its message share no key, and once the card is forgotten only a fingerprint of its text is
+left, so `forget` looks for the turn while it still has the text, before it writes the
+`attempted` line (`neo::forgotten_source`):
+
+| Field | Holds |
+|---|---|
+| `v` | `1` |
+| `match` | `run`: found, and the turn names the run of the card. `text`: found by role and text. `none`: looked for and not found. `open`: a journal could not be read, so nobody knows |
+| `turns` | `{"id", "extent": "message"}` for each turn. A reader that does not know an extent withholds the whole message |
+| `derived` | IDs of the behavior cards of these turns. They name only the reaction they came from; memory candidates (`sourceTurnIds`), reactions (`turnId`) and episodes (`memoryIds`) name the turn |
+| `sources` | `{"runId", "role", "messageKey"}`: how to recognize a turn that reaches the journal only later, because its Neo step was put off. `messageKey` is the fingerprint of the first 100 UTF-16 units of the message |
+
+It holds no text. The turn has to belong to the card's owner (or to nobody) and agent, have its
+role and begin as the card's `evidenceQuote` does. If the quote is the whole message, the turn
+has to be the same message; otherwise it also has to contain the text of the card or name its
+run. A corrected or merged card is looked for with the cards it replaced (`previousVersion`,
+`mergedFrom`). New turns name their run in `captureContext.runId`; older ones and those of the
+Node plugin are found by text. The search takes five seconds at most and never keeps a card
+from being forgotten. The pinned plugin reads both files as before and ignores the new fields.
+
+Nothing reads `refs.neo` yet: dreams and jobs still use the message. A fact that is also in
+another message, such as the assistant's reply, is not covered.
 
 The write guard of a table (`Store::upsert*`, `Store::patch`) used to derive the
 registry from the table's own directory instead, as the pin does

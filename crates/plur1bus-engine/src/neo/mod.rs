@@ -29,6 +29,7 @@ pub mod episode_store;
 mod episode_text;
 mod episode_words;
 pub mod episodes;
+pub(crate) mod forgotten_source;
 pub mod format;
 pub mod global;
 mod graph_ownership;

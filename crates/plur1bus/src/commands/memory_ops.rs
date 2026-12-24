@@ -264,12 +264,16 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
                 params,
                 "memory.forget/1",
                 |v| {
+                    // Of a shared card only the copy is withdrawn; it has no tombstone.
+                    let kept = "The text is not erased. If the card came from a message, that \
+                                message stays in the conversation log, and dreams and \
+                                background jobs can still use it.";
                     format!(
                         "forgot {}{}",
                         v["id"].as_str().unwrap_or("?"),
                         v["tombstoneId"]
                             .as_str()
-                            .map(|t| format!(" (tombstone {t})"))
+                            .map(|t| format!(" (tombstone {t})\n{kept}"))
                             .unwrap_or_default()
                     )
                 },
