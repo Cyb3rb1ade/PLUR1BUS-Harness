@@ -1180,7 +1180,7 @@ mod diary_tests {
         let scratch =
             tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let state = scratch.path().join("state");
-        std::fs::create_dir(&state).unwrap();
+        fs::create_dir(&state).unwrap();
         let dir = TrustedDirectory::open(&state).unwrap();
         let journal = dir.path().join("engine.sqlite-journal");
         (scratch, dir, journal)
@@ -1196,7 +1196,7 @@ mod diary_tests {
     ) -> Result<(), StoreError> {
         check_sidecar(
             || {
-                std::fs::write(journal, b"seen").unwrap();
+                fs::write(journal, b"seen").unwrap();
                 sidecar_links(dir, "engine.sqlite-journal", rollback_journal, || {
                     between();
                     Ok(())
@@ -1210,12 +1210,12 @@ mod diary_tests {
     #[cfg(unix)]
     fn a_rollback_journal_that_other_writers_remove_or_replace_is_not_refused() {
         let (_scratch, dir, journal) = journal_place();
-        let removed = || std::fs::remove_file(&journal).unwrap();
+        let removed = || fs::remove_file(&journal).unwrap();
         churned(&dir, &journal, true, removed).unwrap();
         let next = dir.path().join("next");
         let replaced = || {
-            std::fs::write(&next, b"next").unwrap();
-            std::fs::rename(&next, &journal).unwrap();
+            fs::write(&next, b"next").unwrap();
+            fs::rename(&next, &journal).unwrap();
         };
         churned(&dir, &journal, true, replaced).unwrap();
         // Only the rollback journal comes and goes under a reader.
@@ -1232,7 +1232,7 @@ mod diary_tests {
     fn what_replaces_a_rollback_journal_is_still_checked() {
         let (scratch, dir, journal) = journal_place();
         let other = scratch.path().join("other");
-        std::fs::write(&other, b"other").unwrap();
+        fs::write(&other, b"other").unwrap();
         let refused = |between: &dyn Fn()| {
             let result = churned(&dir, &journal, true, between);
             assert!(
@@ -1241,18 +1241,18 @@ mod diary_tests {
             );
         };
         refused(&|| {
-            std::fs::remove_file(&journal).unwrap();
-            std::fs::hard_link(&other, &journal).unwrap();
+            fs::remove_file(&journal).unwrap();
+            fs::hard_link(&other, &journal).unwrap();
         });
         refused(&|| {
-            std::fs::remove_file(&journal).unwrap();
+            fs::remove_file(&journal).unwrap();
             std::os::unix::fs::symlink(&other, &journal).unwrap();
         });
-        std::fs::remove_file(&journal).unwrap();
+        fs::remove_file(&journal).unwrap();
         // The directory the journal was seen in is exchanged for another one.
         refused(&|| {
-            std::fs::rename(dir.path(), scratch.path().join("moved")).unwrap();
-            std::fs::create_dir(dir.path()).unwrap();
+            fs::rename(dir.path(), scratch.path().join("moved")).unwrap();
+            fs::create_dir(dir.path()).unwrap();
         });
     }
 
