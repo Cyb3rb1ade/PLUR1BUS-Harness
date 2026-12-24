@@ -3,6 +3,7 @@ use super::{backend_error, Store};
 use crate::{
     contract::{StoreError, VectorSpaceIdentity},
     store::{
+        origin_stamp::OriginStamp,
         row,
         shared_row::{MemoryRecord, ShareMetadata, COLUMNS},
     },
@@ -179,6 +180,18 @@ impl Store {
         rows: &[(crate::contract::MemoryRow, ShareMetadata)],
         registry_base: &Path,
     ) -> Result<(), StoreError> {
+        self.upsert_copies(rows, &OriginStamp::default(), registry_base)
+    }
+
+    /// The same for copies whose originals say `stamp` about their chat and level. The key names a peer
+    /// or a group and lies in a table other people read from: it is a note for the origin check and
+    /// never part of an answer.
+    pub(crate) fn upsert_copies(
+        &self,
+        rows: &[(crate::contract::MemoryRow, ShareMetadata)],
+        stamp: &OriginStamp,
+        registry_base: &Path,
+    ) -> Result<(), StoreError> {
         self.writable()?;
         if !COLUMNS
             .iter()
@@ -220,6 +233,11 @@ impl Store {
                 .as_object_mut()
                 .ok_or(StoreError::Corrupt)?
                 .extend(metadata.as_object().ok_or(StoreError::Corrupt)?.clone());
+            for (name, text) in stamp.columns() {
+                if !text.is_empty() && self.schema.index_of(name).is_ok() {
+                    value[name] = text.into();
+                }
+            }
             plain.push(row.clone());
             values.push(value);
         }

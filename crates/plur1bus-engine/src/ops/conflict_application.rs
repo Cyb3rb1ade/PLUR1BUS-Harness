@@ -132,10 +132,11 @@ impl ConflictLedger {
                     ),
                 };
                 let store = self.application_replay_store(plan, ctx)?;
-                let binding = merge_binding(
+                let kept = merge_binding::of_cards(
                     &store,
                     &plan.sources.existing.row.id,
                     &plan.sources.new.row.id,
+                    replayed,
                 )?;
                 let preflight = |complete| -> Result<(), EngineError> {
                     check()?;
@@ -193,8 +194,8 @@ impl ConflictLedger {
                 self.observe_application("confirmed")?;
                 if store.get_record(&plan.successor.id)?.is_none() {
                     preflight(false)?;
-                    match &binding {
-                        Some(binding) => store.upsert_bound(&plan.successor, binding)?,
+                    match &kept {
+                        Some(kept) => store.upsert_bound(&plan.successor, kept)?,
                         None => store.upsert(std::slice::from_ref(&plan.successor))?,
                     }
                 }

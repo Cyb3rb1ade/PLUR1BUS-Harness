@@ -326,9 +326,10 @@ impl MemoryWriter {
                 share_idempotency_key: key.clone(),
                 share_provenance: provenance,
             };
+            let stamp = private.stamp_for_copy(&current).map_err(storage)?;
             self.context.assert_open()?;
             target_store
-                .upsert_shared(&[(copy.clone(), sharing)], &self.base)
+                .upsert_copies(&[(copy.clone(), sharing)], &stamp, &self.base)
                 .map_err(storage)?;
             let saved = target_store
                 .get_record(&copy.id)

@@ -120,15 +120,6 @@ pub(super) fn origin_unverified(schema: &Schema) -> bool {
     origin_columns(schema) == OriginColumns::Plugin
 }
 
-/// R-Ü9-6: the six newer columns, which carry the chat binding a merge
-/// successor inherits. Merges on any other table stay unchanged.
-pub(super) fn carries_newer(schema: &Schema) -> bool {
-    schema
-        .fields()
-        .iter()
-        .any(|field| EXTRAS.iter().any(|&(column, _, _)| column == field.name()))
-}
-
 pub(crate) fn contains(name: &str) -> bool {
     CONTEXT.contains(&name)
         || SPEAKERS.contains(&name)

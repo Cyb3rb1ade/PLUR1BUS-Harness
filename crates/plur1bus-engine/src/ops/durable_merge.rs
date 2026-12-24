@@ -4,6 +4,7 @@ use super::{
     conflict_file as io, durable_merge_state as state,
     interference_state::{hash, Record},
     memory::{MemoryReader, SourceKind},
+    merge_binding,
 };
 use crate::{
     capture::durable_merge as protocol,
@@ -279,7 +280,13 @@ impl NativeMerge {
                     return Err(StoreError::InvalidInput.into());
                 }
                 if !replayed {
-                    unbound_source(&store, &request.source.row.id)?;
+                    merge_binding::with_fact(
+                        &store,
+                        &request.source.row.id,
+                        ctx,
+                        Some(&replacement.row.origin),
+                        false,
+                    )?;
                 }
                 let state_path = self.reader.context.host().state_dir();
                 if !replayed {
@@ -460,7 +467,18 @@ impl NativeMerge {
                 self.observe("archived")?;
                 if store.get_record(&replacement.row.id)?.is_none() {
                     preflight(1)?;
-                    store.upsert(std::slice::from_ref(&replacement.row))?;
+                    // Refused above, or begun before that was asked.
+                    let kept = merge_binding::with_fact(
+                        &store,
+                        &original.row.id,
+                        ctx,
+                        Some(&replacement.row.origin),
+                        true,
+                    )?;
+                    match &kept {
+                        Some(kept) => store.upsert_bound(&replacement.row, kept)?,
+                        None => store.upsert(std::slice::from_ref(&replacement.row))?,
+                    }
                 }
                 self.observe("replacement-write")?;
                 advance(2)?;
@@ -621,26 +639,6 @@ impl MergeRequest {
             Some(actual) => Record::from(self.source.clone()).same(&actual),
             None => Ok(false),
         }
-    }
-}
-/// R-Ü9-6: a durable merge folds a new, natively captured fact into the stored
-/// source. The capture carries no chat binding, so on a store with the newer
-/// plugin columns the sources agree only when the stored source carries none
-/// either; the replacement then inherits that empty binding (the defaults).
-/// A bound source refuses the merge before anything is written.
-pub(super) fn unbound_source(store: &Store, source: &str) -> Result<(), EngineError> {
-    use crate::store::lance::ChatBinding;
-    match store.chat_bindings(&[source]) {
-        Ok(None) => Ok(()),
-        Ok(Some(bindings)) => {
-            let mut sources = bindings;
-            sources.push(ChatBinding::default());
-            ChatBinding::agreed(&sources)
-                .map(|_| ())
-                .ok_or_else(ChatBinding::refusal)
-        }
-        Err(StoreError::InvalidInput) => Err(ChatBinding::refusal()),
-        Err(error) => Err(error.into()),
     }
 }
 fn effective_key(r: &MergeRequest) -> &str {

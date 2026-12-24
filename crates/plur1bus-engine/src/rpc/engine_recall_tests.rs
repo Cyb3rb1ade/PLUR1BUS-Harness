@@ -1719,17 +1719,17 @@ const GATED_ENTRIES: [&str; 9] = [
     "engine.memory.promote",
 ];
 
-/// R-Ü9-6: only the six newer columns make a merge read a chat binding. The
-/// merge tests in `tests/` need the `testkit` feature; this one runs without it.
+/// R-RS27-2 replaces R-Ü9-6 here: every origin column makes a merge ask for the chat, the ten older ones
+/// too. The merge tests in `tests/` need the `testkit` feature; this one runs without it.
 #[test]
-fn rs2_0a_merge_bindings_are_read_from_the_newer_columns_only() {
-    let mut layouts = vec![(OLDER_PLUGIN_COLUMNS.to_vec(), false)];
+fn rs2_7c_merges_ask_for_the_chat_on_every_plugin_table() {
+    let mut layouts = vec![OLDER_PLUGIN_COLUMNS.to_vec()];
     for column in NEWER_PLUGIN_COLUMNS {
         let mut columns = OLDER_PLUGIN_COLUMNS.to_vec();
         columns.push(column);
-        layouts.push((columns, true));
+        layouts.push(columns);
     }
-    for (columns, bound) in layouts {
+    for columns in layouts {
         let (scratch, _engine, row) = plugin_fixture(&columns);
         let store = Store::open(
             &scratch.path().join("db/current/agent"),
@@ -1737,8 +1737,8 @@ fn rs2_0a_merge_bindings_are_read_from_the_newer_columns_only() {
             None,
         )
         .unwrap();
-        let bindings = store.chat_bindings(&[&row.id]).unwrap();
-        assert_eq!(bindings.is_some(), bound, "{:?}", columns.last());
+        let asked = store.merge_columns(&[&row.id]).unwrap();
+        assert!(asked.is_some(), "{:?}", columns.last());
     }
 }
 

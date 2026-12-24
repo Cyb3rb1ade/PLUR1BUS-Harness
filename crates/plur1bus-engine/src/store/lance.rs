@@ -79,38 +79,24 @@ pub enum IdentityStatus {
     },
 }
 
-/// R-Ü9-6: the chat binding a merge successor inherits from its sources.
-/// Empty strings mean the row carries no binding.
+/// The columns outside the `MemoryRow` that decide about a merge and that its successor keeps. An empty
+/// text is an absent column, NULL or a card nothing is known about.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ChatBinding {
+pub(crate) struct MergeColumns {
     pub(crate) session_key: String,
     pub(crate) addressed_to_agent: String,
+    /// Read only: it belongs to the `MemoryRow` of the successor.
+    pub(crate) origin: String,
+    pub(crate) sensitivity: String,
+    pub(crate) sensitivity_source: String,
 }
 
 /// R-Ü9-5 and R-Ü9-8: typed reason of every native read refusal and of every
 /// job skipped on a store with plugin columns from 7.21.2 on, until Ü24 and Ü15.
 pub(crate) const ORIGIN_UNVERIFIED: &str = "native-recall-origin-unverified";
 
-/// Typed refusal of a merge whose sources carry different chat bindings.
+/// Typed refusal of a merge whose sources are not certainly from one chat.
 pub(crate) const MERGE_BINDING_MISMATCH: &str = "native-merge-chat-binding-mismatch";
-
-impl ChatBinding {
-    /// R-Ü9-6 refusal; both cards stay unchanged.
-    pub(crate) fn refusal() -> crate::contract::EngineError {
-        crate::contract::EngineError::NotAvailable {
-            reason: MERGE_BINDING_MISMATCH.into(),
-        }
-    }
-
-    /// The binding every source shares, or `None` when two sources differ.
-    pub(crate) fn agreed(bindings: &[Self]) -> Option<Self> {
-        let first = bindings.first()?;
-        bindings
-            .iter()
-            .all(|binding| binding == first)
-            .then(|| first.clone())
-    }
-}
 
 type Work = Box<dyn FnOnce(&tokio::runtime::Runtime) + Send>;
 struct Executor {
@@ -1101,23 +1087,28 @@ impl Store {
         Ok(super::plugin_columns::origin_unverified(&schema))
     }
 
-    /// R-Ü9-6: the stored chat binding (`sessionKey`, `addressedToAgent`) of each
-    /// requested row, in request order, on a store with the newer plugin columns.
-    /// `None` on any other store, whose merges stay unchanged. A missing column
-    /// or NULL reads as an empty binding; a missing row is `InvalidInput`.
-    pub(crate) fn chat_bindings(
+    /// What a merge asks about each requested row, in request order. `None` on a table without any
+    /// origin column. A missing row is `InvalidInput`.
+    pub(crate) fn merge_columns(
         &self,
         ids: &[&str],
-    ) -> Result<Option<Vec<ChatBinding>>, StoreError> {
+    ) -> Result<Option<Vec<MergeColumns>>, StoreError> {
         self.trusted()?;
-        if !super::plugin_columns::carries_newer(&self.schema) {
+        if self.origin_columns() == OriginColumns::Absent {
             return Ok(None);
         }
-        let columns = ["id", "sessionKey", "addressedToAgent"]
-            .into_iter()
-            .filter(|name| self.schema.index_of(name).is_ok())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
+        let columns = [
+            "id",
+            "sessionKey",
+            "addressedToAgent",
+            "origin",
+            "sensitivity",
+            "sensitivitySource",
+        ]
+        .into_iter()
+        .filter(|name| self.schema.index_of(name).is_ok())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
         let list = ids
             .iter()
             .map(|id| super::filter::sql_string(id))
@@ -1154,27 +1145,32 @@ impl Store {
                 if matching.next().is_some() {
                     return Err(StoreError::Corrupt);
                 }
-                Ok(ChatBinding {
+                Ok(MergeColumns {
                     session_key: text(row, "sessionKey"),
                     addressed_to_agent: text(row, "addressedToAgent"),
+                    origin: text(row, "origin"),
+                    sensitivity: text(row, "sensitivity"),
+                    sensitivity_source: text(row, "sensitivitySource"),
                 })
             })
             .collect::<Result<Vec<_>, _>>()
             .map(Some)
     }
 
-    /// Insert a merge successor that inherits `binding` (R-Ü9-6). Every other
-    /// opaque column takes its default, as for any new native row.
+    /// Insert a merge successor with these columns. Every other opaque column takes its default, as
+    /// for any new native row.
     pub(crate) fn upsert_bound(
         &self,
         next: &MemoryRow,
-        binding: &ChatBinding,
+        kept: &MergeColumns,
     ) -> Result<(), StoreError> {
         self.upsert_with(
             next,
             &[
-                ("sessionKey", &binding.session_key),
-                ("addressedToAgent", &binding.addressed_to_agent),
+                ("sessionKey", &kept.session_key),
+                ("addressedToAgent", &kept.addressed_to_agent),
+                ("sensitivity", &kept.sensitivity),
+                ("sensitivitySource", &kept.sensitivity_source),
             ],
         )
     }
