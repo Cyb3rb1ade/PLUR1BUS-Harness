@@ -244,7 +244,19 @@ fn run_inner(
         {
             control.timer.start("patterns");
             match source.read_for(context, &control.cancel) {
-                Ok(patterns) => request.render.patterns = patterns,
+                Ok(patterns) => {
+                    for pattern in patterns {
+                        if let Some(mask) = &recheck {
+                            if mask
+                                .masks_pattern(&pattern, context.agent_id.as_str())
+                                .map_err(EngineError::Store)?
+                            {
+                                continue;
+                            }
+                        }
+                        request.render.patterns.push(pattern);
+                    }
+                }
                 Err(EngineError::Cancelled(_)) if control.cancel.is_cancelled() => {}
                 Err(error) => return Err(error),
             }

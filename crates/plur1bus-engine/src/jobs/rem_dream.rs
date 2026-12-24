@@ -20,6 +20,7 @@ use crate::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -112,10 +113,19 @@ impl JobBody for RemDream {
             owner_user_id: request.owner_user_id.clone(),
         };
         let settings = &config["dreaming"]["narrative"];
+        let tombstones = TombstoneMask::new(&self.base);
         let publish =
             |neo: &dream_sources::RemStore<'_>, record: &Value| -> Result<Value, EngineError> {
                 let rows = record["patterns"].as_array().ok_or(StoreError::Corrupt)?;
-                neo.publish_patterns(rows)?;
+                // A resumed record can predate a forget that no source digest shows.
+                let mask = tombstones.refreshed();
+                let mut kept = Vec::new();
+                for row in rows {
+                    if !mask.masks_pattern(row, request.agent_id.as_str())? {
+                        kept.push(row.clone());
+                    }
+                }
+                neo.publish_patterns(&kept)?;
                 let mut diary = false;
                 if settings["diary"] != false {
                     if let Some(narrative) = record["narrative"].as_str() {
@@ -150,7 +160,6 @@ impl JobBody for RemDream {
             .as_str()
             .is_some_and(|provider| provider != "local-transformers");
         let (limit, top_k) = if remote { (5000, 20) } else { (1000, 10) };
-        let tombstones = TombstoneMask::new(&self.base);
         let candidates = || {
             rem_clusters::candidates(
                 &store,
@@ -343,7 +352,15 @@ impl JobBody for RemDream {
                 let mut trends = if patterns.is_empty() {
                     vec![]
                 } else {
-                    patterns::trends(patterns, neo.patterns()?)
+                    let prior = neo.patterns()?;
+                    let mask = tombstones.refreshed();
+                    let mut forgotten = HashSet::new();
+                    for row in &prior {
+                        if mask.masks_pattern(row, request.agent_id.as_str())? {
+                            forgotten.extend(row["id"].as_str().map(str::to_owned));
+                        }
+                    }
+                    patterns::trends(patterns, prior, &forgotten)
                 };
                 let count = |name| trends.iter().filter(|row| row["trend"] == name).count();
                 let counts = json!({"memoriesProcessed":rows.len(),"patternsFound":found,
