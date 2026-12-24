@@ -551,8 +551,8 @@ impl OriginFilter {
 
     /// The strictest answer over every row with the id of the card, in every table of the request, over
     /// its original and over all versions it was made from. A shared copy with an id of its own adds its
-    /// judgment of the same text, not its chat: one the Harness made has none (RS2-7), and sharing a card
-    /// must not take it out of its chat.
+    /// judgment of the same text, not its chat: one from before RS2-7c has none, and sharing a card must
+    /// not take it out of its chat.
     fn decide_all(&self, store: &Store, rows: &[&MemoryRow]) -> Result<Vec<Verdict>, StoreError> {
         // Asked after the rows were read: columns that came with them are never overlooked.
         let own_columns = store.origin_columns_now()?;

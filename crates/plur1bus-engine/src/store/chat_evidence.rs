@@ -5,7 +5,7 @@
 use super::{backend_error, Store};
 use crate::{
     contract::{MemoryRow, StoreError},
-    store::{plugin_columns::OriginColumns, row},
+    store::{origin_stamp::OriginStamp, plugin_columns::OriginColumns, row},
 };
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
@@ -53,6 +53,28 @@ impl Store {
             .into_iter()
             .chain(COLUMNS);
         self.read_by("id", ids, names)
+    }
+
+    /// What a copy of this card says about its chat and its level: what the card says, as the copy has
+    /// the same text. A card from before the origin columns, or in a table without the engine's own,
+    /// says nothing, and its copy is of an unknown chat, never an old card (R-RS27-6).
+    pub(crate) fn stamp_for_copy(&self, card: &MemoryRow) -> Result<OriginStamp, StoreError> {
+        if self.origin_columns_now()? != OriginColumns::Own {
+            return Ok(OriginStamp::default());
+        }
+        let versions = self.versions(&[&card.id])?;
+        let [version] = versions.as_slice() else {
+            return Err(StoreError::Corrupt);
+        };
+        if !same_content(version, card) {
+            return Err(StoreError::Busy);
+        }
+        let text = |name: &str| version[name].as_str().unwrap_or_default().to_owned();
+        Ok(OriginStamp {
+            session_key: text("sessionKey"),
+            sensitivity: text("sensitivity"),
+            sensitivity_source: text("sensitivitySource"),
+        })
     }
 
     /// The shared copies of these cards in this table, as [`Self::versions`].
