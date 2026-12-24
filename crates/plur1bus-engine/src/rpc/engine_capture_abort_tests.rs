@@ -125,6 +125,26 @@ fn second_row_fails(gone: impl Fn(&Path) -> bool + Send + Sync + 'static) -> Pla
     })
 }
 
+/// A Core that stays, and answers as `plan` says.
+fn living(
+    inner: Arc<FakeHost>,
+    root: &Path,
+    plan: impl Fn(&Path) -> Fate + Send + Sync + 'static,
+) -> Arc<DyingCore> {
+    let core = DyingCore {
+        inner,
+        root: root.to_path_buf(),
+        plan: Box::new(|_| Fate::Alive),
+        turn: None,
+        at_death: Mutex::new(None),
+        dead: AtomicBool::new(false),
+        replaced: AtomicBool::new(true),
+        next: Mutex::new(None),
+    };
+    core.answer(plan);
+    Arc::new(core)
+}
+
 /// Capture `turn` with a Core that goes away as `plan` says; the engine lives on and the
 /// next Core answers from here on.
 fn cut_off_with(
@@ -134,8 +154,18 @@ fn cut_off_with(
     cancelled: bool,
     at_death: Option<AtDeath>,
 ) -> (ProcessEngine, Arc<DyingCore>, Value) {
+    cut_off_on(neo_host(root), root, turn, plan, cancelled, at_death)
+}
+fn cut_off_on(
+    inner: Arc<FakeHost>,
+    root: &Path,
+    turn: &TurnRecord,
+    plan: Plan,
+    cancelled: bool,
+    at_death: Option<AtDeath>,
+) -> (ProcessEngine, Arc<DyingCore>, Value) {
     let core = Arc::new(DyingCore {
-        inner: neo_host(root),
+        inner,
         root: root.to_path_buf(),
         plan,
         turn: cancelled.then(|| turn.cancel.clone()),
@@ -291,23 +321,14 @@ fn a_turn_cancelled_between_its_rows_reports_nothing_as_stored() {
         let root = scratch.path();
         let turn = live(root);
         let (cancel, calls) = (turn.cancel.clone(), AtomicUsize::new(0));
-        let core = Arc::new(DyingCore {
-            inner: neo_host(root),
-            root: root.to_path_buf(),
-            plan: Box::new(move |root| {
-                let recorded = admission_files(root).iter().any(|file| {
-                    fs::read_to_string(file).is_ok_and(|record| !record.contains("\"rows\":{}"))
-                });
-                if recorded && calls.fetch_add(1, Ordering::SeqCst) + 1 == at {
-                    cancel.cancel();
-                }
-                Fate::Alive
-            }),
-            turn: None,
-            at_death: Mutex::new(None),
-            dead: AtomicBool::new(false),
-            replaced: AtomicBool::new(false),
-            next: Mutex::new(None),
+        let core = living(neo_host(root), root, move |root| {
+            let recorded = admission_files(root).iter().any(|file| {
+                fs::read_to_string(file).is_ok_and(|record| !record.contains("\"rows\":{}"))
+            });
+            if recorded && calls.fetch_add(1, Ordering::SeqCst) + 1 == at {
+                cancel.cancel();
+            }
+            Fate::Alive
         });
         let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
         let first = capture(&engine, turn);
@@ -907,6 +928,8 @@ fn a_retained_turn_is_recovered_for_its_owner_before_any_redelivery() {
             let engine = cut_off(root, &live(root), after, false);
             assert_eq!(pending_admissions(root), 1, "{case}");
             assert_drained_once(&case, root, &engine, &line(root));
+            // Nothing waits any more, so nothing is reported as waiting.
+            assert!(engine.capture.degradation().is_none(), "{case}");
             let owner = crate::context::harness_user_principal("local-owner");
             assert!(
                 rows(root, "agent")
@@ -1009,6 +1032,157 @@ fn a_record_closed_by_a_revoked_policy_leaves_its_rows_alone() {
         assert_eq!(pending_admissions(root), 0, "{attempts}");
         assert_eq!(snapshot(root), written, "{attempts}");
     }
+}
+
+/// Switched off in the middle of a turn: the rows already written stay as they are.
+#[test]
+fn a_policy_revoked_between_two_rows_leaves_the_first() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let revoked = AtomicBool::new(false);
+    let core = living(neo_host(root), root, move |root| {
+        if !rows(root, "agent").is_empty() && !revoked.swap(true, Ordering::SeqCst) {
+            revoke_for(root, &live(root));
+        }
+        Fate::Alive
+    });
+    let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
+    let first = capture(&engine, live(root));
+    assert_eq!(first["reason"], "not_captured", "{first}");
+    assert_eq!(first["stored"], 0, "{first}");
+    assert_eq!(rows(root, "agent").len(), 1);
+    assert_eq!(pending_admissions(root), 0);
+}
+
+/// Switched off while a recovery replaces the rows of the first attempt: it stops at once,
+/// and the row it has not reached yet stays.
+#[test]
+fn a_policy_revoked_while_rows_are_replaced_stops_the_replacement() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let (engine, core, _) = cut_off_with(root, &live(root), after_rows(2), false, None);
+    let written = snapshot(root);
+    let revoked = AtomicBool::new(false);
+    core.answer(move |root| {
+        if rows(root, "agent").len() == 1 && !revoked.swap(true, Ordering::SeqCst) {
+            revoke_for(root, &live(root));
+        }
+        Fate::Alive
+    });
+    assert!(!handled(&capture(&engine, live(root))));
+    let left = snapshot(root);
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert!(written.as_array().unwrap().contains(&left[0]));
+    assert_eq!(pending_admissions(root), 0);
+}
+
+/// A row that an attempt left alone because its deletion is on record is not taken back
+/// either when that attempt fails for good, although it looks as the turn wrote it.
+#[test]
+fn a_row_an_attempt_left_alone_is_not_taken_back_when_the_attempt_fails() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let (engine, core, _) = cut_off_with(root, &live(root), after_rows(1), false, None);
+    let written = rows(root, "agent").remove(0);
+    change(root, &engine, Change::Forgotten);
+    let restored = crate::store::RowPatch {
+        status: Some(written.status.clone()),
+        epistemic_status: Some(written.epistemic_status.clone()),
+        ..Default::default()
+    };
+    Store::open(&root.join("db/current/agent"), OpenMode::ReadWrite, None)
+        .unwrap()
+        .patch(&written.id, &restored)
+        .unwrap();
+    let before = snapshot(root);
+    assert_eq!(before, serde_json::to_value([&written]).unwrap());
+    let failed = Arc::new(AtomicBool::new(false));
+    let fired = failed.clone();
+    core.answer(move |root| {
+        // The attempt has looked at the old row and has not written one of its own yet.
+        let looked = admission_files(root)
+            .iter()
+            .any(|file| fs::read_to_string(file).is_ok_and(|r| r.contains("\"rows\":{}")));
+        if looked && !fired.swap(true, Ordering::SeqCst) {
+            return Fate::Fails(HostError::InvalidResponse);
+        }
+        Fate::Alive
+    });
+    let result = capture(&engine, live(root));
+    assert!(failed.load(Ordering::SeqCst));
+    assert!(handled(&result), "{result}");
+    assert_eq!(
+        added("restored", &before, &snapshot(root)),
+        [ASSISTANT],
+        "{result}"
+    );
+    assert_eq!(pending_admissions(root), 0);
+}
+
+/// A recovery that has replaced the rows of a whole turn and then fails for good, before it
+/// wrote one of its own, leaves nothing that could pass for the turn: it is captured anew.
+#[test]
+fn a_whole_turn_whose_replacement_fails_for_good_is_captured_anew() {
+    for (key, line) in LINES {
+        let scratch = scratch();
+        let root = scratch.path();
+        let (engine, core, _) = cut_off_with(root, &live(root), after_rows(2), false, None);
+        let failed = Arc::new(AtomicBool::new(false));
+        let fired = failed.clone();
+        core.answer(move |root| {
+            if rows(root, "agent").is_empty()
+                && admission_files(root)
+                    .iter()
+                    .any(|file| fs::read_to_string(file).is_ok_and(|r| r.contains("\"rows\":{}")))
+                && !fired.swap(true, Ordering::SeqCst)
+            {
+                return Fate::Fails(HostError::InvalidResponse);
+            }
+            Fate::Alive
+        });
+        let result = capture(&engine, line(root));
+        assert!(failed.load(Ordering::SeqCst), "{key}");
+        assert!(handled(&result), "{key}: {result}");
+        assert_eq!(texts(root), [ASSISTANT, USER], "{key}");
+        assert_eq!(pending_admissions(root), 0, "{key}");
+    }
+}
+
+/// A foreign delivery whose own time runs out during the recovery gives the attempt back
+/// all the same: the owner never pays for it.
+#[test]
+fn a_foreign_delivery_that_runs_out_of_time_gives_the_attempt_back() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let inner = neo_host(root);
+    let mut config = serde_json::to_value(inner.config()).unwrap();
+    config["runtime"]["captureTimeoutMs"] = json!(6_000);
+    inner.set_config(serde_json::from_value(config).unwrap());
+    let (engine, core, _) = cut_off_on(inner, root, &live(root), after_rows(1), false, None);
+    let record = || fs::read(admission_files(root).remove(0)).unwrap();
+    let before = record();
+    let counted = Arc::new(AtomicBool::new(false));
+    let (seen, release) = (counted.clone(), root.join("release"));
+    let gate = release.clone();
+    core.answer(move |root| {
+        if std::thread::current().name() == Some("capture-recovery") && !gate.exists() {
+            let now = fs::read_to_string(admission_files(root).remove(0)).unwrap();
+            seen.fetch_or(now.contains("recoveryAttempts"), Ordering::SeqCst);
+            while !gate.exists() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Fate::Alive
+    });
+    assert!(!handled(&capture(&engine, journaled(root))));
+    assert!(counted.load(Ordering::SeqCst), "counted before it ran");
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    while record() != before {
+        assert!(std::time::Instant::now() < end, "the attempt was kept");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fs::write(&release, "").unwrap();
+    assert_drained_once("released", root, &engine, &journaled(root));
 }
 
 /// Somebody else's delivery recovers only the one turn it repeats, and a failure it
@@ -1201,6 +1375,98 @@ fn an_expired_turn_is_discarded_and_not_resumed_by_a_redelivery() {
     let all = rows(root, "agent");
     assert!(all.iter().any(|row| row.id == kept), "{:?}", texts(root));
     assert_eq!(all.len(), 3, "{:?}", texts(root));
+}
+
+/// The seven days hold for the retained text whatever else is broken: here the replay
+/// journal cannot be read, so the turn's rows cannot be released.
+#[test]
+fn an_expired_turn_is_discarded_even_if_its_rows_cannot_be_released() {
+    for redelivered in [false, true] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let (engine, core, _) = cut_off_with(root, &live(root), after_rows(1), false, None);
+        let written = snapshot(root);
+        fs::write(root.join("db/_capture-turns/agent.json"), "damaged").unwrap();
+        let expired = 1_768_305_600_000 + 7 * 86_400_000 + 1;
+        core.inner.set_now_ms(expired);
+        if redelivered {
+            assert!(!handled(&capture(&engine, journaled(root))));
+        } else {
+            engine.close(None).unwrap();
+            drop(engine);
+            let later = neo_host(root);
+            later.set_now_ms(expired);
+            let engine = ProcessEngine::new(later, Some(Seam::FlatEmbedder)).unwrap();
+            engine.open(&"agent".parse().unwrap()).unwrap();
+            recovery_settled(&engine);
+        }
+        assert_eq!(pending_admissions(root), 0, "redelivered {redelivered}");
+        assert_eq!(snapshot(root), written, "redelivered {redelivered}");
+    }
+}
+
+/// One of two messages could not be embedded, so no row was ever planned for it. The turn is
+/// then not whole, although every planned row is there when its record is closed, also after
+/// a second attempt that dies before its result. An attempt that stores every message notes
+/// that with its last row, and its rows stay.
+#[test]
+fn a_message_that_was_never_planned_keeps_the_turn_open() {
+    use crate::embedding::seam::{REFUSES_MARKED, UNEMBEDDABLE};
+    let refused = format!("The provider refuses this message once {UNEMBEDDABLE}.");
+    let whole = |root: &Path| {
+        let record = fs::read_to_string(admission_files(root).remove(0)).unwrap();
+        record.contains("\"whole\":true")
+    };
+    // Whether a second attempt runs, and whether the provider still refuses then.
+    for second in [None, Some(true), Some(false)] {
+        for (key, line) in LINES {
+            let case = format!("{key}, second attempt refused: {second:?}");
+            let scratch = scratch();
+            let root = scratch.path();
+            let turn = |line: Line| {
+                let mut value = serde_json::to_value(line(root)).unwrap();
+                value["messages"][1]["content"] = json!(refused);
+                serde_json::from_value::<TurnRecord>(value).unwrap()
+            };
+            REFUSES_MARKED.store(true, Ordering::SeqCst);
+            // The Core goes with the one planned row written, before any result is recorded.
+            let (engine, core, _) = cut_off_with(root, &turn(live), after_rows(1), false, None);
+            assert_eq!(texts(root), [USER], "{case}");
+            assert!(!whole(root), "{case}");
+            if let Some(still) = second {
+                REFUSES_MARKED.store(still, Ordering::SeqCst);
+                let old = rows(root, "agent").remove(0).id;
+                let planned = if still { 1 } else { 2 };
+                core.answer(move |root| {
+                    let now = rows(root, "agent");
+                    if now.len() == planned && now.iter().all(|row| row.id != old) {
+                        Fate::Fails(HostError::Unavailable)
+                    } else {
+                        Fate::Alive
+                    }
+                });
+                assert!(!handled(&capture(&engine, turn(line))), "{case}");
+                assert_eq!(rows(root, "agent").len(), planned, "{case}");
+                assert_eq!(whole(root), !still, "{case}");
+            }
+            engine.close(None).unwrap();
+            drop(engine);
+            REFUSES_MARKED.store(false, Ordering::SeqCst);
+            assert_eq!(pending_admissions(root), 1, "{case}");
+            let before = snapshot(root);
+            let engine =
+                ProcessEngine::new(changed_config(root), Some(Seam::FlatEmbedder)).unwrap();
+            let result = capture(&engine, turn(line));
+            assert!(handled(&result), "{case}: {result}");
+            assert_eq!(texts(root), [USER, refused.as_str()], "{case}");
+            if second == Some(false) {
+                // Stored whole by the second attempt: it keeps its rows and their owner.
+                assert_eq!(snapshot(root), before, "{case}");
+            }
+            assert_eq!(capture(&engine, turn(line))["reason"], "duplicate-turn");
+            assert_eq!(pending_admissions(root), 0, "{case}");
+        }
+    }
 }
 
 /// The owner's turn meets an attempt that only recovers the one record somebody else's

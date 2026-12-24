@@ -2648,7 +2648,7 @@ failure, or recovery closing it for good: `config-changed`,
 `workspace-identity-changed`, `caller-changed`, `recovery-exhausted`), the engine
 first compares the turn's rows with the digests in the record:
 
-- Every row is there: the replay entry is settled, bounded like every
+- The turn is stored whole: the replay entry is settled, bounded like every
   acknowledgement and without a host call. Every redelivery hears
   `duplicate-turn`. The post-store steps (reminders, Neo episode) are dropped, as
   for any abort after the settlement.
@@ -2659,8 +2659,9 @@ first compares the turn's rows with the digests in the record:
   planned, so any redelivery captures the turn. The aborted capture reports
   `stored: 0`, so its caller does not take a part for the whole.
 
-If any of this fails, the record stays and its scope is marked. Killed half way,
-the next start resumes the record. Ownerless rows are left as they are, because
+If any of this fails, the record stays and its scope is marked, but never past the
+seven days: an expired record is discarded even if its rows could not be released.
+Killed half way, the next start resumes the record. Ownerless rows are left as they are, because
 any redelivery takes those back itself. A policy revocation keeps its own rule
 (rows stay, the entry is released).
 
@@ -2680,10 +2681,28 @@ recovery or a redelivery:
   it was; missing parts of that message are then left out.
 
 A turn can therefore consist of rows of different ages, and of rows of two person
-keys. It is never refused because of a changed row, and a repetition never brings
-back what somebody forgot, archived or replaced. This supersedes RE-D156 where it
+keys. It is never refused because of a changed row, and as long as the replay entry
+lives (seven days) a repetition does not bring back what somebody forgot, archived
+or replaced. After that only the deletion registry still keeps a forgotten text
+out, as at the pin. This supersedes RE-D156 where it
 dropped the rest of such a turn. An unreadable deletion registry refuses the
 repetition; the entry stays planned.
+
+Whether a turn without a result is whole is told by its record, not by the replay
+entry: that one plans the rows of every attempt, also replaced ones, and knows nothing
+of a message whose embedding failed. The optional field `whole` is set with the digest
+of the last row, before that row is written, if no text of the turn failed in this
+attempt. That save happens anyway, so a capture writes and syncs no more often than
+before. A turn cut off before its result is whole when its record says so and every
+recorded row is there. Without the field, as in a record of an earlier version, it is
+taken back. The field goes when an attempt replaces rows and once the result is
+recorded. A binary that does not know it reads a record that has it as malformed, as
+with the fields of RE-D156.
+
+The take-back relies on a redelivery, and only the journal of `memory add` makes
+one. A Core session keeps no journal: if the Core stops between two rows of its
+capture, nothing of that turn is stored, where before one part of it stayed. The
+same holds for a `memory add` that runs into the engine's own deadline.
 
 A retained record can also be met by a redelivery under another person key, for
 example when the Core went away without an abort. That redelivery then has this
