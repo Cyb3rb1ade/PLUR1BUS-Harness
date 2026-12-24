@@ -133,7 +133,7 @@ impl From<EngineError> for WireError {
                     super::engine::ORIGIN_UNVERIFIED,
                 )
             }
-            // R-Ü9-6: a merge of sources with different chat bindings is refused.
+            // Cards that are not certainly from one chat are not merged (R-Ü9-6, R-RS27-2).
             EngineError::NotAvailable { reason }
                 if reason == crate::store::lance::MERGE_BINDING_MISMATCH =>
             {

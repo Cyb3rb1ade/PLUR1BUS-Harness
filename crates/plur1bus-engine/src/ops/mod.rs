@@ -96,6 +96,7 @@ mod curation_occurrence;
 /// Archived native normal-store merge commits and original-caller recovery.
 pub mod durable_merge;
 pub(crate) mod durable_merge_state;
+mod merge_binding;
 pub(crate) mod normal_duplicate_state;
 pub(crate) mod normal_insert_state;
 

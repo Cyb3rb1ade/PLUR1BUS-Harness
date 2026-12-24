@@ -178,6 +178,18 @@ impl RowOrigin {
         read
     }
 
+    /// Whether both rows were certainly made in one chat, as strict as [`relation`]: a chat that is not
+    /// known, contradicted or without its bot account is the same as no other.
+    pub(crate) fn same_chat(&self, other: &Self) -> bool {
+        let certain = |row: &Self| {
+            row.chat.is_known()
+                && !row.contradicts()
+                && row.origin != OriginColumn::Unreadable
+                && (row.chat.kind() != ChatKind::Direct || row.chat.has_account())
+        };
+        certain(self) && certain(other) && self.chat == other.chat
+    }
+
     /// Whether the two columns disagree on direct versus group. The plugin's backfill allows `dm` with
     /// `direct` and `group` with `group` or `channel`; a missing origin contradicts nothing.
     fn contradicts(&self) -> bool {

@@ -415,6 +415,8 @@ fn partial_application_reuses_the_frozen_successor_and_current_authority() {
 #[path = "conflict_application_recovery_cases.rs"]
 mod recovery_cases;
 
+const HERE: &str = "agent:alpha:telegram:bot:direct:here";
+const THERE: &str = "agent:alpha:telegram:bot:direct:there";
 const NEW_ID: &str = "00000000-0000-4000-8000-000000000001";
 const EXISTING_ID: &str = "00000000-0000-4000-8000-000000000002";
 /// R-Ü9-6 fixture: a table with the plugin columns and these chat bindings.
@@ -467,7 +469,7 @@ fn authorize(plan: &plur1bus_engine::ops::conflicts::ApplicationPlan) -> Verifie
 }
 #[test]
 fn ue9_successor_inherits_the_chat_binding_both_sources_share() {
-    let f = bound_fixture(("chat-a", "alpha"), ("chat-a", "alpha"));
+    let f = bound_fixture((HERE, "alpha"), (HERE, "alpha"));
     let proposal = propose(&f);
     let plan = f
         .ledger
@@ -495,7 +497,7 @@ fn ue9_successor_inherits_the_chat_binding_both_sources_share() {
         .unwrap();
     assert_eq!(
         plugin_binding::binding_of(&table(&f), &applied.new_id),
-        ("chat-a".to_owned(), "alpha".to_owned())
+        (HERE.to_owned(), "alpha".to_owned())
     );
     assert_eq!(
         f.store.get(&applied.old_id).unwrap().unwrap().status,
@@ -505,10 +507,10 @@ fn ue9_successor_inherits_the_chat_binding_both_sources_share() {
 #[test]
 fn ue9_different_or_missing_chat_bindings_refuse_the_application() {
     for (new, existing) in [
-        (("chat-a", "alpha"), ("chat-b", "alpha")),
-        (("chat-a", "alpha"), ("chat-a", "beta")),
-        (("chat-a", "alpha"), ("", "")),
-        (("", ""), ("chat-a", "")),
+        ((HERE, "alpha"), (THERE, "alpha")),
+        ((HERE, "alpha"), (HERE, "beta")),
+        ((HERE, "alpha"), ("", "")),
+        (("", ""), (HERE, "")),
     ] {
         let f = bound_fixture(new, existing);
         let proposal = propose(&f);
@@ -527,7 +529,7 @@ fn ue9_different_or_missing_chat_bindings_refuse_the_application() {
 }
 #[test]
 fn ue9_a_binding_changed_after_review_refuses_before_any_write() {
-    let f = bound_fixture(("chat-a", "alpha"), ("chat-a", "alpha"));
+    let f = bound_fixture((HERE, "alpha"), (HERE, "alpha"));
     let proposal = propose(&f);
     let plan = f
         .ledger
@@ -549,7 +551,7 @@ fn ue9_a_binding_changed_after_review_refuses_before_any_write() {
             .unwrap()
             .update()
             .only_if(format!("id = '{EXISTING_ID}'"))
-            .column("sessionKey", "'chat-b'")
+            .column("sessionKey", format!("'{THERE}'"))
             .execute()
             .await
             .unwrap();
@@ -571,5 +573,8 @@ fn ue9_a_binding_changed_after_review_refuses_before_any_write() {
             .map(drop),
     );
     assert_eq!(verifier.calls.load(Ordering::SeqCst), 0);
-    assert_unchanged(&f, [("chat-a", "alpha"), ("chat-b", "alpha")]);
+    assert_unchanged(&f, [(HERE, "alpha"), (THERE, "alpha")]);
 }
+
+#[path = "conflict_chat_cases.rs"]
+mod chat_cases;

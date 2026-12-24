@@ -8,7 +8,7 @@ use crate::{
     contract::testing::FakeHost,
     rpc::methods::{self, WireError},
     store::{
-        lance::ChatBinding,
+        lance::MergeColumns,
         tombstone::{content_fingerprint, TombstoneRegistry},
         OpenMode, RowFilter, RowPatch, Store,
     },
@@ -357,7 +357,7 @@ fn refused_by_the_pooled_store(layout: Layout) {
     );
     // A merge that inherits a chat binding inserts through its own entry.
     assert_eq!(
-        store.upsert_bound(&again, &ChatBinding::default()),
+        store.upsert_bound(&again, &MergeColumns::default()),
         Err(StoreError::TombstoneBlocked)
     );
     // Rows of old tables name no agent; the table's own agent counts then.
@@ -457,7 +457,7 @@ fn unreadable_registry_is_an_error(layout: Layout) {
                 "{at} upsert"
             );
             assert_eq!(
-                store.upsert_bound(&card, &ChatBinding::default()),
+                store.upsert_bound(&card, &MergeColumns::default()),
                 Err(StoreError::Corrupt),
                 "{at} upsert_bound"
             );
