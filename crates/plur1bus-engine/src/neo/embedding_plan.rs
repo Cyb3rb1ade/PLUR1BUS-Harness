@@ -102,6 +102,7 @@ pub(super) fn build(
     provider: Option<&dyn EmbeddingProvider>,
     space: Option<&str>,
     options: &DrainOptions,
+    embedding: &Cancel,
     cancel: &Cancel,
 ) -> Result<(Option<Json>, DrainResult), EngineError> {
     (session.check)()?;
@@ -163,6 +164,10 @@ pub(super) fn build(
     let mut processed = HashSet::new();
     for &position in &queue {
         cancel.check()?;
+        // Out of time: what is done so far is published, the rest stays pending.
+        if embedding.is_cancelled() {
+            break;
+        }
         let item = &queue_rows[position];
         if !private_at(position) {
             continue;
@@ -251,12 +256,15 @@ pub(super) fn build(
             crate::embedding::seam::EmbedHook::run(
                 std::slice::from_ref(&content),
                 crate::embedding::seam::Handed::Drain,
-                cancel,
+                embedding,
             );
-            let response = p.embed(&[content], EmbedKind::Passage, cancel);
+            let response = p.embed(&[content], EmbedKind::Passage, embedding);
             cancel.check()?;
             (session.check)()?;
             match response {
+                // Cut off by the time limit, whatever the provider calls it: that says
+                // nothing about this text. A vector that came back all the same is used.
+                Err(_) if embedding.is_cancelled() => break,
                 Err(EmbedError::Cancelled(error)) => return Err(error.into()),
                 Err(EmbedError::InvalidVector) => ("deferred", "invalid_embedding"),
                 Err(_) => ("deferred", "embedder_failed"),

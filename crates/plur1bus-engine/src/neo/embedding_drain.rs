@@ -1,8 +1,13 @@
 //! Authorized, synchronous Neo embedding work with a frozen replay plan. No detached jobs.
+//!
+//! A drain has two limits. The first ends the embedding: no further text goes out, and what
+//! is embedded by then is published, so a backlog that does not fit into one drain shrinks
+//! with every one. The second ends the drain itself. The time between them is for the
+//! publication. A cancellation by the caller ends both at once, and nothing is published.
 use super::{embedding_plan, embedding_publication, episode_store::EpisodeStore};
 use crate::{
     context::RequestContext,
-    contract::{AgentContext, Cancel, EngineError, JobName, Principal, StoreError},
+    contract::{deadline_now, AgentContext, Cancel, EngineError, JobName, Principal, StoreError},
     embedding::{identity::try_identity_id, EmbeddingProvider},
     jobs::authority::JobAuthority,
 };
@@ -71,6 +76,10 @@ impl Default for DrainOptions {
         }
     }
 }
+/// What is left of a drain's time for the publication, at most: the ten seconds the capture
+/// hook keeps back as well. A shorter drain keeps back a quarter.
+const PUBLICATION_TIME: Duration = Duration::from_secs(10);
+
 /// Counts include only this caller's visible queue. Recovered work is not counted twice.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct DrainResult {
@@ -117,6 +126,7 @@ impl EmbeddingDrain {
         })
     }
     /// Drain synchronously under both native and interoperable Node workspace writer leases.
+    /// Embedding ends early enough before `cancel`'s deadline to publish what is done.
     pub fn drain(
         &self,
         principal: &Principal,
@@ -124,7 +134,19 @@ impl EmbeddingDrain {
         options: &DrainOptions,
         cancel: &Cancel,
     ) -> Result<DrainResult, EngineError> {
-        self.drain_inner(principal, agent, None, options, cancel)
+        self.drain_inner(principal, agent, None, options, None, cancel)
+    }
+
+    /// [`Self::drain`] with the caller's own limit for the embedding.
+    pub(super) fn drain_within(
+        &self,
+        principal: &Principal,
+        agent: &AgentContext,
+        options: &DrainOptions,
+        embedding: Instant,
+        cancel: &Cancel,
+    ) -> Result<DrainResult, EngineError> {
+        self.drain_inner(principal, agent, None, options, Some(embedding), cancel)
     }
 
     /// Drain only the live workspace binding covered by the native job authority.
@@ -141,7 +163,14 @@ impl EmbeddingDrain {
             return Err(crate::jobs::authority::unbound());
         }
         let (principal, agent) = authority.caller();
-        self.drain_inner(principal, agent, Some(authority.request()), options, cancel)
+        self.drain_inner(
+            principal,
+            agent,
+            Some(authority.request()),
+            options,
+            None,
+            cancel,
+        )
     }
 
     fn drain_inner(
@@ -150,12 +179,17 @@ impl EmbeddingDrain {
         agent: &AgentContext,
         expected: Option<&RequestContext>,
         options: &DrainOptions,
+        embedding: Option<Instant>,
         cancel: &Cancel,
     ) -> Result<DrainResult, EngineError> {
         if options.max_items > 1000 {
             return Err(StoreError::InvalidInput.into());
         }
         let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(300));
+        let embedding = cancel.limited_to(embedding.unwrap_or_else(|| {
+            let left = cancel.remaining().unwrap_or_default();
+            deadline_now() + left.saturating_sub(PUBLICATION_TIME.min(left / 4))
+        }));
         self.episodes
             .embedding_transaction(principal, agent, expected, &cancel, |session| {
                 super::revision_io::guard_pending(session.dir, &cancel)?;
@@ -166,6 +200,7 @@ impl EmbeddingDrain {
                     self.provider.as_deref(),
                     self.space.as_deref(),
                     options,
+                    &embedding,
                     &cancel,
                 )?;
                 if let Some(plan) = plan {
@@ -173,7 +208,18 @@ impl EmbeddingDrain {
                     super::episode_io::write(session.dir, &session.name, session.proof, plan)?;
                     embedding_publication::resume(&session, &cancel)?;
                 }
+                if embedding.is_cancelled() && result.pending > 0 {
+                    log::info!(
+                        "neo: an embedding drain ran out of time; {} entries embedded, {} stay pending",
+                        result.processed,
+                        result.pending
+                    );
+                }
                 Ok(result)
             })
     }
 }
+
+#[cfg(test)]
+#[path = "embedding_drain_tests.rs"]
+mod tests;

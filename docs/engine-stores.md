@@ -817,7 +817,10 @@ primary capture result. Main row/episode work therefore precedes maintenance.
 
 The pipeline narrows the existing cancellation deadline to the configured capture budget
 measured from worker start; it never grants a new budget after primary capture. The hook
-then preserves Node's ten-second margin and requires at least three usable seconds. Missing
+then preserves Node's ten-second margin and requires at least three usable seconds. When the
+usable time ends, no further text goes out; what is embedded by then is published within the
+margin and the rest stays pending, so a backlog shrinks with every drain. Other drains keep a
+quarter of their time for that, at most ten seconds. Missing
 budget, exhausted time, incognito, disabled configuration or cancellation does not invoke
 inference. Background episodes stay disabled as before; configured background Neo drain
 still processes the authenticated queue. Direct hook calls without a deadline do not invent
