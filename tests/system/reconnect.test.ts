@@ -69,6 +69,25 @@ describe("M1b-2a-H3 acceptance 3 — the core survives a supervisor crash", { sk
   });
 });
 
+describe("a supervisor that cannot start", { skip: process.platform === "win32" && "POSIX signals" }, () => {
+  it("says why on stderr, and restartSupervisor reports it at once instead of waiting for an answer", async () => {
+    const h = home();
+    try {
+      writeFileSync(join(h, "logs"), "not a directory");
+      const t0 = performance.now();
+      await assert.rejects(restartSupervisor(h), (e: Error) => {
+        assert.match(e.message, /exited with code 1 before it answered; its stderr: plur1bus supervise: cannot create or secure logs\/ under /);
+        assert.match(e.message, /logs path is not a directory/);
+        return true;
+      });
+      assert.ok(performance.now() - t0 < 9000, "not the 10 s of a supervisor that never answers");
+    } finally {
+      await reapHome(h);
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("RY-B — Rust engine startup", { skip: ENGINE_IMPL !== "rust" || REAL || process.platform === "win32" }, () => {
   it("opens the same store and Core connection through a symlinked home", async () => {
     const h = home();

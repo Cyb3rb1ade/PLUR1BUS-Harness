@@ -1,5 +1,5 @@
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { modelCacheSnapshot } from "./model-cache-diagnostics.ts";
@@ -310,15 +310,25 @@ export async function killPid(pid: number, signal: NodeJS.Signals): Promise<void
  *  `startCore` (plus `extra`), and waits (≤ 10 s) until that new supervisor answers `daemon status`. */
 export async function restartSupervisor(h: string, extra: NodeJS.ProcessEnv = {}): Promise<number> {
   selectEngineIn(h);
-  const child = spawn(BIN, ["--home", h, "supervise"], { env: coreEnv(extra), stdio: "ignore", detached: true });
+  // A file, not a pipe: the supervisor outlives this call and must keep a stderr it can write to.
+  const errFile = join(h, "supervise.stderr"), err = openSync(errFile, "w");
+  let child: ChildProcess;
+  try { child = spawn(BIN, ["--home", h, "supervise"], { env: coreEnv(extra), stdio: ["ignore", "ignore", err], detached: true }); }
+  finally { closeSync(err); }
+  let ended: string | undefined;
+  child.once("exit", (code, signal) => { ended ??= signal ? `ended by ${signal}` : `exited with code ${code}`; });
+  child.once("error", (e) => { ended ??= `did not start: ${e.message}`; });
   child.unref();
   const pid = child.pid;
-  if (pid === undefined) throw new Error("supervise did not spawn");
+  const stderr = () => readFileSync(errFile, "utf8").trim() || "(empty)";
   try {
-    return await waitFor(`supervisor ${pid} to answer`, () => supervisorPid(h) === pid && pid, 10_000);
+    return await waitFor(`supervisor ${pid} to answer`, () => {
+      if (ended !== undefined) throw new Error(`supervisor ${pid} ${ended} before it answered`);
+      return pid !== undefined && supervisorPid(h) === pid && pid;
+    }, 10_000);
   } catch (e) {
-    try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
-    throw e;
+    if (ended === undefined && pid !== undefined) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
+    throw new Error(`${(e as Error).message}; its stderr: ${stderr()}`, { cause: e });
   }
 }
 
