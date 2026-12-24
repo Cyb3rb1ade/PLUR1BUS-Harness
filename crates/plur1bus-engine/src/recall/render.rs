@@ -291,12 +291,13 @@ fn memory_text(
     }
     super::render_compression::full_text(&mut items, &config["recall"]);
     let lens = lens_items(request);
-    let (items, lens) = if config["semanticCompression"]["enabled"] == false {
+    let compression = &config["recall"]["semanticCompression"];
+    let (items, lens) = if compression["enabled"] != true {
         (items, lens)
     } else {
         items.extend(lens);
         (
-            super::render_compression::compress(items, &config["semanticCompression"]),
+            super::render_compression::compress(items, compression),
             Vec::new(),
         )
     };

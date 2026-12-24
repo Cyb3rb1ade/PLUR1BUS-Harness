@@ -8,6 +8,7 @@ mod tier;
 mod validate;
 
 pub use crate::contract::EngineConfig;
+pub(crate) use defaults::with_manifest_defaults;
 pub use defaults::{effective_config, manifest_defaults};
 pub use tier::{tier_of, Tier};
 pub use validate::{normalize, validate};

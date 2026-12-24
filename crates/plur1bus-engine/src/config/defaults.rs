@@ -10,6 +10,14 @@ pub fn effective_config(raw: &Value) -> Result<Value, Vec<ConfigError>> {
     Ok(materialize(schema(), Some(&normalized)).embedded("root object is supplied"))
 }
 
+/// The same materialization for a configuration the host already answers, which a running
+/// engine reads without refusing it. A raw input that does not validate keeps its own values
+/// and still gets every default beside them: no unnamed switch turns on because another is wrong.
+pub(crate) fn with_manifest_defaults(raw: &Value) -> Value {
+    let supplied = normalize(raw).unwrap_or_else(|_| raw.clone());
+    materialize(schema(), Some(&supplied)).embedded("root object is supplied")
+}
+
 /// Return a private manifest-default configuration; changing it cannot alter later results.
 pub fn manifest_defaults() -> Value {
     effective_config(&Value::Object(Map::new())).embedded("manifest defaults are valid")
