@@ -3835,10 +3835,10 @@ mod import_text {
     }
 }
 
-/// Runs `memory add` against a core that answers `memory.capture` with `result`: exit 0, the JSON
-/// document, stderr, and the journal the call left (empty when none).
+/// Runs `memory add` against a core that answers `memory.capture` with `result`: the exit code, the
+/// JSON document, stderr, and the journal the call left (empty when none).
 #[cfg(unix)]
-fn add_answered_with(result: serde_json::Value) -> (serde_json::Value, String, String) {
+fn add_run(result: serde_json::Value) -> (Option<i32>, serde_json::Value, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let h = dir.path().to_str().unwrap();
     bin()
@@ -3853,10 +3853,8 @@ fn add_answered_with(result: serde_json::Value) -> (serde_json::Value, String, S
     let out = bin()
         .args(["--json", "--home", h, "memory", "add", "--agent", "bernd"])
         .args(["--session", "s1", "keep", "this"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
+        .output()
+        .unwrap();
     let journal =
         std::fs::read_to_string(dir.path().join("state/journal/bernd.jsonl")).unwrap_or_default();
     if !journal.is_empty() {
@@ -3869,10 +3867,19 @@ fn add_answered_with(result: serde_json::Value) -> (serde_json::Value, String, S
         assert_eq!(line["messages"][0]["content"], "keep this");
     }
     (
+        out.status.code(),
         serde_json::from_slice(&out.stdout).unwrap(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
         journal,
     )
+}
+
+/// [`add_run`] for an answer that must exit 0.
+#[cfg(unix)]
+fn add_answered_with(result: serde_json::Value) -> (serde_json::Value, String, String) {
+    let (code, v, stderr, journal) = add_run(result);
+    assert_eq!(code, Some(0), "{v} {stderr}");
+    (v, stderr, journal)
 }
 
 #[cfg(unix)]
@@ -3890,7 +3897,6 @@ fn verdict(stored: u64, skipped: u64, reason: Option<&str>) -> serde_json::Value
 #[test]
 fn memory_add_journals_a_text_the_engine_did_not_store_for_a_passing_reason() {
     for reason in [
-        "not_captured",
         "aborted",
         "engine-closed",
         "capture-incomplete",
@@ -3898,7 +3904,6 @@ fn memory_add_journals_a_text_the_engine_did_not_store_for_a_passing_reason() {
         "queue-full",
         "queue-depth-evicted",
         "capture-worker-unavailable",
-        "incognito-unclassifiable",
         "Error textLen=12 sha=0123456789ab",
         "a-reason-nobody-knows",
     ] {
@@ -3916,7 +3921,6 @@ fn memory_add_journals_a_text_the_engine_did_not_store_for_a_passing_reason() {
 fn memory_add_does_not_journal_a_final_answer() {
     for answer in [
         verdict(0, 1, Some("duplicate-turn")),
-        verdict(0, 1, Some("incognito")),
         verdict(0, 1, Some("principal-agent-mismatch")),
         // No reason: deduplicated, forgotten or nothing worth keeping.
         verdict(0, 1, None),
@@ -3926,6 +3930,28 @@ fn memory_add_does_not_journal_a_final_answer() {
         let (v, _, journal) = add_answered_with(answer.clone());
         assert!(journal.is_empty(), "{answer}: {journal}");
         assert!(v.get("journaled").is_none(), "{v}");
+    }
+}
+
+/// Capture that may have been switched off on purpose leaves no copy on disk and no later storing:
+/// the command fails, so nobody takes the text for stored.
+#[cfg(unix)]
+#[test]
+fn memory_add_fails_and_keeps_no_copy_when_capture_may_be_switched_off() {
+    for reason in [
+        "not_captured",
+        "workspace-policy-disabled",
+        "incognito",
+        "incognito-unclassifiable",
+    ] {
+        let (code, v, _, journal) = add_run(verdict(0, 1, Some(reason)));
+        assert!(journal.is_empty(), "{reason}: {journal}");
+        assert_eq!(code, Some(2), "{reason}: {v}");
+        assert_eq!(v["error"], "E_NOT_AVAILABLE", "{reason}: {v}");
+        assert_eq!(v["reason"], reason, "{v}");
+        let said = v["message"].as_str().unwrap();
+        assert!(said.contains("not stored"), "{said}");
+        assert!(said.contains("add it again"), "{said}");
     }
 }
 

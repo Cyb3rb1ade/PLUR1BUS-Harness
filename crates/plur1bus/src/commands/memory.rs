@@ -232,9 +232,19 @@ fn refused_as_unavailable(e: &RpcError) -> bool {
 }
 
 /// Reasons of a `stored: 0` answer after which the same text must not be sent again. An answer without
-/// a reason (deduplicated, forgotten, nothing worth keeping) is final too. Every other reason, known or
-/// not, is taken as passing: losing the text is worse than one more replay under the same run ID.
-const FINAL_REASONS: [&str; 3] = ["duplicate-turn", "incognito", "principal-agent-mismatch"];
+/// a reason (deduplicated, forgotten, nothing worth keeping) is final too. Every other reason not named
+/// below, known or not, is taken as passing: losing the text is worse than one more replay.
+const FINAL_REASONS: [&str; 2] = ["duplicate-turn", "principal-agent-mismatch"];
+
+/// Reasons of a `stored: 0` answer that mean, or may mean, that capture is switched off on purpose.
+/// Whoever switched it off wants no copy on disk, so the text is neither journaled nor stored later.
+/// `not_captured` is in here because the engines also answer it for a disabled workspace.
+const NO_COPY_REASONS: [&str; 4] = [
+    "not_captured",
+    "workspace-policy-disabled",
+    "incognito",
+    "incognito-unclassifiable",
+];
 
 /// Acts on the answer of a `memory.capture` call: exit 0 alone does not say the text was stored.
 fn captured(out: &Out, layout: &Layout, line: JournalLine<'_>, v: &Value) {
@@ -249,6 +259,13 @@ fn captured(out: &Out, layout: &Layout, line: JournalLine<'_>, v: &Value) {
         return out.ok("memory.add/1", v, || "pending".into());
     }
     match (stored, reason) {
+        (Some(0), Some(reason)) if NO_COPY_REASONS.contains(&reason) => out.fail(
+            "E_NOT_AVAILABLE",
+            &format!(
+                "not stored ({reason}) and no copy kept: capture may be switched off, or the engine gave up; add it again once capture is on"
+            ),
+            json!({ "reason": reason }),
+        ),
         (Some(0), Some(reason)) if !FINAL_REASONS.contains(&reason) => {
             return journaled(out, layout, line, Degraded::NotStored(reason.into()));
         }
