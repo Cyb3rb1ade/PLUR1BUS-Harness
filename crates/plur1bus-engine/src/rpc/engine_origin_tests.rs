@@ -853,17 +853,19 @@ fn columns_speak_only_for_the_text_they_were_stored_with() {
         None,
     )
     .unwrap();
-    let row = store.get(&id(2)).unwrap().unwrap();
     let filter = filter_for(&fixture, &weighting("active"));
-    assert!(filter.keeps(&store, &row).unwrap());
-    let mut text = row.clone();
-    text.text.push('!');
-    let mut summary = row.clone();
-    summary.summary = "Another summary".into();
-    let mut gone = row.clone();
-    gone.id = id(999);
-    for stale in [text, summary, gone] {
-        assert!(!filter.keeps(&store, &stale).unwrap());
+    for number in READABLE {
+        let row = store.get(&id(number)).unwrap().unwrap();
+        assert!(filter.keeps(&store, &row).unwrap());
+        let mut text = row.clone();
+        text.text.push('!');
+        let mut summary = row.clone();
+        summary.summary = "Another summary".into();
+        let mut gone = row.clone();
+        gone.id = id(999);
+        for stale in [text, summary, gone] {
+            assert!(!filter.keeps(&store, &stale).unwrap());
+        }
     }
 }
 
@@ -1455,6 +1457,10 @@ fn sql_update(fixture: &Fixture, row: u128, column: &str, value: &str) {
 }
 
 fn sql_update_in(path: &Path, row: u128, column: &str, value: &str) {
+    sql_update_where(path, &format!("id = '{}'", id(row)), column, value);
+}
+
+fn sql_update_where(path: &Path, rows: &str, column: &str, value: &str) {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         lancedb::connect(path.to_str().unwrap())
             .execute()
@@ -1465,7 +1471,7 @@ fn sql_update_in(path: &Path, row: u128, column: &str, value: &str) {
             .await
             .unwrap()
             .update()
-            .only_if(format!("id = '{}'", id(row)))
+            .only_if(rows)
             .column(column, format!("'{value}'"))
             .execute()
             .await
@@ -2523,6 +2529,13 @@ fn shared_copies_of_one_card_count_with_each_other() {
             }
         }
     }
+    // A judgment about another text says nothing about this one.
+    let (fixture, pools) = shared();
+    judged_columns(&pools[0], "confidential");
+    judged_columns(&pools[1], "banal");
+    judged_columns(&fixture.root.join("db/current/agent"), "banal");
+    sql_update_where(&pools[0], "true", "text", "Sealed cellar note");
+    assert_ne!(scopes(&fixture), nothing);
     // A pool with columns, and a native private table: the origin of its cards is unknown.
     let fixture = native(&weighting("active"), &CASES[..2], &|_, _| {});
     let pools = share_with_both(&fixture, 2);
@@ -2538,6 +2551,36 @@ fn shared_copies_of_one_card_count_with_each_other() {
             .concat()
             .contains(&"agent-private".to_owned());
         assert_eq!(private, !columns);
+    }
+}
+
+/// Recall does not read the shared pools. One that cannot be opened could still hold a stricter copy.
+#[test]
+fn a_shared_pool_that_does_not_open_serves_nothing_in_active() {
+    for mode in ["shadow", "active"] {
+        let mut fixture = native(&weighting(mode), &CASES[..1], &|_, _| {});
+        let pools = share_with_both(&fixture, 1);
+        fixture.engine =
+            ProcessEngine::new(fixture.host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        let data = pools[0].join("memories.lance");
+        fs::remove_dir_all(&data).unwrap();
+        fs::write(&data, "not a table").unwrap();
+        let answer = fixture.call("engine.recall", &fixture.direct());
+        let served = answer.is_ok_and(|answer| {
+            answer["degraded"].is_null() && memories(&answer).contains("Own orchard note")
+        });
+        assert_eq!(served, mode == "shadow");
+        let (query, options) = query_of(&fixture.direct());
+        let compared = fixture
+            .engine
+            .compare_recall(&query, &options, &Cancel::never());
+        let served = compared.is_ok_and(|compared| {
+            serde_json::to_value(compared)
+                .unwrap()
+                .to_string()
+                .contains(&id(1))
+        });
+        assert_eq!(served, mode == "shadow", "comparison");
     }
 }
 

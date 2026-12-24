@@ -639,11 +639,9 @@ impl OriginFilter {
     /// hide one, so they count as one. Without imported verdicts there is nothing to look for. All
     /// chains go back one step at a time together, so a step is one query per table.
     fn objected(&self, tables: &[&Store], mut open: Vec<Chain>) -> Result<Vec<usize>, StoreError> {
-        if open.is_empty() {
-            return Ok(Vec::new());
-        }
+        // `release` lets no card go without a readable file, so this never refuses anything today.
         let Some(imported) = self.imported() else {
-            return Ok(open.iter().map(|chain| chain.card).collect());
+            return Err(StoreError::Unavailable);
         };
         if imported.is_empty() {
             return Ok(Vec::new());

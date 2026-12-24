@@ -497,12 +497,11 @@ fn search_hits(
         sink,
         rejections,
     )?;
-    let hits = retain_unmasked(input, hits, rejections)?;
-    retain_origin(input, hits)
+    retain_unmasked(input, hits, rejections)
 }
 
-/// RS2-3: drop cards of other chats that may not be read in this one, before their text reaches the
-/// refiner, the trace, the graph or a reranker. Only rows past ACL and mask get here (R3). Nothing is
+/// RS2-3: drop cards of other chats that may not be read in this one. The searches have already left them
+/// out ([`fetch`]); this is for hits of other origin, before their text is embedded or served. Only rows past ACL and mask get here (R3). Nothing is
 /// recorded about a dropped card but a count in the filter: no id, no reason.
 fn retain_origin(input: &StageInput<'_>, hits: Vec<Hit>) -> Result<Vec<Hit>, StageError> {
     let Some(filter) = input.origin else {
