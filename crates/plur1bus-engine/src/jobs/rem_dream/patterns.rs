@@ -117,7 +117,9 @@ fn strings<'a>(pattern: &'a Value, field: &str) -> impl Iterator<Item = &'a str>
         .filter_map(Value::as_str)
 }
 
-pub(super) fn trends(new: Vec<Value>, old: Vec<Value>) -> Vec<Value> {
+/// `forgotten` names the old patterns that rest on a forgotten card: they are neither continued
+/// nor retained. They still supersede their predecessors, which therefore do not come back.
+pub(super) fn trends(new: Vec<Value>, old: Vec<Value>, forgotten: &HashSet<String>) -> Vec<Value> {
     let mut seen = HashSet::new();
     let mut old: Vec<_> = old
         .into_iter()
@@ -143,7 +145,7 @@ pub(super) fn trends(new: Vec<Value>, old: Vec<Value>) -> Vec<Value> {
         row["trend"] != "verschwunden"
             && row["id"]
                 .as_str()
-                .is_some_and(|id| !superseded.contains(id))
+                .is_some_and(|id| !superseded.contains(id) && !forgotten.contains(id))
             && old_content_safe(row)
     });
     let mut matched = HashSet::new();

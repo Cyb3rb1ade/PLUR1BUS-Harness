@@ -45,8 +45,7 @@ struct Fixture {
 impl Fixture {
     /// Cards 1 to 4 lie in last week's dream window; card 9 is older than it.
     fn new() -> Self {
-        let temp =
-            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let base = temp.path().join("db");
         let host = Arc::new(FakeHost::new(
             temp.path().join("state"),
@@ -162,20 +161,24 @@ impl Fixture {
             .collect()
     }
 
-    fn recall(&self) -> Result<String, crate::rpc::methods::WireError> {
-        let result = methods::dispatch(
+    fn recall(&self) -> String {
+        self.recall_result()["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect()
+    }
+
+    fn recall_result(&self) -> Value {
+        methods::dispatch(
             &self.engine,
             "engine.recall",
             &json!({"query":{"query":"What about the garden?","principal":self.principal(),
                 "agent":{"origin":"user","background":false}},"options":{"reranker":"off"}}),
             &Cancel::never(),
-        )?;
-        Ok(result["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|block| block["text"].as_str())
-            .collect())
+        )
+        .unwrap()
     }
 
     fn forget(&self, number: u128) {
@@ -207,23 +210,23 @@ fn recall_does_not_surface_a_pattern_with_a_forgotten_source() {
     // Three of its four sources stay recalled: the overlap alone would still carry it.
     let mixed = f.pattern("MixedPattern", &[1, 2, 4, 3]);
     f.write_patterns(std::slice::from_ref(&mixed));
-    let shown = f.recall().unwrap();
+    let shown = f.recall();
     assert!(shown.contains("MixedPattern"), "{shown}");
     f.forget(3);
-    let after = f.recall().unwrap();
+    let after = f.recall();
     assert!(after.contains(card(1)), "{after}");
     assert!(!after.contains("MixedPattern"), "{after}");
     // A pattern that would score lower, without a forgotten source, takes its place.
     let mut clean = f.pattern("CleanPattern", &[1, 2]);
     clean["confidence"] = json!(0.72);
     f.write_patterns(&[mixed, clean]);
-    let after = f.recall().unwrap();
+    let after = f.recall();
     assert!(after.contains("CleanPattern"), "{after}");
     assert!(!after.contains("MixedPattern"), "{after}");
 }
 
 /// A pattern of another agent of the same person is judged by that agent's registry, and a
-/// registry that cannot be read is an error like it is for the cards themselves.
+/// registry that cannot be read degrades the recall like it does for the cards themselves.
 #[test]
 fn recall_judges_a_pattern_by_the_registry_of_its_agent() {
     let f = Fixture::new();
@@ -231,7 +234,7 @@ fn recall_judges_a_pattern_by_the_registry_of_its_agent() {
     shared["scope"] = json!("global_user");
     shared["agentId"] = json!("beta");
     f.write_patterns(&[shared]);
-    assert!(f.recall().unwrap().contains("SharedPattern"));
+    assert!(f.recall().contains("SharedPattern"));
     let row = json!({"schemaVersion":1,"tombstoneId":uuid::Uuid::new_v4(),"memoryId":id(3),
         "canonicalOriginId":id(3),"agentId":"beta","scope":"agent-private",
         "status":"committed","deletedAt":"2026-01-01T00:00:00.000Z"});
@@ -239,9 +242,11 @@ fn recall_judges_a_pattern_by_the_registry_of_its_agent() {
     let path = registry
         .append(&parse_json(&row.to_string()).unwrap())
         .unwrap();
-    assert!(!f.recall().unwrap().contains("SharedPattern"));
+    assert!(!f.recall().contains("SharedPattern"));
     fs::write(path, "not a registry line\n").unwrap();
-    assert!(f.recall().is_err());
+    let damaged = f.recall_result();
+    assert_eq!(damaged["degraded"]["reason"], "error", "{damaged}");
+    assert!(!damaged.to_string().contains("SharedPattern"), "{damaged}");
 }
 
 #[test]
