@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -358,6 +358,8 @@ struct Shared {
     throttle: Mutex<Throttle>,
     /// Records a full queue did not take.
     lost: AtomicU64,
+    /// Whether the writer has been given anything, so that it may be busy on stderr.
+    used: AtomicBool,
 }
 
 impl Shared {
@@ -452,6 +454,7 @@ impl Queue {
 
     /// Never blocks: a full queue counts `stands_for` records as lost.
     fn send(&self, command: Command, stands_for: u64) {
+        self.shared.used.store(true, Ordering::Relaxed);
         // A slow or abandoned stderr cannot stall serving or the shutdown deadline.
         // Never allocate unbounded buffers or spawn per line.
         if self.sender.try_send(command).is_err() {
@@ -518,11 +521,16 @@ fn queue() -> Option<&'static Queue> {
     QUEUE.get_or_init(|| Queue::new(io::stderr())).as_ref()
 }
 
-/// Whether structured diagnostics have been initialized, including a failed writer start.
-/// Runtime exit paths must not fall back to a blocking stderr write: the diagnostic
-/// worker may already be blocked on that same stream's lock or pipe.
+/// Whether a record has been handed to the writer, or the writer could not be started.
+/// Runtime exit paths must not fall back to a blocking stderr write then: the diagnostic
+/// worker may already be blocked on that same stream's lock or pipe. A writer that was only
+/// started (for the panic hook) has written nothing, so a refused start still says why.
 pub fn initialized() -> bool {
-    QUEUE.get().is_some()
+    match QUEUE.get() {
+        None => false,
+        Some(None) => true,
+        Some(Some(queue)) => queue.shared.used.load(Ordering::Relaxed),
+    }
 }
 
 fn write(line: Option<String>) {
