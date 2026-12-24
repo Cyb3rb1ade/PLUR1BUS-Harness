@@ -25,6 +25,7 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `workspaces/<canonical>/native-embedding-pending-<binding-sha256>.json` | `neo::embedding_drain` | RE-D66 original caller, exact old/new queue and source revisions, vector manifest and binary prefix SHA256/suffix. Retained until durable publication and index refresh; recovered without provider inference. |
 | `workspaces/<canonical>/native-vector-space.json` | `neo::embedding_drain` | Private physical-workspace/model identity binding for the shared Node Float32 sidecar. Nonempty unbound legacy files require explicit migration; dimension alone does not establish model compatibility. |
 | `workspaces/<canonical>/.native-capture-leases/workspace.lock` | shared native kernel lease | Persistent kernel-held workspace lease plus the actual Node `.neo-write.lock`. Caller cancellation and a 300-second ceiling bound a call; every mutation rechecks both leases, physical identity, current host mapping and capture policy. |
+| `workspaces/<canonical>/.native-capture-leases/embedding-drain.lock` | `neo::embedding_drain` | Persistent kernel-held lease of the one embedding drain that works on the workspace, held while its provider works and always taken before `workspace.lock`. Only drains take it; one that finds it held ends without waiting. The file holds nothing, and the lease ends with its process. |
 | `workspaces/<canonical>/.native-hook-leases/<state-file>.lock` | shared native kernel lease | Persistent inode; kernel-held exclusive lock, cancellation while waiting, no TTL takeover or unlink on release. Process death releases ownership. |
 | `.neo-write.lock/owner.json` | `store::lock` (private `neo_lock` implementation) | The existing Node directory-lock layout, with its own orphan grace and liveness rules below. |
 | Registry and job `.lock` files | `store::lock`, `plur1bus_rpc::process` | Exclusive creation and the Node nonce/process-incarnation ownership protocol described below. |
@@ -838,6 +839,13 @@ provider, and once more before the drain publishes. The first settles the queue 
 about the entry, and the next drain settles it. An unreadable record stops the drain. The rule
 compares whole texts: a card that holds a part of a longer message, or a statement Neo derived
 from one, does not match it.
+
+A drain holds the workspace lease while it chooses the entries and again while it publishes,
+not while the provider works, so a capture, a correction or a deletion does not wait for it. A
+result counts only if its queue entry and its target are still exactly what was chosen and the
+binding still proves the same workspace; everything else keeps its present state for a later
+drain. A drain of the Node plugin on the same root holds the Node lock and does not know the
+drain lease: both can then embed the same text, and only one result is published.
 
 ### Whole-capture admission recovery (RX6 / RE-D67)
 
