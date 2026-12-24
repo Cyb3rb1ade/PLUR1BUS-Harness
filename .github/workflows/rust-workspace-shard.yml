@@ -302,7 +302,9 @@ jobs:
               cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${remainder[@]}" || status=$?
               ;;
             integration)
-              cargo test --locked -p plur1bus-engine --bins --test '*' --no-fail-fast --timings -- "${remainder[@]}" || status=$?
+              selection=$(node scripts/ci/windows-engine-parts.mjs --select)
+              read -r -a targets <<< "$selection"
+              cargo test --locked -p plur1bus-engine "${targets[@]}" --no-fail-fast --timings -- "${remainder[@]}" || status=$?
               ;;
             *)
               echo "unknown Windows engine part: '$ENGINE_PART'" >&2

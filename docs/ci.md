@@ -410,7 +410,9 @@ The engine tests of the Windows Rust workspace leg took 18 to 27 minutes of thei
 `windows-2025` its own matrix (`rust_shards_windows`), in which the engine shard is two jobs on two runners:
 `Rust workspace (windows-2025, engine lib)` and `Rust workspace (windows-2025, engine integration)`. Both keep the
 30-minute step. `lib` runs the isolation filters alone with `--test-threads=1` and then the other library tests;
-`integration` runs every binary and test target (`--bins --test '*'`), so a new bundle joins it without an edit.
+`integration` runs every binary and test target, named one by one from `cargo metadata`
+(`windows-engine-parts.mjs --select`), so a new bundle joins it without an edit. A target whose `required-features` the
+run lacks is left out, as `--tests` leaves it out, and named in the log.
 `rust-workspace-shards.mjs` fails for a testable engine target of any other kind, and the `integration` job lists what
 Cargo selects (`scripts/ci/windows-engine-parts.mjs`) and fails unless the two parts together are exactly the
 `--tests` suite. On the measured slow run each part would have taken about 16 minutes. Ubuntu and macOS keep one

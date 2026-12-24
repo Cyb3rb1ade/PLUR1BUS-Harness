@@ -1,22 +1,45 @@
 #!/usr/bin/env node
 // Proves on the runner that the two Windows engine jobs (rust-workspace-shard.yml) run every test of
 // `cargo test -p plur1bus-engine --tests` exactly once: Cargo lists the tests of each selection, per executable.
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 
-export const selectors = {
-  all: ['--tests'],
-  lib: ['--lib'],
-  integration: ['--bins', '--test', '*'],
-};
+// The one source of what each job runs: the workflow takes the integration targets from `--select`, the proof
+// lists the same selection. Targets are named one by one, because `--test '*'` aborts on a target whose
+// `required-features` this run does not have, where `--tests` leaves it out. New targets join by themselves.
+export function engineSelectors(metadata) {
+  const engine = metadata.packages.find(pkg => pkg.name === 'plur1bus-engine');
+  if (!Array.isArray(engine?.targets)) throw new Error('Cargo metadata must name the engine targets');
+  // These runs pass no `--features`, so only the default features and what they turn on are enabled.
+  const enabled = new Set();
+  const enable = feature => {
+    if (enabled.has(feature) || !engine.features?.[feature]) return;
+    enabled.add(feature);
+    engine.features[feature].forEach(enable);
+  };
+  enable('default');
+  const integration = [];
+  const skipped = [];
+  for (const target of engine.targets) {
+    const kind = target.kind.join(',');
+    if (!target.test || (kind !== 'bin' && kind !== 'test')) continue;
+    const missing = (target['required-features'] ?? []).filter(feature => !enabled.has(feature));
+    if (missing.length) skipped.push(`${kind} ${target.name} (needs ${missing.join(', ')})`);
+    else integration.push(`--${kind}`, target.name);
+  }
+  // Without a selector Cargo would run everything, the library tests a second time.
+  if (!integration.length) throw new Error('no engine integration target is selected');
+  return { selectors: { all: ['--tests'], lib: ['--lib'], integration }, skipped };
+}
 
 // Cargo names each executable before the executable lists its tests; both go to one stream.
 export function listedTests(output) {
   const tests = [];
   let executable;
-  for (const line of output.split(/\r?\n/)) {
+  for (const line of stripVTControlCharacters(output).split(/\r?\n/)) {
     const running = /^\s*Running .*\((.+)\)\s*$/.exec(line);
     if (running) executable = running[1].split(/[\\/]/).pop();
     const listed = /^(.+): test$/.exec(line);
@@ -40,11 +63,12 @@ export function compareParts({ all, lib, integration }) {
   return { all: all.length, lib: lib.length, integration: integration.length };
 }
 
-function list(cwd, directory, name) {
+function list(cwd, directory, name, selector) {
   const file = join(directory, `engine-tests-${name}.log`);
   const fd = openSync(file, 'w');
-  const run = spawnSync('cargo', ['test', '--locked', '-p', 'plur1bus-engine', ...selectors[name], '--', '--list'],
-    { cwd, stdio: ['ignore', fd, fd] });
+  const run = spawnSync('cargo',
+    ['test', '--color', 'never', '--locked', '-p', 'plur1bus-engine', ...selector, '--', '--list'],
+    { cwd, stdio: ['ignore', fd, fd], env: { ...process.env, CARGO_TERM_COLOR: 'never' } });
   closeSync(fd);
   const output = readFileSync(file, 'utf8');
   if (run.status !== 0) throw new Error(`listing ${name} failed:\n${output.slice(-4000)}`);
@@ -55,10 +79,18 @@ function list(cwd, directory, name) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cwd = fileURLToPath(new URL('../../', import.meta.url));
-  const directory = join(cwd, 'rust-build-diagnostics');
-  mkdirSync(directory, { recursive: true });
-  const counts = compareParts(Object.fromEntries(
-    Object.keys(selectors).map(name => [name, list(cwd, directory, name)])));
-  console.log(`Windows engine parts: lib ${counts.lib} + integration ${counts.integration} = ${counts.all} tests, `
-    + 'none missing and none twice');
+  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', '--no-deps'],
+    { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+  const { selectors, skipped } = engineSelectors(metadata);
+  for (const target of skipped) console.error(`not run without its features: ${target}`);
+  if (process.argv[2] === '--select') {
+    console.log(selectors.integration.join(' '));
+  } else {
+    const directory = join(cwd, 'rust-build-diagnostics');
+    mkdirSync(directory, { recursive: true });
+    const counts = compareParts(Object.fromEntries(
+      Object.entries(selectors).map(([name, selector]) => [name, list(cwd, directory, name, selector)])));
+    console.log(`Windows engine parts: lib ${counts.lib} + integration ${counts.integration} = ${counts.all} tests, `
+      + 'none missing and none twice');
+  }
 }

@@ -348,7 +348,9 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
     'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
   ]);
   assert.deepEqual(arm('integration'), [
-    `cargo test --locked -p plur1bus-engine --bins --test '*' --no-fail-fast --timings -- "\${remainder[@]}" || status=$?`,
+    'selection=$(node scripts/ci/windows-engine-parts.mjs --select)',
+    'read -r -a targets <<< "$selection"',
+    'cargo test --locked -p plur1bus-engine "${targets[@]}" --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
   ]);
   assert.deepEqual([...engine.matchAll(/^            (\w+)\)$/gm)].map(match => match[1]), windowsEngineParts);
   assert.match(engine, /echo "unknown Windows engine part: '\$ENGINE_PART'" >&2\n              exit 1\n/);
@@ -401,7 +403,7 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine --lib -- "\$\{isolation\[@\]\}" --test-threads=1/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
-  assert.match(windows, /cargo test --locked -p plur1bus-engine --bins --test '\*' --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine "\$\{targets\[@\]\}" --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
   assert.match(windows, /for filter in "\$\{isolation\[@\]\}"; do remainder\+=\(--skip "\$filter"\); done/);
   const redirect = find('Linux media authenticated HTTPS redirect');
   assert.match(redirect, /runner\.os == 'Linux' && matrix\.shard == 'wire'/);
