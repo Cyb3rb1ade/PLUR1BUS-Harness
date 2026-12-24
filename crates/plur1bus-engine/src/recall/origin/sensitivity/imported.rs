@@ -61,6 +61,11 @@ impl ImportedVerdicts {
         self.unreadable_lines
     }
 
+    /// Whether the file names no card at all.
+    pub(in crate::recall::origin) fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
     /// Whether a line about this id keeps the card in its chat.
     pub(in crate::recall::origin) fn objects_to(&self, id: &str) -> bool {
         self.verdict(id)

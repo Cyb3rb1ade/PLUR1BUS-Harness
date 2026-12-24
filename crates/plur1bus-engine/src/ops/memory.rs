@@ -134,6 +134,7 @@ impl MemoryReader {
         self.context.admit_sources(&sources)?;
         sources.sort_by_key(|source| source.kind);
         let filter = self.origin_filter(ctx, Surface::List)?;
+        filter.attach(private(&sources));
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
         for source in sources {
@@ -145,7 +146,7 @@ impl MemoryReader {
             // this source is exhausted. The ACL itself stays in visible().
             let mut acquisition = limit + 1;
             let rows = loop {
-                let rows = source.store.memory_records(
+                let rows = source.store.memory_found(
                     vector.as_deref(),
                     since.map(|s| (s, until.unwrap_or(now as f64))),
                     acquisition,
@@ -158,21 +159,24 @@ impl MemoryReader {
                 };
                 let exhausted = rows.len() < acquisition;
                 let mut allowed = Vec::new();
-                for (row, score) in rows {
-                    if self.visible(&row, ctx, now)? {
-                        allowed.push((row, score));
+                for found in rows {
+                    if self.visible(&found.0, ctx, now)? {
+                        allowed.push(found);
                     }
                 }
                 // RS2-3: the same check as recall, after the ACL.
                 let verdicts = filter
-                    .judge(
+                    .judge_found(
                         &source.store,
-                        &allowed.iter().map(|(row, _)| &row.row).collect::<Vec<_>>(),
+                        &allowed
+                            .iter()
+                            .map(|(row, _, evidence)| (&row.row, Some(evidence)))
+                            .collect::<Vec<_>>(),
                     )
                     .map_err(|_| error(MemoryOpErrorCode::Storage))?;
                 let mut visible = Vec::new();
                 let mut origins = seen.clone();
-                for ((row, score), verdict) in allowed.into_iter().zip(verdicts) {
+                for ((row, score, _), verdict) in allowed.into_iter().zip(verdicts) {
                     if row.origin().is_none_or(|origin| origins.insert(origin)) {
                         visible.push(Ranked {
                             item: row,
@@ -324,6 +328,9 @@ impl MemoryReader {
         origin: Option<&OriginFilter>,
     ) -> Result<MemoryRecord, EngineError> {
         sources.sort_by_key(|source| source.kind);
+        if let Some(filter) = origin {
+            filter.attach(private(&sources));
+        }
         for source in sources {
             if !reachable(source.kind, ctx) {
                 continue;
@@ -424,6 +431,14 @@ impl MemoryReader {
         }
         Ok(true)
     }
+}
+/// The tables of the asking agent, in which one card may lie more than once.
+fn private(sources: &[ReadSource]) -> Vec<Arc<Store>> {
+    sources
+        .iter()
+        .filter(|source| source.kind == SourceKind::Private)
+        .map(|source| source.store.clone())
+        .collect()
 }
 pub(super) fn reachable(kind: SourceKind, ctx: &RequestContext) -> bool {
     match kind {

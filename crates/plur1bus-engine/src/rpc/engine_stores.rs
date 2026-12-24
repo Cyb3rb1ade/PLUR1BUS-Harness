@@ -311,8 +311,8 @@ impl EngineStores {
         &self,
         pools: &Arc<NamespaceStores>,
         context: &RequestContext,
-    ) -> Result<CheckedPrivate, EngineError> {
-        self.admit_private(pools, context)?;
+    ) -> Result<(CheckedPrivate, Vec<Arc<Store>>), EngineError> {
+        let sources = self.admit_private(pools, context)?;
         if self.shared_origin_unverified(context, false) {
             return Err(origin_refusal());
         }
@@ -323,21 +323,23 @@ impl EngineStores {
                 return Err(origin_refusal());
             }
         }
-        Ok(CheckedPrivate(reminders))
+        Ok((CheckedPrivate(reminders), sources))
     }
 
     /// R-Ü9-5d: the private sources of the pools a read path reads (recall,
     /// comparison), looked at in the table as it is now. A source that cannot be
-    /// leased or looked at refuses.
+    /// leased or looked at refuses. The leases go to the origin check, which looks for copies of a card
+    /// in all of them (RS2-3).
     pub(super) fn admit_private(
         &self,
         pools: &Arc<NamespaceStores>,
         context: &RequestContext,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Vec<Arc<Store>>, EngineError> {
         let sources = PrivateMemoryStores::new(pools.clone())
             .sources(context)
             .map_err(|_| origin_refusal())?;
-        refuse_unverified_sources(&sources)
+        refuse_unverified_sources(&sources)?;
+        Ok(sources.into_iter().map(|source| source.store).collect())
     }
 
     /// R-Ü9-5d for warm-up: exactly the sources it leased and reads. When they

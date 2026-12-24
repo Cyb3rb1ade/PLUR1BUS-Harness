@@ -20,15 +20,13 @@
 //! no origin for its rows yet and stays in shadow (O1). There is no `off`.
 //!
 //! The read lock of R-Ü9-5 is not touched by either mode: it refuses a table with plugin columns before
-//! anything here runs. Whoever removes it (RS2-11) must keep it for every surface that is not `active`,
-//! and `active` is not tight enough for that yet:
+//! anything here runs. Whoever removes it (RS2-11) must keep it for every surface that is not `active`.
 //!
-//! - A withheld card at the time anchor drops the window, so an answer can tell that it exists.
-//! - Each table answers for itself. A copy of a withheld card in a namespace without plugin columns is
-//!   served.
-//! - Recall, comparison and warm-up look at a fixed number of candidates. Withheld cards that are nearer
-//!   can push the cards of this chat out.
-//! - An imported verdict is found for the card, its original and its direct predecessor, not further back.
+//! In `active` a withheld card is as good as absent. A search goes on past it ([`OriginFilter::fetch`]),
+//! up to 2000 rows; behind more withheld cards than that, cards of this chat can be missing. A card in
+//! several private tables of the request gets the strictest answer over its copies, whether or not the
+//! table that serves it has plugin columns. An imported verdict holds for everything made from the card
+//! it names.
 //!
 //! The log line holds the surface, the mode and counts. No id, no text, no chat.
 
@@ -37,17 +35,18 @@ use super::{relation, ChatKind, Relation, RequestChat, RowOrigin};
 use crate::{
     context::RequestContext,
     contract::{MemoryRow, StoreError},
-    store::{directory::TrustedDirectory, Store},
+    recall::{acl, lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask},
+    store::{directory::TrustedDirectory, lance::chat_evidence, Store},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 /// Most cards of other chats in one answer (R7, the plugin's `maxForeignPerBlock`).
@@ -148,6 +147,25 @@ impl Verdict {
         !self.enforced || matches!(self.outcome, Outcome::SameChat | Outcome::Released)
     }
 
+    /// The stricter of two answers about one card.
+    fn stricter(self, other: Self) -> Self {
+        let rank = |verdict: &Self| match verdict.outcome {
+            Outcome::SameChat => 0,
+            Outcome::Released => 1,
+            Outcome::NotCurrent | Outcome::Unjudged => 2,
+            Outcome::Private => 3,
+        };
+        let stricter = if (rank(&other), -other.weight) > (rank(&self), -self.weight) {
+            other
+        } else {
+            self
+        };
+        Self {
+            enforced: self.enforced || other.enforced,
+            ..stricter
+        }
+    }
+
     /// Whether the card takes one of the places for other chats.
     pub(crate) fn foreign(self) -> bool {
         self.enforced && self.outcome != Outcome::SameChat
@@ -200,6 +218,49 @@ fn key(store: &Store, row: &MemoryRow) -> Key {
     )
 }
 
+/// Rows a caller refuses for reasons of its own. The check never judges or counts them (R3).
+#[derive(Default)]
+pub(crate) struct Refused<'a> {
+    pub context: Option<&'a RequestContext>,
+    pub mask: Option<&'a TombstoneMask>,
+    /// The request clock and valid time, where a dead row is to count as refused.
+    pub live_at: Option<(i64, Option<i64>)>,
+    /// Take refused rows out as well, instead of leaving them to the caller.
+    pub drop: bool,
+}
+
+impl Refused<'_> {
+    fn refuses(&self, row: &MemoryRow) -> Result<bool, StoreError> {
+        if self
+            .live_at
+            .is_some_and(|(now, valid_at)| !is_recall_entry_live(row, now, valid_at))
+            || self
+                .context
+                .is_some_and(|context| acl::allowed(row, context).is_err())
+        {
+            return Ok(true);
+        }
+        self.mask.map_or(Ok(false), |mask| mask.masks(row))
+    }
+}
+
+/// What one round of a search brought.
+pub(crate) struct Batch<T> {
+    /// The hits in their order, each with the columns of its row if the read brought them along.
+    pub items: Vec<(T, Option<Value>)>,
+    /// The table holds no further hits.
+    pub exhausted: bool,
+    /// Whatever follows is worse than the caller takes.
+    pub beyond: bool,
+}
+
+/// How often and how far a search goes on past withheld cards. It starts at what the caller wants and
+/// takes four times as much each round.
+const FETCH_ROUNDS: usize = 4;
+const FETCH_ROWS: usize = 2_000;
+/// How many earlier versions and originals of one card are looked at for a verdict.
+const LINEAGE: usize = 64;
+
 /// The check of one request. Decisions are kept for its lifetime, so every stage of a recall sees one
 /// answer per card and asks the table once.
 pub struct OriginFilter {
@@ -210,6 +271,10 @@ pub struct OriginFilter {
     /// `None` inside: the file is there and cannot be read.
     imported: OnceLock<Option<ImportedVerdicts>>,
     known: Mutex<HashMap<Key, Verdict>>,
+    /// The private tables this request reads. One card may lie in several of them.
+    sources: OnceLock<Vec<Arc<Store>>>,
+    /// Which tables carry plugin columns, asked once per request.
+    tables: Mutex<HashMap<PathBuf, bool>>,
 }
 
 impl OriginFilter {
@@ -236,11 +301,143 @@ impl OriginFilter {
             base: base.to_owned(),
             imported: OnceLock::new(),
             known: Mutex::default(),
+            sources: OnceLock::new(),
+            tables: Mutex::default(),
         }
     }
 
     fn known(&self) -> MutexGuard<'_, HashMap<Key, Verdict>> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Name the private tables this request reads. Until then a table answers for itself alone.
+    pub(crate) fn attach(&self, sources: impl IntoIterator<Item = Arc<Store>>) {
+        // The first call wins; an entry leases its tables once.
+        let _ = self.sources.set(sources.into_iter().collect());
+    }
+
+    fn sources(&self) -> &[Arc<Store>] {
+        self.sources.get().map_or(&[], Vec::as_slice)
+    }
+
+    fn plugin_table(&self, store: &Store) -> Result<bool, StoreError> {
+        let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = tables.get(store.location()) {
+            return Ok(*known);
+        }
+        let plugin = store.plugin_table_now()?;
+        tables.insert(store.location().to_owned(), plugin);
+        Ok(plugin)
+    }
+
+    /// The other tables of the request that could hold a stricter copy of a card.
+    fn elsewhere(&self, store: &Store) -> Result<Vec<&Store>, StoreError> {
+        let mut others = Vec::new();
+        for other in self.sources() {
+            if other.location() != store.location() && self.plugin_table(other)? {
+                others.push(other.as_ref());
+            }
+        }
+        Ok(others)
+    }
+
+    /// Whether a card of this table can be withheld in this request.
+    fn applies_to(&self, store: &Store) -> Result<bool, StoreError> {
+        Ok(self.mode == Mode::Active
+            && (self.plugin_table(store)? || !self.elsewhere(store)?.is_empty()))
+    }
+
+    /// Search until `want` hits are left without the withheld ones, or the table, the caller's floor or
+    /// the bounds end it. What comes back is what a table without the withheld cards would have given:
+    /// they are gone before anything counts, traces or ranks them. Where nothing is withheld this is one
+    /// read of `want`.
+    pub(crate) fn fetch<T>(
+        &self,
+        store: &Store,
+        want: usize,
+        refused: &Refused<'_>,
+        mut read: impl FnMut(usize) -> Result<Batch<T>, StoreError>,
+        row: impl Fn(&T) -> Option<&MemoryRow>,
+    ) -> Result<Vec<T>, StoreError> {
+        let applies = self.applies_to(store)?;
+        let mut limit = want;
+        let mut round = 1;
+        loop {
+            let batch = read(limit)?;
+            if !applies {
+                return Ok(batch.items.into_iter().map(|(item, _)| item).collect());
+            }
+            let kept = self.without_withheld(store, refused, batch.items, &row)?;
+            if kept.len() >= want
+                || batch.exhausted
+                || batch.beyond
+                || round == FETCH_ROUNDS
+                || limit >= FETCH_ROWS
+            {
+                return Ok(kept.into_iter().take(want).collect());
+            }
+            limit = limit.saturating_mul(4).min(FETCH_ROWS);
+            round += 1;
+        }
+    }
+
+    fn without_withheld<T>(
+        &self,
+        store: &Store,
+        refused: &Refused<'_>,
+        items: Vec<(T, Option<Value>)>,
+        row: impl Fn(&T) -> Option<&MemoryRow>,
+    ) -> Result<Vec<T>, StoreError> {
+        let mut judged = Vec::new();
+        let mut stays = vec![true; items.len()];
+        for (at, (item, evidence)) in items.iter().enumerate() {
+            let Some(row) = row(item) else { continue };
+            if refused.refuses(row)? {
+                stays[at] = !refused.drop;
+            } else {
+                judged.push((at, row, evidence.as_ref()));
+            }
+        }
+        let verdicts = self.judge_found(
+            store,
+            &judged
+                .iter()
+                .map(|&(_, row, evidence)| (row, evidence))
+                .collect::<Vec<_>>(),
+        )?;
+        for ((at, _, _), verdict) in judged.into_iter().zip(verdicts) {
+            stays[at] = verdict.keeps();
+        }
+        Ok(items
+            .into_iter()
+            .zip(stays)
+            .filter_map(|((item, _), stays)| stays.then_some(item))
+            .collect())
+    }
+
+    /// The ids among `rows` this chat may not know about. Empty where nothing is withheld.
+    pub(crate) fn withheld(
+        &self,
+        store: &Store,
+        rows: Vec<&MemoryRow>,
+        refused: &Refused<'_>,
+    ) -> Result<HashSet<String>, StoreError> {
+        if !self.applies_to(store)? {
+            return Ok(HashSet::new());
+        }
+        let mut asked = Vec::new();
+        for row in rows {
+            if !refused.refuses(row)? {
+                asked.push(row);
+            }
+        }
+        let verdicts = self.judge(store, &asked)?;
+        Ok(asked
+            .iter()
+            .zip(verdicts)
+            .filter(|(_, verdict)| !verdict.keeps())
+            .map(|(row, _)| row.id.clone())
+            .collect())
     }
 
     /// Decide about rows the ACL and the deletion mask let through, in their order.
@@ -254,7 +451,22 @@ impl OriginFilter {
         store: &Store,
         rows: &[&MemoryRow],
     ) -> Result<Vec<Verdict>, StoreError> {
-        let keys = rows.iter().map(|row| key(store, row)).collect::<Vec<_>>();
+        self.judge_found(
+            store,
+            &rows.iter().map(|&row| (row, None)).collect::<Vec<_>>(),
+        )
+    }
+
+    /// [`Self::judge`] for rows that may bring the columns of their own snapshot along.
+    pub(crate) fn judge_found(
+        &self,
+        store: &Store,
+        rows: &[(&MemoryRow, Option<&Value>)],
+    ) -> Result<Vec<Verdict>, StoreError> {
+        let keys = rows
+            .iter()
+            .map(|(row, _)| key(store, row))
+            .collect::<Vec<_>>();
         let open = {
             let known = self.known();
             (0..rows.len())
@@ -264,30 +476,21 @@ impl OriginFilter {
         if !open.is_empty() {
             let asked = open.iter().map(|&at| rows[at]).collect::<Vec<_>>();
             // What cannot be read is an error in `active` and never turns into "not applied".
-            let (evidence, enforced) = match (store.chat_evidence(&asked), self.mode) {
-                (Ok(evidence), Mode::Active) => {
-                    let enforced = evidence.is_some();
-                    (evidence, enforced)
-                }
+            let fresh = match (self.decide_all(store, &asked), self.mode) {
+                (Ok(fresh), _) => fresh,
                 (Err(error), Mode::Active) => return Err(error),
-                (Ok(evidence), Mode::Shadow) => (evidence, false),
-                (Err(_), Mode::Shadow) => (Some(vec![Value::Null; asked.len()]), false),
+                (Err(_), Mode::Shadow) => asked
+                    .iter()
+                    .map(|(row, _)| self.decide(row, &Value::Null, false))
+                    .collect(),
             };
-            let fresh = asked
-                .iter()
-                .enumerate()
-                .map(|(at, row)| {
-                    let columns = match &evidence {
-                        Some(columns) => columns[at].clone(),
-                        // A native row: only the origin word, which the row itself carries.
-                        None => json!({"origin": row.origin}),
-                    };
-                    self.decide(row, &columns, enforced)
-                })
-                .collect::<Vec<_>>();
             let mut known = self.known();
             for (&at, verdict) in open.iter().zip(fresh) {
-                known.insert(keys[at].clone(), verdict);
+                // Two rows of one id and one content in one answer: the stricter one speaks for both.
+                known
+                    .entry(keys[at].clone())
+                    .and_modify(|known| *known = known.stricter(verdict))
+                    .or_insert(verdict);
             }
         }
         let known = self.known();
@@ -295,6 +498,163 @@ impl OriginFilter {
         keys.iter()
             .map(|key| known.get(key).copied().ok_or(StoreError::Corrupt))
             .collect()
+    }
+
+    /// The strictest answer over the row and every copy of it in the other tables of the request, and
+    /// over what it was made from.
+    fn decide_all(
+        &self,
+        store: &Store,
+        asked: &[(&MemoryRow, Option<&Value>)],
+    ) -> Result<Vec<Verdict>, StoreError> {
+        let active = self.mode == Mode::Active;
+        let rows = asked.iter().map(|(row, _)| *row).collect::<Vec<_>>();
+        let brought = asked
+            .iter()
+            .map(|(_, evidence)| evidence.cloned())
+            .collect::<Option<Vec<_>>>();
+        let own = match &brought {
+            // Asked after the rows were read: columns that came with them are never overlooked.
+            Some(found) => store.plugin_table_now()?.then(|| found.clone()),
+            None => store.chat_evidence(&rows)?,
+        };
+        let others = self.elsewhere(store)?;
+        let originals = self.originals(store, &rows, own.as_ref().or(brought.as_ref()), &others)?;
+        let mut copies: HashMap<String, Vec<Value>> = HashMap::new();
+        if !others.is_empty() {
+            let ids = rows
+                .iter()
+                .map(|row| row.id.as_str())
+                .chain(originals.iter().map(String::as_str))
+                .filter(|id| !id.is_empty())
+                .collect::<Vec<_>>();
+            for other in &others {
+                for version in other.versions(&ids)? {
+                    let id = version["id"].as_str().unwrap_or_default().to_owned();
+                    copies.entry(id).or_default().push(version);
+                }
+            }
+        }
+        let mut verdicts = Vec::with_capacity(rows.len());
+        for (at, row) in rows.iter().enumerate() {
+            let mut verdict = own.as_ref().map(|own| self.decide(row, &own[at], active));
+            for copy in [&row.id, &originals[at]]
+                .into_iter()
+                .filter_map(|id| copies.get(id))
+                .flatten()
+            {
+                let mut copy = copy.clone();
+                if !chat_evidence::same_content(&copy, row) {
+                    // The chat is that of the card. The judgment is about another text.
+                    copy["sensitivity"] = Value::from("");
+                    copy["sensitivitySource"] = Value::from("");
+                }
+                let other = self.decide(row, &copy, active);
+                verdict = Some(verdict.map_or(other, |own| own.stricter(other)));
+            }
+            // A native row nobody else knows: only the origin word, which the row itself carries.
+            let mut verdict =
+                verdict.unwrap_or_else(|| self.decide(row, &json!({"origin": row.origin}), false));
+            if verdict.outcome == Outcome::Released
+                && self.lineage_objects(store, row, &originals[at])?
+            {
+                verdict.outcome = Outcome::Private;
+            }
+            verdicts.push(verdict);
+        }
+        Ok(verdicts)
+    }
+
+    /// What each row is a shared copy of, or an empty text. Only a shared table has such a column; a
+    /// native one is asked only when another table could answer about the original.
+    fn originals(
+        &self,
+        store: &Store,
+        rows: &[&MemoryRow],
+        columns: Option<&Vec<Value>>,
+        others: &[&Store],
+    ) -> Result<Vec<String>, StoreError> {
+        let original = |value: &Value| {
+            value["sourceMemoryId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        if let Some(columns) = columns {
+            return Ok(columns.iter().map(original).collect());
+        }
+        if others.is_empty() {
+            return Ok(vec![String::new(); rows.len()]);
+        }
+        let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
+        let found = store.versions(&ids)?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                found
+                    .iter()
+                    .find(|value| value["id"] == row.id)
+                    .map(original)
+                    .unwrap_or_default()
+            })
+            .collect())
+    }
+
+    /// Whether an imported verdict about anything this card was made from keeps it back, however many
+    /// versions ago. A version that is gone, a loop and a chain beyond [`LINEAGE`] could hide one, so
+    /// they count as one. Without imported verdicts there is nothing to look for.
+    fn lineage_objects(
+        &self,
+        store: &Store,
+        row: &MemoryRow,
+        original: &str,
+    ) -> Result<bool, StoreError> {
+        let Some(imported) = self.imported() else {
+            return Ok(true);
+        };
+        if imported.is_empty() {
+            return Ok(false);
+        }
+        let mut seen = HashSet::from([row.id.clone()]);
+        let mut next = [row.previous_version.as_str(), original]
+            .into_iter()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        next.dedup();
+        while !next.is_empty() {
+            if next.iter().any(|id| imported.objects_to(id))
+                || !next.iter().all(|id| seen.insert(id.clone()))
+                || seen.len() > LINEAGE
+            {
+                return Ok(true);
+            }
+            let ids = next.iter().map(String::as_str).collect::<Vec<_>>();
+            let mut versions = store.versions(&ids)?;
+            for other in self.sources() {
+                if other.location() != store.location() {
+                    versions.extend(other.versions(&ids)?);
+                }
+            }
+            if !ids
+                .iter()
+                .all(|id| versions.iter().any(|version| version["id"] == **id))
+            {
+                return Ok(true);
+            }
+            let mut earlier = versions
+                .iter()
+                .flat_map(|version| [&version["previousVersion"], &version["sourceMemoryId"]])
+                .filter_map(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            // Copies of one version name one predecessor.
+            earlier.sort();
+            earlier.dedup();
+            next = earlier;
+        }
+        Ok(false)
     }
 
     /// Whether a single card may be read here (R14): the same rules without the cap.
@@ -341,7 +701,7 @@ impl OriginFilter {
             return Outcome::Private;
         };
         // A shared copy and a corrected card have ids of their own; a verdict about what they were made
-        // from holds for them too.
+        // from holds for them too. `lineage_objects` goes on from here.
         let made_from = [
             columns["sourceMemoryId"].as_str().unwrap_or_default(),
             row.previous_version.as_str(),

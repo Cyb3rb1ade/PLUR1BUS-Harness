@@ -23,10 +23,35 @@ const COLUMNS: [&str; 5] = [
 /// Identifiers per `IN` list, as for [`Store::get_many`].
 const CHUNK: usize = 200;
 
+/// The columns the origin check reads, out of a whole row as the backend returned it.
+pub(crate) fn of_row(row: &Value) -> Value {
+    COLUMNS
+        .into_iter()
+        .filter_map(|name| Some((name.to_owned(), row.get(name)?.clone())))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 impl Store {
     /// The directory this table lives in; it tells the tables of one request apart.
     pub(crate) fn location(&self) -> &Path {
         &self.path
+    }
+
+    fn schema_now(&self) -> Result<arrow_schema::SchemaRef, StoreError> {
+        #[cfg(test)]
+        faults::check(&self.path)?;
+        self.trusted()?;
+        let table = self.table.clone();
+        // A pooled handle keeps its open-time schema; ask for the current one (R-Ü9-5b).
+        self.executor
+            .run(async move { table.schema().await.map_err(backend_error) })
+    }
+
+    /// Whether the table as it is now carries a plugin column.
+    pub(crate) fn plugin_table_now(&self) -> Result<bool, StoreError> {
+        let schema = self.schema_now()?;
+        Ok(super::super::plugin_columns::origin_unverified(&schema))
     }
 
     /// The stored origin and confidentiality columns of `rows`, in their order, or `None` when the
@@ -39,33 +64,64 @@ impl Store {
         &self,
         rows: &[&MemoryRow],
     ) -> Result<Option<Vec<Value>>, StoreError> {
-        #[cfg(test)]
-        faults::check(&self.path)?;
-        self.trusted()?;
-        let table = self.table.clone();
-        // A pooled handle keeps its open-time schema; ask for the current one (R-Ü9-5b).
-        let schema = self
-            .executor
-            .run(async move { table.schema().await.map_err(backend_error) })?;
+        let schema = self.schema_now()?;
         if !super::super::plugin_columns::origin_unverified(&schema) {
             return Ok(None);
         }
-        let columns = ["id", "text", "summary"]
+        let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
+        let mut found: HashMap<String, Value> = HashMap::with_capacity(rows.len());
+        for value in self.versions_with(&schema, &ids)? {
+            let id = value["id"].as_str().ok_or(StoreError::Corrupt)?.to_owned();
+            // Two rows of one id: which of them the caller holds cannot be told.
+            found
+                .entry(id)
+                .and_modify(|kept| *kept = Value::Null)
+                .or_insert(value);
+        }
+        Ok(Some(
+            rows.iter()
+                .map(|row| {
+                    found
+                        .get(&row.id)
+                        .filter(|value| same_content(value, row))
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                })
+                .collect(),
+        ))
+    }
+
+    /// The rows with these ids in whatever state they are, reduced to id, content, predecessor and the
+    /// columns of the origin check. For a native table without the last ones as well. An id without a
+    /// row is absent.
+    pub(crate) fn versions(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.versions_with(&self.schema_now()?, ids)
+    }
+
+    fn versions_with(
+        &self,
+        schema: &arrow_schema::SchemaRef,
+        ids: &[&str],
+    ) -> Result<Vec<Value>, StoreError> {
+        let columns = ["id", "text", "summary", "previousVersion"]
             .into_iter()
             .chain(COLUMNS)
             .filter(|name| schema.index_of(name).is_ok())
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let mut found: HashMap<String, Value> = HashMap::with_capacity(rows.len());
-        for chunk in rows.chunks(CHUNK) {
+        let mut rows = Vec::new();
+        for chunk in ids.chunks(CHUNK) {
             let list = chunk
                 .iter()
-                .map(|row| super::super::filter::sql_string(&row.id))
+                .map(|id| super::super::filter::sql_string(id))
                 .collect::<Vec<_>>()
                 .join(", ");
             let table = self.table.clone();
             let columns = columns.clone();
-            let values = self.executor.run(async move {
+            rows.extend(self.executor.run(async move {
                 let batches = table
                     .query()
                     .select(Select::columns(&columns))
@@ -81,31 +137,16 @@ impl Store {
                     values.extend(row::json_rows(batch)?);
                 }
                 Ok(values)
-            })?;
-            for value in values {
-                let id = value["id"].as_str().ok_or(StoreError::Corrupt)?.to_owned();
-                // Two rows of one id: which of them the caller holds cannot be told.
-                found
-                    .entry(id)
-                    .and_modify(|kept| *kept = Value::Null)
-                    .or_insert(value);
-            }
+            })?);
         }
-        Ok(Some(
-            rows.iter()
-                .map(|row| {
-                    found
-                        .get(&row.id)
-                        .filter(|value| {
-                            value["text"].as_str().unwrap_or_default() == row.text
-                                && value["summary"].as_str().unwrap_or_default() == row.summary
-                        })
-                        .cloned()
-                        .unwrap_or(Value::Null)
-                })
-                .collect(),
-        ))
+        Ok(rows)
     }
+}
+
+/// Whether a version read by [`Store::versions`] holds the text and summary of `row`.
+pub(crate) fn same_content(version: &Value, row: &MemoryRow) -> bool {
+    version["text"].as_str().unwrap_or_default() == row.text
+        && version["summary"].as_str().unwrap_or_default() == row.summary
 }
 
 /// A table whose columns cannot be read, for tests. Recall asks from worker threads, so this goes by

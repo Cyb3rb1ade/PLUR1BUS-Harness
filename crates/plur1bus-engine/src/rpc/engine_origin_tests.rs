@@ -1061,7 +1061,8 @@ fn a_withheld_card_reaches_neither_the_refined_query_nor_the_candidate_trace() {
 }
 
 /// "after the …" opens a time window at the date of the nearest card. A card this chat may not read must
-/// not open it, or the choice of the other cards would tell its date.
+/// not open it, or the choice of the other cards would tell its date. In `active` the window is the one
+/// a table without that card gives, here around card 2.
 #[test]
 fn a_withheld_card_opens_no_time_window() {
     let cards = [
@@ -1078,13 +1079,17 @@ fn a_withheld_card_opens_no_time_window() {
             row.created_at = 1_768_305_100_000_i64.into();
         }
     };
-    for (mode, expected) in [("shadow", vec![1, 3]), ("active", vec![2, 3])] {
-        let fixture = plugin_with(&weighting(mode), &cards, &edit);
+    for (mode, cards, expected) in [
+        ("shadow", &cards[..], [1, 3].as_slice()),
+        ("active", &cards[..], &[2]),
+        ("shadow", &cards[1..], &[2]),
+    ] {
+        let fixture = plugin_with(&weighting(mode), cards, &edit);
         let mut request = fixture.direct();
         request["query"]["query"] = json!("What happened after the cellar visit?");
         for entry in ["recall", "compare"] {
             let served = without_read_lock(|| fixture.served(entry, &request));
-            assert_eq!(set(&served), set(&expected), "{entry} {mode}");
+            assert_eq!(set(&served), set(expected), "{entry} {mode}");
         }
     }
 }
@@ -1419,17 +1424,21 @@ fn bind_reminders_and_knowledge(
     .unwrap();
 }
 
-/// A filter of its own for `request`, as every entry makes one.
-fn filter_for(fixture: &Fixture, config: &Value) -> crate::recall::origin::OriginFilter {
+/// The proved direct chat as the engine sees it.
+fn context_of(fixture: &Fixture) -> crate::context::RequestContext {
     let request = fixture.direct();
-    let context = crate::context::RequestContext::build(
+    crate::context::RequestContext::build(
         &serde_json::from_value(request["query"]["principal"].clone()).unwrap(),
         &serde_json::from_value(request["query"]["agent"].clone()).unwrap(),
         fixture.host.as_ref(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// A filter of its own for `request`, as every entry makes one.
+fn filter_for(fixture: &Fixture, config: &Value) -> crate::recall::origin::OriginFilter {
     crate::recall::origin::OriginFilter::new(
-        &context,
+        &context_of(fixture),
         crate::recall::origin::Surface::Recall,
         config,
         &fixture.root.join("db"),
@@ -1748,4 +1757,547 @@ fn the_wider_merge_leaves_the_knowledge_part_alone() {
     }
     assert_eq!(counted[0], json!(2));
     assert_eq!(counted[1], counted[0]);
+}
+
+// RS2-3b: what `active` did not hold yet (review of RS2-3, W2 to W5 and H1).
+
+/// "after the …" takes the nearest card this chat may read. An answer is the same with and without a
+/// withheld card, whose text would otherwise be guessable through the question.
+#[test]
+fn a_withheld_card_at_the_time_anchor_is_as_good_as_absent() {
+    let own = [
+        Card(2, "Own orchard note", OWN, "dm", "", ""),
+        Card(3, "Banal bicycle note", OWN, "dm", "", ""),
+        Card(4, "Picnic with a basket", OWN, "dm", "", ""),
+    ];
+    let edit = |number: u128, row: &mut MemoryRow| {
+        let days = match number {
+            4 => -5,
+            2 => -2,
+            _ => 0,
+        };
+        row.created_at = (1_768_305_000_000_i64 + days * 86_400_000).into();
+        // An archived and an ACL-refused card are no anchor either.
+        if number == 5 {
+            row.status = "archived".into();
+            row.created_at = 1_700_000_000_000_i64.into();
+        }
+        if number == 6 {
+            row.agent_id = "someone-else".into();
+            row.created_at = 1_700_000_000_000_i64.into();
+        }
+    };
+    let withheld = |n| Card(n, "Sealed cellar note", OTHER_DIRECT, "dm", "", "");
+    let near = |card: Card| {
+        let mut cards = vec![card];
+        cards.extend(own);
+        cards
+    };
+    // Cards 5 and 6 are put in front of the others by their vector.
+    let front = |number: u128, row: &mut MemoryRow| {
+        edit(number, row);
+        if number > 4 {
+            row.vector[1] = 0.;
+        }
+    };
+    let mut answers = Vec::new();
+    for cards in [
+        own.to_vec(),
+        near(withheld(1)),
+        near(Card(5, "Own archived note", OWN, "dm", "", "")),
+        near(Card(6, "Own refused note", OWN, "dm", "", "")),
+    ] {
+        let fixture = plugin_with(&weighting("active"), &cards, &front);
+        let mut request = fixture.direct();
+        request["query"]["query"] = json!("What happened after the cellar visit?");
+        for entry in ["recall", "compare"] {
+            answers.push(without_read_lock(|| fixture.served(entry, &request)));
+        }
+    }
+    assert!(
+        answers.iter().all(|served| *served == [2, 3]),
+        "{answers:?}"
+    );
+}
+
+/// A second table of the same agent that recall reads as well, with the given rows in it.
+fn legacy_copy_of(fixture: &Fixture, rows: &[MemoryRow]) -> std::path::PathBuf {
+    let identity = fixture.engine.embedding().identities().remove(0);
+    let path = fixture.root.join("db/legacy/agent");
+    let store = Store::create(&path, &identity.space.unwrap(), rows[0].vector.len()).unwrap();
+    store.upsert(rows).unwrap();
+    path
+}
+
+fn two_namespaces(mode: &str) -> Value {
+    let mut config = weighting(mode);
+    config["namespaces"] = json!({"activeWriteNamespace":"current",
+        "legacyReadOnlyNamespaces":["legacy"],"crossNamespaceRecall":true});
+    config
+}
+
+/// W3: one card in two tables. The strictest answer over its copies holds on every entry, in whichever
+/// table the copy lies and whether that table has plugin columns or not.
+#[test]
+fn a_copy_in_another_namespace_never_softens_the_answer() {
+    let config = two_namespaces("active");
+    for columns in [false, true] {
+        let fixture = plugin(&config, &CASES);
+        let rows = {
+            let store = table(&fixture, OpenMode::ReadOnly);
+            CASES
+                .iter()
+                .map(|card| store.get(&id(card.0)).unwrap().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let path = legacy_copy_of(&fixture, &rows);
+        if columns {
+            // Every copy claims to be of this chat.
+            append_plugin_values(
+                &path,
+                &[
+                    ("sessionKey", &format!("'{OWN}'")),
+                    ("sensitivity", "''"),
+                    ("sensitivitySource", "''"),
+                ],
+            );
+        }
+        for entry in ENTRIES {
+            let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+            assert_eq!(set(&served), set(&READABLE), "{entry}, columns {columns}");
+        }
+    }
+}
+
+/// A copy with another text shares the chat of its card, not the judgment about the other text. A card
+/// that only a table without plugin columns has stays as it is (O1).
+#[test]
+fn a_changed_copy_shares_the_chat_and_not_the_judgment() {
+    let config = two_namespaces("active");
+    let fixture = plugin(&config, &CASES[..2]);
+    let mut rows = {
+        let store = table(&fixture, OpenMode::ReadOnly);
+        CASES[..2]
+            .iter()
+            .map(|card| store.get(&id(card.0)).unwrap().unwrap())
+            .collect::<Vec<_>>()
+    };
+    for row in &mut rows {
+        row.text.push_str(", changed");
+    }
+    let mut native = rows[0].clone();
+    native.id = id(30);
+    native.text = "Native lighthouse note".into();
+    rows.push(native);
+    legacy_copy_of(&fixture, &rows);
+    let answer = without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
+    let text = memories(&answer);
+    assert!(text.contains("Native lighthouse note"), "{text}");
+    assert!(text.contains("Own orchard note"), "{text}");
+    assert!(!text.contains("Banal bicycle note, changed"), "{text}");
+    let listed = without_read_lock(|| {
+        fixture.memory(
+            "engine.memory.list",
+            &fixture.direct(),
+            &json!({"q":{"topic":QUERY,"limit":50}}),
+        )
+    })
+    .unwrap()
+    .to_string();
+    assert!(!listed.contains("Banal bicycle note, changed"), "{listed}");
+    assert!(listed.contains("Native lighthouse note"), "{listed}");
+}
+
+/// A second table that cannot be read could hold the stricter copy.
+#[test]
+fn an_unreadable_second_table_serves_nothing_in_active() {
+    use crate::store::lance::chat_evidence::faults;
+    for mode in ["shadow", "active"] {
+        let fixture = plugin(&two_namespaces(mode), &CASES);
+        let rows = [table(&fixture, OpenMode::ReadOnly)
+            .get(&id(1))
+            .unwrap()
+            .unwrap()];
+        let path = legacy_copy_of(&fixture, &rows);
+        append_plugin_values(&path, &[("sessionKey", "''")]);
+        faults::make_unreadable(&path);
+        let show = without_read_lock(|| {
+            fixture.memory(
+                "engine.memory.show",
+                &fixture.direct(),
+                &json!({"id":id(1)}),
+            )
+        });
+        assert_eq!(show.is_ok(), mode == "shadow", "{show:?}");
+    }
+}
+
+/// W4: withheld cards that are nearer do not push the cards of this chat out. The answer is the one a
+/// store without them gives.
+#[test]
+fn withheld_cards_take_no_place_among_the_candidates() {
+    let close = |number: u128, row: &mut MemoryRow| {
+        row.vector[1] = number as f32 / 10_000.;
+    };
+    let own = [
+        Card(900, "Own orchard note", OWN, "dm", "", ""),
+        Card(901, "Second account note", OWN, "dm", "", ""),
+    ];
+    let expected = {
+        let fixture = plugin_with(&weighting("active"), &own, &close);
+        ["recall", "compare", "warm"]
+            .map(|entry| without_read_lock(|| fixture.served(entry, &fixture.direct())))
+    };
+    assert_eq!(expected[0], [900, 901]);
+    for near in [39u128, 45, 120, 300] {
+        let mut cards = (1..=near)
+            .map(|n| Card(n, "Sealed cellar note", "", "dm", "", ""))
+            .collect::<Vec<_>>();
+        cards.extend(own);
+        let fixture = plugin_in_bulk(&weighting("active"), &cards, &close);
+        for (entry, expected) in ["recall", "compare", "warm"].into_iter().zip(&expected) {
+            let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+            assert_eq!(served, *expected, "{entry} behind {near}");
+        }
+    }
+}
+
+/// The search behind withheld cards ends: at a fixed number of rows, whatever the table holds.
+#[test]
+fn the_search_past_withheld_cards_is_bounded() {
+    let config = weighting("active");
+    let fixture = plugin(&config, &CASES[..1]);
+    let store = table(&fixture, OpenMode::ReadOnly);
+    let row = store.get(&id(1)).unwrap().unwrap();
+    let filter = filter_for(&fixture, &config);
+    let mut asked = Vec::new();
+    let found = filter
+        .fetch(
+            &store,
+            40,
+            &crate::recall::origin::Refused::default(),
+            |limit| {
+                asked.push(limit);
+                Ok(crate::recall::origin::Batch {
+                    exhausted: false,
+                    beyond: false,
+                    items: (0..limit)
+                        .map(|n| {
+                            let mut row = row.clone();
+                            row.id = id(1_000 + n as u128);
+                            (row, Some(json!({"sessionKey":OTHER_DIRECT,"origin":"dm"})))
+                        })
+                        .collect(),
+                })
+            },
+            |row| Some(row),
+        )
+        .unwrap();
+    assert!(found.is_empty());
+    assert_eq!(asked, [40, 160, 640, 2_000]);
+
+    // It ends earlier where the table or the caller's floor does, and where enough is left. Cards the
+    // caller refuses for its own reasons are not judged; they stay for it unless it wants them gone.
+    let context = context_of(&fixture);
+    for (exhausted, beyond, chat, refuse, rounds, left) in [
+        (true, false, OTHER_DIRECT, None, 1, 0),
+        (false, true, OTHER_DIRECT, None, 1, 0),
+        (false, false, OWN, None, 1, 40),
+        (false, false, OTHER_DIRECT, Some(false), 1, 40),
+        (true, false, OWN, Some(true), 1, 0),
+    ] {
+        let filter = filter_for(&fixture, &config);
+        let mut asked = 0;
+        let refused = crate::recall::origin::Refused {
+            context: refuse.map(|_| &context),
+            drop: refuse == Some(true),
+            ..Default::default()
+        };
+        let found = filter
+            .fetch(
+                &store,
+                40,
+                &refused,
+                |limit| {
+                    asked += 1;
+                    Ok(crate::recall::origin::Batch {
+                        exhausted,
+                        beyond,
+                        items: (0..limit)
+                            .map(|n| {
+                                let mut row = row.clone();
+                                row.id = id(1_000 + n as u128);
+                                if refuse.is_some() {
+                                    row.agent_id = "someone-else".into();
+                                }
+                                (row, Some(json!({"sessionKey":chat,"origin":"dm"})))
+                            })
+                            .collect(),
+                    })
+                },
+                |row| Some(row),
+            )
+            .unwrap();
+        assert_eq!((asked, found.len()), (rounds, left), "{chat} {refuse:?}");
+    }
+}
+
+/// The exact and the lexical arm go on past withheld cards like the vector search.
+#[test]
+fn withheld_cards_take_no_place_in_the_exact_and_lexical_arm() {
+    let mut config = weighting("active");
+    config["recall"]["hybridEnabled"] = json!(true);
+    // The vector search brings nothing here.
+    config["autoRecallMinScore"] = json!(1.01);
+    let mut cards = (1..=60)
+        .map(|n| Card(n, "Cellar lantern", OTHER_DIRECT, "dm", "", ""))
+        .collect::<Vec<_>>();
+    cards.push(Card(
+        900,
+        "Own orchard note that names a lantern once among many other words",
+        OWN,
+        "dm",
+        "",
+        "",
+    ));
+    let edit = |_, row: &mut MemoryRow| row.source_turn_id = "turn-0815".into();
+    let fixture = plugin_in_bulk(&config, &cards, &edit);
+    for query in ["lantern", "turn-0815"] {
+        let mut request = fixture.direct();
+        request["query"]["query"] = json!(query);
+        for entry in ["recall", "compare"] {
+            let served = without_read_lock(|| fixture.served(entry, &request));
+            assert_eq!(served, [900], "{entry} {query}");
+        }
+    }
+}
+
+/// W3 and W5 across tables: a shared copy follows its original in another table, whether or not the
+/// copy's own table has plugin columns, and a chain of versions goes on there.
+#[test]
+fn what_a_card_was_made_from_counts_in_every_table() {
+    let config = two_namespaces("active");
+    let shown = |fixture: &Fixture| {
+        without_read_lock(|| {
+            fixture.memory(
+                "engine.memory.show",
+                &fixture.direct(),
+                &json!({"id":id(2)}),
+            )
+        })
+        .is_ok()
+    };
+    let card = [CASES[1]];
+    for own_columns in [true, false] {
+        for (level, readable) in [("banal", true), ("personal", false)] {
+            let fixture = if own_columns {
+                plugin(&config, &card)
+            } else {
+                native(&config, &card, &|_, _| {})
+            };
+            append_plugin_values(
+                &fixture.root.join("db/current/agent"),
+                &[
+                    ("sourceMemoryId", &format!("'{}'", id(40))),
+                    ("sourceAgentId", "'agent'"),
+                    ("shareIdempotencyKey", "''"),
+                    ("shareProvenance", "''"),
+                ],
+            );
+            let mut original = table(&fixture, OpenMode::ReadOnly)
+                .get(&id(2))
+                .unwrap()
+                .unwrap();
+            original.id = id(40);
+            let path = legacy_copy_of(&fixture, &[original]);
+            append_plugin_values(
+                &path,
+                &[
+                    ("sessionKey", &format!("'{OTHER_DIRECT}'")),
+                    ("sensitivity", &format!("'{level}'")),
+                    ("sensitivitySource", "'llm'"),
+                ],
+            );
+            assert_eq!(shown(&fixture), readable, "{own_columns} {level}");
+        }
+    }
+    let before = |_, row: &mut MemoryRow| row.previous_version = id(77);
+    for (about, readable) in [(78, false), (500, true)] {
+        let fixture = plugin_with(&config, &card, &before);
+        let row = table(&fixture, OpenMode::ReadOnly)
+            .get(&id(2))
+            .unwrap()
+            .unwrap();
+        let version = |number, previous: Option<u128>| {
+            let mut row = row.clone();
+            row.id = id(number);
+            row.previous_version = previous.map(id).unwrap_or_default();
+            row.status = "superseded".into();
+            row
+        };
+        legacy_copy_of(&fixture, &[version(77, Some(78)), version(78, None)]);
+        write_verdict(&fixture, about);
+        assert_eq!(shown(&fixture), readable, "about {about}");
+    }
+    // Without imported verdicts a predecessor that is gone hides nothing.
+    let fixture = plugin_with(&config, &card, &before);
+    assert!(shown(&fixture));
+}
+
+/// One imported verdict, about the card with this number.
+fn write_verdict(fixture: &Fixture, about: u128) {
+    let dir = fixture.root.join("db/_sensitivity");
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("verdicts.jsonl"),
+        json!({"id":id(about),"sensitivity":"confidential","at":1}).to_string(),
+    )
+    .unwrap();
+}
+
+/// W5: a verdict holds for everything made from the card it names, however many versions later, and a
+/// chain that cannot be followed to its end keeps the card back.
+#[test]
+fn a_verdict_reaches_every_later_version() {
+    let versions = |n| Card(n, "Banal bicycle note", OTHER_DIRECT, "dm", "banal", "llm");
+    let cards = [
+        CASES[0],
+        versions(2),
+        versions(3),
+        versions(4),
+        Card(9, "Second account note", OWN, "dm", "", ""),
+    ];
+    // 4 was made from 3, 3 from 2, and 2 from `first`.
+    let chain = |first: Option<u128>| {
+        move |number, row: &mut MemoryRow| {
+            let before = match number {
+                2 => first,
+                3 => Some(2),
+                4 => Some(3),
+                _ => None,
+            };
+            row.previous_version = before.map(id).unwrap_or_default();
+            if number == 2 || number == 3 {
+                row.status = "superseded".into();
+                row.superseded_by = id(number + 1);
+            }
+        }
+    };
+    for (what, first, about, readable) in [
+        ("no verdict in the chain", None, 500, true),
+        ("about the first version", None, 2, false),
+        ("the first version is gone", Some(77), 500, false),
+        ("about a version that is gone", Some(77), 77, false),
+        ("a loop", Some(4), 500, false),
+    ] {
+        let fixture = plugin_with(&weighting("active"), &cards, &chain(first));
+        write_verdict(&fixture, about);
+        for entry in ENTRIES {
+            let served = set(&without_read_lock(|| {
+                fixture.served(entry, &fixture.direct())
+            }));
+            // Warm-up hands over texts, and all versions have one text here.
+            let shown = served.contains(&4) || (entry == "warm" && served.contains(&2));
+            assert_eq!(shown, readable, "{what}: {entry} {served:?}");
+        }
+    }
+}
+
+/// The chain has an end the check goes to, not only the row.
+#[test]
+fn an_overlong_chain_keeps_the_card_back() {
+    let length = 80;
+    let cards = (1..=length)
+        .map(|n| Card(n, "Banal bicycle note", OTHER_DIRECT, "dm", "banal", "llm"))
+        .collect::<Vec<_>>();
+    let edit = |number: u128, row: &mut MemoryRow| {
+        if number > 1 {
+            row.previous_version = id(number - 1);
+        }
+    };
+    let config = weighting("active");
+    let fixture = plugin_in_bulk(&config, &cards, &edit);
+    write_verdict(&fixture, 500);
+    let store = table(&fixture, OpenMode::ReadOnly);
+    let filter = filter_for(&fixture, &config);
+    let keeps = |n| {
+        filter
+            .keeps(&store, &store.get(&id(n)).unwrap().unwrap())
+            .unwrap()
+    };
+    assert!(keeps(20));
+    assert!(!keeps(length));
+}
+
+/// H1: the decision trace a prompt may show counts nothing it keeps back, in whatever state it is.
+#[test]
+fn the_trace_in_the_prompt_counts_no_withheld_card() {
+    let mut config = weighting("active");
+    config["recall"]["decisionTrace"] = json!({"enabled":true,"includeInPrompt":true});
+    let trace = |cards: &[Card]| {
+        let edit = |number, row: &mut MemoryRow| match number {
+            21 => row.status = "archived".into(),
+            22 => row.status = "superseded".into(),
+            23 => row.expires_at = 1_768_000_000_000_i64.into(),
+            _ => {}
+        };
+        let fixture = plugin_with(&config, cards, &edit);
+        let result =
+            without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
+        let text = memories(&result);
+        let from = text.find("rejected=").unwrap();
+        text[from..].chars().take(14).collect::<String>()
+    };
+    let withheld = |n| Card(n, "Sealed cellar note", OTHER_DIRECT, "dm", "", "");
+    let own = [CASES[0], CASES[1]];
+    let mut more = own.to_vec();
+    more.extend([withheld(21), withheld(22), withheld(23), withheld(24)]);
+    assert_eq!(trace(&more), trace(&own));
+}
+
+/// As [`plugin_with`] for many cards: the columns are written per distinct value, not per card.
+fn plugin_in_bulk(config: &Value, cards: &[Card], edit: &dyn Fn(u128, &mut MemoryRow)) -> Fixture {
+    let fixture = native(config, cards, edit);
+    let path = fixture.root.join("db/current/agent");
+    append_plugin_values(
+        &path,
+        &[
+            ("sessionKey", "''"),
+            ("embeddingTextMode", "'raw'"),
+            ("sensitivity", "''"),
+            ("sensitivitySource", "''"),
+        ],
+    );
+    let mut groups = BTreeMap::<_, Vec<String>>::new();
+    for card in cards {
+        groups
+            .entry((card.2, card.4, card.5))
+            .or_default()
+            .push(format!("'{}'", id(card.0)));
+    }
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(path.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        for ((key, level, source), ids) in groups {
+            if key.is_empty() && level.is_empty() {
+                continue;
+            }
+            table
+                .update()
+                .only_if(format!("id IN ({})", ids.join(", ")))
+                .column("sessionKey", format!("'{key}'"))
+                .column("sensitivity", format!("'{level}'"))
+                .column("sensitivitySource", format!("'{source}'"))
+                .execute()
+                .await
+                .unwrap();
+        }
+    });
+    fixture
 }

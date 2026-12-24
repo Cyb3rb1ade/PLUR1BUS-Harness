@@ -35,7 +35,7 @@ use crate::{
         stages::{StageClocks, StageFlags, StageLimits},
         tombstone_mask::TombstoneMask,
     },
-    store::{directory::TrustedDirectory, recall_stats::RecallStats, StoreRoutes},
+    store::{directory::TrustedDirectory, recall_stats::RecallStats, Store, StoreRoutes},
     text::{
         js::{js_trim, JsString},
         json::{parse_json, write_json, TolerantJsonValue as Json},
@@ -81,9 +81,11 @@ enum RecallAccess<'a> {
     Foreground {
         pools: Result<Arc<NamespaceStores>, EngineError>,
         reminders: CheckedPrivate,
+        sources: Vec<Arc<Store>>,
     },
     Diagnostic {
         routes: &'a dyn StoreRoutes,
+        sources: &'a [Arc<Store>],
         candidate_pool: usize,
         selection: &'a mut DiagnosticSelection,
     },
@@ -182,7 +184,7 @@ pub(super) fn compare(
     };
     // R-Ü9-5d: the read lock looks at exactly these routes, with this context.
     let routes = Arc::new(routes);
-    engine.live_stores.admit_private(&routes, context)?;
+    let sources = engine.live_stores.admit_private(&routes, context)?;
     let raw = serde_json::to_value(host.config()).map_err(|_| composition_invalid())?;
     let overrides = serde_json::to_value(&query.budget).map_err(|_| composition_invalid())?;
     let reranker = if options.reranker == Some(RecallOptionsReranker::Off) {
@@ -229,6 +231,7 @@ pub(super) fn compare(
             mood.as_ref(),
             RecallAccess::Diagnostic {
                 routes: routes.as_ref(),
+                sources: &sources,
                 candidate_pool,
                 selection: &mut selection,
             },
@@ -380,15 +383,20 @@ fn serve(
     // stopped call does no store work; retrieval returns before the pools.
     let access = if control.checkpoint(false) {
         let pools = engine.live_stores.recall_pools();
-        let reminders = match &pools {
+        let (reminders, sources) = match &pools {
             Ok(pools) => engine.live_stores.admit_recall(pools, context)?,
-            Err(_) => CheckedPrivate::none(),
+            Err(_) => (CheckedPrivate::none(), Vec::new()),
         };
-        RecallAccess::Foreground { pools, reminders }
+        RecallAccess::Foreground {
+            pools,
+            reminders,
+            sources,
+        }
     } else {
         RecallAccess::Foreground {
             pools: Err(StoreError::Unavailable.into()),
             reminders: CheckedPrivate::none(),
+            sources: Vec::new(),
         }
     };
     let now = host.now_ms();
@@ -487,27 +495,33 @@ fn retrieve(
         return empty(control, Value::Null).map(Served::Announced);
     }
     let pools;
+    // RS2-3: one check for the block, the reminders, the private knowledge and the comparison.
+    let origin = OriginFilter::new(context, Surface::Recall, raw, base);
     let (routes, reminders, diagnostic): (&dyn StoreRoutes, _, _) = match access {
         RecallAccess::Foreground {
             pools: checked,
             reminders,
+            sources,
         } => {
             pools = checked?;
+            origin.attach(sources);
             (pools.as_ref(), Some(reminders), None)
         }
         RecallAccess::Diagnostic {
             routes,
+            sources,
             candidate_pool,
             selection,
-        } => (routes, None, Some((candidate_pool, selection))),
+        } => {
+            origin.attach(sources.iter().cloned());
+            (routes, None, Some((candidate_pool, selection)))
+        }
     };
     let neo = engine_warm::neo_root(&raw["neo"], base);
     let graph = optional(BoundGraphSource::open(&neo, context))?;
     let patterns = optional(BoundPatternSource::open(&neo, context))?;
     // The same registry the memory readers consult (RE-D153).
     let tombstones = TombstoneMask::new(base);
-    // RS2-3: one check for the block, the reminders, the private knowledge and the comparison.
-    let origin = OriginFilter::new(context, Surface::Recall, raw, base);
     let recall = &raw["recall"];
     let continuity = raw["continuityEngine"]["enabled"] != false;
     let top_n = engine_warm::bounded(&recall["maxPromptMemories"], 12, 1, 100);

@@ -20,7 +20,7 @@ pub use chat::{ChatKey, ChatKind, RequestChat};
 #[cfg(test)]
 pub(crate) use filter::reports;
 pub use filter::OriginFilter;
-pub(crate) use filter::{places, Ranked, Surface};
+pub(crate) use filter::{places, Batch, Ranked, Refused, Surface};
 pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
 
 #[cfg(test)]

@@ -1,11 +1,15 @@
 //! Bounded card acquisition for foreground list operations, matching the Node SQL plan.
-use super::{backend_error, Store};
+use super::{backend_error, chat_evidence, Store};
 use crate::{
     contract::{MemoryRow, StoreError},
     store::{row, shared_row::MemoryRecord},
 };
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
+use serde_json::Value;
+
+/// A card, its score if it was found by one, and the columns the origin check reads.
+pub(crate) type Found = (MemoryRecord, Option<f64>, Value);
 
 impl Store {
     /// Acquire a caller-bounded live prefix before request ACL filtering.
@@ -35,6 +39,20 @@ impl Store {
         limit: usize,
         now: i64,
     ) -> Result<Vec<(MemoryRecord, Option<f64>)>, StoreError> {
+        Ok(self
+            .memory_found(vector, window, limit, now)?
+            .into_iter()
+            .map(|(record, score, _)| (record, score))
+            .collect())
+    }
+    /// Same acquisition with the origin and confidentiality columns of each row snapshot.
+    pub(crate) fn memory_found(
+        &self,
+        vector: Option<&[f32]>,
+        window: Option<(f64, f64)>,
+        limit: usize,
+        now: i64,
+    ) -> Result<Vec<Found>, StoreError> {
         self.trusted()?;
         let limit = limit.max(1);
         let table = self.table.clone();
@@ -62,7 +80,8 @@ impl Store {
                             .and_then(|row| row.remove("_distance"))
                             .and_then(|v| v.as_f64());
                         let score = row::distance_to_score(distance);
-                        output.push((MemoryRecord::decode(value)?, Some(score)));
+                        let evidence = chat_evidence::of_row(&value);
+                        output.push((MemoryRecord::decode(value)?, Some(score), evidence));
                     }
                 }
                 Ok(output)
@@ -121,18 +140,14 @@ impl Store {
             let mut rows = Vec::new();
             for batch in batches {
                 for value in row::json_rows(&batch)? {
-                    rows.push(MemoryRecord::decode(value)?);
+                    let evidence = chat_evidence::of_row(&value);
+                    rows.push((MemoryRecord::decode(value)?, None, evidence));
                 }
             }
-            rows.sort_by(|a, b| {
-                b.row
-                    .created_at
-                    .as_f64()
-                    .unwrap_or(0.)
-                    .total_cmp(&a.row.created_at.as_f64().unwrap_or(0.))
-            });
+            let created = |(record, _, _): &Found| record.row.created_at.as_f64().unwrap_or(0.);
+            rows.sort_by(|a, b| created(b).total_cmp(&created(a)));
             rows.truncate(limit);
-            Ok(rows.into_iter().map(|row| (row, None)).collect())
+            Ok(rows)
         })
     }
 }
