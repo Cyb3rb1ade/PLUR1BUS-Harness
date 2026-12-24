@@ -230,7 +230,7 @@ fn d139_capture_replay_matches_all_plugin_defaults_and_preserves_foreign_edits()
         row.workspace_id.clear();
         row.workspace_key.clear();
         row.source_turn_id = "capture-run".into();
-        let rollback = || store.delete_capture_admission_row(&row);
+        let rollback = || store.delete_capture_admission_row(&row, &Default::default());
         store.upsert(std::slice::from_ref(&row)).unwrap();
         rollback().unwrap();
         assert!(store.get(NEW).unwrap().is_none());

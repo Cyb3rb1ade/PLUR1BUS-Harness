@@ -124,8 +124,8 @@ enum OriginColumn {
 
 /// The provenance columns of one stored row: `sessionKey` and `origin`.
 ///
-/// Read from what a row holds, never written. A native row has neither column filled in yet, so it
-/// reads as `unknown` until the storage question (O3) is decided.
+/// Read from what a row holds. A row of a table without plugin columns has no `sessionKey`, so it reads
+/// as `unknown`.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RowOrigin {
     chat: ChatKey,

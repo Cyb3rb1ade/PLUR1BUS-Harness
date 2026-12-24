@@ -10,7 +10,7 @@ use crate::{
     context::RequestContext,
     contract::{Cancel, CaptureOptions, EngineError, HostServices, StoreError, TurnRecord},
     neo::turn_batch::{valid_metadata, MessageMetadata},
-    store::{directory::TrustedDirectory, paths::secure_dir},
+    store::{directory::TrustedDirectory, origin_stamp::OriginStamp, paths::secure_dir},
 };
 use serde::{Deserialize, Serialize};
 #[path = "admission_io.rs"]
@@ -145,6 +145,9 @@ pub(super) struct Record {
     pub post_at_ms: Option<i64>,
     /// Exact successfully built native rows, before their first upsert. Never authorize by ID alone.
     pub rows: BTreeMap<String, String>,
+    /// The chat columns written with those rows, by row; without an entry they hold the defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, OriginStamp>,
     pub row_order: Vec<String>,
     pub result: Option<crate::contract::CaptureResult>,
     pub classifier_started: bool,
@@ -162,6 +165,12 @@ pub(super) struct Record {
     /// digest, before the row is written; from the result on, the result tells.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
+}
+impl Record {
+    /// The chat columns that were written with this row.
+    pub fn stamp_of(&self, row: &str) -> OriginStamp {
+        self.stamps.get(row).cloned().unwrap_or_default()
+    }
 }
 #[allow(
     clippy::trivially_copy_pass_by_ref,
@@ -475,6 +484,7 @@ impl Admissions {
             phase: Phase::Primary,
             post_at_ms: None,
             rows: BTreeMap::new(),
+            stamps: BTreeMap::new(),
             row_order: Vec::new(),
             result: None,
             classifier_started: false,

@@ -6,15 +6,17 @@
 //! (`chatContextFromSessionKey`, `originRelation`) and the controller rulings R-RS2-a to R-RS2-s. Where
 //! the plugin is milder than a ruling, the ruling wins.
 //!
-//! No write or job path calls it. It only restricts: the request ACL stays the one source of
-//! visibility, and nothing here, not a session key, not an origin column, not a transport's text,
-//! grants a right or proves an owner. It does not store origin for native rows (open question O3)
-//! and does not call a model. Confidentiality levels live in `sensitivity` (RS2-2).
+//! Capture and reminders ask it one thing, what a new card stores about its own chat ([`CardOrigin`],
+//! RS2-7a); a table without the plugin columns gets none of them. Everything else only restricts: the
+//! request ACL stays the one source of visibility, and nothing here, not a session key, not an origin
+//! column, not a transport's text, grants a right or proves an owner. No model is called.
+//! Confidentiality levels live in `sensitivity` (RS2-2).
 
 mod chat;
 mod filter;
 mod relation;
 pub mod sensitivity;
+mod stamp;
 
 pub use chat::{ChatKey, ChatKind, RequestChat};
 #[cfg(test)]
@@ -22,6 +24,7 @@ pub(crate) use filter::reports;
 pub use filter::OriginFilter;
 pub(crate) use filter::{places, Batch, Ranked, Refused, RequestTables, Surface};
 pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
+pub use stamp::CardOrigin;
 
 #[cfg(test)]
 #[expect(
@@ -29,3 +32,7 @@ pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
     reason = "vector tests stop when a recorded decision disagrees with the port"
 )]
 mod tests;
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a broken fixture stops the test")]
+mod stamp_tests;
