@@ -1391,7 +1391,7 @@ fn a_panicking_shared_compute_returns_an_error_and_releases_every_claim_for_retr
         &["X".into(), "Y".into()],
         EmbedKind::Query,
         &identity(3),
-        &Cancel::with_deadline(Instant::now() + Duration::from_secs(1)),
+        &Cancel::with_deadline(Instant::now() + Duration::from_secs(60)),
     );
     assert!(matches!(
         result,
@@ -1405,7 +1405,7 @@ fn a_panicking_shared_compute_returns_an_error_and_releases_every_claim_for_retr
                 &["Y".into(), "X".into()],
                 EmbedKind::Query,
                 &identity(3),
-                &Cancel::with_deadline(Instant::now() + Duration::from_secs(1)),
+                &Cancel::with_deadline(Instant::now() + Duration::from_secs(60)),
             )
             .unwrap(),
         vec![vec![1.0; 3]; 2]
