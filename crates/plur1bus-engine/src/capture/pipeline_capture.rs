@@ -429,7 +429,8 @@ impl CapturePipeline {
     /// Discard a retained record with a fixed reason. Its unsettled rows are released first
     /// ([`Self::release_rows`]), so the turn does not hang on rows that only this record could
     /// account for. True when the record is gone; false when it stays for a later attempt
-    /// because its rows could not be released or not even the discard succeeded.
+    /// because its rows could not be released (an expired one goes all the same) or not even
+    /// the discard succeeded.
     fn close_terminally(
         self: &Arc<Self>,
         steps: &RecoverySteps,
@@ -479,6 +480,10 @@ impl CapturePipeline {
             });
             match released {
                 Ok(()) => {}
+                // Past the age bound the text goes, whatever becomes of the rows (RE-D162).
+                Err(error) if reason == "recovery-expired" => {
+                    self.warn(&error, CaptureLogStage::CapturePipeline, 1);
+                }
                 Err(error @ EngineError::Cancelled(_)) => return Err(error),
                 Err(error) => {
                     self.warn(&error, CaptureLogStage::CapturePipeline, 1);
@@ -787,28 +792,26 @@ impl CapturePipeline {
     /// Ownerless rows stay as they are: any redelivery takes those back (`capture_inner`).
     /// No host is asked. An error leaves the turn planned; the record must then stay.
     fn release_rows(&self, record: &Record, replay: &ReplayRows) -> Result<(), EngineError> {
-        let planned = replay.unsettled_row_ids()?;
         // Settled, or answered as partly stored and released: the rows are not ours to touch.
-        if planned.is_empty() {
+        if replay.unsettled_row_ids()?.is_empty() {
             return Ok(());
         }
         let store = self.stores.get(record.turn.agent_id.as_str())?;
-        let mut present = Vec::new();
         let mut found = Vec::new();
         for (id, digest) in &record.rows {
             if let Some(row) = store.get(id)? {
                 if row.owner_user_id.is_empty() {
                     return Ok(());
                 }
-                present.push(id);
                 let as_captured = row_digest(&row)? == *digest;
                 found.push((row, as_captured));
             }
         }
         let complete = match &record.result {
             Some(result) => result.reason.is_none(),
-            // Cut off before its result: every planned row is there.
-            None => planned.iter().all(|id| present.contains(&id)),
+            // Cut off before its result: the last row was recorded, and every row is there. The
+            // replay entry cannot tell, it still plans the replaced rows of earlier attempts.
+            None => record.whole && found.len() == record.rows.len(),
         };
         if complete {
             return replay.on_rows_settled();
@@ -925,6 +928,7 @@ impl CapturePipeline {
                 }
             }
             admission.record.rows.clear();
+            admission.record.whole = false;
             admission.save(cancel)?;
             early_store = Some(store);
         }
@@ -1005,6 +1009,7 @@ impl CapturePipeline {
             .iter()
             .map(|_| uuid::Uuid::new_v4().to_string())
             .collect::<Vec<_>>();
+        let mut outstanding = planned.len();
         if !planned.is_empty() {
             replay.on_rows_planned(&planned)?;
         }
@@ -1014,6 +1019,7 @@ impl CapturePipeline {
         // kept.
         let cut_off = |skipped| Ok(aborted(0, skipped));
         for ((prep, vector), id) in selected.into_iter().zip(planned) {
+            outstanding -= 1;
             if cancel.is_cancelled() {
                 return cut_off(skipped);
             }
@@ -1036,6 +1042,7 @@ impl CapturePipeline {
                         .record
                         .rows
                         .insert(row.id.clone(), row_digest(&row)?);
+                    admission.record.whole = failed == 0 && outstanding == 0;
                     admission.save(cancel)?;
                     store
                         .upsert(std::slice::from_ref(&row))
@@ -1067,6 +1074,7 @@ impl CapturePipeline {
         admission.record.phase = Phase::PostStore;
         admission.record.post_at_ms = Some(self.host.now_ms());
         admission.record.result = Some(result);
+        admission.record.whole = false;
         admission.record.row_order = committed.iter().map(|row| row.id.clone()).collect();
         admission.record.rows = committed
             .iter()
