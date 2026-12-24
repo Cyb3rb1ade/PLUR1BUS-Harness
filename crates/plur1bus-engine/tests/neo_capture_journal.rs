@@ -776,14 +776,14 @@ fn a_repeated_turn_finds_its_own_rows_after_the_other_persons_are_gone() {
 /// the turn's, so the second person's turn needs its own all the same.
 #[test]
 fn derived_rows_without_their_turn_do_not_stop_another_person() {
-    for keep in 1..SOURCES.len() {
+    for kept in &SOURCES[1..] {
         let f = setup();
         let (other, context) = second(&f);
         f.journal
             .record(&f.turn, &f.context, &Cancel::never())
             .unwrap();
-        for (index, name) in SOURCES.iter().enumerate() {
-            if index != keep {
+        for name in &SOURCES {
+            if name != kept {
                 fs::write(f.directory.join(name), "").unwrap();
             }
         }
@@ -792,7 +792,7 @@ fn derived_rows_without_their_turn_do_not_stop_another_person() {
             .journal
             .record(&other, &context, &Cancel::never())
             .unwrap();
-        assert_eq!(counts(&result), (5, 5, 2, 2, 12), "{}", SOURCES[keep]);
+        assert_eq!(counts(&result), (5, 5, 2, 2, 12), "{kept}");
         assert_own_rows(&f, &first, &context);
         let both = journals(&f.directory);
         let again = f
