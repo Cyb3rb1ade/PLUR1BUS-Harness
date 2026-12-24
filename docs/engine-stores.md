@@ -3587,7 +3587,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates | TTL, decay, retained journal archives, graph prune and workspace-budgeted private promotion |
 | `knowledge-update` | Owned Neo candidates, exact private source cards, tombstones and workspace promotion timestamps | Existing knowledge publication transaction, workspace-wide 24-hour reservations and pending-queue state |
 | `discover-semantic-links` | Live owned Lance source vectors and tombstones | Private `_semantic/<binding>/link-index.json` |
-| `reminder-dispatch` | Live owned reminders and scoped delivery receipts | Idempotency-keyed egress and durable acknowledgement/retry state |
+| `reminder-dispatch` | Live owned reminders and scoped delivery receipts; the number of open reminders without a person | Idempotency-keyed egress and durable acknowledgement/retry state |
 | `skill-miner`, `skill-benefit-backfill` | Owned live Lance evidence and scoped proposal history | Private `_skills/<binding>` proposal history and terminal decision memo. Benefit backfill changes the benefit field |
 | `light-dream`, `rem-dream` | Owned foreground Neo turns, episodes, REM patterns and scoped live recall neighbors | Private Neo narrative/pattern records, the agent Markdown diary and optional low-weight private Lance dream memory |
 
@@ -3609,7 +3609,7 @@ remains open.
 Agent ownership is recorded separately from administrative rights. For a legacy agent with no unambiguous owner, an Owner or Admin can use `plur1bus agent assign-owner <agent> <person>`. The selected person must be active and able to use the agent. The command only assigns the initial owner. For locally authenticated Rust CLI captures, the person key is the same as for Desktop and job authorization. An unassigned or unverifiable agent cannot run private background jobs.
 
 Rust stores the mood of a proved local person under a file name derived from their owner, agent and workspace binding. An existing workspace mood is read as a starting point only when the complete binding matches. A replayed legacy offline CLI entry keeps its historical identity and uses the older capture path.
-On a copied physical Lance store, `plur1bus-engine ownerless-inventory --store <directory>` counts NULL and empty owner keys without reading memory content or writing anything. Run it once per physical store, including old read namespaces. An absent owner column counts all rows. For historical repair, review the source turn's authenticated person and exact workspace against the row's original capture provenance. Keep rows without a unique proved mapping unchanged. Agent ownership or a local username alone cannot prove who made the capture.
+On a copied physical Lance store, `plur1bus-engine ownerless-inventory --store <directory>` counts NULL and empty owner keys without reading memory content or writing anything. `strandedReminders` is the number of open reminders among them that are shown to nobody. `--store` can be given several times and the numbers are added up. Run it for every physical store, including old read namespaces. An absent owner column counts all rows. For historical repair, review the source turn's authenticated person and exact workspace against the row's original capture provenance. Keep rows without a unique proved mapping unchanged. Agent ownership or a local username alone cannot prove who made the capture.
 
 ### RE-D229 · Scoped jobs and private diaries
 
@@ -3750,9 +3750,23 @@ One scan of the table finds the cards that are near enough, the nearest 640 at m
 
 In `active` a card also counts only if the speaker's request could read it: alive, not forgotten, allowed by the ACL and kept by the origin check. What was just said can therefore always be found, and `skipped` does not tell of a card the speaker may not know. If the check cannot answer, the text is stored. **When a store is switched from `shadow` to `active`**, a text that `shadow` skipped because of a card without a chat cannot be found until it is said again.
 
-A reminder has a key of agent, workspace, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. In `shadow` a reminder with the same key counts from any chat, as before. In `active` the rule for cards applies to it.
+A reminder is not asked about its chat, see the next section.
 
 The normal store path finds duplicates by the same rule and proposes only cards for a merge that a fact of this request may be folded into. In `active` recall keeps the card of the asking chat of two that say nearly the same, wherever it ranked. `memory.propose` answers for a card that is held back as for one that does not exist, whatever text is proposed, and leaves no file, event or log line that a missing card would not leave.
+
+### Reminders and whose they are
+
+A reminder belongs to the person who made it. Capture stores agent, person and workspace with it, as with a card. Node stores no person, only the bare directory, and shows a due reminder to whoever asks first, in any chat. A request that proves no person makes no reminder; what was said is kept as a card, and the log says so.
+
+A due reminder comes up in the `reminder` block of a recall by its person in a direct chat: never for somebody else, never in a group, never for a speaker nobody can name. The chat it was made in does not matter, also in `active`, because only the person who made it can see it there. This exemption is the block's alone. The card with the same text follows the origin check like any other.
+
+A reminder comes up once. Recall marks it `presented` with `remindedAt`, as Node does, provided it is still as it was read. Recall does not wait for another change of the store: if the mark cannot be set at once, the reminder comes up again, and the log says so. A reminder shown while its webhook delivery is on the way counts as settled.
+
+The key of a reminder is made of agent, directory, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. It names no person, so capture also compares the person: the same reminder of two people is two.
+
+**Reminders without a person** come from Node and from earlier versions of this engine. One that says in which direct chat it was made comes up in that chat, which only one person has. Any other is shown to nobody. It is not deleted either: `reminder-dispatch` reports the number as `withoutPerson`, and `plur1bus 1staid check` warns in the row `engine.reminders`. Assigning them to a person is not part of this. Node does not find reminders made by this engine after a change back, because it looks for the bare directory.
+
+Neither engine runs `reminder-dispatch` on a schedule. Without it a reminder comes up the next time its person writes.
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 
