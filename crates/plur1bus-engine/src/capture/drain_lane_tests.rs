@@ -259,3 +259,32 @@ fn a_panicking_drain_does_not_stop_the_drains_behind_it() {
     finished(&base, "a", "q");
     assert_eq!(ran.load(SeqCst), 1);
 }
+
+/// Whoever waited for a drain that another one is merged into waits for both: the merged
+/// drain takes the first one's place, it does not finish it.
+#[test]
+fn a_reader_of_a_waiting_drain_waits_on_when_another_one_is_merged_into_it() {
+    let (lane, base) = (Arc::new(Lane::default()), base("merge-tickets"));
+    let started = Arc::new(AtomicUsize::new(0));
+    let (go, slow) = held(&started);
+    // The agent is busy with another person's drain, so this person's drains wait.
+    hand(&lane, &base, &owner("a", "q"), slow);
+    until("the first drain runs", || started.load(SeqCst) == 1);
+    let ran = Arc::new(AtomicUsize::new(0));
+    hand(&lane, &base, &owner("a", "p"), |_| {});
+    let (merging, into, ran_in) = (lane.clone(), base.clone(), ran.clone());
+    let merger = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        hand(&merging, &into, &owner("a", "p"), move |_| {
+            ran_in.fetch_add(1, SeqCst);
+        });
+    });
+    // This reader started before the merge: it knows of the first drain only.
+    let end = Instant::now() + Duration::from_millis(300);
+    assert!(matches!(wait(&base, "a", "p", end), Waited::Expired(_)));
+    merger.join().unwrap();
+    assert_eq!(ran.load(SeqCst), 0);
+    drop(go);
+    finished(&base, "a", "p");
+    assert_eq!(ran.load(SeqCst), 1);
+}

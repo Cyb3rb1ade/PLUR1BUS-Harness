@@ -118,9 +118,16 @@ impl JobBody for NeoDrain {
             }) => return Ok(JobReport::completed()),
             Err(error) => return Err(error.into()),
         };
-        EmbeddingDrain::bind(episodes, Some(self.provider.clone()))?
+        let drained = EmbeddingDrain::bind(episodes, Some(self.provider.clone()))?
             .drain_for_job(authority, &options, cancel)?;
-        Ok(JobReport::completed())
+        Ok(match drained {
+            Some(_) => JobReport::completed(),
+            // It did nothing, and what the other drain leaves is not known here.
+            None => JobReport {
+                outcome: JobOutcome::Skipped,
+                reason: Some("already_running".into()),
+            },
+        })
     }
 }
 

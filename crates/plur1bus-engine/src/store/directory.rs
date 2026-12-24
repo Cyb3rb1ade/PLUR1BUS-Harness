@@ -283,6 +283,16 @@ impl TrustedDirectory {
         self.assert_unchanged()
     }
 
+    /// Have the capture that runs on this thread sync this directory's entries before it
+    /// answers, if they owe that; outside a capture scope nothing, as before.
+    pub(crate) fn settle_entries(&self) -> Result<(), StoreError> {
+        #[cfg(unix)]
+        if super::durability::active() && super::durability::entries_owed(self.path()) {
+            return self.sync_entries_after_append(false);
+        }
+        Ok(())
+    }
+
     /// Restrict this explicitly selected state directory through its held handle on Unix.
     /// Windows retains the already verified directory DACL; this does not repair ancestors.
     pub(crate) fn restrict_private(&self) -> Result<(), StoreError> {
@@ -328,6 +338,8 @@ impl TrustedDirectory {
                 if error.kind() != std::io::ErrorKind::AlreadyExists {
                     return Err(io_error(error));
                 }
+            } else {
+                super::durability::entry_created(&self.physical);
             }
         }
         #[cfg(windows)]

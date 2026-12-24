@@ -159,6 +159,57 @@ fn a_revocation_during_the_enrichment_of_an_episode_publishes_nothing() {
     }
 }
 
+/// The enrichment has asked for the last time and is allowed; the owner switches capture off
+/// before the plan is prepared, or before it is published. Neither goes on.
+#[test]
+fn a_revocation_after_the_enrichment_of_an_episode_publishes_nothing() {
+    use crate::{
+        capture::emotion_pool::EmotionalPool,
+        neo::episode_store::{EpisodeStore, PUBLISHING},
+    };
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+    for revoked_at in ["never", "prepare", "publish"] {
+        let f = fixture();
+        let narrator = Arc::new(Narrator {
+            revokes: None,
+            calls: Default::default(),
+        });
+        let mood = Arc::new(EmotionalPool::new(f.host.clone(), json!({})));
+        let episodes = EpisodeStore::open(f._root.path(), f.host.clone(), f.policy.clone(), mood)
+            .unwrap()
+            .with_narrative(narrator.clone());
+        let turn: TurnRecord = serde_json::from_value(json!({
+            "agentId":"agent","principal":f.principal,"agent":f.agent,"runId":"run",
+            "sessionKey":"session","incognito":false,"messages":[
+                {"role":"user","content":"The release planning meeting takes place every Thursday morning."},
+                {"role":"assistant","content":"The team records technical decisions in the project documentation."},
+                {"role":"user","content":"Every new service requires a documented recovery procedure."}
+            ]}))
+        .unwrap();
+        let policy = f.policy.clone();
+        PUBLISHING.set(Some(Box::new(move |step| {
+            if step == revoked_at {
+                policy.off.store(true, SeqCst);
+            }
+        })));
+        let capture = crate::store::durability::Capture::begin();
+        let result = episodes.process(&turn, &f.binding.ctx, &Cancel::never());
+        drop(capture);
+        PUBLISHING.set(None);
+        assert_eq!(
+            result.is_err(),
+            revoked_at != "never",
+            "{revoked_at}: {result:?}"
+        );
+        assert_eq!(narrator.calls.load(SeqCst), 1);
+        let published = std::fs::read_to_string(f.dir.path().join("episodes.jsonl"))
+            .unwrap_or_default()
+            .contains("A told title");
+        assert_eq!(published, revoked_at == "never", "{revoked_at}");
+    }
+}
+
 fn row(f: &Fixture, id: &str) -> Json {
     let mut row = object(vec![
         ("id", text(id)),
