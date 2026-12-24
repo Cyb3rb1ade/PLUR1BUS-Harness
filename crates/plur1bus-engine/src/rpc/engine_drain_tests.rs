@@ -468,6 +468,34 @@ fn a_recall_right_after_the_answer_waits_for_the_drain_and_reads_after_it() {
     engine.close(None).unwrap();
 }
 
+/// The rule itself, without a clock: a quarter of the soft budget, never more than 100 ms.
+#[test]
+fn the_patience_for_a_drain_is_a_quarter_of_the_soft_budget_and_at_most_100_ms() {
+    use crate::{recall::budget::RecallBudget, rpc::engine::engine_recall::drain_patience};
+    for (soft_ms, micros) in [
+        (0.0, 0),
+        (40.0, 10_000),
+        (200.0, 50_000),
+        (399.0, 99_750),
+        (400.0, 100_000),
+        (401.0, 100_000),
+        (1e12, 100_000),
+        (f64::MAX, 100_000),
+    ] {
+        assert_eq!(
+            drain_patience(soft_ms),
+            Duration::from_micros(micros),
+            "{soft_ms}"
+        );
+    }
+    let unasked = RecallBudget::resolve(&json!({}), &json!({}));
+    assert_eq!(
+        drain_patience(unasked.soft_ms),
+        Duration::from_millis(100),
+        "without a budget"
+    );
+}
+
 #[test]
 fn a_drain_past_the_recalls_patience_is_noted_and_the_recall_goes_on() {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
@@ -481,20 +509,24 @@ fn a_drain_past_the_recalls_patience_is_noted_and_the_recall_goes_on() {
     let recalled = methods::dispatch(
         &engine,
         "engine.recall",
-        &recall_params(root, Some(json!({"softMs":40,"hardMs":10000}))),
+        &recall_params(root, Some(json!({"softMs":60_000,"hardMs":120_000}))),
         &Cancel::never(),
     );
     let elapsed = started.elapsed();
     drain_lane::gate(&base(root), None);
-    // No error: the wait ends with a quarter of the soft budget and is noted in the timing.
+    // No error: the wait ends and is noted in the timing, and the recall goes on.
     let recalled = recalled.unwrap();
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    let patience = engine_recall::drain_patience(60_000.0);
+    assert!(elapsed >= patience, "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert_eq!(recalled["degraded"], Value::Null, "{recalled}");
     assert!(drain_phase(&recalled, "errors").is_some(), "{recalled}");
     let waited = drain_phase(&recalled, "completed").unwrap_or_else(|| panic!("{recalled}"));
-    assert!(
-        (10.0..40.0).contains(&waited["ms"].as_f64().unwrap()),
-        "{recalled}"
-    );
+    // Half the patience as the floor: its end is set a moment before the wait is timed. A
+    // quarter of this budget would be 15 s, so the upper bound also shows the 100 ms limit.
+    let least = patience.as_secs_f64() * 1000.0;
+    let ms = waited["ms"].as_f64().unwrap();
+    assert!(ms >= least / 2.0 && ms < least + 5_000.0, "{recalled}");
     drained(root);
     assert!(pending(root).is_empty());
     engine.close(None).unwrap();
@@ -607,4 +639,361 @@ fn a_drain_lost_after_the_answer_is_caught_up_exactly_once() {
     // The lost capture's own turn stays exactly once (no replay of an answered capture).
     assert_eq!(rows(root, "agent").len(), 6);
     engine.close(None).unwrap();
+}
+
+/// Delete every card of this turn, as its owner would.
+fn forget_cards(engine: &ProcessEngine, root: &Path, turn: &TurnRecord) -> Vec<MemoryRow> {
+    let caller = serde_json::to_value(turn).unwrap();
+    let cards: Vec<_> = rows(root, "agent")
+        .into_iter()
+        .filter(|card| turn.messages.iter().any(|said| said.content == card.text))
+        .collect();
+    assert_eq!(cards.len(), turn.messages.len());
+    for card in &cards {
+        let request = json!({"id":card.id,"p":caller["principal"],"a":caller["agent"]});
+        methods::dispatch(engine, "engine.memory.forget", &request, &Cancel::never()).unwrap();
+    }
+    cards
+}
+
+/// The IDs of the turn rows with one of these texts, and the IDs that have a vector.
+fn turns_and_vectors(root: &Path, texts: &[MemoryRow]) -> (Vec<String>, Vec<String>) {
+    let turns = fs::read_to_string(find(root, "turn-journal.jsonl").unwrap())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| texts.iter().any(|card| row["content"] == card.text))
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    let index: Value =
+        serde_json::from_slice(&fs::read(find(root, "vector-index.json").unwrap()).unwrap())
+            .unwrap();
+    let vectors = index["entries"].as_object().unwrap().keys().cloned();
+    (turns, vectors.collect())
+}
+
+/// `engine.memory.forget` deletes a card and leaves the Neo journals alone. The drain asks its
+/// record: before the drain starts, and while the text is with the provider.
+#[test]
+fn a_deleted_card_gets_no_neo_vector() {
+    for during in [false, true] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let engine = open(drain_host(root));
+        let subject = format!("deleted-{during}");
+        let turn = about(root, "agent", "owner-a", &subject);
+        let (handed, go) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(!during)),
+        );
+        let (seen, gate) = (handed.clone(), go.clone());
+        // The user's whole message, not what Neo may have derived from it.
+        let _hook = EmbedHook::on(&turn.messages[0].content.clone(), move |by, cancel| {
+            if by == Handed::Drain {
+                seen.fetch_add(1, SeqCst);
+                while !gate.load(SeqCst) && !cancel.is_cancelled() {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        drain_lane::gate(&base(root), Some(false));
+        assert_eq!(capture(&engine, turn.clone())["stored"], 2);
+        if during {
+            drain_lane::gate(&base(root), None);
+            let end = Instant::now() + Duration::from_secs(20);
+            while handed.load(SeqCst) == 0 {
+                assert!(Instant::now() < end, "no drain runs");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let cards = forget_cards(&engine, root, &turn);
+        drain_lane::gate(&base(root), None);
+        go.store(true, SeqCst);
+        drained(root);
+        let after = about(root, "agent", "owner-a", "kept");
+        assert_eq!(capture(&engine, after)["stored"], 2);
+        drained(root);
+        assert_eq!(handed.load(SeqCst), usize::from(during));
+        assert!(pending(root).is_empty(), "{:?}", queue(root));
+        let (turns, vectors) = turns_and_vectors(root, &cards);
+        assert_eq!(turns.len(), 2);
+        assert!(!vectors.is_empty());
+        assert!(!turns.iter().any(|id| vectors.contains(id)), "{vectors:?}");
+        engine.close(None).unwrap();
+    }
+}
+
+/// A record of deletions that cannot be read lets no text out.
+#[test]
+fn an_unreadable_record_of_deletions_stops_the_drain() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(drain_host(root));
+    let handed = Arc::new(AtomicUsize::new(0));
+    let seen = handed.clone();
+    let _hook = EmbedHook::on("unread-record", move |by, _| {
+        seen.fetch_add(usize::from(by == Handed::Drain), SeqCst);
+    });
+    drain_lane::gate(&base(root), Some(false));
+    let turn = about(root, "agent", "owner-a", "unread-record");
+    assert_eq!(capture(&engine, turn)["stored"], 2);
+    let registry = crate::store::tombstone::TombstoneRegistry::new(&base(root), "agent").unwrap();
+    let record = registry.path();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(record, "{}\n").unwrap();
+    drain_lane::gate(&base(root), None);
+    drained(root);
+    assert_eq!(handed.load(SeqCst), 0);
+    assert!(!pending(root).is_empty());
+    fs::remove_file(record).unwrap();
+    let next = capture(&engine, about(root, "agent", "owner-a", "read-again"));
+    assert_eq!(next["stored"], 2);
+    drained(root);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    engine.close(None).unwrap();
+}
+
+/// The provider does not come back to a drain. The next capture of the same person stores
+/// its turn with everything Neo keeps of it and answers, long before the time for which it
+/// would wait for the workspace.
+#[test]
+fn a_capture_beside_a_hanging_drain_does_not_wait_for_it() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(drain_host(root));
+    let (go, hangs) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (gate, seen) = (go.clone(), hangs.clone());
+    let _hook = EmbedHook::on("hanging-provider", move |by, cancel| {
+        while by == Handed::Drain && !gate.load(SeqCst) && !cancel.is_cancelled() {
+            seen.store(true, SeqCst);
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let first = capture(&engine, about(root, "agent", "owner-a", "hanging-provider"));
+    assert_eq!(first["stored"], 2);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !hangs.load(SeqCst) {
+        assert!(Instant::now() < end, "no drain runs");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let of_first = pending(root).len();
+    let started = Instant::now();
+    let second = capture(&engine, about(root, "agent", "owner-a", "next-turn"));
+    let waited = started.elapsed();
+    assert_eq!(second["stored"], 2, "{second}");
+    // The Neo budget, for which it waited before, is twenty seconds.
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    assert_eq!(pending_admissions(root), 0);
+    assert!(pending(root).len() > of_first);
+    let journal = find(root, "turn-journal.jsonl").unwrap();
+    assert!(fs::read_to_string(journal).unwrap().contains("next-turn"));
+    go.store(true, SeqCst);
+    drained(root);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    assert!(done_rows(root).values().all(|(count, _)| *count == 1));
+    engine.close(None).unwrap();
+}
+
+/// A card is deleted while its turn's text is with the provider, and the same text is captured
+/// again before the provider is back. Neither turn gets a vector, no card comes back, and the
+/// first entry hears nothing of the drain that had handed it out.
+#[test]
+fn a_text_deleted_and_captured_again_beside_a_drain_stays_deleted() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(drain_host(root));
+    let turn = about(root, "agent", "owner-a", "deleted-and-said-again");
+    let (handed, go) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (seen, gate) = (handed.clone(), go.clone());
+    let _hook = EmbedHook::on(&turn.messages[0].content.clone(), move |by, cancel| {
+        if by == Handed::Drain {
+            seen.fetch_add(1, SeqCst);
+            while !gate.load(SeqCst) && !cancel.is_cancelled() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+    assert_eq!(capture(&engine, turn.clone())["stored"], 2);
+    let end = Instant::now() + Duration::from_secs(20);
+    while handed.load(SeqCst) == 0 {
+        assert!(Instant::now() < end, "no drain runs");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let cards = forget_cards(&engine, root, &turn);
+    let mut again = serde_json::to_value(&turn).unwrap();
+    again["runId"] = json!("run-again");
+    again["sessionKey"] = json!("agent:agent:again");
+    let again = capture(&engine, serde_json::from_value(again).unwrap());
+    assert_eq!(again["stored"], 0, "{again}");
+    go.store(true, SeqCst);
+    drained(root);
+    let after = about(root, "agent", "owner-a", "kept-beside");
+    assert_eq!(capture(&engine, after)["stored"], 2);
+    drained(root);
+    assert_eq!(handed.load(SeqCst), 1);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    let (turns, vectors) = turns_and_vectors(root, &cards);
+    assert!(turns.len() > 2, "{turns:?}");
+    assert!(!vectors.is_empty());
+    assert!(!turns.iter().any(|id| vectors.contains(id)), "{vectors:?}");
+    for card in rows(root, "agent") {
+        let gone = cards.iter().any(|gone| gone.text == card.text);
+        assert!(!gone || card.status == "deleted", "{card:?}");
+    }
+    engine.close(None).unwrap();
+}
+
+/// The child: its provider never comes back, and the process dies in that call.
+#[test]
+fn embedding_abort_child() {
+    let Some(root) = std::env::var_os("PLUR1BUS_RX_EMBEDDING_ABORT_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let engine = open(drain_host(&root));
+    let _hook = EmbedHook::on("abort-in-drain", |by, _| {
+        if by == Handed::Drain {
+            std::process::abort();
+        }
+    });
+    capture(&engine, about(&root, "agent", "owner-a", "abort-in-drain"));
+    thread::sleep(Duration::from_secs(30));
+    fs::write(root.join("survived"), b"").unwrap();
+}
+
+/// A process dies with the drain's lease in its hands. The next one gets it at once.
+#[test]
+fn a_drain_lease_ends_with_its_process() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "rpc::engine::capture_tests::drain::embedding_abort_child",
+            "--nocapture",
+        ])
+        .env("PLUR1BUS_RX_EMBEDDING_ABORT_ROOT", root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    assert!(!root.join("survived").exists());
+    let lost = pending(root);
+    assert!(!lost.is_empty());
+    let engine = open(drain_host(root));
+    let next = capture(&engine, about(root, "agent", "owner-a", "after-abort"));
+    assert_eq!(next["stored"], 2, "{next}");
+    drained(root);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    let done = done_rows(root);
+    for id in &lost {
+        assert_eq!(done.get(id).map(|(count, _)| *count), Some(1), "{id}");
+    }
+    engine.close(None).unwrap();
+}
+
+/// The drain job behind another drain: it waits a moment for it and works then, and says so
+/// when the other one does not end. A run that did nothing must not read `completed`.
+#[test]
+fn a_drain_job_waits_for_another_drain_or_says_that_it_was_left_out() {
+    use crate::{
+        context::RouteVocabulary,
+        contract::{JobName, JobOutcome},
+        jobs::authority::JobAuthority,
+        store::{directory::TrustedDirectory, kernel_lease},
+    };
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["neo"]["agentEndBudgetMs"] = json!(1000);
+    host.set_config(serde_json::from_value(config).unwrap());
+    let engine = open(host.clone());
+    // The capture's own drain stays behind the gate.
+    drain_lane::gate(&base(root), Some(false));
+    let turn = about(root, "agent", "owner-a", "job");
+    capture(&engine, turn.clone());
+    let open_entries = pending(root).len();
+    assert!(open_entries > 0);
+    let queue_file = find(root, "embedding-queue.jsonl").unwrap();
+    let leases = queue_file.with_file_name(".native-capture-leases");
+    let leases = TrustedDirectory::open(&leases).unwrap();
+    let run = || {
+        let authority = JobAuthority::from_host(
+            host.as_ref(),
+            JobName::EmbeddingDrain,
+            &turn.agent_id,
+            turn.principal.clone(),
+            serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
+            RouteVocabulary::shared(),
+        )
+        .unwrap();
+        let options = serde_json::from_value(json!({"trigger":"cron"})).unwrap();
+        engine
+            .run_authorized_job(authority, options, &Cancel::never())
+            .unwrap()
+    };
+    let other = kernel_lease::try_acquire(&leases, "embedding-drain")
+        .unwrap()
+        .unwrap();
+    let left_out = run();
+    assert_eq!(left_out.outcome, JobOutcome::Skipped);
+    assert_eq!(left_out.reason.as_deref(), Some("already_running"));
+    assert_eq!(pending(root).len(), open_entries);
+    let ends = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(other);
+    });
+    let done = run();
+    ends.join().unwrap();
+    assert_eq!((done.outcome, done.reason), (JobOutcome::Completed, None));
+    assert!(pending(root).is_empty());
+    drain_lane::gate(&base(root), None);
+    engine.close(None).unwrap();
+}
+
+/// Warm-up and the recall comparison read the same vectors as a recall and wait for the
+/// capture's drain as well.
+#[test]
+fn warm_up_and_comparison_wait_for_the_drain_too() {
+    for reader in ["warm-up", "comparison"] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let engine = open(drain_host(root));
+        drain_lane::set_patience(&base(root), Duration::from_secs(60));
+        drain_lane::gate(&base(root), Some(false));
+        let turn = about(root, "agent", "owner-a", reader);
+        assert_eq!(capture(&engine, turn)["stored"], 2, "{reader}");
+        assert!(!pending(root).is_empty(), "{reader}");
+        let release = base(root);
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drain_lane::gate(&release, None);
+        });
+        let budget = json!({"softMs":30_000,"hardMs":60_000});
+        let mut params = recall_params(root, Some(budget));
+        if reader == "warm-up" {
+            params["query"]["warmOnly"] = json!(true);
+            let recalled = recall(&engine, &params);
+            assert!(drain_phase(&recalled, "completed").is_some(), "{recalled}");
+        } else {
+            let query = serde_json::from_value(params["query"].clone()).unwrap();
+            let options = serde_json::from_value(params["options"].clone()).unwrap();
+            engine
+                .compare_recall(&query, &options, &Cancel::never())
+                .unwrap();
+        }
+        // Read after the drain: nothing of it is pending any more.
+        let left = pending(root);
+        releaser.join().unwrap();
+        assert!(left.is_empty(), "{reader}: {left:?}");
+        engine.close(None).unwrap();
+    }
 }

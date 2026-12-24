@@ -61,6 +61,14 @@ macro_rules! layouts {
                 not_promoted(LAYOUT);
             }
             #[test]
+            fn a_promoted_section_of_a_forgotten_card_is_not_recalled() {
+                promoted_section_withheld(LAYOUT);
+            }
+            #[test]
+            fn a_copy_forgotten_by_one_agent_is_not_recalled_by_another() {
+                shared_workspace_copy_withheld(LAYOUT);
+            }
+            #[test]
             fn the_pooled_store_refuses_a_forgotten_text() {
                 refused_by_the_pooled_store(LAYOUT);
             }
@@ -109,7 +117,9 @@ fn host(root: &Path, config: &Value) -> Arc<FakeHost> {
     ));
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    host.set_workspace(&"agent".parse().unwrap(), workspace);
+    host.set_workspace(&"agent".parse().unwrap(), workspace.clone());
+    // A second agent of the same workspace.
+    host.set_workspace(&"peer".parse().unwrap(), workspace);
     host.set_now_ms(1_768_305_600_000);
     host
 }
@@ -341,6 +351,105 @@ fn not_promoted(layout: Layout) {
     assert_eq!(promoted["items"][0]["reason"], "not-found", "{promoted}");
     let knowledge = f.root.join("workspace/memory/KNOWLEDGE.md");
     assert!(!knowledge.exists() || !std::fs::read_to_string(knowledge).unwrap().contains(SECRET));
+    f.engine.close(None).unwrap();
+}
+
+/// `memory/KNOWLEDGE.md` keeps the copy that promotion wrote. Recall withholds it once the card
+/// is forgotten, also from the cached sections, and leaves the file to its owner.
+fn promoted_section_withheld(layout: Layout) {
+    const BY_HAND: &str = "The release checklist is pinned to the shared board by hand.";
+    const BELOW: &str = "A note typed by hand below the promoted card remains readable.";
+    let f = Fixture::with(layout, &json!({"neo":{},"schicht15":{"enabled":true}}));
+    f.capture("run-1", &said(OTHER));
+    let mut row = f.rows(OTHER).remove(0);
+    row.id = PROMOTED_ID.into();
+    row.text = SECRET.into();
+    row.summary = SECRET.into();
+    row.importance_status = String::new();
+    f.store().upsert(&[row]).unwrap();
+    let mut request = f.owner();
+    request["req"] = json!({"ids":[PROMOTED_ID]});
+    let promoted = f.call("engine.memory.promote", &request).unwrap();
+    assert_eq!(promoted["items"][0]["outcome"], "promoted", "{promoted}");
+
+    let knowledge = f.root.join("workspace/memory/KNOWLEDGE.md");
+    let mut content = std::fs::read_to_string(&knowledge).unwrap();
+    content.push_str(&format!("\n{BELOW}\n\n## Release · board\n\n{BY_HAND}\n"));
+    std::fs::write(&knowledge, &content).unwrap();
+
+    let owner = f.owner();
+    let recall = || {
+        let params = json!({"query":{"query":"Which labels does the archive project use?",
+            "principal":owner["p"],"agent":owner["a"]},"options":{"reranker":"off"}});
+        f.call("engine.recall", &params).unwrap().to_string()
+    };
+    let heading = format!("· {PROMOTED_ID}");
+    let before = recall();
+    assert!(before.contains(&heading), "{before}");
+    let cache = f
+        .root
+        .join("workspace/.adaptive-learning/knowledge-cache.json");
+    let cached = std::fs::read(&cache).unwrap();
+
+    f.forget(PROMOTED_ID);
+    let after = recall();
+    assert!(!after.contains("for completed builds"), "{after}");
+    assert!(after.contains(BELOW), "{after}");
+    assert!(after.contains(BY_HAND), "{after}");
+    assert_eq!(std::fs::read_to_string(&knowledge).unwrap(), content);
+    assert_eq!(std::fs::read(&cache).unwrap(), cached);
+    f.engine.close(None).unwrap();
+}
+
+/// `memory/KNOWLEDGE.md` belongs to the workspace: the registry of every agent counts, and one
+/// that cannot be read withholds the copy without failing the recall.
+fn shared_workspace_copy_withheld(layout: Layout) {
+    const BY_HAND: &str = "The release checklist is pinned to the shared board by hand.";
+    let f = Fixture::with(layout, &json!({"neo":{},"schicht15":{"enabled":true}}));
+    f.capture("run-1", &said(OTHER));
+    let mut row = f.rows(OTHER).remove(0);
+    row.id = PROMOTED_ID.into();
+    row.text = SECRET.into();
+    row.summary = SECRET.into();
+    row.importance_status = String::new();
+    f.store().upsert(&[row]).unwrap();
+    let mut request = f.owner();
+    request["req"] = json!({"ids":[PROMOTED_ID]});
+    let promoted = f.call("engine.memory.promote", &request).unwrap();
+    assert_eq!(promoted["items"][0]["outcome"], "promoted", "{promoted}");
+    let knowledge = f.root.join("workspace/memory/KNOWLEDGE.md");
+    let mut content = std::fs::read_to_string(&knowledge).unwrap();
+    content.push_str(&format!("\n## Release · board\n\n{BY_HAND}\n"));
+    std::fs::write(&knowledge, &content).unwrap();
+
+    let peer = || {
+        let mut principal = caller()["p"].clone();
+        principal["agentId"] = json!("peer");
+        let params = json!({"query":{"query":"Which labels does the archive project use?",
+            "principal":principal,"agent":caller()["a"]},"options":{"reranker":"off"}});
+        let result = f.call("engine.recall", &params).unwrap().to_string();
+        assert!(result.contains(BY_HAND), "{result}");
+        result
+    };
+    let before = peer();
+    assert!(before.contains("for completed builds"), "{before}");
+
+    let registries = f
+        .root
+        .join(layout.base)
+        .parent()
+        .unwrap()
+        .join("_tombstones");
+    std::fs::create_dir_all(&registries).unwrap();
+    let third = registries.join("third.jsonl");
+    std::fs::write(&third, "not json\n").unwrap();
+    let unreadable = peer();
+    assert!(!unreadable.contains("for completed builds"), "{unreadable}");
+    std::fs::remove_file(&third).unwrap();
+
+    f.forget(PROMOTED_ID);
+    let after = peer();
+    assert!(!after.contains("for completed builds"), "{after}");
     f.engine.close(None).unwrap();
 }
 

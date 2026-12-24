@@ -109,10 +109,10 @@ pub fn search_canonical(
         workspace,
         query_vector,
         embedder,
-        min_score,
-        top_n,
+        (min_score, top_n),
         persist,
         &Cancel::never(),
+        None,
     )
 }
 
@@ -120,17 +120,55 @@ pub(crate) fn search_canonical_with_cancel(
     workspace: &Path,
     query_vector: &[f32],
     embedder: &dyn EmbeddingProvider,
-    min_score: f64,
-    top_n: usize,
+    (min_score, top_n): (f64, usize),
     persist: bool,
     cancel: &Cancel,
+    forgotten: Option<(&super::tombstone_mask::TombstoneMask, &str)>,
 ) -> Vec<CanonicalHit> {
-    rank(
-        knowledge_chunks(workspace, embedder, persist, cancel),
-        query_vector,
-        min_score,
-        top_n,
-    )
+    let mut chunks = knowledge_chunks(workspace, embedder, persist, cancel);
+    // Applied to what was read or cached: a later forget does not touch the file's mtime.
+    if let Some((mask, agent)) = forgotten {
+        chunks = chunks
+            .into_iter()
+            .filter_map(|chunk| without_forgotten_copy(chunk, mask, agent))
+            .collect();
+    }
+    rank(chunks, query_vector, min_score, top_n)
+}
+
+/// Promotion copies a card below `## {date} · {id}` as a block quote. Once the card is
+/// forgotten by any agent of the workspace, only what was written below that quote remains. A
+/// registry that cannot be read withholds the copy.
+fn without_forgotten_copy(
+    mut chunk: Chunk,
+    mask: &super::tombstone_mask::TombstoneMask,
+    agent: &str,
+) -> Option<Chunk> {
+    let Some(id) = chunk
+        .heading
+        .split_once(" · ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+    else {
+        return Some(chunk);
+    };
+    if mask.masks_card(id, agent).is_ok_and(|masked| !masked) {
+        return Some(chunk);
+    }
+    let (heading, body) = chunk.text.split_once('\n')?;
+    let below = body
+        .split('\n')
+        .skip_while(|line| line.trim().is_empty())
+        .skip_while(|line| line.starts_with('>'))
+        // The marker of the next promotion stands above its heading, so it ends up here.
+        .filter(|line| !line.starts_with("<!-- plur1bus-promotion:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if below.trim().is_empty() {
+        return None;
+    }
+    chunk.text = format!("{heading}\n\n{}\n", below.trim_matches('\n'));
+    Some(chunk)
 }
 
 pub(crate) fn search_private(
@@ -400,5 +438,51 @@ fn push_section(sections: &mut Vec<KnowledgeSection>, section: Option<KnowledgeS
     };
     if section.text.trim().chars().count() > 30 {
         sections.push(section);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "isolated fixture errors are fatal")]
+
+    use super::*;
+    use crate::recall::tombstone_mask::TombstoneMask;
+
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn chunk(heading: &str, body: &str) -> Chunk {
+        Chunk {
+            mtime: 0,
+            heading: heading.into(),
+            text: format!("## {heading}\n{body}"),
+            vector: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_unreadable_registry_withholds_the_copy_and_nothing_else() {
+        let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let base = temp.path().join("db");
+        let registry = temp.path().join("_tombstones");
+        fs::create_dir_all(&registry).unwrap();
+        fs::write(registry.join("agent.jsonl"), "not json\n").unwrap();
+        let mask = TombstoneMask::new(&base);
+        assert!(mask.masks_card(ID, "agent").is_err());
+
+        let promoted = format!("2026-01-13 · {ID}");
+        let keep = |heading: &str, body: &str| {
+            without_forgotten_copy(chunk(heading, body), &mask, "agent").map(|chunk| chunk.text)
+        };
+        assert_eq!(keep(&promoted, "\n> copied card text\n\n"), None);
+        assert_eq!(
+            keep(&promoted, "\n> copied card text\n\ntyped by hand\n"),
+            Some(format!("## {promoted}\n\ntyped by hand\n"))
+        );
+        for heading in ["Release · board", "Release checklist"] {
+            assert_eq!(
+                keep(heading, "\n> a quote typed by hand\n"),
+                Some(format!("## {heading}\n\n> a quote typed by hand\n"))
+            );
+        }
     }
 }

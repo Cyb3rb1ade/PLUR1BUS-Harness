@@ -238,3 +238,108 @@ fn a_tail_cut_inside_a_capture_is_durable_before_the_answer() {
     capture.finish().unwrap();
     assert_eq!(probe.counts().get("full-file"), Some(&1));
 }
+
+/// A directory stays owed until a full sync of it succeeded: after a scope that failed or
+/// never got to its end, and when a process meets files it did not create.
+#[test]
+fn a_directory_is_synced_until_that_succeeded_once() {
+    use crate::{store::directory::TrustedDirectory, text::json::parse_json};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    // What a process before this one left, synced or not.
+    std::fs::write(root.join("journal.jsonl"), "{\"id\":\"a\"}\n").unwrap();
+    let directory = TrustedDirectory::open(&root).unwrap();
+    let row = parse_json("{\"id\":\"b\"}").unwrap();
+    // How many full syncs of the directory a publication into `name` ends with.
+    let publish = |name: &str, end: &str| {
+        let probe = Probe::start(&root);
+        crate::store::durability_probe::fail_full_syncs(&root, usize::from(end == "fails"));
+        let capture = Capture::begin();
+        let published = directory.publish_jsonl(|publication| {
+            publication.append(name, &row, 1024)?;
+            if end == "stops" {
+                return Err(StoreError::Unavailable.into());
+            }
+            Ok(())
+        });
+        assert_eq!(published.is_err(), end == "stops");
+        if end != "dies" {
+            assert_eq!(capture.finish().is_err(), end == "fails");
+        }
+        probe.counts().get("full-directory").copied().unwrap_or(0)
+    };
+    assert_eq!(publish("journal.jsonl", "well"), 1);
+    assert_eq!(publish("journal.jsonl", "well"), 0);
+    for (n, end) in ["fails", "stops", "dies"].into_iter().enumerate() {
+        let name = format!("new-{n}.jsonl");
+        assert_eq!(publish(&name, end), 0, "{end}");
+        assert_eq!(publish(&name, "well"), 1, "{end}");
+        assert_eq!(publish(&name, "well"), 0, "{end}");
+    }
+}
+
+/// What is created while a directory is being synced is not covered by that sync.
+#[test]
+fn an_entry_created_during_a_directory_sync_stays_owed() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let dir = File::open(&root).unwrap();
+    let probe = Probe::start(&root);
+    let created = root.clone();
+    probe.after_sync("append-directory", move || super::entry_created(&created));
+    sync_directory(&dir, &root, true, "append-directory").unwrap();
+    assert!(super::entries_owed(&root));
+    sync_directory(&dir, &root, false, "append-directory").unwrap();
+    assert!(!super::entries_owed(&root));
+}
+
+/// The file that was synced is the one its name leads to afterwards.
+#[test]
+fn a_file_that_is_replaced_while_it_is_synced_is_refused() {
+    use crate::store::directory::TrustedDirectory;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let path = root.join("journal.jsonl");
+    std::fs::write(&path, "{}\n").unwrap();
+    let directory = TrustedDirectory::open(&root).unwrap();
+    let probe = Probe::start(&path);
+    let replaced = path.clone();
+    probe.after_sync("append-file", move || {
+        let copy = replaced.with_extension("copy");
+        std::fs::copy(&replaced, &copy).unwrap();
+        std::fs::rename(&copy, &replaced).unwrap();
+    });
+    assert!(matches!(
+        directory.sync_existing_file("journal.jsonl"),
+        Err(StoreError::UntrustedPath)
+    ));
+    directory.sync_existing_file("journal.jsonl").unwrap();
+}
+
+/// Syncing needs neither write access nor the only name of a file, but it needs the file.
+#[test]
+fn an_existing_file_is_synced_without_write_access() {
+    use crate::store::directory::TrustedDirectory;
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let path = root.join("journal.jsonl");
+    std::fs::write(&path, "{}\n").unwrap();
+    std::fs::hard_link(&path, root.join("second")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    std::os::unix::fs::symlink(&path, root.join("link")).unwrap();
+    std::fs::create_dir(root.join("folder")).unwrap();
+    let directory = TrustedDirectory::open(&root).unwrap();
+    let probe = Probe::start(&root);
+    directory.sync_existing_file("journal.jsonl").unwrap();
+    assert_eq!(probe.counts().get("append-file"), Some(&1));
+    for name in ["link", "folder", "missing"] {
+        assert!(directory.sync_existing_file(name).is_err(), "{name}");
+    }
+    assert_eq!(probe.counts().get("append-file"), Some(&1));
+    // An append still refuses such a file.
+    let row = crate::text::json::parse_json("{}").unwrap();
+    assert!(directory
+        .append_jsonl_durable("journal.jsonl", &row, 1024)
+        .is_err());
+}

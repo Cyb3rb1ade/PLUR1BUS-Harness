@@ -290,9 +290,16 @@ const DRAIN_WAIT: &str = "neo-drain-wait";
 /// How long a reader waits for drains at most, whatever its budget is.
 const DRAIN_PATIENCE_MS: f64 = 100.0;
 
+/// How long a reader with this soft budget waits for drains: a quarter of it, never more
+/// than [`DRAIN_PATIENCE_MS`].
+pub(super) fn drain_patience(soft_ms: f64) -> std::time::Duration {
+    let patience = (soft_ms / 4.0).clamp(0.0, DRAIN_PATIENCE_MS);
+    std::time::Duration::from_secs_f64(patience / 1000.0)
+}
+
 /// RS1c (R-CAP-9): a capture answers before its Neo embedding drain. A reader first waits a
-/// moment for the drains of its own agent and person that are still pending: a quarter of
-/// its soft budget, never more than [`DRAIN_PATIENCE_MS`]. What was captured last is then
+/// moment for the drains of its own agent and person that are still pending
+/// ([`drain_patience`] of its soft budget). What was captured last is then
 /// usually embedded. The wait is not taken from the soft budget, so it costs no stage; the
 /// caller's hard limit stays. A drain that outlasts it is noted in the timing (a failed
 /// `neo-drain-wait` phase) and in the log, and the reader goes on without it.
@@ -305,8 +312,7 @@ pub(super) fn await_drains(
     if raw["neo"]["enabled"] == false {
         return None;
     }
-    let patience = (control.timer.soft_budget_ms() / 4.0).clamp(0.0, DRAIN_PATIENCE_MS);
-    let mut patience = std::time::Duration::from_secs_f64(patience / 1000.0);
+    let mut patience = drain_patience(control.timer.soft_budget_ms());
     #[cfg(test)]
     if let Some(chosen) = drain_lane::patience(base) {
         patience = chosen;
