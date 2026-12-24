@@ -301,21 +301,28 @@ fn the_decision_cache_is_dropped_on_invalidate() {
 
 #[test]
 fn one_deadline_covers_the_whole_call_including_redirects() {
-    let destination = Stub::new(200, "", "late", Duration::from_millis(80));
+    // Each hop answers within the deadline and the two together do not: a deadline that started again
+    // at the redirect would return the late body. Seconds apart, so that a paused machine changes nothing.
+    const BUDGET: Duration = Duration::from_secs(8);
+    const FIRST_HOP: Duration = Duration::from_secs(2);
+    const SECOND_HOP: Duration = Duration::from_secs(7);
+    let destination = Stub::new(200, "", "late", SECOND_HOP);
     let redirect = Stub::new(
         307,
         &format!("Location: {}\r\n", destination.url("/")),
         "",
-        Duration::from_millis(70),
+        FIRST_HOP,
     );
     let gate = Gate::local();
     let client = GuardedClient::new(&gate, local_lookup());
     assert_eq!(
-        client.request(
-            HttpRequest::get(redirect.url("/")),
-            Instant::now() + Duration::from_millis(110)
-        ),
+        client.request(HttpRequest::get(redirect.url("/")), Instant::now() + BUDGET),
         Err(TransportError::Timeout)
+    );
+    assert_eq!(
+        destination.requests.lock().unwrap().len(),
+        1,
+        "the call expired before it followed the redirect"
     );
 }
 

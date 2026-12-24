@@ -61,6 +61,10 @@ Ablehnungen nutzen die geschlossenen Fehlercodes; der `reason` nennt die angewan
 - `E_DENIED` mit reason `local-only`: Der Modell-, Embedding- oder Reranker-Endpunkt ist nicht lokal, während „Nur lokale Modelle“ gilt. Wähle ein lokales Modell, trage deinen eigenen Server in `privacy.localEndpoints` ein oder schalte den Schalter aus.
 - `E_DENIED` mit reason `egress-denied`: Die Egress-Regeln haben beim Start einen Endpunkt der Memory-Engine abgelehnt (zum Beispiel einen entfernten Embedding-Host). Trage den Host in `egress.allowHosts` ein; Loopback braucht zusätzlich `egress.allowLoopback`.
 
+## Vergessen
+
+Vergessen ist kein Löschen. Die Karte wird nicht mehr verwendet, und derselbe Wortlaut wird nicht erneut gespeichert. Der Text bleibt in der Datenbank, in einem Archiv, im Chatverlauf und in Backups. Der Inhalt kann auch wieder auftauchen, zum Beispiel aus Träumen oder aus der Wissensdatei. Mehr dazu: [erinnerungen.md](erinnerungen.md#was-vergessen-tut).
+
 ## Weiter
 
 - Modell-Anbieter konfigurieren: [providers.md](providers.md)

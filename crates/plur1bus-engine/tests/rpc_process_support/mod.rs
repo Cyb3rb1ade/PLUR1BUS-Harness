@@ -10,8 +10,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const GRACE: Duration = Duration::from_millis(1000);
-const PROCESS_TIMEOUT: Duration = Duration::from_secs(10);
-const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+// Hang bounds only: a loaded machine can take many seconds to start or answer.
+const PROCESS_TIMEOUT: Duration = Duration::from_secs(60);
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 static PROCESS_TEST: Mutex<()> = Mutex::new(());
 
 pub fn process_test() -> MutexGuard<'static, ()> {

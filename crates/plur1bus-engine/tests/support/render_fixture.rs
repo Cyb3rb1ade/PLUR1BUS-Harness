@@ -104,6 +104,11 @@ pub fn request(case: &Value) -> render::RenderRequest {
         canonical: serde_json::from_value(input["canonical"].clone()).unwrap_or_default(),
     };
     request.config = input["cfg"].clone();
+    // The recorder's top-level block is the assembler's `semanticCompressionCfg`, which the pin
+    // fills from `recall.semanticCompression` (`create-engine.js:412`).
+    if let Some(compression) = input["cfg"].get("semanticCompression") {
+        request.config["recall"]["semanticCompression"] = compression.clone();
+    }
     if let Some(encoding) = input["summaryEncoding"].as_str() {
         request.config["summaryMaxWords"] = serde_json::from_str(encoding).unwrap();
     }

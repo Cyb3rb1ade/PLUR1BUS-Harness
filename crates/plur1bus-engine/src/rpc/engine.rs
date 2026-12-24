@@ -8,6 +8,8 @@
 
 #[path = "engine_capture.rs"]
 mod engine_capture;
+#[path = "engine_effective.rs"]
+mod engine_effective;
 #[path = "engine_jobs.rs"]
 mod engine_jobs;
 #[path = "engine_memory.rs"]
@@ -332,7 +334,13 @@ impl ProcessEngine {
                     .as_str()
                     .map(str::to_owned),
             });
-        let operations = Arc::new(crate::ops::context::OperationContext::new(host.clone()));
+        // Jobs and recall decide on what the pin decides on: the host's configuration with the
+        // manifest defaults. Embedding, stores and the mood keep the host's own answer above.
+        let effective: Arc<dyn HostServices> =
+            Arc::new(engine_effective::EffectiveHost::new(host.clone()));
+        let operations = Arc::new(crate::ops::context::OperationContext::new(
+            effective.clone(),
+        ));
         let scoped_jobs = base.as_ref().map_or_else(Vec::new, |base| {
             let scope = Arc::new(crate::jobs::lance_scope::LanceScope {
                 operations: operations.clone(),
@@ -457,7 +465,7 @@ impl ProcessEngine {
                     root: engine_warm::neo_root(&raw["neo"], base),
                     policy: engine_capture::workspace_capture_policy(base),
                     mood: mood.pool(),
-                    host: host.clone(),
+                    host: effective.clone(),
                     completion: completion.cloned(),
                 }));
             }
@@ -1739,6 +1747,14 @@ mod capture_tests;
 #[cfg(test)]
 #[path = "engine_jobs_tests.rs"]
 mod jobs_tests;
+
+#[cfg(test)]
+#[path = "engine_effective_tests.rs"]
+mod effective_tests;
+
+#[cfg(test)]
+#[path = "engine_pattern_forget_tests.rs"]
+mod pattern_forget_tests;
 
 #[cfg(test)]
 #[path = "engine_ops_tests.rs"]

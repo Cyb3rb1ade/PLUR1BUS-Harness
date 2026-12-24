@@ -731,7 +731,7 @@ pub enum MemoryCmd {
         agent: String,
         id: String,
     },
-    /// [experimental] Forget (redact) a memory entry
+    /// [experimental] Forget a memory entry
     Forget {
         #[arg(long)]
         agent: String,
