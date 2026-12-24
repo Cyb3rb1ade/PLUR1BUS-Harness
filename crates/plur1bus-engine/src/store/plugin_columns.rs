@@ -3,11 +3,11 @@ use super::row;
 use crate::contract::{MemoryRow, StoreError};
 use crate::text::js::{js_to_lower_case, js_trim};
 use arrow_array::RecordBatchIterator;
-use arrow_schema::{DataType, Schema, SchemaRef};
+use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::TryStreamExt;
 use lance::dataset::{MergeInsertBuilder, WhenMatched, WhenNotMatched};
 use serde_json::Value;
-use std::{collections::HashMap, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 const CONTEXT: [&str; 4] = [
     "sessionKey",
@@ -37,12 +37,87 @@ const EXTRAS: [(&str, &str, &str); 6] = [
     ),
 ];
 
+/// The columns the Harness gives its own tables (R-RS27-5), and the field metadata that says it did.
+const OWN: [&str; 3] = ["sessionKey", "sensitivity", "sensitivitySource"];
+const OWN_MARK: (&str, &str) = ("plur1bus.origin-columns", "1");
+
+/// Who added the columns of a table that say where a card comes from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum OriginColumns {
+    /// There are none.
+    Absent,
+    /// The Harness: what they hold, it wrote.
+    Own,
+    /// A plugin, or nobody can say who.
+    Plugin,
+}
+
+/// Exactly the three own columns, each with the mark, and no other plugin column. The mark alone is not
+/// enough: a plugin that opens the table for writing appends the columns it misses and leaves the mark
+/// in place. Every plugin version that knows `sessionKey` misses `embeddingTextMode`, and cannot write
+/// a row before it is there.
+pub(crate) fn origin_columns(schema: &Schema) -> OriginColumns {
+    let mut own = 0;
+    for field in schema
+        .fields()
+        .iter()
+        .filter(|field| contains(field.name()))
+    {
+        if !is_own(field) {
+            return OriginColumns::Plugin;
+        }
+        own += 1;
+    }
+    match own {
+        0 => OriginColumns::Absent,
+        3 => OriginColumns::Own,
+        _ => OriginColumns::Plugin,
+    }
+}
+
+fn is_own(field: &Field) -> bool {
+    OWN.contains(&field.name().as_str())
+        && field.is_nullable()
+        && text(field.data_type())
+        && field.metadata().get(OWN_MARK.0).map(String::as_str) == Some(OWN_MARK.1)
+}
+
+/// The own columns as they are added: nullable, so that adding them writes no row. NULL in `sessionKey`
+/// therefore says that the row is older than the column; the engine itself never writes it.
+pub(super) fn own_fields() -> Vec<Field> {
+    OWN.map(|name| {
+        let mark = HashMap::from([(OWN_MARK.0.to_owned(), OWN_MARK.1.to_owned())]);
+        Field::new(name, DataType::Utf8, true).with_metadata(mark)
+    })
+    .to_vec()
+}
+
+/// The schema without the marked columns, for the layout rules, which know the order of the seed row and
+/// of what a plugin appends. The marked ones may stand anywhere behind the seed row.
+pub(super) fn without_own(schema: &Schema) -> Result<Cow<'_, Schema>, StoreError> {
+    let Some(first) = schema.fields().iter().position(|field| is_own(field)) else {
+        return Ok(Cow::Borrowed(schema));
+    };
+    let seed_column = |field: &Arc<Field>| {
+        field.is_nullable() && !contains(field.name()) && !super::grown_columns::appended(field)
+    };
+    if schema.fields().iter().skip(first).any(seed_column) {
+        return Err(StoreError::Corrupt);
+    }
+    let rest = schema.fields().iter().filter(|field| !is_own(field));
+    Ok(Cow::Owned(Schema::new_with_metadata(
+        rest.cloned().collect::<Vec<_>>(),
+        schema.metadata().clone(),
+    )))
+}
+
 /// R-RS2-0 (extends R-Ü9-5): any plugin column from 7.21.2 on, the ten older
 /// context and speaker columns as well as the six newer ones, marks a table
 /// whose chat origin and confidentiality the engine does not evaluate before
-/// Ü24 and Ü15. The engine never adds one of them to a table that lacks it.
+/// Ü24 and Ü15. The engine never adds one of them to a table that has any, and
+/// what it adds to its own tables does not count (R-RS27-5).
 pub(super) fn origin_unverified(schema: &Schema) -> bool {
-    schema.fields().iter().any(|field| contains(field.name()))
+    origin_columns(schema) == OriginColumns::Plugin
 }
 
 /// R-Ü9-6: the six newer columns, which carry the chat binding a merge
@@ -311,7 +386,7 @@ pub(super) async fn merge_preserving(
     let handle = table.dataset().ok_or(StoreError::Unavailable)?;
     // Read opaque values and merge against the same snapshot. A retry in Lance would
     // reuse the old input batch, so retry here and read the values again after contention.
-    for _ in 0..3 {
+    for _ in 0..PATCH_ATTEMPTS {
         let mut current = handle
             .get_mut()
             .await

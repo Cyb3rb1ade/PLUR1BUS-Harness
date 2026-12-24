@@ -176,12 +176,14 @@ impl SharedPool {
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or(StoreError::InvalidInput)?;
-            Store::create(&path, &self.identity, dim)?
+            Store::create_own(&path, &self.identity, dim)?
         };
         check_roots(&mut state)?;
         store.bind_pool_roots(roots)?;
         if write {
             store.ensure_shared_columns()?;
+            // A table that keeps its form for now is served as it is and asked again at the next open.
+            let _ = store.ensure_origin_columns();
             // A fresh reader sees the migrated schema; earlier leases retain their own lifetime.
             state.handles.remove(&(path.clone(), false));
         }

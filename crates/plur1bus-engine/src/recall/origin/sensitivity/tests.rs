@@ -273,8 +273,10 @@ fn plugin_columns_are_read_like_the_plugin_reads_them() {
         ("banal", "llm", Level::Banal),
         ("personal", "llm", Level::Personal),
         (" Confidential ", " LLM ", Level::Confidential),
-        ("personal", "", Level::Personal),
-        ("personal", "rules", Level::Personal),
+        // R-RS27-4: the rules never judge a card harmless, not even as personal.
+        ("personal", "", Level::Unclassified),
+        ("personal", "rules", Level::Unclassified),
+        ("banal", "rules", Level::Unclassified),
         ("confidential", "rules", Level::Confidential),
         ("", "llm", Level::Unclassified),
         ("", "", Level::Unclassified),
@@ -485,7 +487,7 @@ fn a_harness_verdict_raises_a_level_and_never_lowers_one() {
         ("banal", &["legal"][..], Level::Confidential),
         ("banal", &["personal"][..], Level::Personal),
         ("confidential", &[][..], Level::Confidential),
-        ("personal", &[][..], Level::Personal),
+        ("personal", &[][..], Level::Banal),
         ("", &[][..], Level::Banal),
         ("", &["relationship"][..], Level::Confidential),
     ] {

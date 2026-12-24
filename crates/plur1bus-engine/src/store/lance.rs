@@ -2,6 +2,7 @@
 use super::{
     identity::canonical_identity,
     paths,
+    plugin_columns::OriginColumns,
     row::{self, arrow_schema},
     schema_version, RowFilter, RowPatch, Scored, StoreSchemaVersion,
 };
@@ -48,6 +49,11 @@ pub mod fragment_optimize;
 mod lexical;
 #[path = "memory_read.rs"]
 mod memory_read;
+#[path = "origin_step.rs"]
+pub(crate) mod origin_step;
+#[cfg(test)]
+#[path = "origin_step_tests.rs"]
+mod origin_step_tests;
 #[path = "shared_store.rs"]
 mod shared_store;
 
@@ -323,6 +329,25 @@ impl Store {
         identity: &VectorSpaceIdentity,
         dim: usize,
     ) -> Result<Self, StoreError> {
+        Self::create_as(path, identity, dim, arrow_schema(dim)?)
+    }
+
+    /// [`Self::create`] with the columns that say where a card comes from (R-RS27-1). The pools
+    /// create every table of the engine this way.
+    pub fn create_own(
+        path: &Path,
+        identity: &VectorSpaceIdentity,
+        dim: usize,
+    ) -> Result<Self, StoreError> {
+        Self::create_as(path, identity, dim, row::own_schema(dim)?)
+    }
+
+    fn create_as(
+        path: &Path,
+        identity: &VectorSpaceIdentity,
+        dim: usize,
+        schema: SchemaRef,
+    ) -> Result<Self, StoreError> {
         let (identity, json, id) = canonical_identity(identity)?;
         if identity.dimension.as_u64() != Some(dim as u64) {
             return Err(StoreError::InvalidInput);
@@ -341,7 +366,6 @@ impl Store {
             env!("CARGO_PKG_VERSION"),
         )?;
         paths::secure_dir(path)?;
-        let schema = arrow_schema(dim)?;
         let directory = super::directory::TrustedDirectory::open(path)?;
         let path_text = directory
             .lance_path()
@@ -1044,8 +1068,14 @@ impl Store {
     pub(super) fn snapshot_bound_content(&self, patch: &RowPatch) -> bool {
         (patch.text.is_some() || patch.summary.is_some()) && self.has_plugin_columns()
     }
+    /// Who added the origin columns, as far as this handle knows.
+    pub(super) fn origin_columns(&self) -> OriginColumns {
+        super::plugin_columns::origin_columns(&self.schema)
+    }
+
     /// True when the table carries a plugin column from 7.21.2 on (R-Ü9-5,
-    /// R-RS2-0). Native content reads refuse such a store until Ü24 and Ü15.
+    /// R-RS2-0) that the Harness did not add itself. Native content reads
+    /// refuse such a store until Ü24 and Ü15.
     pub fn carries_unverified_origin(&self) -> bool {
         super::plugin_columns::origin_unverified(&self.schema)
     }
@@ -1156,10 +1186,27 @@ impl Store {
         row: &MemoryRow,
         stamp: &super::origin_stamp::OriginStamp,
     ) -> Result<(), StoreError> {
-        self.upsert_with(row, &stamp.columns())
+        let columns = stamp.columns();
+        if self.origin_columns() != OriginColumns::Own {
+            return self.upsert_with(row, &columns);
+        }
+        // A new card in a table of the Harness: there is no earlier row to read values from, and an
+        // id that is taken after all is left alone.
+        let values = self.values_with(row, &columns)?;
+        self.insert_new(row, &values)
     }
 
     fn upsert_with(&self, next: &MemoryRow, columns: &[(&str, &str)]) -> Result<(), StoreError> {
+        let values = self.values_with(next, columns)?;
+        self.merge_rows(std::slice::from_ref(next), values, None)
+    }
+
+    /// Check a card for writing and give its values, with `columns` as far as the table has them.
+    fn values_with(
+        &self,
+        next: &MemoryRow,
+        columns: &[(&str, &str)],
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
         self.writable()?;
         self.assert_card_write_allowed(next)?;
         self.validate_vector(&next.vector)?;
@@ -1173,7 +1220,13 @@ impl Store {
                 object.insert(name.to_owned(), value.into());
             }
         }
-        self.merge_rows(std::slice::from_ref(next), values, None)
+        Ok(values)
+    }
+
+    fn insert_new(&self, row: &MemoryRow, values: &[serde_json::Value]) -> Result<(), StoreError> {
+        self.note_rounding(row.half_life_days.as_f64());
+        let batch = row::values_to_batch(std::slice::from_ref(row), values, self.schema.clone())?;
+        self.merge_batch(batch, false)
     }
 
     /// The row as this table will hold it, which is what a later comparison has to expect.
@@ -1264,13 +1317,23 @@ impl Store {
                 ),
             ));
         }
-        let batch = row::values_to_batch(rows, &values, schema.clone())?;
+        self.merge_batch(row::values_to_batch(rows, &values, schema)?, true)
+    }
+
+    fn merge_batch(
+        &self,
+        batch: arrow_array::RecordBatch,
+        replace: bool,
+    ) -> Result<(), StoreError> {
+        let table = self.table.clone();
+        let schema = self.schema.clone();
         self.maintain_lexical(self.executor.run(async move {
             let batches = arrow_array::RecordBatchIterator::new(vec![Ok(batch)], schema);
             let mut merge = table.merge_insert(&["id"]);
-            merge
-                .when_matched_update_all(None)
-                .when_not_matched_insert_all();
+            if replace {
+                merge.when_matched_update_all(None);
+            }
+            merge.when_not_matched_insert_all();
             merge
                 .execute(Box::new(batches))
                 .await

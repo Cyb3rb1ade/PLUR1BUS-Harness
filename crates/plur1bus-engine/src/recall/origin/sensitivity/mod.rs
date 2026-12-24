@@ -17,7 +17,8 @@
 //!
 //! - `banal` needs a model or a person. Rules that found nothing have not judged the card: that holds
 //!   for a stored `banal` of the plugin's rules as for empty Harness categories of source `rule`
-//!   (R-RS2-k).
+//!   (R-RS2-k). A stored `personal` of the rules is no judgment either, because a later stage may let
+//!   personal cards leave their chat; a stored `confidential` of theirs stays (R-RS27-4).
 //! - A level or a source that is there but cannot be read is confidential (R-RS2-j). An absent or blank
 //!   one is no judgment.
 //!
@@ -169,8 +170,9 @@ impl SensitivityColumns {
         match Level::read(sensitivity) {
             Stored::Unreadable => Self::unreadable(),
             Stored::Missing => Self::default(),
-            // The rules finding nothing have not judged the card.
-            Stored::Is(Level::Banal) if !by_model => Self::default(),
+            // The rules never judge a card harmless (R-RS27-4): what they found nothing or only
+            // something personal in stays unjudged. What they called confidential stays so.
+            Stored::Is(Level::Banal | Level::Personal) if !by_model => Self::default(),
             Stored::Is(level) => Self {
                 judged: Some(level),
                 unreadable: false,

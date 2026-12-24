@@ -714,7 +714,8 @@ fn a_replay_leaves_a_row_edited_in_a_plugin_column() {
             .execute()
             .await
             .unwrap();
-        let added = vec![("sessionKey".into(), "''".into())];
+        // The engine's own table has a `sessionKey` already; this makes it a plugin's.
+        let added = vec![("embeddingTextMode".into(), "'raw'".into())];
         table
             .add_columns(
                 lancedb::table::NewColumnTransform::SqlExpressions(added),
