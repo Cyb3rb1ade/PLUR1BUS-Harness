@@ -5,7 +5,10 @@ use crate::{
     embedding::seam::{EmbedHook, Handed},
     store::durability_probe::{fail_full_syncs, Probe},
 };
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicUsize, Ordering::SeqCst},
+};
 
 fn scratch() -> tempfile::TempDir {
     tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
@@ -34,7 +37,7 @@ fn queue(root: &Path) -> Vec<String> {
     }
     let mut files = Vec::new();
     find(root, &mut files);
-    let mut latest = std::collections::BTreeMap::new();
+    let mut latest = BTreeMap::new();
     for file in files {
         for line in fs::read_to_string(file).unwrap().lines() {
             let row: Value = serde_json::from_str(line).unwrap();
