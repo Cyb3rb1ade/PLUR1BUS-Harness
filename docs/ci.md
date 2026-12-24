@@ -403,6 +403,21 @@ PLUR1BUS_TEST_SHARD=1/3 PLUR1BUS_TEST_SHARD_TIMINGS="$PWD/.github/ci/core-test-t
   pnpm --filter @plur1bus/core test
 ```
 
+### Windows engine shard in two parts
+
+The engine tests of the Windows Rust workspace leg took 18 to 27 minutes of their 30-minute step, and a runner about
+1.5 times slower than usual missed the limit with every test green. `rust-workspace-shard-os` therefore hands
+`windows-2025` its own matrix (`rust_shards_windows`), in which the engine shard is two jobs on two runners:
+`Rust workspace (windows-2025, engine lib)` and `Rust workspace (windows-2025, engine integration)`. Both keep the
+30-minute step. `lib` runs the isolation filters alone with `--test-threads=1` and then the other library tests;
+`integration` runs every binary and test target, named one by one from `cargo metadata`
+(`windows-engine-parts.mjs --select`), so a new bundle joins it without an edit. A target whose `required-features` the
+run lacks is left out, as `--tests` leaves it out, and named in the log.
+`rust-workspace-shards.mjs` fails for a testable engine target of any other kind, and the `integration` job lists what
+Cargo selects (`scripts/ci/windows-engine-parts.mjs`) and fails unless the two parts together are exactly the
+`--tests` suite. On the measured slow run each part would have taken about 16 minutes. Ubuntu and macOS keep one
+engine shard. Neither part is in `ci-gate`, as before.
+
 ### Windows timeout and timings
 
 The unit test step gets 35 minutes on windows-2025 (25 elsewhere). The Windows unit job ceiling is 90 minutes (65 elsewhere), leaving time for setup, Rust tests and docs. A timeout is a failure, not an accepted skip. No unit test is retried.

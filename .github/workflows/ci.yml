@@ -33,6 +33,7 @@ jobs:
       macos: ${{ steps.plan.outputs.macos }}
       python_matrix: ${{ steps.plan.outputs.python_matrix }}
       rust_shards: ${{ steps.plan.outputs.rust_shards }}
+      rust_shards_windows: ${{ steps.plan.outputs.rust_shards_windows }}
       front-door: ${{ steps.plan.outputs.front-door }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -417,7 +418,8 @@ jobs:
     uses: ./.github/workflows/rust-workspace-shard.yml
     with:
       os: ${{ matrix.os }}
-      shards: ${{ needs.changes.outputs.rust_shards }}
+      # Windows runs the engine shard as two jobs (rust-workspace-shards.mjs, windowsEngineParts).
+      shards: ${{ matrix.os == 'windows-2025' && needs.changes.outputs.rust_shards_windows || needs.changes.outputs.rust_shards }}
     secrets:
       GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
 

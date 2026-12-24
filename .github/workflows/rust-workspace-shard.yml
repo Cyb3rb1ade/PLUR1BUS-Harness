@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   test:
-    name: Rust workspace (${{ inputs.os }}, ${{ matrix.shard }})
+    name: Rust workspace (${{ inputs.os }}, ${{ matrix.shard }}${{ matrix.part && format(' {0}', matrix.part) || '' }})
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.shards) }}
@@ -281,8 +281,12 @@ jobs:
       - name: Test the native engine on Windows
         if: ${{ !cancelled() && runner.os == 'Windows' && matrix.shard == 'engine' }}
         shell: bash
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
+          ENGINE_PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
+          # Two jobs on two runners share this step: `lib` and `integration` (rust-workspace-shards.mjs).
           # The caller deadlines in these tests measure owner isolation. Do not
           # let unrelated Rust tests contend for the same Windows filesystem.
           isolation=(
@@ -292,10 +296,29 @@ jobs:
           remainder=()
           for filter in "${isolation[@]}"; do remainder+=(--skip "$filter"); done
           status=0
-          cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?
-          cargo test --locked -p plur1bus-engine --tests --no-fail-fast --timings -- "${remainder[@]}" || status=$?
+          case "$ENGINE_PART" in
+            lib)
+              cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?
+              cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${remainder[@]}" || status=$?
+              ;;
+            integration)
+              selection=$(node scripts/ci/windows-engine-parts.mjs --select)
+              read -r -a targets <<< "$selection"
+              cargo test --locked -p plur1bus-engine "${targets[@]}" --no-fail-fast --timings -- "${remainder[@]}" || status=$?
+              ;;
+            *)
+              echo "unknown Windows engine part: '$ENGINE_PART'" >&2
+              exit 1
+              ;;
+          esac
           exit "$status"
         timeout-minutes: 30
+      # Lists what Cargo really selects, after every test target is built: both parts together are the whole suite.
+      - name: Prove the Windows engine parts cover every test exactly once
+        if: ${{ !cancelled() && runner.os == 'Windows' && matrix.part == 'integration' }}
+        shell: bash
+        run: node scripts/ci/windows-engine-parts.mjs
+        timeout-minutes: 5
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
       - name: Build Rust libraries for doctests
@@ -320,7 +343,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rust-workspace-${{ inputs.os }}-${{ matrix.shard }}-diagnostics
+          name: rust-workspace-${{ inputs.os }}-${{ matrix.shard }}${{ matrix.part && format('-{0}', matrix.part) || '' }}-diagnostics
           path: |
             rust-build-diagnostics/
             target/cargo-timings/
