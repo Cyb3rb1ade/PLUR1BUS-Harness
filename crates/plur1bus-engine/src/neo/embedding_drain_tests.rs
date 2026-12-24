@@ -557,6 +557,30 @@ fn a_text_deleted_between_its_embedding_and_the_publication_gets_no_vector() {
     assert!(index["entries"][id].is_null());
 }
 
+/// Another writer (the Node plugin does not know the drain's lease) settles an entry whose
+/// text has already come back embedded. Its word stands, and the rest is published.
+#[test]
+fn an_entry_settled_elsewhere_after_its_embedding_is_not_settled_twice() {
+    let f = fixture();
+    let all = entries(&f);
+    let (queue, id, last) = (f.file("embedding-queue.jsonl"), all[0].0.clone(), all.len());
+    let provider = Fixture::provider(move |call, _| {
+        if call == last {
+            let done = [("status", json!("done")), ("reason", json!("elsewhere"))];
+            revise(&queue, &id, &done);
+        }
+        Ok(())
+    });
+    let result = f.drain(&provider, 60).unwrap();
+    assert_eq!((result.processed, result.pending), (all.len() - 1, 0));
+    for (id, statuses) in f.statuses() {
+        assert_eq!(statuses, ["pending", "done"], "{id}");
+    }
+    let index: Value =
+        serde_json::from_slice(&std::fs::read(f.file("vector-index.json")).unwrap()).unwrap();
+    assert!(index["entries"][&all[0].2].is_null());
+}
+
 /// A card that is gone when the drain chooses is there again before it publishes: its entry is
 /// not settled as missing, and the next drain embeds it.
 #[test]
