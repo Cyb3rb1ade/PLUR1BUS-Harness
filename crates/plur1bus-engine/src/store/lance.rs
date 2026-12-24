@@ -538,7 +538,8 @@ impl Store {
         let due = due_at.map_or_else(|| "true".into(), reminder_due);
         let predicate = format!(
             "{} AND {due} AND {binding} AND remindAt = {} AND COALESCE(dispatchCount, 0) = {} AND versionNumber = {} AND updatedAt = {}",
-            scope.to_sql(), row.remind_at, row.dispatch_count, row.version_number, row.updated_at,
+            scope.to_sql(), number(&row.remind_at), number(&row.dispatch_count),
+            number(&row.version_number), number(&row.updated_at),
         );
         self.patch_where(predicate, patch, Some(row))
     }
@@ -549,7 +550,8 @@ impl Store {
         scope: &RowFilter,
         cutoff: i64,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_where(stale_critical_predicate(scope, cutoff), 500)
+        let open = super::grown_columns::confirmed_literal(&self.schema, false);
+        self.scan_where(stale_critical_predicate(scope, cutoff, open), 500)
     }
 
     /// Expire the same row only if its live scope, type and unconfirmed status still match.
@@ -561,9 +563,10 @@ impl Store {
     ) -> Result<usize, StoreError> {
         use super::filter::sql_string;
         self.writable()?;
+        let open = super::grown_columns::confirmed_literal(&self.schema, false);
         let predicate = format!(
             "{} AND id = {} AND type = {} AND agentId = {} AND storedBy = {} AND workspaceKey = {}",
-            stale_critical_predicate(scope, cutoff),
+            stale_critical_predicate(scope, cutoff, open),
             sql_string(&row.id),
             sql_string(&row.type_),
             sql_string(&row.agent_id),
@@ -571,11 +574,12 @@ impl Store {
             sql_string(&row.workspace_key)
         );
         let table = self.table.clone();
+        let confirmed = super::grown_columns::confirmed_literal(&self.schema, true);
         self.executor.run(async move {
             let result = table
                 .update()
                 .only_if(predicate)
-                .column("confirmed", "true")
+                .column("confirmed", confirmed)
                 .column("type", "'note'")
                 .execute()
                 .await
@@ -620,8 +624,8 @@ impl Store {
         let predicate = format!(
             "{} AND {binding} AND versionNumber = {} AND updatedAt = {}",
             unclassified_predicate(scope),
-            row.version_number,
-            row.updated_at,
+            number(&row.version_number),
+            number(&row.updated_at),
         );
         let kind = sql_string(kind);
         let table = self.table.clone();
@@ -690,7 +694,7 @@ impl Store {
         .to_sql();
         let predicate = format!(
             "{} AND {REFINE_PENDING} AND {binding} AND {status} AND versionNumber = {} AND updatedAt = {} AND importance = {}",
-            scope.to_sql(), row.version_number, row.updated_at, row.importance,
+            scope.to_sql(), number(&row.version_number), number(&row.updated_at), row.importance,
         );
         self.patch_where(predicate, patch, Some(row))
     }
@@ -724,7 +728,8 @@ impl Store {
         let predicate =
             format!(
             "{} AND {binding} AND versionNumber = {} AND memoryStrength = {} AND updatedAt = {}",
-            gc_predicate(scope), row.version_number, row.memory_strength, row.updated_at
+            gc_predicate(scope), number(&row.version_number), row.memory_strength,
+            number(&row.updated_at)
         );
         let table = self.table.clone();
         self.maintain_lexical(self.executor.run(async move {
@@ -1154,6 +1159,16 @@ impl Store {
         self.merge_rows(std::slice::from_ref(next), values, None)
     }
 
+    /// The row as this table will hold it, which is what a later comparison has to expect.
+    pub(crate) fn fitted(&self, row: MemoryRow) -> Result<MemoryRow, StoreError> {
+        self.note_rounding(row.half_life_days.as_f64());
+        super::grown_columns::fitted(&self.schema, row)
+    }
+
+    fn note_rounding(&self, half_lives: impl IntoIterator<Item = f64>) {
+        super::grown_columns::note_rounding(&self.path, &self.schema, half_lives);
+    }
+
     /// Merge rows on their ID; success is returned only after Lance commits.
     pub fn upsert(&self, rows: &[MemoryRow]) -> Result<(), StoreError> {
         self.upsert_checked(rows, None)
@@ -1214,6 +1229,7 @@ impl Store {
         values: Vec<serde_json::Value>,
         predecessor: Option<&MemoryRow>,
     ) -> Result<(), StoreError> {
+        self.note_rounding(rows.iter().filter_map(|row| row.half_life_days.as_f64()));
         let table = self.table.clone();
         let schema = self.schema.clone();
         if schema
@@ -1280,12 +1296,20 @@ impl Store {
         patch: &RowPatch,
         previous: Option<&MemoryRow>,
     ) -> Result<usize, StoreError> {
+        self.note_rounding(patch.half_life_days);
         let values = serde_json::to_value(patch).map_err(|_| StoreError::InvalidInput)?;
         let mut values = values
             .as_object()
             .ok_or(StoreError::InvalidInput)?
             .iter()
-            .map(|(column, value)| Ok((column.clone(), update_literal(value)?)))
+            .map(|(column, value)| {
+                let literal =
+                    match super::grown_columns::patch_literal(&self.schema, column, value)? {
+                        Some(literal) => literal,
+                        None => update_literal(value)?,
+                    };
+                Ok((column.clone(), literal))
+            })
             .collect::<Result<Vec<_>, StoreError>>()?;
         if values.is_empty() {
             return Ok(0);
@@ -1506,7 +1530,7 @@ fn unclassified_predicate(scope: &RowFilter) -> String {
     )
 }
 
-fn stale_critical_predicate(scope: &RowFilter, cutoff: i64) -> String {
+fn stale_critical_predicate(scope: &RowFilter, cutoff: i64, unconfirmed: &str) -> String {
     let kinds = crate::capture::critical::TYPES
         .iter()
         .map(|kind| super::filter::sql_string(kind))
@@ -1514,13 +1538,16 @@ fn stale_critical_predicate(scope: &RowFilter, cutoff: i64) -> String {
         .join(", ");
     format!(
         "{} AND createdAt <= {} AND type IN ({}) \
-         AND (confirmed IS NULL OR confirmed = false) \
+         AND (confirmed IS NULL OR confirmed = {}) \
          AND (epistemicStatus IS NULL OR lower(trim(epistemicStatus)) != 'invalidated')",
         scope.to_sql(),
         cutoff,
-        kinds
+        kinds,
+        unconfirmed
     )
 }
+
+use super::grown_columns::sql_number as number;
 
 fn update_literal(value: &serde_json::Value) -> Result<String, StoreError> {
     match value {

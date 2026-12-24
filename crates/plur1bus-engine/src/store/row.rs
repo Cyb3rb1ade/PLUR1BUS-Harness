@@ -131,15 +131,22 @@ pub(super) fn validate_open_schema(
 fn validate_shared_schema(schema: &Schema, dim: usize, partial: bool) -> Result<(), StoreError> {
     let expected = arrow_schema(dim)?;
     let mut names = std::collections::HashSet::new();
-    let mut base = expected.fields().iter();
+    // Columns the plugin appended are required and follow every column of the seed row.
+    let seed_end = schema
+        .fields()
+        .iter()
+        .rposition(|field| field.is_nullable())
+        .ok_or(StoreError::Corrupt)?;
+    let mut next_seed = 0;
+    let mut base = 0;
     let mut shared = 0;
-    for field in schema.fields() {
+    for (slot, field) in schema.fields().iter().enumerate() {
         let name = field.name().as_str();
         if !names.insert(name) {
             return Err(StoreError::Corrupt);
         }
         if super::shared_row::COLUMNS.contains(&name) {
-            if base.len() != 0
+            if slot < seed_end
                 || field.is_nullable()
                 || !super::plugin_columns::text(field.data_type())
             {
@@ -149,22 +156,29 @@ fn validate_shared_schema(schema: &Schema, dim: usize, partial: bool) -> Result<
         } else if super::plugin_columns::contains(name) {
             continue;
         } else {
-            if expected.field_with_name(name).is_err() {
+            let Some((position, expected)) = expected.column_with_name(name) else {
                 return Err(StoreError::NewerSchema);
+            };
+            base += 1;
+            if super::grown_columns::appended(field) {
+                if slot < seed_end {
+                    return Err(StoreError::Corrupt);
+                }
+                continue;
             }
-            let expected = base.next().ok_or(StoreError::Corrupt)?;
             let compatible = field.data_type() == expected.data_type()
                 || (expected.data_type() == &DataType::Utf8
                     && field.data_type() == &DataType::LargeUtf8);
-            if name != expected.name()
-                || field.is_nullable() != expected.is_nullable()
-                || !compatible
-            {
+            // The columns of the seed row keep the recorded order among themselves.
+            if position < next_seed || !field.is_nullable() || !compatible {
                 return Err(StoreError::Corrupt);
             }
+            next_seed = position + 1;
         }
     }
-    if base.len() != 0 || (!partial && shared != 0 && shared != super::shared_row::COLUMNS.len()) {
+    if base != expected.fields().len()
+        || (!partial && shared != 0 && shared != super::shared_row::COLUMNS.len())
+    {
         return Err(StoreError::Corrupt);
     }
     super::plugin_columns::validate_layout(schema)
@@ -263,6 +277,12 @@ pub(super) fn values_to_batch(
                             .collect::<Result<Vec<_>, _>>()?,
                     ))
                 }
+                DataType::Int64 => Arc::new(Int64Array::from(
+                    values
+                        .iter()
+                        .map(|row| super::grown_columns::integer(name, &row[name]))
+                        .collect::<Result<Vec<_>, _>>()?,
+                )),
                 DataType::Float64 => Arc::new(Float64Array::from(
                     values
                         .iter()
@@ -328,6 +348,16 @@ pub(crate) fn persisted_projection(row: &MemoryRow) -> Result<MemoryRow, StoreEr
 pub(super) fn decode_row(mut value: serde_json::Value) -> Result<MemoryRow, StoreError> {
     let row = value.as_object_mut().ok_or(StoreError::Corrupt)?;
     for (column, kind) in COLUMNS {
+        // An appended `Int64` column reads as the seed's `Float64` or `Boolean` would.
+        if let Some(whole) = row.get(*column).and_then(serde_json::Value::as_i64) {
+            let read = match (*kind, whole) {
+                #[allow(clippy::cast_precision_loss, reason = "the seed column is a float")]
+                ("Float64", _) => serde_json::Value::from(whole as f64),
+                ("Boolean", 0 | 1) => serde_json::Value::from(whole == 1),
+                _ => return Err(StoreError::Corrupt),
+            };
+            row.insert((*column).to_owned(), read);
+        }
         if row.get(*column).is_none_or(serde_json::Value::is_null) {
             let default = null_default(column, kind).ok_or(StoreError::Corrupt)?;
             row.insert((*column).to_owned(), default);

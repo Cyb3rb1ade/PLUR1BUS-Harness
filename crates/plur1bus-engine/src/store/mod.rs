@@ -10,6 +10,7 @@ pub(crate) mod durability_probe;
 pub mod filter;
 /// Bounded LanceDB fragment compaction after capture (RE-D161).
 pub mod fragment_compactor;
+pub(crate) mod grown_columns;
 pub mod identity;
 pub(crate) mod kernel_lease;
 pub mod lance;

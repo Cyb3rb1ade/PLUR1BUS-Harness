@@ -1,5 +1,5 @@
 //! An ownership-checked daily decay advances both Lance dynamics columns in one commit.
-use super::{RowPatch, Store};
+use super::{super::grown_columns::sql_number, RowPatch, Store};
 use crate::{
     context::RequestContext,
     contract::{MemoryRow, StoreError},
@@ -23,8 +23,8 @@ impl Store {
              AND workspaceKey = {workspace} AND workspaceId = {workspace} \
              AND (status IS NULL OR status IN ('', 'active')) \
              AND (memoryClass IS NULL OR memoryClass <> 'core') AND COALESCE(neverForget, 0) = 0 \
-             AND id LIKE '________-____-____-____-____________' AND COALESCE(lastDynamicsAt, 0) < {now}.0 \
-             AND COALESCE(lastStrengthenedAt, 0) <= {now}.0 AND COALESCE(createdAt, 0) <= {now}.0"
+             AND id LIKE '________-____-____-____-____________' AND COALESCE(lastDynamicsAt, 0) < {now} \
+             AND COALESCE(lastStrengthenedAt, 0) <= {now} AND COALESCE(createdAt, 0) <= {now}"
         ), offset, limit)
     }
 
@@ -63,13 +63,13 @@ impl Store {
              AND COALESCE(lastDynamicsAt, 0) = {} AND COALESCE(lastStrengthenedAt, 0) = {} \
              AND COALESCE(createdAt, 0) = {} AND COALESCE(memoryStrength, 1) = {} \
              AND COALESCE(halfLifeDays, 30) = {} AND versionNumber = {} AND updatedAt = {}",
-            expected.last_dynamics_at,
-            expected.last_strengthened_at,
-            expected.created_at,
+            sql_number(&expected.last_dynamics_at),
+            sql_number(&expected.last_strengthened_at),
+            sql_number(&expected.created_at),
             expected.memory_strength,
-            expected.half_life_days,
-            expected.version_number,
-            expected.updated_at,
+            sql_number(&expected.half_life_days),
+            sql_number(&expected.version_number),
+            sql_number(&expected.updated_at),
         );
         // Lance evaluates SQL expressions against intermediate columns in map order.
         // Both replacements are constants derived from a row compared at the write.

@@ -71,6 +71,9 @@ pub(super) fn default_text(name: &str) -> &'static str {
 /// A fresh table infers nullable columns from its seed. A writable Node open adds
 /// SQL literals as non-nullable columns, possibly to an older nullable context tail.
 pub(super) fn validate_layout(schema: &Schema) -> Result<(), StoreError> {
+    if super::grown_columns::is_grown(schema) {
+        return validate_grown_layout(schema);
+    }
     let field_slot = |name| schema.index_of(name).map_err(|_| StoreError::Corrupt);
     let valid_from = field_slot("validFrom")?;
     let valid_until = field_slot("validUntil")?;
@@ -146,6 +149,46 @@ pub(super) fn validate_layout(schema: &Schema) -> Result<(), StoreError> {
             if a > b || schema.field(a).is_nullable() != schema.field(b).is_nullable() {
                 return Err(StoreError::Corrupt);
             }
+        }
+    }
+    Ok(())
+}
+
+/// A table with appended baseline columns has no fixed neighbours for the plugin columns. The
+/// nullable ones are from its seed row, the required ones were appended; each keeps its type and
+/// the plugin's order within its group.
+fn validate_grown_layout(schema: &Schema) -> Result<(), StoreError> {
+    let seed_end = schema
+        .fields()
+        .iter()
+        .rposition(|field| field.is_nullable())
+        .ok_or(StoreError::Corrupt)?;
+    for group in [&SPEAKERS[..], &CONTEXT[..]] {
+        let slots = group
+            .iter()
+            .filter_map(|name| schema.index_of(name).ok())
+            .collect::<Vec<_>>();
+        if !slots.windows(2).all(|pair| pair[0] < pair[1]) {
+            return Err(StoreError::Corrupt);
+        }
+    }
+    for (slot, field) in schema.fields().iter().enumerate() {
+        let name = field.name().as_str();
+        if !contains(name) {
+            continue;
+        }
+        let valid_type = if name == "embeddingContextVersion" {
+            field.data_type()
+                == if field.is_nullable() {
+                    &DataType::Float64
+                } else {
+                    &DataType::Int64
+                }
+        } else {
+            text(field.data_type())
+        };
+        if !valid_type || (!field.is_nullable() && slot < seed_end) {
+            return Err(StoreError::Corrupt);
         }
     }
     Ok(())

@@ -190,6 +190,14 @@ impl From<EngineError> for WireError {
                     "untrusted-path",
                     "engine store path is not trusted",
                 ),
+                StoreError::FractionalValue { column } => Self {
+                    ids: Some(BTreeMap::from([("column".into(), column.into())])),
+                    ..Self::application(
+                        "E_STORAGE",
+                        "store-fractional-value",
+                        "engine store column takes whole numbers only",
+                    )
+                },
                 StoreError::TombstoneBlocked => Self::application(
                     "E_CONFLICT",
                     "tombstone-blocked",
