@@ -474,7 +474,7 @@ row without `id` or `vector` is corrupt. Like Node's scans, the filters `status 
 also match NULL and empty values. `Store::delete` refuses an ID that is not a UUID before deleting anything, as Node's
 `MemoryDB.delete` throws for one, and deletes every ID, in lists of at most 100. Updates use
 native partial Lance updates, so concurrent changes to different columns do not overwrite each other. Content writes
-and content patches consult the actual tombstone registry; legacy rows with blank agent metadata use the physical
+and content patches consult the actual tombstone registries (RE-D242); legacy rows with blank agent metadata use the physical
 namespace solely for this guard. Stored fields remain unchanged. Registry repair only quarantines and truncates an
 incomplete final record under the shared lock; complete corrupt records fail closed. Table compaction runs only
 through the capture compactor (`Store::optimize_fragments` under its per-table busy claim, RE-D161); expiry purge preserves `neverForget` and core rows, with the existing
@@ -1934,6 +1934,62 @@ retain the outer generation directory pins through the actual store operation.
 The process parity run uses deterministic receipt IDs with its explicitly authorized fixture clock. Other
 runs allocate UUIDs normally. The pinned Node recording for list/show/forget matches the Rust process, including
 the receipt, post-delete visibility and the remaining ordered cards.
+
+### Where a deletion is recorded and looked up (RE-D242)
+
+`forget` records a deletion in `_tombstones/<agent>.jsonl` beside the configured
+`baseDbPath`, whatever namespace or re-embedding generation is active. Every read
+path, import, sharing, promotion, the jobs, S5 recovery and the reapply after a
+restore look there too.
+
+The write guard of a table (`Store::upsert*`, `Store::patch`) used to derive the
+registry from the table's own directory instead, as the pin does
+(`splitAgentDbPath` in `MemoryDB.store` and `MemoryDB.update`, unchanged in
+7.29.3). Both places agree only while the tables lie directly below the
+configured base:
+
+| Layout | Tables below | Guard looked beside |
+|---|---|---|
+| flat | `<base>` | `<base>` |
+| base ends in the writer namespace | `<base>` | `<base>` |
+| `namespaces`, base is the parent | `<base>/<ns>` | `<base>/<ns>` |
+| `reembedding.activeGeneration` | `<base>/generations/<id>[/<ns>]` | the generation or its namespace |
+
+In the last two rows a forgotten text could be captured again under a new run and
+a card could be corrected to it. An embedding switch leads there without any
+`namespaces` setting. The pin has the same gap in auto-capture; its `memory_store`
+tool and its import check the configured base first.
+
+Now the pools of `NamespaceStores` hand every private table the list of
+registries that guard it: beside the configured base, the namespace parent, the
+`generations` directory, the selected generation and the active namespace. A
+committed deletion in any of them blocks. `forget` writes only the first. The
+others keep the effect of registries from an earlier configuration of the same
+tables, for example one whose base was the namespace directory itself.
+
+A registry that cannot be read refuses the write too, but it is no deletion. Only
+a deletion on record answers `TombstoneBlocked`, which capture settles as skipped.
+A damaged or unreadable registry answers `Corrupt`, one held by another writer
+`Busy`: capture then ends with `capture-incomplete`, so the turn stays in the Core
+journal and is stored once the file is repaired. A dream run fails and is
+repeated, an import rejects the card with `storage`. If one registry records the
+deletion and another cannot be read, the deletion counts. The process log names
+the file once with `engine.deletions.unreadable` (error level, path and cause
+only) and again if it is damaged anew after a repair. Startup recovery still
+checks only the registries beside the configured base, so damage at another level
+does not show in the engine status.
+
+The registries are found by place and agent name alone. Stores that share a parent
+directory share one registry, as at the pin. When the configured base ends in the
+writer namespace (`<root>/<ns>`), the registry beside `<root>` counts as well,
+because the same tables may have been configured through `<root>`. If another
+store with the same agent name lives beside `<root>`, its deletions block here
+too. Nothing in a record tells the two cases apart.
+
+A table opened on its own, without a pool, still has only the registry beside its
+parent directory. Shared pools take their copies through `upsert_shared`, which
+asks the registry beside the configured base. Lookups by card id (listing, recall
+mask, reapply) stay there as well.
 
 ### Process schema maintenance (RE-D143)
 

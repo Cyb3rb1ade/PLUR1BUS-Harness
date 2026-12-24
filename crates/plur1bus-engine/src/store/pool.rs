@@ -35,6 +35,7 @@ pub struct StorePool {
     expected: Option<VectorSpaceIdentity>,
     capacity: usize,
     ancestor_pins: Vec<Arc<TrustedDirectory>>,
+    registry_bases: Vec<PathBuf>,
     cache: Mutex<Cache>,
 }
 
@@ -71,6 +72,7 @@ impl StorePool {
             expected,
             capacity,
             ancestor_pins: Vec::new(),
+            registry_bases: Vec::new(),
             cache: Mutex::new(Cache {
                 base_pin,
                 ..Cache::default()
@@ -87,6 +89,13 @@ impl StorePool {
         }
         self.ancestor_pins = pins;
         Ok(self)
+    }
+
+    /// Name every base whose sibling registry holds deletions of this pool's tables. Without
+    /// one, the pool's own base is the configured base.
+    pub(crate) fn with_registry_bases(mut self, bases: Vec<PathBuf>) -> Self {
+        self.registry_bases = bases;
+        self
     }
 
     /// Lease the agent's existing handle, opening or creating it once when necessary.
@@ -173,6 +182,7 @@ impl StorePool {
         let mut roots = self.ancestor_pins.clone();
         roots.push(Arc::clone(base_pin));
         store.bind_pool_roots(roots)?;
+        store.bind_registry_bases(self.registry_bases.clone());
         let store = Arc::new(store);
         prune_idle(&mut cache, self.capacity - 1);
         cache.entries.insert(
