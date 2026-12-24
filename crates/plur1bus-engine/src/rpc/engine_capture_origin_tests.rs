@@ -767,5 +767,7 @@ fn a_reminder_names_its_chat() {
     }
 }
 
+#[path = "engine_duplicate_tests.rs"]
+mod duplicates;
 #[path = "engine_handover_tests.rs"]
 mod handover;

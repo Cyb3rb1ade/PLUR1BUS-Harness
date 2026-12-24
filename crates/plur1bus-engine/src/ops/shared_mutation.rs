@@ -51,7 +51,7 @@ impl MemoryWriter {
             .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
         let record = services
             .reader
-            .find_shared_record(id, ctx, now, false)
+            .find_shared_record(id, ctx, now, false, None)
             .ok()
             .flatten()
             .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;

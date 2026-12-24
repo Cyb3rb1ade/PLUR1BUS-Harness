@@ -6,7 +6,7 @@ const PLAIN: &str = "The orchard gate is painted in dark green.";
 const PRIVATE: &str = "Die Diagnose kommt am Montag per Post.";
 
 /// A core whose two agents share one workspace, so that both read its shared cards.
-fn core(root: &Path, mode: &str) -> Arc<FakeHost> {
+pub(super) fn core(root: &Path, mode: &str) -> Arc<FakeHost> {
     let host = host(root);
     let mut config = serde_json::to_value(host.config()).unwrap();
     config["temporalContext"] = json!({"enabled":false});
@@ -19,7 +19,7 @@ fn engine_over(host: Arc<FakeHost>) -> ProcessEngine {
     ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap()
 }
 /// A request of the person in `chat`, with `more` beside the caller.
-fn asks(root: &Path, chat: Chat, more: &Value) -> Value {
+pub(super) fn asks(root: &Path, chat: Chat, more: &Value) -> Value {
     let turn = chat.turn(root, "ask", &Value::Null);
     let mut request = json!({"p":turn["principal"],"a":turn["agent"]});
     for (name, value) in more.as_object().unwrap() {
@@ -27,7 +27,7 @@ fn asks(root: &Path, chat: Chat, more: &Value) -> Value {
     }
     request
 }
-fn call(engine: &ProcessEngine, method: &str, request: &Value) -> Result<Value, String> {
+pub(super) fn call(engine: &ProcessEngine, method: &str, request: &Value) -> Result<Value, String> {
     methods::dispatch(engine, method, request, &Cancel::never())
         .map_err(|error| format!("{error:?}"))
 }
@@ -46,7 +46,13 @@ fn id_of(root: &Path, text: &str) -> String {
     assert!(found.next().is_none(), "{text}");
     id
 }
-fn share(root: &Path, engine: &ProcessEngine, chat: Chat, id: &str, target: &str) -> String {
+pub(super) fn share(
+    root: &Path,
+    engine: &ProcessEngine,
+    chat: Chat,
+    id: &str,
+    target: &str,
+) -> String {
     let more = json!({"id":id,"target":target,"opts":{"allowSensitive":true}});
     let shared = call(engine, "engine.memory.share", &asks(root, chat, &more)).unwrap();
     shared["sharedId"].as_str().unwrap().to_owned()
@@ -207,14 +213,15 @@ fn the_chat_a_shared_copy_notes_is_in_nothing_anybody_sees() {
                     copies.push(copy);
                 }
             }
-            // The owner in the same chat and at the terminal, the other agent for the same person, and
-            // somebody else in the same workspace.
+            // The owner in the same chat and at the terminal, the other agent for the same person, there
+            // and in the same chat, and somebody else in the same workspace.
             let mut readers = Vec::new();
             for (agent, person, place) in [
                 ("agent", "local-owner", chat),
                 ("agent", "local-owner", TERMINAL),
                 ("other", "local-owner", TERMINAL),
                 ("other", "somebody-else", TERMINAL),
+                ("other", "local-owner", chat),
             ] {
                 let mut reader = asks(root, place, &json!({}));
                 reader["p"]["agentId"] = json!(agent);
