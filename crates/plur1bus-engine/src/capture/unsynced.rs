@@ -1,8 +1,8 @@
 //! Which agents' earlier captures still owe a full sync (RS1b).
 //!
 //! A capture settles its turn in the WAL before its one full sync, so that this sync covers
-//! the settlement too. If the sync fails the caller hears `not_captured`, but the WAL says
-//! done; a process that dies before the sync leaves the same. The next delivery must not
+//! the settlement too. If the sync fails the caller hears the store failure, but the WAL
+//! says done; a process that dies before the sync leaves the same. The next delivery must not
 //! hear `duplicate-turn`, which lets the caller drop its copy, before a full sync succeeded.
 //!
 //! Kept per agent, because the WAL and the question "duplicate?" are, and an agent has one

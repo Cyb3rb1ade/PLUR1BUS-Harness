@@ -63,6 +63,20 @@ pub fn is_step_reason(reason: &str) -> bool {
     STEP_REASONS.contains(&reason)
 }
 
+/// Whether an attempt that failed with `error` was cut off by its caller or its deadline,
+/// `cancelled` being the state of its own token. A store failure stays one (a failed sync is
+/// neither); any other failure of an attempt already cancelled is part of that.
+#[must_use]
+pub fn interrupted(error: &EngineError, cancelled: bool) -> bool {
+    match error {
+        EngineError::Cancelled(_)
+        | EngineError::Embedding(EmbedError::Cancelled(_))
+        | EngineError::Host(HostError::Cancelled(_)) => true,
+        EngineError::Store(_) => false,
+        _ => cancelled,
+    }
+}
+
 /// Classify a failure of retained capture work.
 #[must_use]
 pub fn classify(error: &EngineError) -> FailureClass {
@@ -132,7 +146,7 @@ pub fn classify(error: &EngineError) -> FailureClass {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify, is_step_reason, FailureClass, STEP_REASONS};
+    use super::{classify, interrupted, is_step_reason, FailureClass, STEP_REASONS};
     use crate::contract::{
         CancelReason, Cancelled, EmbedError, EngineError, HostError, MemoryOpError,
         MemoryOpErrorCode, StoreError,
@@ -142,6 +156,21 @@ mod tests {
     fn cancelled() -> Cancelled {
         Cancelled {
             reason: CancelReason::Caller,
+        }
+    }
+
+    #[test]
+    fn a_store_failure_is_no_interruption_even_of_a_cancelled_attempt() {
+        for attempt_cancelled in [false, true] {
+            let sync = EngineError::Store(StoreError::Io {
+                kind: std::io::ErrorKind::Other,
+            });
+            assert!(!interrupted(&sync, attempt_cancelled));
+            let typed = EngineError::Cancelled(cancelled());
+            assert!(interrupted(&typed, attempt_cancelled));
+            // Any other failure is part of the abort only once the attempt was cancelled.
+            let host = EngineError::Host(HostError::Unavailable);
+            assert_eq!(interrupted(&host, attempt_cancelled), attempt_cancelled);
         }
     }
 

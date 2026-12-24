@@ -183,10 +183,22 @@ fn cut_off_on(
     assert!(core.dead.load(Ordering::SeqCst), "{first}");
     (engine, core, first)
 }
+/// [`cut_off_reporting`] for a turn that is not reported as stored, so the CLI journals it.
 fn cut_off(root: &Path, turn: &TurnRecord, after: usize, cancelled: bool) -> ProcessEngine {
+    cut_off_reporting(root, turn, after, cancelled, 0)
+}
+/// Cut `turn` off after `after` rows; its caller is told that `stored` rows are kept.
+fn cut_off_reporting(
+    root: &Path,
+    turn: &TurnRecord,
+    after: usize,
+    cancelled: bool,
+    stored: usize,
+) -> ProcessEngine {
     let (engine, _, first) = cut_off_with(root, turn, after_rows(after), cancelled, None);
-    // Nothing of a cut off turn is reported as stored, so the CLI journals it.
-    assert_eq!(first["stored"], 0, "{first}");
+    assert_eq!(first["stored"], stored, "{first}");
+    // A turn that is kept whole carries no reason: in particular it is not `aborted`.
+    assert!(stored == 0 || first.get("reason").is_none(), "{first}");
     engine
 }
 fn scratch() -> tempfile::TempDir {
@@ -281,6 +293,29 @@ fn assert_drained_once(case: &str, root: &Path, engine: &ProcessEngine, line: &T
     assert_eq!(pending_admissions(root), 0, "{case}");
 }
 
+/// The caller gives up once every row is committed: the result is known, so the turn is
+/// reported as stored, not as `aborted`, and its redelivery is a duplicate.
+#[test]
+fn a_turn_cancelled_after_its_last_row_reports_what_it_stored() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let turn = live(root);
+    let (cancel, hit) = (turn.cancel.clone(), Arc::new(AtomicBool::new(false)));
+    let seen = hit.clone();
+    let core = living(host(root), root, move |root| {
+        if rows(root, "agent").len() == 2 {
+            seen.store(true, Ordering::SeqCst);
+            cancel.cancel();
+        }
+        Fate::Alive
+    });
+    let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
+    let first = capture(&engine, turn);
+    assert!(hit.load(Ordering::SeqCst), "{first}");
+    assert_eq!(first, json!({"stored":2,"skipped":0}));
+    assert_drained_once("cancelled late", root, &engine, &journaled(root));
+}
+
 /// The hanging line of the kill soak: every row is committed, only its acknowledgement was
 /// cut off. The turn is captured, whoever redelivers it, and keeps its rows and its owner.
 #[test]
@@ -290,7 +325,8 @@ fn a_turn_cut_off_after_its_last_row_is_captured_whoever_redelivers_it() {
         let root = scratch.path();
         let plan = after_rows(2);
         let (engine, _, first) = cut_off_on(neo_host(root), root, &live(root), plan, true, None);
-        assert_eq!(first["stored"], 0, "{case}: {first}");
+        // Only the caller gave up, after the last row: the known result stands.
+        assert_eq!(first, json!({"stored":2,"skipped":0}), "{case}");
         assert_eq!(pending_admissions(root), 0, "{case}");
         let committed = snapshot(root);
         assert_drained_once(case, root, &engine, &line(root));
@@ -363,7 +399,14 @@ fn one_long_message_cut_off_at_any_row_drains_from_the_journal() {
             let case = format!("after {after} of {}, cancelled {cancelled}", whole.len());
             let scratch = scratch();
             let root = scratch.path();
-            let engine = cut_off(root, &long(root, live), after, cancelled);
+            // Cancelled after its last row, the turn is whole and is reported so; a Core
+            // that went away is a failed attempt, and a cut before the last row stores none.
+            let stored = if cancelled && after == whole.len() {
+                after
+            } else {
+                0
+            };
+            let engine = cut_off_reporting(root, &long(root, live), after, cancelled, stored);
             let redelivered = capture(&engine, long(root, journaled));
             assert!(handled(&redelivered), "{case}: {redelivered}");
             assert_eq!(texts(root), whole, "{case}");

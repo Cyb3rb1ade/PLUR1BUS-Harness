@@ -20,6 +20,14 @@ fn open(host: Arc<FakeHost>) -> ProcessEngine {
     engine
 }
 
+/// A failed sync is reported as the store failure it is: never `not_captured`, which would
+/// let the caller drop its copy.
+pub(super) fn sync_failed(answer: &Value) {
+    let reason = answer["reason"].as_str().unwrap_or_default();
+    assert!(reason.starts_with("Error textLen="), "{answer}");
+    assert_eq!(answer["stored"], 0, "{answer}");
+}
+
 fn full(probe: &Probe) -> usize {
     probe.counts().get("full-file").copied().unwrap_or(0)
 }
@@ -77,18 +85,10 @@ fn a_failed_full_sync_is_made_up_for_before_a_turn_is_called_a_duplicate() {
         let engine = open(if neo { neo_host(root) } else { host(root) });
         let turn = || user_turn(root, "owner-a", "run-1");
         fail_full_syncs(root, 2);
-        assert_eq!(
-            capture(&engine, turn())["reason"],
-            "not_captured",
-            "neo {neo}"
-        );
+        sync_failed(&capture(&engine, turn()));
         assert_eq!(rows(root, "agent").len(), 2);
         let probe = Probe::start(root);
-        assert_eq!(
-            capture(&engine, turn())["reason"],
-            "not_captured",
-            "neo {neo}"
-        );
+        sync_failed(&capture(&engine, turn()));
         assert_eq!(full(&probe), 0);
         assert_eq!(
             capture(&engine, turn())["reason"],
@@ -106,7 +106,7 @@ fn a_failed_full_sync_is_made_up_for_before_a_turn_is_called_a_duplicate() {
         assert_eq!(rows(root, "agent").len(), 2);
         fail_full_syncs(root, 1);
         let second = user_turn(root, "owner-a", "run-2");
-        assert_eq!(capture(&engine, second)["reason"], "not_captured");
+        sync_failed(&capture(&engine, second));
         // Owed again, for every turn of the agent.
         assert_eq!(capture(&engine, turn())["reason"], "duplicate-turn");
         assert_eq!(full(&probe), 2);
@@ -129,11 +129,7 @@ fn the_first_duplicate_of_a_new_process_is_answered_after_a_full_sync() {
         let engine = open(host);
         fail_full_syncs(root, 1);
         let probe = Probe::start(root);
-        assert_eq!(
-            capture(&engine, turn())["reason"],
-            "not_captured",
-            "neo {neo}"
-        );
+        sync_failed(&capture(&engine, turn()));
         assert_eq!(
             capture(&engine, turn())["reason"],
             "duplicate-turn",
