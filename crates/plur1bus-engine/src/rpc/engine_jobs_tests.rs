@@ -1224,6 +1224,24 @@ fn rem_dream_prefilters_neighbors_and_retries_without_repeating_its_pattern_publ
 
 #[test]
 fn light_dream_keeps_exact_sources_and_resumes_the_durable_narrative() {
+    light_dream(None);
+}
+
+/// A narrative whose text was forgotten completes without a memory.
+#[test]
+fn light_dream_does_not_store_a_forgotten_narrative() {
+    light_dream(Some(true));
+}
+
+/// A registry that cannot be read is no such answer: the run fails and is repeated.
+#[test]
+fn light_dream_is_repeated_after_an_unreadable_deletion_registry() {
+    light_dream(Some(false));
+}
+
+/// `forgotten`: `Some(true)` buries the narrative before it is stored, `Some(false)` damages the
+/// registry for one run.
+fn light_dream(forgotten: Option<bool>) {
     use crate::{
         context::{harness_user_principal, RouteVocabulary},
         contract::{HostError, LlmResult},
@@ -1234,11 +1252,14 @@ fn light_dream_keeps_exact_sources_and_resumes_the_durable_narrative() {
     use std::sync::atomic::AtomicUsize;
     let temp = scratch();
     let base = temp.path().join("db");
+    let mut config = json!({"baseDbPath":base,"neo":{"enabled":true},
+        "merging":{"enabled":true}, "timezone":"UTC"});
+    if forgotten == Some(false) {
+        config["namespaces"] = json!({"activeWriteNamespace":"current"});
+    }
     let host = Arc::new(FakeHost::new(
         temp.path().join("state"),
-        serde_json::from_value(json!({"baseDbPath":base,"neo":{"enabled":true},
-            "merging":{"enabled":true}, "timezone":"UTC"}))
-        .unwrap(),
+        serde_json::from_value(config).unwrap(),
     ));
     host.set_now_ms(NOW);
     host.set_workspace(&alpha(), temp.path().to_owned());
@@ -1424,6 +1445,32 @@ fn light_dream_keeps_exact_sources_and_resumes_the_durable_narrative() {
     assert_eq!(row["ownerUserId"], owner);
     assert_eq!(row["scope"], "agent_private");
     fs::remove_dir(&diary).unwrap();
+    let mut buried = crate::capture::row_defaults::schema_defaults(vec![]);
+    buried.id = uuid::Uuid::from_u128(77).to_string();
+    buried.agent_id = "alpha".into();
+    buried.text = narrative.into();
+    if forgotten == Some(true) {
+        forget_job_fixture(temp.path(), &buried);
+        let resumed = run("harness");
+        assert_eq!(resumed.outcome, JobOutcome::Completed, "{resumed:?}");
+        assert_eq!(resumed.counts["dreamMemoriesStored"].as_u64(), Some(0));
+        let store = engine
+            .live_stores
+            .existing_private(grant().request())
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.count(&crate::store::RowFilter::default()).unwrap(), 0);
+        return;
+    }
+    if forgotten == Some(false) {
+        // Beside the namespace, where only the table's own guard looks.
+        let registry = base.join("_tombstones");
+        crate::store::paths::secure_dir(&registry).unwrap();
+        fs::write(registry.join("alpha.jsonl"), "{}\n").unwrap();
+        let refused = run("harness");
+        assert_eq!(refused.outcome, JobOutcome::Failed, "{refused:?}");
+        fs::remove_file(registry.join("alpha.jsonl")).unwrap();
+    }
     let resumed = run("harness");
     assert_eq!(resumed.outcome, JobOutcome::Completed, "{resumed:?}");
     assert_eq!(calls.load(Ordering::SeqCst), 6);
@@ -4225,6 +4272,31 @@ struct OriginJobs {
 }
 
 fn origin_jobs(locked: bool) -> OriginJobs {
+    origin_jobs_with(if locked { &PLUGIN_COLUMNS[..] } else { &[] })
+}
+
+/// The ten older plugin columns (7.21.2 to 7.21.20), then the six newer ones.
+const PLUGIN_COLUMNS: [&str; 16] = [
+    "sessionKey",
+    "embeddingTextMode",
+    "sensitivity",
+    "sensitivitySource",
+    "speakerName",
+    "speakerId",
+    "speakerKind",
+    "groupTitle",
+    "threadId",
+    "replyToId",
+    "sourceMessageId",
+    "reminderDeliveryChannel",
+    "reminderQuestionText",
+    "addressedToAgent",
+    "embeddingContextHeader",
+    "embeddingContextVersion",
+];
+
+/// The job fixture with exactly `columns` appended to alpha's table.
+fn origin_jobs_with(columns: &[&str]) -> OriginJobs {
     use crate::{
         capture::row_defaults::schema_defaults, context::harness_user_principal,
         ops::write::MutationStores,
@@ -4286,9 +4358,9 @@ fn origin_jobs(locked: bool) -> OriginJobs {
         row.source_message_role = "user".into();
         store.upsert(std::slice::from_ref(&row)).unwrap();
     }
-    if locked {
+    if !columns.is_empty() {
         let table = memories_table(&temp.path().join("db")).unwrap();
-        append_newer_plugin_columns(&table);
+        append_plugin_columns(&table, columns);
     }
     let (host, engine) = make(&calls);
     let _handle = engine.open(&alpha()).unwrap();
@@ -4335,25 +4407,7 @@ fn memories_table(root: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
-fn append_newer_plugin_columns(table: &Path) {
-    let names = [
-        "sessionKey",
-        "embeddingTextMode",
-        "sensitivity",
-        "sensitivitySource",
-        "speakerName",
-        "speakerId",
-        "speakerKind",
-        "groupTitle",
-        "threadId",
-        "replyToId",
-        "sourceMessageId",
-        "reminderDeliveryChannel",
-        "reminderQuestionText",
-        "addressedToAgent",
-        "embeddingContextHeader",
-        "embeddingContextVersion",
-    ];
+fn append_plugin_columns(table: &Path, names: &[&str]) {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let table = lancedb::connect(table.to_str().unwrap())
             .execute()
@@ -4363,7 +4417,7 @@ fn append_newer_plugin_columns(table: &Path) {
             .execute()
             .await
             .unwrap();
-        for name in names {
+        for &name in names {
             let value = match name {
                 "embeddingContextVersion" => "0",
                 "embeddingTextMode" => "'raw'",
@@ -4476,4 +4530,319 @@ fn ue9_jobs_run_as_before_without_the_columns_and_free_jobs_are_never_gated() {
             );
         }
     }
+}
+
+/// R-RS2-0: on a store with only the ten older plugin columns the same nine
+/// jobs end skipped with the typed reason, call no model and publish nothing;
+/// the free maintenance jobs are not gated there either.
+#[test]
+fn rs2_0_jobs_that_publish_card_text_skip_a_store_with_only_older_columns() {
+    let reason = json!("native-recall-origin-unverified");
+    let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
+    let mut open = Vec::new();
+    for job in &ORIGIN_GATED_JOBS {
+        let f = origin_jobs_with(&PLUGIN_COLUMNS[..10]);
+        let run = run_job(&f, job);
+        let published = f.calls.load(Ordering::SeqCst) != 0
+            || ["DREAMS.md", "KNOWLEDGE.md", "memory/KNOWLEDGE.md"]
+                .iter()
+                .any(|name| f.workspace.join(name).exists());
+        if run["outcome"] != skipped || run["reason"] != reason || published {
+            open.push(format!("{job:?}: {run}"));
+        }
+    }
+    assert!(open.is_empty(), "{open:#?}");
+    let f = origin_jobs_with(&PLUGIN_COLUMNS[..10]);
+    for job in [
+        JobName::GcRun,
+        JobName::AutoAcceptStale,
+        JobName::MetaReflect,
+    ] {
+        let run = run_job(&f, &job);
+        assert_ne!(run["reason"], reason, "{job:?}: {run}");
+    }
+}
+
+/// R-RS2-0a fixture: alpha's card lives in namespace `legacy`, which stays a
+/// read-only route after the writer moved to `active`; `columns` are appended to
+/// that table and a promotion of the card is queued.
+struct LegacyRoute {
+    temp: tempfile::TempDir,
+    base: std::path::PathBuf,
+    host: Arc<FakeHost>,
+    engine: ProcessEngine,
+    principal: Principal,
+    table: std::path::PathBuf,
+}
+
+const LEGACY_TEXT: &str = "Synthetic confidential orchard note of a plugin chat.";
+
+impl LegacyRoute {
+    fn grant(&self, job: JobName) -> crate::jobs::authority::JobAuthority {
+        job_grant(&self.host, &job, &self.principal).with_private_diary()
+    }
+
+    /// Whether the card's text reached either knowledge document.
+    fn published(&self) -> bool {
+        use crate::{context::RequestContext, recall::knowledge};
+        let foreground =
+            serde_json::from_value(json!({"origin":"user","background":false})).unwrap();
+        let owned =
+            RequestContext::build(&self.principal, &foreground, self.host.as_ref()).unwrap();
+        [
+            self.base
+                .join(knowledge::PRIVATE_ROOT)
+                .join(knowledge::private_key(&owned).unwrap())
+                .join("KNOWLEDGE.md"),
+            self.temp.path().join("memory/KNOWLEDGE.md"),
+        ]
+        .iter()
+        .any(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(LEGACY_TEXT)))
+    }
+}
+
+fn legacy_route(columns: &[&str]) -> LegacyRoute {
+    use crate::{
+        capture::row_defaults::schema_defaults, context::harness_user_principal,
+        ops::write::MutationStores,
+    };
+    let temp = scratch();
+    let base = temp.path().join("db");
+    let workspace_dir = temp.path().to_owned();
+    let owner = harness_user_principal("knowledge-owner");
+    let workspace = format!("workspace-dir:v1:{}", temp.path().display());
+    let make = |namespaces: Value| {
+        let host = Arc::new(FakeHost::new(
+            temp.path().join("state"),
+            serde_json::from_value(json!({
+                "baseDbPath":base,"neo":{"enabled":true},
+                "schicht15":{"enabled":true,"maxPromotionsPerRun":5},
+                "namespaces":namespaces,
+            }))
+            .unwrap(),
+        ));
+        host.set_now_ms(NOW);
+        host.set_workspace(&alpha(), workspace_dir.clone());
+        let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        (host, engine)
+    };
+    let principal = serde_json::from_value::<Principal>(json!({
+        "agentId":"alpha","workspace":workspace,"user":owner,"channel":"telegram",
+        "accountId":"fixture","chat":{"id":"fixture","kind":"direct"},"trust":"proved"
+    }))
+    .unwrap();
+    let mut row = schema_defaults(vec![0.; 384]);
+    row.id = uuid::Uuid::from_u128(1).to_string();
+    row.agent_id = "alpha".into();
+    row.stored_by = row.agent_id.clone();
+    row.owner_user_id = owner.clone();
+    row.workspace_id = workspace.clone();
+    row.workspace_key = workspace.clone();
+    row.text = LEGACY_TEXT.into();
+    row.category = "fact".into();
+    row.importance = serde_json::Number::from_f64(0.9).unwrap();
+    row.created_at = NOW.into();
+    // First the old namespace is the writer; then a plugin adds its columns.
+    {
+        let (host, engine) = make(json!({"activeWriteNamespace":"legacy"}));
+        let _opened = engine.open(&alpha()).unwrap();
+        let grant = job_grant(&host, &JobName::KnowledgeUpdate, &principal);
+        let store = engine
+            .live_stores
+            .existing_private(grant.request())
+            .unwrap()
+            .unwrap();
+        store.upsert(std::slice::from_ref(&row)).unwrap();
+    }
+    let table = memories_table(&base).unwrap();
+    append_plugin_columns(&table, columns);
+    // Then the writer moves and the old namespace stays a read route.
+    let (host, engine) = make(json!({
+        "activeWriteNamespace":"active","activeRecallNamespaces":["active"],
+        "legacyReadOnlyNamespaces":["legacy"],"crossNamespaceRecall":true
+    }));
+    let _opened = engine.open(&alpha()).unwrap();
+    crate::store::paths::secure_dir(&base.join("_neo")).unwrap();
+    let pending = temp.path().join(".adaptive-learning");
+    fs::create_dir(&pending).unwrap();
+    fs::write(
+        pending.join("knowledge-pending.json"),
+        json!({"schema":2,"pending":[{
+            "key":format!("alpha:{}",row.id),"sourceAgent":"alpha","memoryId":row.id,
+            "reason":"importance-refinement","category":"fact","importance":0.9,
+            "queuedAt":"2026-01-13T11:00:00Z",
+        }],"pendingCount":1,"pendingOverflowCount":0})
+        .to_string(),
+    )
+    .unwrap();
+    LegacyRoute {
+        temp,
+        base,
+        host,
+        engine,
+        principal,
+        table,
+    }
+}
+
+/// The two jobs that promote into a knowledge document.
+const PROMOTING_JOBS: [JobName; 2] = [JobName::KnowledgeUpdate, JobName::ConsolidateDaily];
+
+fn run_legacy(f: &LegacyRoute, job: JobName) -> Value {
+    match f
+        .engine
+        .run_authorized_job(f.grant(job), options("harness"), &Cancel::never())
+    {
+        Ok(run) => serde_json::to_value(run).unwrap(),
+        Err(error) => json!({"error": format!("{error:?}")}),
+    }
+}
+
+/// R-RS2-0a: the job gate looks at every route the promotion reads, also a
+/// read-only one, not only at the writer's own store.
+#[test]
+fn rs2_0a_promoting_jobs_skip_a_plugin_store_in_a_read_only_route() {
+    let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
+    for columns in [&PLUGIN_COLUMNS[..10], &PLUGIN_COLUMNS[..]] {
+        for job in PROMOTING_JOBS {
+            let f = legacy_route(columns);
+            let run = run_legacy(&f, job);
+            let label = format!("{} columns, {job:?}: {run}", columns.len());
+            assert_eq!(run["outcome"], skipped, "{label}");
+            assert_eq!(run["reason"], "native-recall-origin-unverified", "{label}");
+            assert!(!f.published(), "{label}");
+        }
+    }
+}
+
+/// Counter-test: a read-only route without plugin columns is promoted as before.
+#[test]
+fn rs2_0a_a_clean_read_only_route_is_promoted_as_before() {
+    let completed = serde_json::to_value(JobOutcome::Completed).unwrap();
+    for job in PROMOTING_JOBS {
+        let f = legacy_route(&[]);
+        let run = run_legacy(&f, job);
+        assert_eq!(run["outcome"], completed, "{job:?}: {run}");
+        assert!(f.published(), "{job:?}: {run}");
+    }
+}
+
+/// R-RS2-0a: a read route that cannot be looked at publishes nothing.
+#[test]
+fn rs2_0a_a_read_only_route_that_cannot_be_looked_at_publishes_nothing() {
+    let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
+    for job in PROMOTING_JOBS {
+        let f = legacy_route(&[]);
+        // Every version manifest of the legacy table becomes unreadable.
+        for entry in fs::read_dir(f.table.join("memories.lance/_versions")).unwrap() {
+            fs::write(entry.unwrap().path(), b"not a manifest").unwrap();
+        }
+        let engine = ProcessEngine::new(f.host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        let f = LegacyRoute { engine, ..f };
+        let run = run_legacy(&f, job);
+        assert_eq!(run["outcome"], skipped, "{job:?}: {run}");
+        assert_eq!(
+            run["reason"], "native-recall-origin-unverified",
+            "{job:?}: {run}"
+        );
+        assert!(!f.published(), "{job:?}: {run}");
+    }
+}
+
+/// R-RS2-0a: the scheduled promotion hands the sources it leased to the lock
+/// before it reads the first one, whatever the job gate saw before.
+#[test]
+fn rs2_0a_the_scheduled_promotion_admits_the_sources_it_leased() {
+    use crate::{
+        neo::capture_journal::CaptureJournal,
+        ops::{
+            context::{OperationContext, ReadGate},
+            knowledge_promotion::NativePromotion,
+            memory::MemoryReader,
+        },
+    };
+    struct AdmitsEveryContext;
+    impl ReadGate for AdmitsEveryContext {
+        fn admit(&self, _: &crate::context::RequestContext) -> Result<(), EngineError> {
+            Ok(())
+        }
+    }
+    let f = legacy_route(&PLUGIN_COLUMNS[..10]);
+    let operations = Arc::new(OperationContext::new(f.host.clone()));
+    operations.set_read_gate(Arc::new(AdmitsEveryContext));
+    let reader = Arc::new(MemoryReader::new(
+        operations,
+        f.engine.live_stores.clone(),
+        f.engine.embedding.pipeline_embedder(),
+        f.base.clone(),
+    ));
+    let journal = CaptureJournal::open(
+        &f.base.join("_neo"),
+        f.host.clone(),
+        engine_capture::workspace_capture_policy(&f.base),
+    )
+    .unwrap();
+    let result = NativePromotion::new(reader, Arc::new(journal))
+        .run_for_job(&f.grant(JobName::KnowledgeUpdate), &Cancel::never());
+    assert!(
+        matches!(&result, Err(EngineError::NotAvailable { reason }) if reason == "native-recall-origin-unverified"),
+        "{:?}",
+        result.map(|value| serde_json::to_value(value).unwrap())
+    );
+    assert!(!f.published());
+}
+
+/// The nine gated jobs that did not end skipped with the typed reason, or that
+/// called a model or published.
+fn open_jobs(f: &OriginJobs) -> Vec<String> {
+    let skipped = serde_json::to_value(JobOutcome::Skipped).unwrap();
+    let mut open = Vec::new();
+    for job in &ORIGIN_GATED_JOBS {
+        let run = run_job(f, job);
+        let published = f.calls.load(Ordering::SeqCst) != 0
+            || ["DREAMS.md", "KNOWLEDGE.md", "memory/KNOWLEDGE.md"]
+                .iter()
+                .any(|name| f.workspace.join(name).exists());
+        if run["outcome"] != skipped
+            || run["reason"] != "native-recall-origin-unverified"
+            || published
+        {
+            open.push(format!("{job:?}: {run}"));
+        }
+    }
+    open
+}
+
+/// R-RS2-0d: each of the sixteen columns alone skips every gated job.
+#[test]
+fn rs2_0a_every_single_plugin_column_skips_every_gated_job() {
+    for column in PLUGIN_COLUMNS {
+        let f = origin_jobs_with(&[column]);
+        let open = open_jobs(&f);
+        assert!(open.is_empty(), "{column}: {open:#?}");
+    }
+}
+
+/// R-RS2-0d: the job gate looks at the readable shared pools as well.
+#[test]
+fn rs2_0a_a_shared_pool_with_the_columns_skips_every_gated_job() {
+    let f = origin_jobs(false);
+    let shared = crate::rpc::methods::dispatch(
+        &f.engine,
+        "engine.memory.share",
+        &json!({"p":serde_json::to_value(&f.principal).unwrap(),
+            "a":{"origin":"user","background":false},
+            "id":uuid::Uuid::from_u128(1).to_string(),"target":"user"}),
+        &Cancel::never(),
+    );
+    assert!(shared.is_ok(), "{:?}", shared.map_err(|error| error.reason));
+    let users = f._temp.path().join("db/.plur1bus-shared/users");
+    let table = fs::read_dir(users)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("memories.lance").is_dir())
+        .unwrap();
+    append_plugin_columns(&table, &["sessionKey"]);
+    let open = open_jobs(&f);
+    assert!(open.is_empty(), "{open:#?}");
 }

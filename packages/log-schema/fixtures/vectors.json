@@ -1031,6 +1031,12 @@
       "expect": "ok"
     },
     {
+      "name": "example:engine.deletions.unreadable",
+      "validator": "diagnostic",
+      "line": "{\"ts\":\"2026-11-01T12:00:00.000Z\",\"level\":\"error\",\"source\":{\"kind\":\"harness\",\"id\":\"engine\",\"version\":\"0.1.0\"},\"event\":\"engine.deletions.unreadable\",\"msg\":\"engine deletion registry cannot be read\",\"attrs\":{\"path\":\"/home/user/.plur1bus/state/_tombstones/main.jsonl\",\"cause\":\"damaged\"}}",
+      "expect": "ok"
+    },
+    {
       "name": "example:engine.process.lifecycle",
       "validator": "diagnostic",
       "line": "{\"ts\":\"2026-11-01T12:00:00.000Z\",\"level\":\"info\",\"source\":{\"kind\":\"harness\",\"id\":\"engine\",\"version\":\"0.1.0\"},\"event\":\"engine.process.lifecycle\",\"msg\":\"engine process lifecycle changed\",\"attrs\":{\"state\":\"started\",\"reason\":\"ready\",\"pid\":4242}}",
@@ -15185,6 +15191,80 @@
           "runs",
           "schedules",
           "candidates"
+        ]
+      }
+    },
+    {
+      "event": "engine.deletions.unreadable",
+      "kinds": [
+        "harness"
+      ],
+      "stream": "diagnostic",
+      "level": "error",
+      "levels": [
+        "error"
+      ],
+      "attrs": "engine_deletions_unreadable",
+      "requiredAttrs": [
+        "path",
+        "cause"
+      ],
+      "streamed": false,
+      "family": false,
+      "activity": false,
+      "stability": "experimental",
+      "attrsSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "repeat": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "dedup summary: all occurrences in the window, the first included (§2.9)"
+          },
+          "window_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "dedup or rate-limit window length"
+          },
+          "link_trace_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "a foreign trace id that was not adopted (§2.8)"
+          },
+          "foreign_message": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "untrusted foreign error text, truncated and redacted by the writer"
+          },
+          "untrusted": {
+            "type": "boolean",
+            "description": "true on wrapped third-party output"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "the value was cut to its limit"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "original size in bytes when truncated"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "cause": {
+            "enum": [
+              "damaged",
+              "io",
+              "untrusted-path"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "cause"
         ]
       }
     },

@@ -388,6 +388,9 @@ impl NativePromotion {
         if sources.is_empty() || sources.len() > 64 || sources.iter().any(|s| s.optional) {
             return Err(StoreError::Unavailable.into());
         }
+        // R-RS2-0a: every lease is looked at before its first read, also a later
+        // one of the same run and a read-only route.
+        self.reader.context.admit_sources(&sources)?;
         Ok(sources)
     }
     fn snapshot(

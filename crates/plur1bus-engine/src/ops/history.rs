@@ -101,7 +101,9 @@ impl MemoryReader {
         forward: bool,
     ) -> Result<Vec<MemoryRow>, EngineError> {
         cancel.check()?;
-        let operation = self.context.enter(principal, agent)?;
+        // R-RS2-0c: no wire entry reaches history today; it returns card text,
+        // so it passes the read lock like every other reading entry.
+        let operation = self.context.enter_reading(principal, agent)?;
         let ctx = &operation.context;
         if !valid_id(id) {
             return Err(error(MemoryOpErrorCode::InvalidInput));
@@ -114,6 +116,7 @@ impl MemoryReader {
             .stores
             .sources(ctx)
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        self.context.admit_sources(&sources)?;
         sources.sort_by_key(|source| source.kind);
         for source in sources {
             cancel.check()?;

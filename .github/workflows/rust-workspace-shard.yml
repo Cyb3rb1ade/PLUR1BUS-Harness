@@ -27,6 +27,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       SHARD_PACKAGES: ${{ matrix.packages }}
+      # Linux only: tests behind a Cargo feature are built and run here (rust-workspace-shards.mjs, linuxFeatures).
+      # The macOS and Windows legs keep the default features.
+      SHARD_FEATURES: ${{ inputs.os == 'ubuntu-24.04' && matrix.features || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Job-local CMake for macOS native builds
@@ -102,6 +105,7 @@ jobs:
           read -r -a packages <<< "$SHARD_PACKAGES"
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
+          if [ -n "$SHARD_FEATURES" ]; then args+=(--features "$SHARD_FEATURES"); fi
           mkdir -p rust-build-diagnostics
           cargo test --locked "${args[@]}" --lib --no-run --timings --verbose --message-format=json-render-diagnostics > rust-build-diagnostics/library-test-build.log 2>&1 || {
             status=$?
@@ -118,6 +122,7 @@ jobs:
           read -r -a packages <<< "$SHARD_PACKAGES"
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
+          if [ -n "$SHARD_FEATURES" ]; then args+=(--features "$SHARD_FEATURES"); fi
           mkdir -p rust-build-diagnostics
           # With no target filter Cargo also compiles examples needed by integration tests.
           cargo test --locked "${args[@]}" --no-run --timings --verbose --message-format=json-render-diagnostics > rust-build-diagnostics/test-build.log 2>&1 || {
@@ -267,6 +272,7 @@ jobs:
           read -r -a packages <<< "$SHARD_PACKAGES"
           args=()
           for package in "${packages[@]}"; do args+=(-p "$package"); done
+          if [ -n "$SHARD_FEATURES" ]; then args+=(--features "$SHARD_FEATURES"); fi
           mkdir -p rust-build-diagnostics
           cargo test --locked "${args[@]}" --tests --no-fail-fast --timings 2>&1 | tee rust-build-diagnostics/test-run.log
         timeout-minutes: 30

@@ -7,7 +7,7 @@ Regenerate on each native packaging target; optional native npm packages differ 
 ```
 pnpm-lock.yaml: e2c3255a258579683b86284c1dbea3b25299f3ecad63a19fde231ec78f2ac468
 Cargo.lock: 73611625a4ea2a275fffe1b013cdac0716e58918294d0886d73e531a0a7fbfd1
-apps/desktop/Cargo.lock: 6753b27bc88c6c980e62de8652f2c2b4b0fe94ce522df9970824161d51c689e5
+apps/desktop/Cargo.lock: 38766c709f92c4c88f27682a03da57376d779cf4aa012fa5192182d37a7aba60
 ```
 
 | Ecosystem | Dependency | Version | Licence | Attribution |
@@ -959,7 +959,7 @@ apps/desktop/Cargo.lock: 6753b27bc88c6c980e62de8652f2c2b4b0fe94ce522df9970824161
 | cargo | tantivy-tokenizer-api | 0.5.0 | MIT |  |
 | cargo | tantivy | 0.24.2 | MIT | Paul Masurel <paul.masurel@gmail.com> |
 | cargo | tao-macros | 0.1.4 | MIT OR Apache-2.0 | Tauri Programme within The Commons Conservancy |
-| cargo | tao | 0.37.1 | Apache-2.0 | Tauri Programme within The Commons Conservancy, The winit contributors |
+| cargo | tao | 0.37.2 | Apache-2.0 | Tauri Programme within The Commons Conservancy, The winit contributors |
 | cargo | tap | 1.0.1 | MIT | Elliott Linder <elliott.darfink@gmail.com>, myrrlyn <self@myrrlyn.dev> |
 | cargo | tar | 0.4.46 | MIT OR Apache-2.0 | Alex Crichton <alex@alexcrichton.com> |
 | cargo | target-lexicon | 0.12.16 | Apache-2.0 WITH LLVM-exception | Dan Gohman <sunfish@mozilla.com> |

@@ -1,8 +1,5 @@
 //! Actual A1 per-agent SQLite counters. Query text is only passed to HMAC, never SQLite.
-use super::{
-    directory::{regular_file_identity, TrustedDirectory},
-    paths,
-};
+use super::{directory::TrustedDirectory, paths};
 use crate::contract::{Cancel, EngineError, StoreError};
 use hmac::{Hmac, Mac};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -10,9 +7,9 @@ use serde::Serialize;
 use sha2::Sha256;
 use std::{
     collections::HashSet,
-    fs::File,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Mutex, MutexGuard, TryLockError},
+    time::{Duration, Instant},
 };
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 const MAX_IDS: usize = 500;
@@ -70,11 +67,43 @@ fn unique(ids: &[String]) -> Result<Vec<&str>, StoreError> {
     }
     Ok(result)
 }
+const BUSY: Duration = Duration::from_secs(5);
+
+/// Serializes this process's use of the counter files. A content copy (the snapshot's) needs a
+/// descriptor of its own, and under Unix closing it releases the POSIX locks of every connection
+/// this process has on the file.
+static DATABASES: Mutex<()> = Mutex::new(());
+
+/// Holds the counter files: while the guard lives, no other thread of this process has a
+/// connection to one. `check` ends the wait when the caller's work is cancelled.
+pub(crate) fn hold_databases<E: From<StoreError>>(
+    check: impl Fn() -> Result<(), E>,
+) -> Result<MutexGuard<'static, ()>, E> {
+    let deadline = Instant::now() + BUSY;
+    loop {
+        check()?;
+        match DATABASES.try_lock() {
+            Ok(guard) => return Ok(guard),
+            // The guard protects no data, only the order.
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+        if Instant::now() >= deadline {
+            return Err(StoreError::Busy.into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The identity of one agent's database. Under Unix no descriptor of it is opened or kept (see
+/// [`TrustedDirectory::leaf`]).
 struct DatabaseFile {
     directory: TrustedDirectory,
     name: String,
-    file: File,
     identity: (u64, u64),
+    /// Windows locks belong to the handle, so one may stay open there; it pins the file.
+    #[cfg(windows)]
+    held: std::fs::File,
 }
 impl DatabaseFile {
     fn open(base: &TrustedDirectory, agent: &str) -> Result<Self, StoreError> {
@@ -82,24 +111,29 @@ impl DatabaseFile {
         let directory = base.create_child("_recall-stats")?;
         paths::secure_dir(directory.path())?;
         let name = format!("{agent}.sqlite");
-        let file = match directory.open_file(&name) {
-            Ok(file) => file,
+        let leaf = match directory.leaf(&name) {
             Err(StoreError::Io {
                 kind: std::io::ErrorKind::NotFound,
-            }) => match directory.create_file(&name) {
-                Ok(file) => file,
-                Err(StoreError::Io {
-                    kind: std::io::ErrorKind::AlreadyExists,
-                }) => directory.open_file(&name)?,
-                Err(error) => return Err(error),
-            },
-            Err(error) => return Err(error),
+            }) => {
+                // The creating descriptor is closed here, before anyone connects (the caller
+                // holds the counter files).
+                match directory.create_file(&name) {
+                    Ok(_)
+                    | Err(StoreError::Io {
+                        kind: std::io::ErrorKind::AlreadyExists,
+                    }) => {}
+                    Err(error) => return Err(error),
+                }
+                directory.leaf(&name)?
+            }
+            leaf => leaf?,
         };
-        let identity = regular_file_identity(&file)?;
+        let identity = leaf.sole_identity()?;
         let this = Self {
+            #[cfg(windows)]
+            held: directory.open_file(&name)?,
             directory,
             name,
-            file,
             identity,
         };
         this.check()?;
@@ -112,47 +146,32 @@ impl DatabaseFile {
     }
     fn check(&self) -> Result<(), StoreError> {
         self.directory.assert_unchanged()?;
-        if regular_file_identity(&self.file)? != self.identity
-            || regular_file_identity(&self.directory.open_file(&self.name)?)? != self.identity
-        {
+        #[cfg(windows)]
+        if super::directory::regular_file_identity(&self.held)? != self.identity {
             return Err(StoreError::UntrustedPath);
         }
-        if self.file.metadata()?.len() > MAX_DB {
+        let database = match self.directory.leaf(&self.name) {
+            Err(StoreError::Io {
+                kind: std::io::ErrorKind::NotFound,
+            }) => return Err(StoreError::UntrustedPath),
+            database => database?,
+        };
+        if database.sole_identity()? != self.identity {
+            return Err(StoreError::UntrustedPath);
+        }
+        if database.len > MAX_DB {
             return Err(StoreError::Unavailable);
         }
         // SQLite may create/remove its own journal; any existing sidecar must be an ordinary owned leaf.
         for suffix in ["-journal", "-wal", "-shm"] {
-            match self.directory.open_file(&format!("{}{suffix}", self.name)) {
-                Ok(file) => {
-                    // SQLite can unlink its journal between openat and fstat. A detached leaf
+            match self.directory.leaf(&format!("{}{suffix}", self.name)) {
+                Ok(sidecar) => {
+                    // SQLite can unlink its journal while it is looked at. A detached leaf
                     // has zero links and no external target; multiple links remain forbidden.
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::MetadataExt;
-                        if file.metadata()?.nlink() > 1 {
-                            return Err(StoreError::UntrustedPath);
-                        }
+                    if sidecar.links > 1 {
+                        return Err(StoreError::UntrustedPath);
                     }
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::io::AsRawHandle;
-                        use windows_sys::Win32::Storage::FileSystem::{
-                            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-                        };
-                        // SAFETY: the POD is output-only; File retains the valid handle.
-                        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-                        // SAFETY: both the live handle and writable output pointer are valid.
-                        if unsafe {
-                            GetFileInformationByHandle(file.as_raw_handle() as _, &mut info)
-                        } == 0
-                        {
-                            return Err(std::io::Error::last_os_error().into());
-                        }
-                        if info.nNumberOfLinks > 1 {
-                            return Err(StoreError::UntrustedPath);
-                        }
-                    }
-                    if file.metadata()?.len() > MAX_DB {
+                    if sidecar.len > MAX_DB {
                         return Err(StoreError::Unavailable);
                     }
                 }
@@ -191,6 +210,8 @@ impl RecallStats {
         safe_agent(agent)?;
         cancel.check()?;
         self.base.assert_unchanged()?;
+        // Declared first, so released after the connection below is closed.
+        let _databases = hold_databases(|| cancel.check().map_err(EngineError::from))?;
         let file = DatabaseFile::open(&self.base, agent)?;
         let mut db = Connection::open_with_flags(
             file.path(),
@@ -199,8 +220,7 @@ impl RecallStats {
                 | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(StoreError::from)?;
-        db.busy_timeout(Duration::from_secs(5))
-            .map_err(StoreError::from)?;
+        db.busy_timeout(BUSY).map_err(StoreError::from)?;
         file.check()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -370,5 +390,56 @@ impl RecallStats {
             }
             Ok(result)
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+impl RecallStats {
+    /// Runs `probe` while the write transaction on `agent`'s counters is held.
+    #[allow(clippy::panic, reason = "test fixture")]
+    pub(crate) fn while_writing(&self, agent: &str, probe: impl FnOnce()) {
+        self.with_db(agent, &Cancel::never(), |_| {
+            probe();
+            Ok(())
+        })
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod lock_tests {
+    #![allow(clippy::unwrap_used, reason = "private fixture")]
+    use super::*;
+    use crate::store::second_writer::second_process_writes;
+
+    /// A base with one agent's counters already created.
+    fn counters() -> (tempfile::TempDir, RecallStats, PathBuf) {
+        let root =
+            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let stats = RecallStats::new(root.path()).unwrap();
+        stats.with_db("a1", &Cancel::never(), |_| Ok(())).unwrap();
+        let path = stats.path("a1").unwrap();
+        (root, stats, path)
+    }
+
+    #[test]
+    fn a_recall_transaction_keeps_a_second_process_out() {
+        let (_root, stats, path) = counters();
+        stats
+            .with_db("a1", &Cancel::never(), |_| {
+                assert!(!second_process_writes(&path));
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn opening_the_counters_again_keeps_the_held_transaction() {
+        let (_root, stats, path) = counters();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE; CREATE TABLE held (x);")
+            .unwrap();
+        drop(DatabaseFile::open(&stats.base, "a1").unwrap());
+        assert!(!second_process_writes(&path));
     }
 }

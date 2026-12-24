@@ -24,6 +24,48 @@ const NEWER: [&str; 6] = [
     "embeddingContextVersion",
 ];
 
+/// The ten older columns only (7.21.2 to 7.21.20), with one row's session key.
+#[allow(
+    dead_code,
+    reason = "not every test bundle that shares this file uses it"
+)]
+pub fn older_columns_with_session(table_dir: &Path, id: &str, session: &str) {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let table = lancedb::connect(table_dir.to_str().unwrap())
+            .execute()
+            .await
+            .unwrap()
+            .open_table("memories")
+            .execute()
+            .await
+            .unwrap();
+        for name in OLDER {
+            let value = if name == "embeddingTextMode" {
+                "'raw'"
+            } else {
+                "''"
+            };
+            table
+                .add_columns(
+                    lancedb::table::NewColumnTransform::SqlExpressions(vec![(
+                        name.to_owned(),
+                        value.to_owned(),
+                    )]),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        table
+            .update()
+            .only_if(format!("id = '{id}'"))
+            .column("sessionKey", format!("'{session}'"))
+            .execute()
+            .await
+            .unwrap();
+    });
+}
+
 /// `bindings`: (row id, sessionKey, addressedToAgent).
 pub fn lock_with_bindings(table_dir: &Path, bindings: &[(&str, &str, &str)]) {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
