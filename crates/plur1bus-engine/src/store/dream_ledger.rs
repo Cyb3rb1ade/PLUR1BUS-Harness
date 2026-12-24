@@ -89,30 +89,54 @@ fn check_sidecars(dir: &TrustedDirectory, name: &str) -> Result<(), StoreError> 
     for suffix in ["-journal", "-wal", "-shm"] {
         let child = format!("{name}{suffix}");
         // Under Unix these are SQLite's lock files too: ask about them, never open them.
+        let rollback_journal = cfg!(unix) && suffix == "-journal";
         check_sidecar(
             || {
-                let seen = dir.leaf(&child)?;
-                #[cfg(unix)]
-                if name == NATIVE {
-                    let step = match suffix {
-                        "-wal" => Some("dream-wal-opened"),
-                        "-shm" => Some("dream-shm-opened"),
-                        _ => None,
-                    };
-                    if let Some(step) = step {
-                        crate::rpc::seams::pause_fixture_step(dir.path(), step)?;
+                sidecar_links(dir, &child, rollback_journal, || {
+                    #[cfg(unix)]
+                    if name == NATIVE {
+                        let step = match suffix {
+                            "-wal" => Some("dream-wal-opened"),
+                            "-shm" => Some("dream-shm-opened"),
+                            _ => None,
+                        };
+                        if let Some(step) = step {
+                            crate::rpc::seams::pause_fixture_step(dir.path(), step)?;
+                        }
                     }
-                }
-                // Gone or replaced since: the file seen first has no name of its own left.
-                Ok(match optional_file(dir.leaf(&child))? {
-                    Some(now) if now.identity == seen.identity => now.links,
-                    _ => 0,
+                    Ok(())
                 })
             },
-            cfg!(unix) && suffix == "-journal",
+            rollback_journal,
         )?;
     }
     Ok(())
+}
+
+/// Looks at the sidecar `child` twice, `between` the looks, and answers how many names the
+/// file there has.
+///
+/// Every transaction of another connection creates and removes a rollback journal. One that
+/// is gone at the second look is no sidecar at all, and one that replaced the first is judged
+/// by its own names, as the first one would be. Any other sidecar that is gone or replaced
+/// has no name of its own left.
+fn sidecar_links(
+    dir: &TrustedDirectory,
+    child: &str,
+    rollback_journal: bool,
+    between: impl FnOnce() -> Result<(), StoreError>,
+) -> Result<u64, StoreError> {
+    let seen = dir.leaf(child)?;
+    between()?;
+    // A directory that was exchanged, or anything but a regular file, is refused here.
+    let now = dir.leaf(child);
+    if rollback_journal {
+        return Ok(now?.links);
+    }
+    Ok(match optional_file(now)? {
+        Some(now) if now.identity == seen.identity => now.links,
+        _ => 0,
+    })
 }
 
 /// `links` answers how many names the sidecar it found has, or that there is none.
@@ -1148,6 +1172,88 @@ mod diary_tests {
             }
             assert!(opened.next().is_none());
         }
+    }
+
+    /// The held state directory and the name of its rollback journal, which does not exist.
+    #[cfg(unix)]
+    fn journal_place() -> (tempfile::TempDir, TrustedDirectory, std::path::PathBuf) {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let state = scratch.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let dir = TrustedDirectory::open(&state).unwrap();
+        let journal = dir.path().join("engine.sqlite-journal");
+        (scratch, dir, journal)
+    }
+
+    /// Check a journal three writers in a row create, and `between` the two looks change.
+    #[cfg(unix)]
+    fn churned(
+        dir: &TrustedDirectory,
+        journal: &Path,
+        rollback_journal: bool,
+        between: impl Fn(),
+    ) -> Result<(), StoreError> {
+        check_sidecar(
+            || {
+                std::fs::write(journal, b"seen").unwrap();
+                sidecar_links(dir, "engine.sqlite-journal", rollback_journal, || {
+                    between();
+                    Ok(())
+                })
+            },
+            rollback_journal,
+        )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_rollback_journal_that_other_writers_remove_or_replace_is_not_refused() {
+        let (_scratch, dir, journal) = journal_place();
+        let removed = || std::fs::remove_file(&journal).unwrap();
+        churned(&dir, &journal, true, removed).unwrap();
+        let next = dir.path().join("next");
+        let replaced = || {
+            std::fs::write(&next, b"next").unwrap();
+            std::fs::rename(&next, &journal).unwrap();
+        };
+        churned(&dir, &journal, true, replaced).unwrap();
+        // Only the rollback journal comes and goes under a reader.
+        for change in [&removed as &dyn Fn(), &replaced] {
+            assert!(matches!(
+                churned(&dir, &journal, false, change),
+                Err(StoreError::UntrustedPath)
+            ));
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn what_replaces_a_rollback_journal_is_still_checked() {
+        let (scratch, dir, journal) = journal_place();
+        let other = scratch.path().join("other");
+        std::fs::write(&other, b"other").unwrap();
+        let refused = |between: &dyn Fn()| {
+            let result = churned(&dir, &journal, true, between);
+            assert!(
+                matches!(result, Err(StoreError::UntrustedPath)),
+                "{result:?}"
+            );
+        };
+        refused(&|| {
+            std::fs::remove_file(&journal).unwrap();
+            std::fs::hard_link(&other, &journal).unwrap();
+        });
+        refused(&|| {
+            std::fs::remove_file(&journal).unwrap();
+            std::os::unix::fs::symlink(&other, &journal).unwrap();
+        });
+        std::fs::remove_file(&journal).unwrap();
+        // The directory the journal was seen in is exchanged for another one.
+        refused(&|| {
+            std::fs::rename(dir.path(), scratch.path().join("moved")).unwrap();
+            std::fs::create_dir(dir.path()).unwrap();
+        });
     }
 
     #[test]
