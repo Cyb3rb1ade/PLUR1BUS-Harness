@@ -159,7 +159,11 @@ mod tests {
         let got = engine_args(&args(&["plur1bus", "import", "verify"]), &layout);
         assert_eq!(
             got,
-            ["verify-store", "--root", "/h/state/lancedb"].map(OsString::from)
+            [
+                OsString::from("verify-store"),
+                OsString::from("--root"),
+                layout.state().join("lancedb").into_os_string(),
+            ]
         );
     }
 
