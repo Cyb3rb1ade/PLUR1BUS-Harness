@@ -22,7 +22,8 @@ fn prepare(f: &Fixture) -> Result<plur1bus_engine::ops::conflicts::ApplicationPl
 }
 fn columns(f: &Fixture, id: &str) -> [String; 3] {
     plugin_binding::columns_of(&table(f), id, COLUMNS)
-        .map(|value| value.expect("a new card never holds NULL"))
+        // A new card never holds NULL.
+        .map(Option::unwrap)
 }
 
 /// The new card is a version of the existing one: it stays in their chat, wherever it was confirmed,
@@ -163,7 +164,9 @@ fn apart(f: &Fixture) -> recovery_cases::Reopened {
     let base = f.root.path().join("store");
     let identity = parts.store.identity().unwrap().clone();
     let other = Store::create(&f.root.path().join("legacy/alpha"), &identity, 4).unwrap();
-    other.upsert(&[f.request.new.row.clone()]).unwrap();
+    other
+        .upsert(std::slice::from_ref(&f.request.new.row))
+        .unwrap();
     parts.store.delete(&[NEW_ID]).unwrap();
     parts.reader = Arc::new(MemoryReader::new(
         Arc::new(OperationContext::new(parts.host.clone())),

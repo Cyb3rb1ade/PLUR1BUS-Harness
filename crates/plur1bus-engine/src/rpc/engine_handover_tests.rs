@@ -70,9 +70,8 @@ fn noted(root: &Path, id: &str) -> [String; 4] {
             store.versions(&[id]).unwrap()
         })
         .collect::<Vec<_>>();
-    let [row] = found.as_slice() else {
-        panic!("{id}: {found:?}");
-    };
+    assert_eq!(found.len(), 1, "{id}: {found:?}");
+    let row = &found[0];
     ["sessionKey", "origin", "sensitivity", "sensitivitySource"]
         .map(|name| row[name].as_str().unwrap().to_owned())
 }

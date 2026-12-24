@@ -34,7 +34,8 @@ fn on(table: Table, set: &[(&str, &str)]) -> (Fixture, Arc<Store>, PathBuf) {
 fn key_and_level(dir: &Path, id: &str) -> [String; 3] {
     let [a, b] = LEVEL;
     plugin_binding::columns_of(dir, id, ["sessionKey", a, b])
-        .map(|value| value.expect("a new card never holds NULL"))
+        // A new card never holds NULL.
+        .map(Option::unwrap)
 }
 fn receipts(f: &Fixture) -> usize {
     let mut found = 0;
