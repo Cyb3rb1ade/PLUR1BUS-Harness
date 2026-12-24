@@ -3,7 +3,10 @@
 //! Every case runs a real capture on a table a plugin has extended and reads the stored columns back.
 //! The take-back of an unfinished turn compares them, so its cases from `abort` run here on such a table.
 use super::*;
-use crate::store::{lance::without_read_lock, plugin_columns::OriginColumns};
+use crate::store::{
+    lance::{origin_step::refusal, without_read_lock},
+    plugin_columns::OriginColumns,
+};
 
 const PLUGIN: [(&str, &str); 4] = [
     ("sessionKey", "''"),
@@ -300,6 +303,50 @@ fn a_table_of_the_harness_names_the_chat() {
         assert_eq!(store.origin_columns_now().unwrap(), OriginColumns::Own);
         assert!(!store.carries_unverified_origin());
     }
+}
+
+/// A table that could not take the columns when the turn began and gets them between two of its rows:
+/// no row is lost, neither for the caller nor after a recovery, and the later ones name their chat.
+#[test]
+fn a_turn_keeps_every_row_when_its_table_gets_the_columns_meanwhile() {
+    let whole = scratch_whole();
+    let scratch = scratch();
+    let root = scratch.path();
+    plugin_table(root, &[]);
+    let path = root.join("db/current/agent");
+    refusal::begin(&path);
+    let stepped = Arc::new(AtomicBool::new(false));
+    let seen = stepped.clone();
+    let core = living(host(root), root, move |root| {
+        if rows(root, "agent").len() == 1 && !seen.swap(true, Ordering::SeqCst) {
+            refusal::end(&path);
+            let mut store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+            store.ensure_origin_columns();
+            assert_eq!(store.origin_columns_now().unwrap(), OriginColumns::Own);
+        }
+        Fate::Alive
+    });
+    let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
+    let first = capture(&engine, GROUP.long_line(root));
+    assert!(stepped.load(Ordering::SeqCst), "{first}");
+    let pending = pending_admissions(root);
+    engine.close(None).unwrap();
+    drop(engine);
+    let engine = reopen(root);
+    engine.open(&"agent".parse().unwrap()).unwrap();
+    recovery_settled(&engine);
+    assert_eq!(texts(root), texts(whole.path()), "{first}, {pending} left");
+    assert!(handled(&first), "{first}");
+    let again = capture(&engine, GROUP.long_line(root));
+    assert_eq!(again["reason"], "duplicate-turn");
+    let mut chats = stored(root)
+        .into_iter()
+        .map(|(_, [chat, ..])| chat)
+        .collect::<Vec<_>>();
+    chats.sort();
+    // The row from before the step names none.
+    assert_eq!(chats.remove(0), "absent");
+    assert!(!chats.is_empty() && chats.iter().all(|chat| chat == GROUP.key));
 }
 
 /// An engine over `root` that applies the origin check in `mode`.
