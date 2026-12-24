@@ -54,6 +54,10 @@ impl Store {
             return Ok(true);
         }
         self.trusted()?;
+        #[cfg(test)]
+        if refusal::holds(&self.path) {
+            return Err(StoreError::Unavailable);
+        }
         let table = self.table.clone();
         let added = self.executor.run(async move {
             for attempt in 0..ATTEMPTS {
@@ -136,6 +140,33 @@ pub(crate) mod crash {
         if std::env::var("PLUR1BUS_RX_ORIGIN_STEP_CRASH").is_ok_and(|wanted| wanted == at) {
             std::process::abort();
         }
+    }
+}
+
+/// Tables a test keeps from taking the columns for a while.
+#[cfg(test)]
+pub(crate) mod refusal {
+    use std::{
+        path::{Path, PathBuf},
+        sync::{Mutex, PoisonError},
+    };
+
+    static TABLES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn real(table: &Path) -> PathBuf {
+        table.canonicalize().unwrap_or_else(|_| table.to_owned())
+    }
+    pub(crate) fn begin(table: &Path) {
+        let mut tables = TABLES.lock().unwrap_or_else(PoisonError::into_inner);
+        tables.push(real(table));
+    }
+    pub(crate) fn end(table: &Path) {
+        let mut tables = TABLES.lock().unwrap_or_else(PoisonError::into_inner);
+        tables.retain(|held| *held != real(table));
+    }
+    pub(super) fn holds(table: &Path) -> bool {
+        let tables = TABLES.lock().unwrap_or_else(PoisonError::into_inner);
+        !tables.is_empty() && tables.contains(&real(table))
     }
 }
 

@@ -1,5 +1,8 @@
 //! Physical workspace/user pools. Routes never grant access to individual rows.
-use super::{directory::TrustedDirectory, identity::canonical_identity, paths, OpenMode, Store};
+use super::{
+    directory::TrustedDirectory, identity::canonical_identity, lance::origin_step::Step, paths,
+    OpenMode, Store,
+};
 use crate::{
     context::{user_pool_key, workspace_pool_key, RequestContext},
     contract::{MemoryShareTarget, StoreError, VectorSpaceIdentity},
@@ -180,15 +183,19 @@ impl SharedPool {
         };
         check_roots(&mut state)?;
         store.bind_pool_roots(roots)?;
+        let mut step = Step::Done;
         if write {
             store.ensure_shared_columns()?;
-            // A table that keeps its form for now is served as it is and asked again at the next open.
-            let _ = store.ensure_origin_columns();
+            step = store.ensure_origin_columns();
             // A fresh reader sees the migrated schema; earlier leases retain their own lifetime.
             state.handles.remove(&(path.clone(), false));
         }
         check_roots(&mut state)?;
         let store = Arc::new(store);
+        if step == Step::Later {
+            // Served as it is; the next lease opens the table again and tries once more.
+            return Ok(Some(store));
+        }
         while state.handles.len() >= self.capacity {
             let victim = state
                 .handles

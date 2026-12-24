@@ -6,14 +6,21 @@
     reason = "physical store assertions"
 )]
 use super::{
-    chat_evidence::before_origin, migration_table::MigrationAccess, origin_step::warnings, Store,
+    chat_evidence::before_origin,
+    migration_table::MigrationAccess,
+    origin_step::{refusal, warnings},
+    Store,
 };
 use crate::{
-    contract::{Cancel, MemoryRow, StoreError, VectorSpaceIdentity},
+    context::RequestContext,
+    contract::{
+        testing::FakeHost, Cancel, MemoryRow, MemoryShareTarget, StoreError, VectorSpaceIdentity,
+    },
     store::{
         identity::canonical_identity,
         origin_stamp::OriginStamp,
         plugin_columns::{own_fields, OriginColumns},
+        shared_pool::SharedPool,
         shared_row::ShareMetadata,
         OpenMode, RowFilter, RowPatch, StorePool,
     },
@@ -466,6 +473,19 @@ fn a_crash_leaves_all_columns_or_none() {
     }
 }
 
+fn shared_card() -> (MemoryRow, ShareMetadata) {
+    let mut card = row("A shared card");
+    card.scope = "workspace".into();
+    card.agent_id = "agent".into();
+    let sharing = ShareMetadata {
+        source_memory_id: uuid::Uuid::new_v4().to_string(),
+        source_agent_id: "agent".into(),
+        share_idempotency_key: card.id.clone(),
+        share_provenance: "{}".into(),
+    };
+    (card, sharing)
+}
+
 /// A shared table takes the columns beside its sharing ones, whichever came first.
 #[test]
 fn a_shared_table_takes_the_columns_too() {
@@ -482,15 +502,7 @@ fn a_shared_table_takes_the_columns_too() {
     assert_eq!(columns(&fresh), OriginColumns::Own);
     for path in [shared, fresh] {
         let store = Store::open_shared_write(&path).unwrap();
-        let mut card = row("A shared card");
-        card.scope = "workspace".into();
-        card.agent_id = "agent".into();
-        let sharing = ShareMetadata {
-            source_memory_id: uuid::Uuid::new_v4().to_string(),
-            source_agent_id: "agent".into(),
-            share_idempotency_key: "key".into(),
-            share_provenance: "{}".into(),
-        };
+        let (card, sharing) = shared_card();
         store
             .upsert_shared(&[(card.clone(), sharing.clone())], scratch.path())
             .unwrap();
@@ -498,6 +510,81 @@ fn a_shared_table_takes_the_columns_too() {
         assert_eq!(record.sharing, Some(sharing));
         assert!(!before_origin(&version(&store, &card.id)));
     }
+}
+
+/// A pool over a shared table from before the step whose first lease could not add the columns; the
+/// obstacle is gone again.
+struct RefusedOnce {
+    base: tempfile::TempDir,
+    ctx: RequestContext,
+    pool: SharedPool,
+}
+impl RefusedOnce {
+    fn new() -> Self {
+        let base = scratch();
+        let workspace = base.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let db = base.path().join("db");
+        crate::store::paths::secure_dir(&db).unwrap();
+        let config = serde_json::from_value(json!({"baseDbPath":db})).unwrap();
+        let host = FakeHost::new(base.path().join("state"), config);
+        host.set_workspace(&"agent".parse().unwrap(), workspace.clone());
+        let workspace = workspace.canonicalize().unwrap();
+        let principal = serde_json::from_value(json!({
+            "agentId":"agent", "workspace":format!("workspace-dir:v1:{}", workspace.display()),
+            "channel":"cli", "accountId":"fixture", "chat":{"id":"fixture","kind":"direct"},
+            "trust":"inferred"
+        }))
+        .unwrap();
+        let agent = serde_json::from_value(json!({"origin":"user","background":false})).unwrap();
+        let ctx = RequestContext::build(&principal, &agent, &host).unwrap();
+        let path = {
+            let store = Self::lease(&Self::pool(base.path()), &ctx);
+            store.location().to_owned()
+        };
+        run(async { super::origin_step::without_own_columns(&table(&path).await).await });
+        let pool = Self::pool(base.path());
+        refusal::begin(&path);
+        let store = Self::lease(&pool, &ctx);
+        refusal::end(&path);
+        // Served as it is meanwhile.
+        assert_eq!(store.origin_columns(), OriginColumns::Absent);
+        store.upsert_shared(&[shared_card()], base.path()).unwrap();
+        Self { base, ctx, pool }
+    }
+    fn pool(base: &Path) -> SharedPool {
+        SharedPool::open(&base.join("db"), &identity(), 4).unwrap()
+    }
+    fn lease(pool: &SharedPool, ctx: &RequestContext) -> Arc<Store> {
+        pool.writable(ctx, MemoryShareTarget::Workspace).unwrap()
+    }
+    /// The next lease of the same pool can write, and its cards are no old ones.
+    fn assert_heals(&self) {
+        let store = Self::lease(&self.pool, &self.ctx);
+        let card = shared_card();
+        let written = store.upsert_shared(std::slice::from_ref(&card), self.base.path());
+        assert_eq!(written, Ok(()));
+        assert_eq!(store.origin_columns(), OriginColumns::Own);
+        assert!(!before_origin(&version(&store, &card.0.id)));
+        // Now it is kept.
+        assert!(Arc::ptr_eq(&store, &Self::lease(&self.pool, &self.ctx)));
+    }
+}
+
+/// The shared pool does not keep a handle whose table could not take the columns: the next lease tries
+/// again, as in the private pool.
+#[test]
+fn a_shared_table_gets_its_columns_at_the_next_lease() {
+    RefusedOnce::new().assert_heals();
+}
+
+/// Nor is it left with a handle nobody can write through once another pool has added them.
+#[test]
+fn a_shared_table_can_be_written_after_another_pool_took_the_step() {
+    let table = RefusedOnce::new();
+    let other = RefusedOnce::lease(&RefusedOnce::pool(table.base.path()), &table.ctx);
+    assert_eq!(other.origin_columns(), OriginColumns::Own);
+    table.assert_heals();
 }
 
 /// A table in Lance's first file format cannot take columns without data. It is served and written as
