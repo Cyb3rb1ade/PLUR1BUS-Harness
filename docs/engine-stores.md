@@ -3578,7 +3578,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `episodes-rebuild` | Owned episodes and bounded Neo turns | Episode revisions and rebuild checkpoint |
 | `post-turn-refine` | Bound owner queue, original Capture principal and authenticated turn metadata | Episode/checkpoint and queue acknowledgement. Current Core Capture uses the inline path |
 | `afterthought` | Latest completed owned foreground session revision | Private prepared reflection. Delivery pending |
-| `feedback-report`, `persona-evolve` | Owned foreground Neo turns and same-session user replies | Private aggregate report and validated persona voice |
+| `feedback-report`, `persona-evolve` | Owned foreground Neo turns and same-session user replies | Private aggregate report and validated persona voice, the voice from direct chats only |
 | `meta-reflect` | Latest owned foreground session and bounded owned Neo candidates | Private coverage report. Recall-dependent metrics require recall evidence |
 | `proactive-check` | Owned recent foreground turns and owner-local cooldown state | Private patterns and bounded nudge intents |
 | `auto-accept-stale`, `classify-recent` | Active, bound Lance cards and current visibility policy | Conditional critical expiry or type update. The configured direct classifier may cache validated labels by exact owner and route |
@@ -3767,6 +3767,16 @@ The key of a reminder is made of agent, directory, text and due time. The due ti
 **Reminders without a person** come from Node and from earlier versions of this engine. One that says in which direct chat it was made comes up in that chat, which only one person has. Any other is shown to nobody. It is not deleted either: `reminder-dispatch` reports the number as `withoutPerson`, and `plur1bus 1staid check` warns in the row `engine.reminders`. Assigning them to a person is not part of this. Node does not find reminders made by this engine after a change back, because it looks for the bare directory.
 
 Neither engine runs `reminder-dispatch` on a schedule. Without it a reminder comes up the next time its person writes.
+
+### Patterns and the voice, learned from several chats (RS2-7e)
+
+A REM pattern is made of several cards. Where recall applies the origin check (`active`), it surfaces a pattern only if the check would keep every card in `memberIds`. A card that no table of the request has, or that the request may not read, counts as withheld. A withheld pattern is as good as absent: the next one takes its place, and neither the answer nor the trace shows it. `rem-dream` still makes patterns across chats.
+
+A new Neo turn names its chat in `captureContext`: `chatKind` (`direct`, `group`, `channel`) and `chatKey`, the chat as a card stores it. Both come from the request the host proved, never from the session key of the caller. A chat that is not proved leaves no field, and no field means unknown. Older turns stay readable. Node has neither field.
+
+`persona-evolve` learns from direct chats only, in both modes. A turn without `chatKind` does not count. The profile is `_reflection/<binding>/persona-voice-direct.json`. The one from before, `persona-voice.json`, was learned from all chats of the person. It is no longer written, the model does not see it, and in `active` recall does not speak it. In `shadow` both count as one profile: newer lines first, a line that is in both once, and together no more than `personaVoice.maxBullets`, for which the oldest earlier lines go first. Until something new is learned, the text is what it was. The new profile has a file of its own because an earlier build refuses a profile with a field it does not know.
+
+`proactive-check`, `feedback-report` and `meta-reflect` read the turns of a person from all chats, and `rem-dream` writes one diary about the cards of all chats. Recall reads none of these files. Whoever delivers one of them to a chat needs the origin check first.
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 

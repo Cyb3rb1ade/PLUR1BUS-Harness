@@ -38,7 +38,7 @@ fn say(root: &Path, engine: &ProcessEngine, chat: Chat, run: &str, text: &str) -
     assert_eq!(done["stored"], 1, "{done}");
     id_of(root, text)
 }
-fn id_of(root: &Path, text: &str) -> String {
+pub(super) fn id_of(root: &Path, text: &str) -> String {
     let mut found = rows(root, "agent")
         .into_iter()
         .filter(|row| row.text == text && row.status == "active");

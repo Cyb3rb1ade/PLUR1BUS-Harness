@@ -11,6 +11,7 @@ use super::{
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, StoreError, TurnRecord},
+    recall::origin::CardOrigin,
     store::directory::TrustedDirectory,
     text::{js::JsString, json::TolerantJsonValue as Json},
 };
@@ -120,15 +121,21 @@ pub(super) fn build(
         0,
         cancel,
     )?;
+    let mut context = vec![
+        ("origin", text(ctx.origin_wire())),
+        ("background", Json::Bool(ctx.background())),
+    ];
+    // RS2-7e: the chat as the host proved it. A session key a caller sends is free text, so a
+    // chat that is not proved leaves no field, and no field means unknown.
+    let chat = CardOrigin::of(ctx);
+    if let Some(kind) = chat.chat_kind() {
+        context.push(("chatKind", text(kind)));
+    }
+    if !chat.session_key().is_empty() {
+        context.push(("chatKey", text(chat.session_key())));
+    }
     for row in &mut turns {
-        set(
-            row,
-            "captureContext",
-            object(vec![
-                ("origin", text(ctx.origin_wire())),
-                ("background", Json::Bool(ctx.background())),
-            ]),
-        )?;
+        set(row, "captureContext", object(context.clone()))?;
     }
     let derived = derived::from_turns(&turns, time, cancel)?;
     // RY-B4: the retained history and each live source come with the ownership facts of

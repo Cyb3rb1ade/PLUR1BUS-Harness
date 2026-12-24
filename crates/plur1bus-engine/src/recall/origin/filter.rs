@@ -733,6 +733,43 @@ impl OriginFilter {
         Ok(self.judge(store, &[row])?.iter().all(|v| v.keeps()))
     }
 
+    /// Whether a text made from these cards may be read here: only if every one of them may
+    /// (RS2-7e). A card that no table of the request has, or that the ACL refuses, says nothing about
+    /// its chat, so it counts as withheld, and so does a text that names no card.
+    pub(crate) fn keeps_all(
+        &self,
+        ids: &[&str],
+        context: &RequestContext,
+    ) -> Result<bool, StoreError> {
+        if !self.is_active() {
+            return Ok(true);
+        }
+        let tables = match self.sources.get() {
+            Some(Some(tables)) => tables.as_slice(),
+            Some(None) => return Err(StoreError::Unavailable),
+            None => &[],
+        };
+        let Some(first) = tables.first() else {
+            return Ok(false);
+        };
+        if !self.applies_to(first)? {
+            return Ok(true);
+        }
+        let mut found = HashSet::new();
+        for table in tables {
+            let rows = table.get_many(ids)?;
+            let rows = rows
+                .values()
+                .filter(|row| acl::allowed(row, context).is_ok())
+                .collect::<Vec<_>>();
+            if self.judge(table, &rows)?.iter().any(|v| !v.keeps()) {
+                return Ok(false);
+            }
+            found.extend(rows.into_iter().map(|row| row.id.clone()));
+        }
+        Ok(!ids.is_empty() && ids.iter().all(|id| found.contains(*id)))
+    }
+
     fn decide(&self, row: &MemoryRow, columns: &Value, enforced: bool) -> Verdict {
         // The owner's direct chat needs a proof nobody can give yet (RS2-5).
         let relation = relation(&RowOrigin::from_json_row(columns), &self.request, None);
@@ -915,6 +952,11 @@ impl OriginFilter {
         #[cfg(test)]
         reports::push(line);
     }
+}
+
+/// Whether recall applies the check with this configuration, for a source that holds no cards.
+pub(crate) fn recall_is_active(config: &Value) -> bool {
+    Mode::resolve(&config["recall"]["contextWeighting"], Surface::Recall) == Mode::Active
 }
 
 /// Whether a `{entry, score}` wrapper holds a card of another chat to which the check is applied.

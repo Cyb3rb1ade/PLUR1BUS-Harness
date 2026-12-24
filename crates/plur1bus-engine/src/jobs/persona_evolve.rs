@@ -14,7 +14,7 @@ use crate::{
         StoreError,
     },
     neo::{capture_journal::CaptureJournal, job_turns},
-    recall::{knowledge::private_key, locale::LocaleMessage},
+    recall::{knowledge::private_key, locale::LocaleMessage, origin::recall_is_active},
     store::{directory::TrustedDirectory, kernel_lease},
     text::js::{js_trim, utf16_slice, JsString},
 };
@@ -27,7 +27,11 @@ use std::{
 };
 
 const ROOT: &str = "_reflection";
-const FILE: &str = "persona-voice.json";
+/// Learned from direct chats only (RS2-7e).
+const FILE: &str = "persona-voice-direct.json";
+/// Learned before that, from every chat of the person. Nothing writes it any more. The new profile
+/// has a file of its own because an older build refuses one with a field it does not know.
+const EARLIER_FILE: &str = "persona-voice.json";
 const MAX_BYTES: usize = 128 * 1024;
 const DAY_MS: i64 = 86_400_000;
 const SYSTEM: &str = include_str!("prompts/templates/persona-evolve.v1.txt");
@@ -216,11 +220,7 @@ impl JobBody for PersonaEvolve {
                 if let Some(slot) = index.and_then(|index| voice.learned.get_mut(index)) {
                     *slot = marker;
                 } else {
-                    let max = settings["maxBullets"]
-                        .as_f64()
-                        .unwrap_or(24.)
-                        .clamp(6., 100.) as usize;
-                    let available = max.saturating_sub(voice.seed.len());
+                    let available = max_bullets(settings).saturating_sub(voice.seed.len());
                     if available == 0 {
                         return Ok(report(JobOutcome::Skipped, "seed_fills_profile"));
                     }
@@ -269,6 +269,13 @@ impl JobBody for PersonaEvolve {
             report(JobOutcome::Skipped, reason)
         })
     }
+}
+
+fn max_bullets(settings: &Value) -> usize {
+    settings["maxBullets"]
+        .as_f64()
+        .unwrap_or(24.)
+        .clamp(6., 100.) as usize
 }
 
 fn prompt(
@@ -368,6 +375,28 @@ fn parse(reply: &str) -> Option<Option<(Option<usize>, String)>> {
         .then_some(Some((index, marker)))
 }
 
+/// Both profiles as one, where the origin check is not applied. A newer line stands before every
+/// earlier one, so it is the one that counts where two contradict each other, and a line that is in
+/// both comes once. Together they keep the limit of one profile: the oldest earlier lines go first.
+fn with_earlier(voice: Voice, earlier: Voice, max: usize) -> Voice {
+    if voice.learned.is_empty() && voice.seed.is_empty() {
+        return earlier;
+    }
+    let new = |line: &String| !voice.seed.contains(line) && !voice.learned.contains(line);
+    let mut seed = voice.seed.clone();
+    seed.extend(earlier.seed.into_iter().filter(new));
+    let mut older: Vec<_> = earlier.learned.into_iter().filter(new).collect();
+    let room = max.saturating_sub(seed.len() + voice.learned.len());
+    older.drain(..older.len().saturating_sub(room));
+    let mut learned = voice.learned;
+    learned.append(&mut older);
+    Voice {
+        seed,
+        learned,
+        ..voice
+    }
+}
+
 pub(crate) fn read_voice(
     base: &Path,
     request: &RequestContext,
@@ -393,8 +422,18 @@ pub(crate) fn read_voice(
         }) => return Ok(JsString::default()),
         Err(error) => return Err(error.into()),
     };
-    let before = io::read(&dir, FILE, MAX_BYTES, cancel)?;
-    let voice = Voice::decode(before.as_deref())?;
+    let read = |name| -> Result<Voice, EngineError> {
+        Voice::decode(io::read(&dir, name, MAX_BYTES, cancel)?.as_deref())
+    };
+    let mut voice = read(FILE)?;
+    // Where the check is applied, a line that may come from a group is not spoken.
+    if !recall_is_active(raw) {
+        voice = with_earlier(
+            voice,
+            read(EARLIER_FILE)?,
+            max_bullets(&raw["personaVoice"]),
+        );
+    }
     let lines = voice
         .seed
         .into_iter()

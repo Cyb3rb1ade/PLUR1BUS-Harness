@@ -1465,6 +1465,45 @@ fn table(fixture: &Fixture, mode: OpenMode) -> Store {
     Store::open(&fixture.root.join("db/current/agent"), mode, None).unwrap()
 }
 
+/// What is made of several cards is readable where all of them are. A text that names no card, or one
+/// that is in no table of the request, says nothing about its chats.
+#[test]
+fn a_text_made_of_cards_is_as_readable_as_the_strictest_of_them() {
+    let fixture = plugin(&weighting("active"), &CASES);
+    let context = context_of(&fixture);
+    let names = [1, 2, 3, 99].map(id);
+    let ask = |mode: &str, cards: &[usize]| {
+        let filter = filter_for(&fixture, &weighting(mode));
+        filter.attach(Some(vec![Arc::new(table(&fixture, OpenMode::ReadOnly))]));
+        let cards = cards.iter().map(|&at| names[at].as_str());
+        filter
+            .keeps_all(&cards.collect::<Vec<_>>(), &context)
+            .unwrap()
+    };
+    for (cards, readable) in [
+        (&[0, 1][..], true),
+        (&[0, 2], false),
+        (&[0, 3], false),
+        (&[], false),
+    ] {
+        assert_eq!(ask("active", cards), readable, "{cards:?}");
+        assert!(ask("shadow", cards), "{cards:?}");
+    }
+    let refused = plugin_with(&weighting("active"), &CASES[..2], &|number, row| {
+        if number == 2 {
+            row.agent_id = "other".into();
+            row.stored_by = "other".into();
+        }
+    });
+    let filter = filter_for(&refused, &weighting("active"));
+    filter.attach(Some(vec![Arc::new(table(&refused, OpenMode::ReadOnly))]));
+    assert!(filter.keeps_all(&[&names[0]], &context).unwrap());
+    assert!(!filter.keeps_all(&[&names[0], &names[1]], &context).unwrap());
+    let closed = filter_for(&fixture, &weighting("active"));
+    closed.attach(None);
+    assert!(closed.keeps_all(&[&names[0]], &context).is_err());
+}
+
 /// One SQL statement on the table, as a writer outside the engine would run it.
 fn sql_update(fixture: &Fixture, row: u128, column: &str, value: &str) {
     sql_update_in(&fixture.root.join("db/current/agent"), row, column, value);

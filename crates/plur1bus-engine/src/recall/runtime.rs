@@ -17,6 +17,7 @@ use super::{
     trace::{self, TracePolicy},
 };
 use crate::{
+    context::RequestContext,
     contract::{EngineError, RecallResult, StoreError},
     store::{ledger::JsonlLedger, ledger_types::RetrievalLedgerLine, StoreRoutes},
     text::{
@@ -168,6 +169,7 @@ fn run_inner(
         request.known_secrets,
     ));
     let context = request.pipeline.context;
+    let origin = request.pipeline.origin;
     // RE-D153 review N6: the selected rows are checked once more against a fresh registry
     // snapshot (one resolution per owner) right before rendering.
     let recheck = request
@@ -255,6 +257,9 @@ fn run_inner(
                             }
                         }
                         request.render.patterns.push(pattern);
+                    }
+                    if let Some(origin) = origin.filter(|origin| origin.is_active()) {
+                        without_withheld(&mut request.render, origin, context)?;
                     }
                 }
                 Err(EngineError::Cancelled(_)) if control.cancel.is_cancelled() => {}
@@ -392,4 +397,30 @@ pub fn run_with_stats(
         outcome,
         statistics_error,
     })
+}
+
+/// Take out the patterns that rest on a card this chat may not know about (RS2-7e). Only the one that
+/// would be shown is asked about, then the next: it is as if the others had never been there.
+fn without_withheld(
+    render: &mut RenderRequest,
+    origin: &super::origin::OriginFilter,
+    context: &RequestContext,
+) -> Result<(), EngineError> {
+    while let Some(matched) = super::render_boosters::matched(render) {
+        let pattern = &matched["pattern"];
+        let members = pattern["memberIds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|id| id.as_str().unwrap_or_default())
+            .collect::<Vec<_>>();
+        if origin
+            .keeps_all(&members, context)
+            .map_err(EngineError::Store)?
+        {
+            break;
+        }
+        render.patterns.retain(|known| known != pattern);
+    }
+    Ok(())
 }
