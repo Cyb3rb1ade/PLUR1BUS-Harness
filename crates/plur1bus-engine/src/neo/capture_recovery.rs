@@ -537,7 +537,7 @@ impl CaptureJournal {
             | Err(StoreError::Io {
                 kind: std::io::ErrorKind::NotFound,
             }) => {}
-            Err(_) => log::warn!("neo: a recovery attempt count could not be cleared"),
+            Err(_) => log::info!("neo: a recovery attempt count could not be cleared"),
         }
     }
 }

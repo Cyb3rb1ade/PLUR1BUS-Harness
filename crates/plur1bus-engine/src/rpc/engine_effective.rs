@@ -50,7 +50,7 @@ impl HostServices for EffectiveHost {
         let Ok(effective) =
             serde_json::from_value::<EngineConfig>(crate::config::with_manifest_defaults(&raw))
         else {
-            log::warn!("configuration: the manifest defaults could not be applied");
+            log::info!("configuration: the manifest defaults could not be applied");
             return own;
         };
         *seen = Some((raw, effective.clone()));

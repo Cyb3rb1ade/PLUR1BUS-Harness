@@ -777,9 +777,7 @@ impl OriginFilter {
             .get_or_init(|| {
                 let read = read_verdicts(&self.base, MAX_VERDICT_BYTES);
                 if read.is_err() {
-                    log::warn!(
-                        "recall origin: imported verdicts cannot be read, no card leaves its chat"
-                    );
+                    crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
                 }
                 read.ok()
             })
@@ -993,7 +991,7 @@ fn read_verdicts(base: &Path, limit: u64) -> Result<ImportedVerdicts, StoreError
     }
     let read = ImportedVerdicts::from_jsonl(&content);
     if read.unreadable_lines() != 0 {
-        log::warn!(
+        log::info!(
             "recall origin: {} imported verdict lines name no card",
             read.unreadable_lines()
         );

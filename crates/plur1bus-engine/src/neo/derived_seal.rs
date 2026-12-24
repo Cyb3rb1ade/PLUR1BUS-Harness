@@ -90,7 +90,7 @@ pub(super) fn base_trusted(dir: &TrustedDirectory, cancel: &Cancel) -> Result<bo
     }
     let trusted = verify(dir, cancel)?;
     if !trusted {
-        log::warn!("neo: a derived index reflected source rows that are gone; rebuilding it");
+        log::info!("neo: a derived index reflected source rows that are gone; rebuilding it");
     }
     remember(dir, trusted);
     Ok(trusted)
