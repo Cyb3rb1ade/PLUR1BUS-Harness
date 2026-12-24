@@ -919,7 +919,7 @@ Memory: add and recall through the core
 * `recall` — Recall relevant memory blocks through the core (stable, ADR-016 §4)
 * `list` — [experimental] List captured memory entries
 * `show` — [experimental] Show one memory entry
-* `forget` — [experimental] Forget (redact) a memory entry
+* `forget` — [experimental] Forget a memory entry
 * `correct` — [experimental] Correct a memory entry
 * `share` — [experimental] Share a memory entry with another agent
 * `state` — [experimental] Memory subsystem state
@@ -1003,7 +1003,7 @@ Recall relevant memory blocks through the core (stable, ADR-016 §4)
 
 ## `plur1bus memory forget`
 
-[experimental] Forget (redact) a memory entry
+[experimental] Forget a memory entry
 
 **Usage:** `plur1bus memory forget [OPTIONS] --agent <AGENT> <ID>`
 
