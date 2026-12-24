@@ -276,9 +276,9 @@ fn content(target: &Json) -> Result<String, StoreError> {
 }
 
 /// What a drain embeds before it publishes, at most: this many entries, or what it is done
-/// with after this long. A publication that fails costs no more than that. A publication
-/// takes a fraction of a second and reads the vectors and journals of the workspace anew,
-/// so much smaller parts would make a long drain of publications.
+/// with after this long. A publication that fails costs no more than that. Every publication
+/// reads the vectors and journals of the workspace anew and syncs what it writes, so much
+/// smaller parts would spend a long drain on publishing.
 pub(super) const PART_ITEMS: usize = 50;
 const PART_TIME: Duration = Duration::from_secs(10);
 
