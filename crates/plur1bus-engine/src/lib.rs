@@ -27,6 +27,7 @@ pub mod store;
 pub mod text;
 pub use plur1bus_tokens as tokens;
 pub mod transport;
+pub mod verify;
 
 /// The crate version, which is the workspace version (`[workspace.package] version` in the root `Cargo.toml`).
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

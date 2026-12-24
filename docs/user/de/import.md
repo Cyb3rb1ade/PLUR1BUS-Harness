@@ -149,6 +149,23 @@ plur1bus import --help
 
 Der vorhandene CLI-Rollback und seine Grenzen bei Erinnerungskarten stehen unter [Import zurückrollen](import-rollback.md).
 
+### Erinnerungsbestände prüfen
+
+`plur1bus import verify` sieht sich die Erinnerungsbestände an, ohne etwas zu ändern. Der Befehl zählt die Karten je
+Agent und geteiltem Bestand nach Zustand, nennt das Embedding-Modell und listet auf, was ein Import **nicht
+übernimmt**: Löschvermerke, offene Vorschläge, Gesprächsprotokolle, Medien, Episoden und Lerndateien. Er zeigt Zahlen
+und Namen, nie den Inhalt von Karten.
+
+```sh
+plur1bus import verify --report <home>/imports/<lauf>/report.json --against <alter Plugin-Bestand>
+```
+
+Führe die Prüfung direkt nach dem Import aus, bei angehaltenem altem Plugin. `<alter Plugin-Bestand>` ist der Ordner,
+der in der alten Installation als `baseDbPath` eingestellt ist. Ohne `--against` lassen sich nur alle Zeilen
+vergleichen, nicht die aktiven Karten, und auf die aktiven Karten kommt es an. Weicht eine Zahl ab oder ist ein
+Bestand nicht nutzbar, endet der Befehl mit Exit-Code 1. Behalte die alte Installation, bis du das Ergebnis geprüft
+hast.
+
 ### SSH-Quellen
 
 [1] OpenSSH-Schlüsselbeschränkungen und schreibgeschütztes SFTP, [2] Red-Hat- und archivierte Arch-Paketpfade,

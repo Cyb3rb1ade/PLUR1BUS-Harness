@@ -135,6 +135,21 @@ plur1bus import --help
 
 For the existing CLI rollback workflow and its memory-card limits, see [Import rollback](import-rollback.md).
 
+### Check the memory stores
+
+`plur1bus import verify` looks at the memory stores without changing them. It counts the cards per agent and shared
+pool by state, names the embedding model, and lists what an import **does not take over**: deletion records, open
+proposals, chat journals, media, episodes and learning files. It shows numbers and names, never card content.
+
+```sh
+plur1bus import verify --report <home>/imports/<run>/report.json --against <old plugin store>
+```
+
+Run it right after the import, with the old plugin stopped. `<old plugin store>` is the folder set as `baseDbPath` in
+the old installation. Without `--against` only the total rows can be compared, not the active cards, and it is the
+active cards that count. If a number differs or a store cannot be used, the command ends with exit code 1. Keep the
+old installation until you have checked the result.
+
 ### SSH sources
 
 [1] OpenSSH authorized-key restrictions and read-only SFTP, [2] Red Hat and archived Arch package paths,

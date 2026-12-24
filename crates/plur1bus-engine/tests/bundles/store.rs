@@ -39,3 +39,5 @@ mod store_roundtrip;
 mod store_sqlite;
 #[path = "../store_tombstone.rs"]
 mod store_tombstone;
+#[path = "../store_verify.rs"]
+mod store_verify;

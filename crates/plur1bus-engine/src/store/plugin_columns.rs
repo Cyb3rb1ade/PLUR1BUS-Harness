@@ -52,7 +52,7 @@ pub(super) fn carries_newer(schema: &Schema) -> bool {
         .any(|field| EXTRAS.iter().any(|&(column, _, _)| column == field.name()))
 }
 
-pub(super) fn contains(name: &str) -> bool {
+pub(crate) fn contains(name: &str) -> bool {
     CONTEXT.contains(&name)
         || SPEAKERS.contains(&name)
         || EXTRAS.iter().any(|&(column, _, _)| column == name)

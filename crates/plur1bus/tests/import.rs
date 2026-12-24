@@ -322,3 +322,96 @@ fn detects_and_imports_skills_end_to_end_with_the_real_importer() {
     assert_eq!(r["schema"], "import.rollback/1");
     assert!(!home.join("skills").exists());
 }
+
+/// A stand-in for `plur1bus-engine verify-store`: records its argv and prints `stdout`.
+#[cfg(unix)]
+fn fake_engine(dir: &Path, stdout: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-engine");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\ncat <<'END'\n{stdout}\nEND\n",
+            dir.join("argv").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_forwards_to_the_engine_and_keeps_its_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = fake_engine(
+        dir.path(),
+        r#"{"ok":true,"schema":"import.verify/1","value":{"verdict":"mismatch"},"human":"Result: mismatch","exit":1}"#,
+    );
+    let run = |json: bool| {
+        let mut command = bin();
+        command
+            .env("PLUR1BUS_ENGINE_BIN", &engine)
+            .arg("--home")
+            .arg(dir.path());
+        if json {
+            command.arg("--json");
+        }
+        command
+            .args(["import", "verify", "--report", "/r.json"])
+            .assert()
+            .code(1)
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let document = json_of(&run(true));
+    assert_eq!(document["schema"], "import.verify/1");
+    assert_eq!(document["verdict"], "mismatch");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("argv")).unwrap(),
+        format!(
+            "verify-store\n--root\n{}\n--report\n/r.json\n",
+            dir.path().join("state").join("lancedb").display()
+        )
+    );
+    assert_eq!(String::from_utf8(run(false)).unwrap(), "Result: mismatch\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_names_a_refusal_a_crash_a_missing_engine_and_a_foreign_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |engine: &Path, args: &[&str], code: i32| {
+        let out = bin()
+            .env("PLUR1BUS_ENGINE_BIN", engine)
+            .arg("--home")
+            .arg(dir.path())
+            .args(["--json", "import"])
+            .args(args)
+            .assert()
+            .code(code)
+            .get_output()
+            .stdout
+            .clone();
+        json_of(&out)
+    };
+    let refusing = fake_engine(
+        dir.path(),
+        r#"{"ok":false,"error":"E_INVALID_PARAMS","reason":"report-not-applied","message":"dry run","exit":2}"#,
+    );
+    let document = run(&refusing, &["verify"], 2);
+    assert_eq!(document["error"], "E_INVALID_PARAMS");
+    assert_eq!(document["reason"], "report-not-applied");
+
+    let crashing = fake_engine(dir.path(), "not an envelope");
+    assert_eq!(run(&crashing, &["verify"], 1)["reason"], "verify-crashed");
+
+    let missing = dir.path().join("no-such-engine");
+    assert_eq!(run(&missing, &["verify"], 2)["reason"], "engine-missing");
+
+    for args in [&["verify", "--apply"][..], &["hermes", "--store", "/s"][..]] {
+        let document = run(&missing, args, 2);
+        assert_eq!(document["reason"], "flag-not-applicable", "{args:?}");
+    }
+}
