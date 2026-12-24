@@ -73,14 +73,22 @@ pub(super) fn with_fact(
         Err(error) => return Err(error.into()),
     };
     let chat = RequestChat::from_request(request);
-    let here = |row: &RowOrigin| relation(row, &chat, None) == Relation::SameChat;
-    // A captured fact is addressed to nobody in particular.
     let agreed = cards.iter().all(|card| {
-        card.addressed_to_agent.is_empty()
-            && here(&origin(card))
-            && word.is_none_or(|word| here(&RowOrigin::new(&card.session_key, word)))
+        takes_fact(card, request)
+            && word.is_none_or(|word| here(&RowOrigin::new(&card.session_key, word), &chat))
     });
     successor(&cards, agreed, resumed).map(Some)
+}
+
+fn here(row: &RowOrigin, chat: &RequestChat) -> bool {
+    relation(row, chat, None) == Relation::SameChat
+}
+
+/// Whether a fact of this request may be folded into the card. A captured fact is addressed to nobody in
+/// particular.
+pub(super) fn takes_fact(card: &MergeColumns, request: &RequestContext) -> bool {
+    let chat = RequestChat::from_request(request);
+    card.addressed_to_agent.is_empty() && here(&origin(card), &chat)
 }
 
 fn successor(

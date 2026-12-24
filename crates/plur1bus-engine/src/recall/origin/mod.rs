@@ -22,7 +22,8 @@ pub use chat::{ChatKey, ChatKind, RequestChat};
 #[cfg(test)]
 pub(crate) use filter::reports;
 pub use filter::OriginFilter;
-pub(crate) use filter::{places, Batch, Ranked, Refused, RequestTables, Surface};
+pub(crate) use filter::{is_foreign, places, Batch, Ranked, Refused, RequestTables, Surface};
+pub(crate) use relation::elsewhere;
 pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
 pub use stamp::CardOrigin;
 

@@ -313,6 +313,15 @@ impl MemoryReader {
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
         Ok(OriginFilter::new(ctx, surface, &config, &self.base))
     }
+    /// Name the tables of this request to a check that is asked before any of them is searched.
+    pub(super) fn name_tables(&self, filter: &OriginFilter, ctx: &RequestContext) {
+        filter.attach(
+            self.stores
+                .sources(ctx)
+                .ok()
+                .map(|sources| tables(&sources)),
+        );
+    }
     /// The newest-preference lookup over already leased sources. `origin` is the check of an entry that
     /// answers with the card; a card it holds back is not found, like one the ACL refuses. Mutations
     /// look a card up without it (RS2-7).
@@ -350,13 +359,15 @@ impl MemoryReader {
         }
         Err(error(MemoryOpErrorCode::NotFound))
     }
-    /// Shared mutation lookup can require a definite absence instead of swallowing optional I/O.
+    /// Shared mutation lookup can require a definite absence instead of swallowing optional I/O. `origin`
+    /// is the check of an entry whose answer tells the caller about the card, with its tables named.
     pub(super) fn find_shared_record(
         &self,
         id: &str,
         ctx: &RequestContext,
         now: i64,
         strict: bool,
+        origin: Option<&OriginFilter>,
     ) -> Result<Option<MemoryRecord>, EngineError> {
         let mut sources = self
             .stores
@@ -368,7 +379,13 @@ impl MemoryReader {
                 continue;
             }
             match source.store.get_record(id) {
-                Ok(Some(row)) if self.visible(&row, ctx, now)? => return Ok(Some(row)),
+                Ok(Some(row)) if self.visible(&row, ctx, now)? => {
+                    // A card that cannot be judged is as good as held back.
+                    let read = |filter: &OriginFilter| filter.keeps(&source.store, &row.row);
+                    if origin.is_none_or(|filter| read(filter).unwrap_or(false)) {
+                        return Ok(Some(row));
+                    }
+                }
                 Ok(_) => {}
                 Err(_) if !strict => {}
                 Err(_) => return Err(error(MemoryOpErrorCode::Storage)),
