@@ -98,6 +98,24 @@ In the last two cases of the table check with `memory recall` or `memory list` b
 
 The memory commands other than `add` and `recall` are marked experimental in the command reference. Your role and your rights on the agent decide what you may do; the server refuses the rest.
 
+## What forgetting does
+
+`memory forget` does not erase any text. The card is no longer used. The same wording is not stored again. Worded differently, the content can be stored again.
+
+This stays:
+
+- the text of the card, in the database and in an archive on your computer,
+- your chat history and the log that the memory keeps of your conversations,
+- backups, including this text,
+- shared copies of the card.
+
+So the content can show up again:
+
+- A long message is often stored as a whole and also in pieces. If you forget one piece, the whole message is still there.
+- Dreams can hold the same content in other words.
+- It can be in the knowledge file of your workspace.
+- It can come from the conversation you are in.
+
 ## Next
 
 - Dreams, the background clean-up of memory: [dreams.md](dreams.md)

@@ -98,6 +98,24 @@ Prüfe in den letzten beiden Fällen der Tabelle mit `memory recall` oder `memor
 
 Die Gedächtnis-Befehle außer `add` und `recall` sind in der Befehlsreferenz als experimentell markiert. Deine Rolle und deine Rechte am Agenten entscheiden, was du darfst; den Rest lehnt der Server ab.
 
+## Was Vergessen tut
+
+`memory forget` löscht keinen Text. Die Karte wird nicht mehr verwendet. Derselbe Wortlaut wird nicht erneut gespeichert. Anders formuliert kann der Inhalt wieder gespeichert werden.
+
+Das bleibt:
+
+- der Text der Karte, in der Datenbank und in einem Archiv auf deinem Rechner,
+- dein Chatverlauf und das Protokoll, das das Gedächtnis von deinen Gesprächen führt,
+- Backups, auch mit diesem Text,
+- geteilte Kopien der Karte.
+
+Der Inhalt kann deshalb wieder auftauchen:
+
+- Eine lange Nachricht wird oft als Ganzes und zusätzlich in Stücken gespeichert. Vergisst du ein Stück, bleibt die ganze Nachricht erhalten.
+- Träume können denselben Inhalt in anderen Worten enthalten.
+- Er kann in der Wissensdatei deines Arbeitsbereichs stehen.
+- Er kann aus dem laufenden Gespräch kommen.
+
 ## Weiter
 
 - Träume, das Aufräumen des Gedächtnisses im Hintergrund: [traeume.md](traeume.md)
