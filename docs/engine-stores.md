@@ -498,6 +498,22 @@ incorrect: both existing lock layouts are implemented without replacement or mig
 `checkpoint-store.js` is an in-memory checkpoint map. `store::checkpoint` preserves its timestamp and digest behavior;
 it introduces no persisted checkpoint file. Existing file-based hook/re-embedding states use `StateFile` as above.
 
+## Engine keys without effect in the harness
+
+The Rust engine does not read these keys, and they are not ported on purpose. The harness builds the engine without the
+OpenClaw adapter, offers no engine model tools and passes no engine commands through to a Rust engine.
+
+| `engine.` key | Why it has no effect |
+|---|---|
+| `runtime.recallCacheTtlMs`, `runtime.recallCacheMaxEntries` | Not ported: every recall reads current data, which also honours a deletion at once. |
+| `recallMinScore` | Sets the threshold of the `memory_recall` model tool, which the harness does not offer. |
+| `criticalPush.maxPerDay`, `.buttons`, `.hideTypes` | Shape push messages that the harness neither schedules nor delivers. |
+| `replyOutcomeTracking` | Only the OpenClaw adapter evaluates the replies that recall notes down. |
+| `security.allow*` | Guards engine commands and model tools; the core's own access rules apply instead. |
+| `groupReasoningFilter` | An OpenClaw dispatch hook; filtering bot reasoning in groups belongs to the harness channels. |
+| `recall.eventLoopLagSnapshot` | A diagnostic of the Node event loop. |
+| `reactionNudge` | The default `"auto"` needs a host capability that the harness does not provide; an explicit `true` is not ported. |
+
 ## Recall rendering and maintenance (RE-04/T5)
 
 T5 receives already selected rows through `SelectedRecallPipeline`; it does not depend on the
