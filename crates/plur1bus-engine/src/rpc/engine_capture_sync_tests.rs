@@ -195,6 +195,10 @@ fn refused(answer: &Value) -> bool {
     answer["stored"] == 0 && answer["reason"] != "duplicate-turn"
 }
 
+fn ordered(probe: &Probe) -> usize {
+    probe.counts().get("ordered-file").copied().unwrap_or(0)
+}
+
 fn directories(probe: &Probe) -> usize {
     probe.counts().get("full-directory").copied().unwrap_or(0)
 }
@@ -294,10 +298,11 @@ fn a_source_that_cannot_be_synced_keeps_the_answer_back() {
 
 /// The host names another directory for the agent. What the agent owes in the old workspace
 /// is not settled by a payment in the new one.
-#[cfg(unix)]
 #[test]
 fn a_payment_in_a_new_workspace_does_not_hide_what_the_old_one_owes() {
     let agent = || "agent".parse().unwrap();
+    // Windows has no directory sync.
+    let entries = usize::from(cfg!(unix));
     // A sync that failed in this process is made up for from wherever the agent is.
     {
         let scratch = scratch();
@@ -313,7 +318,8 @@ fn a_payment_in_a_new_workspace_does_not_hide_what_the_old_one_owes() {
         let probe = Probe::start(&old);
         let moved = capture(&engine, in_workspace(root, "workspace-new", "run-1"));
         assert_eq!(moved["reason"], "duplicate-turn", "{moved}");
-        assert_eq!(directories(&probe), 1, "{:?}", probe.counts());
+        assert!(ordered(&probe) > 2, "{:?}", probe.counts());
+        assert_eq!(directories(&probe), entries, "{:?}", probe.counts());
     }
     // What a process before this one owes there is unknown until the agent is back.
     let scratch = scratch();
@@ -341,12 +347,12 @@ fn a_payment_in_a_new_workspace_does_not_hide_what_the_old_one_owes() {
     assert!(refused(&answer), "{answer}");
     let probe = Probe::start(&old);
     assert_eq!(back()["reason"], "duplicate-turn");
-    let ordered = probe.counts().get("ordered-file").copied().unwrap_or(0);
-    assert!(ordered > 2, "{:?}", probe.counts());
-    assert_eq!(directories(&probe), 1);
+    let synced = ordered(&probe);
+    assert!(synced > 2, "{:?}", probe.counts());
+    assert_eq!(directories(&probe), entries);
     // Paid: the next one costs nothing.
     assert_eq!(back()["reason"], "duplicate-turn");
-    assert_eq!(directories(&probe), 1);
+    assert_eq!((ordered(&probe), directories(&probe)), (synced, entries));
     // The caller still names the workspace the agent has left: it is judged by what is known.
     host.set_workspace(&agent(), root.join("workspace-new"));
     assert_eq!(back()["reason"], "duplicate-turn");
