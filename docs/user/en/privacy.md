@@ -61,6 +61,10 @@ Refusals use the closed error codes; the `reason` says which rule applied.
 - `E_DENIED` with reason `local-only`: the model, embedding or reranker endpoint is not local while "Only local models" applies. Choose a local model, list your own server in `privacy.localEndpoints`, or turn the switch off.
 - `E_DENIED` with reason `egress-denied`: the egress rules refused an endpoint of the memory engine when it started (for example a remote embedding host). Add the host to `egress.allowHosts`; loopback also needs `egress.allowLoopback`.
 
+## Forgetting
+
+Forgetting is not erasing. The card is no longer used, and the same wording is not stored again. The text stays in the database, in an archive, in the chat history and in backups. The content can also show up again, for example from dreams or from the knowledge file. More: [memories.md](memories.md#what-forgetting-does).
+
 ## Next
 
 - Manage cloud and local model providers: [providers.md](providers.md)
