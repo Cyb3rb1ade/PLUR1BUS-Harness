@@ -118,6 +118,22 @@ impl CaptureWorker for CapturePipeline {
         }
     }
 
+    fn owes_sync(&self, agent: &str) -> bool {
+        self.unsynced.owed(agent)
+    }
+
+    fn pay_sync(&self, context: &RequestContext, wal: &std::path::Path) -> Result<(), EngineError> {
+        self.unsynced.pay(context.agent_id.as_str(), || {
+            let durability = crate::store::durability::Capture::begin();
+            crate::store::durability::sync_existing(wal).map_err(StoreError::from)?;
+            if let Some(neo) = &self.neo {
+                neo.sync_sources(context)?;
+            }
+            durability.finish().map_err(StoreError::from)?;
+            Ok(())
+        })
+    }
+
     fn close_retained(&self, budget: Duration) -> bool {
         let started = Instant::now();
         self.retained.close();
@@ -585,7 +601,33 @@ impl CapturePipeline {
         }
     }
 
+    /// RS1b (R-CAP-1): the attempt's writes on this thread are ordered, not synced one by
+    /// one; the source journals become durable with one full sync before the result is
+    /// returned. A result whose sources could not be made durable is not reported as done.
     fn capture_attempt(
+        &self,
+        input: (&TurnRecord, Option<&[MessageMetadata]>),
+        context: &RequestContext,
+        options: &CaptureOptions,
+        replay: &ReplayRows,
+        cancel: &Cancel,
+        recovery: bool,
+    ) -> Result<CaptureResult, EngineError> {
+        let durability = crate::store::durability::Capture::begin();
+        let result = self.capture_steps(input, context, options, replay, cancel, recovery);
+        let synced = durability.finish();
+        if synced.is_err() {
+            // The turn may be settled in the WAL all the same: nobody hears "duplicate"
+            // before this sync has been made up for.
+            self.unsynced.failed(context.agent_id.as_str());
+        }
+        match (synced, result) {
+            (Ok(()), result) | (Err(_), result @ Err(_)) => result,
+            (Err(error), Ok(_)) => Err(StoreError::from(error).into()),
+        }
+    }
+
+    fn capture_steps(
         &self,
         (turn, metadata): (&TurnRecord, Option<&[MessageMetadata]>),
         context: &RequestContext,

@@ -81,13 +81,21 @@ impl TrustedDirectory {
         }
         // Even a complete suffix may come from a process killed between write and fsync.
         // Re-acknowledgement must sync it before a caller publishes its manifest.
-        file.file.sync_all().map_err(StoreError::from)?;
-        #[cfg(test)]
-        super::super::durability_probe::record(self.path(), "append-file");
+        super::super::durability::sync_file(
+            &file.file,
+            &self.path().join(name),
+            super::super::durability::Kind::Source,
+            "append-file",
+        )
+        .map_err(StoreError::from)?;
         #[cfg(unix)]
-        self.anchor.sync_all().map_err(StoreError::from)?;
-        #[cfg(all(test, unix))]
-        super::super::durability_probe::record(self.path(), "append-directory");
+        super::super::durability::sync_directory(
+            &self.anchor,
+            self.path(),
+            prefix == 0,
+            "append-directory",
+        )
+        .map_err(StoreError::from)?;
         file.check()?;
         Ok(suffix.len() - present)
     }
@@ -108,10 +116,11 @@ impl TrustedDirectory {
         let mut publication = JsonlPublication {
             directory: self,
             files: BTreeMap::new(),
+            created: false,
         };
         let value = write(&mut publication)?;
         publication.verify_files()?;
-        self.sync_entries()?;
+        self.sync_entries_after_append(publication.created)?;
         publication.verify_files()?;
         Ok(value)
     }
@@ -150,9 +159,12 @@ impl TrustedDirectory {
         }
         file.check()?;
         file.file.set_len(committed)?;
-        file.file.sync_all()?;
-        #[cfg(test)]
-        super::super::durability_probe::record(self.path(), "append-file");
+        super::super::durability::sync_file(
+            &file.file,
+            &self.path().join(name),
+            super::super::durability::Kind::Source,
+            "append-file",
+        )?;
         file.check()?;
         Ok(file.identity)
     }
@@ -176,6 +188,8 @@ impl TrustedDirectory {
 pub(crate) struct JsonlPublication<'a> {
     directory: &'a TrustedDirectory,
     files: BTreeMap<String, (u64, u64)>,
+    /// RS1b: a file was created, so its directory entry needs the capture's final sync.
+    created: bool,
 }
 
 impl JsonlPublication<'_> {
@@ -188,7 +202,9 @@ impl JsonlPublication<'_> {
         let line = bounded_line(name, record, max_bytes)?;
         let mut file = AppendFile::open(self.directory, name)?;
         self.pin(name, file.identity)?;
-        file.append_and_sync_file(line.as_bytes())
+        file.append_and_sync_file(line.as_bytes())?;
+        self.created |= file.created;
+        Ok(())
     }
 
     /// Cut an incomplete final record of `name` inside this publication (RY-B2 handoff 4).
@@ -246,6 +262,8 @@ pub(super) struct AppendFile<'a> {
     name: &'a str,
     file: File,
     identity: (u64, u64),
+    /// The file was empty before this append (new, or truncated to nothing).
+    created: bool,
 }
 impl<'a> AppendFile<'a> {
     pub(super) fn open(directory: &'a TrustedDirectory, name: &'a str) -> Result<Self, StoreError> {
@@ -265,11 +283,14 @@ impl<'a> AppendFile<'a> {
             name,
             file,
             identity,
+            created: false,
         };
         out.check()?;
         Ok(out)
     }
     fn check(&self) -> Result<(), StoreError> {
+        // Writes keep the full pathname walk: a held directory replaced at its path
+        // refuses the append before any target is opened (R-CAP-5 relaxes reads only).
         self.directory.assert_unchanged()?;
         let current = self.directory.open_file(self.name)?;
         if identity(&current)? != self.identity || identity(&self.file)? != self.identity {
@@ -286,7 +307,9 @@ impl<'a> AppendFile<'a> {
     fn append_and_sync_file(&mut self, line: &[u8]) -> Result<(), StoreError> {
         self.check()?;
         let mut record = Vec::with_capacity(line.len() + 2);
-        if self.file.metadata()?.len() > 0 {
+        let length = self.file.metadata()?.len();
+        self.created |= length == 0;
+        if length > 0 {
             self.file.seek(SeekFrom::End(-1))?;
             let mut last = [0];
             self.file.read_exact(&mut last)?;
@@ -303,20 +326,23 @@ impl<'a> AppendFile<'a> {
 
     fn sync_contents(&self) -> Result<(), StoreError> {
         self.check()?;
-        self.file.sync_all()?;
-        #[cfg(test)]
-        super::super::durability_probe::record(
+        super::super::durability::sync_file(
+            &self.file,
             &self.directory.path().join(self.name),
+            super::super::durability::Kind::Source,
             "append-file",
-        );
+        )?;
         self.check()
     }
 
     fn sync_parent(&self) -> Result<(), StoreError> {
         #[cfg(unix)]
-        self.directory.anchor.sync_all()?;
-        #[cfg(all(test, unix))]
-        super::super::durability_probe::record(self.directory.path(), "append-directory");
+        super::super::durability::sync_directory(
+            &self.directory.anchor,
+            self.directory.path(),
+            self.created,
+            "append-directory",
+        )?;
         Ok(())
     }
 

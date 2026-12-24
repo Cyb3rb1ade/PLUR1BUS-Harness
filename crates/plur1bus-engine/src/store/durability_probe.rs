@@ -45,6 +45,33 @@ pub(crate) fn record(path: &Path, kind: &'static str) {
     }
 }
 
+/// Files or directories below which the next full syncs of a capture fail, and how many.
+static FAILING: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+/// Let the next `count` full syncs at the end of a capture below `root` fail as a drive would.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed test probe lock is a test failure"
+)]
+pub(crate) fn fail_full_syncs(root: &Path, count: usize) {
+    FAILING.lock().unwrap().insert(root.to_path_buf(), count);
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed test probe lock is a test failure"
+)]
+pub(crate) fn full_sync_fails(path: &Path) -> std::io::Result<()> {
+    for (root, left) in FAILING.lock().unwrap().iter_mut() {
+        if *left > 0 && path.starts_with(root) {
+            *left -= 1;
+            // EIO
+            return Err(std::io::Error::from_raw_os_error(5));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct Probe(PathBuf);
 
 #[allow(

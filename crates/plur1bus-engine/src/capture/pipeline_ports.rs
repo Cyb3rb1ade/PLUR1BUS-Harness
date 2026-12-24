@@ -247,6 +247,12 @@ pub trait NeoCaptureHook: Send + Sync {
         Ok(())
     }
 
+    /// Sync what earlier captures wrote for this caller's workspace, inside the caller's
+    /// durability scope. No host is asked and no lease is taken.
+    fn sync_sources(&self, _context: &RequestContext) -> Result<(), EngineError> {
+        Ok(())
+    }
+
     /// Whether an owner binding's prepared plans wait or are being recovered.
     fn has_retained(&self) -> bool {
         false

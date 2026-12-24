@@ -54,7 +54,9 @@ pub(super) fn bytes(
     if crate::store::directory::regular_file_identity(&dir.open_file(name)?)? != identity {
         return Err(StoreError::UntrustedPath.into());
     }
-    dir.assert_unchanged()?;
+    // R-CAP-5: per read, relative to the held directory; callers walk the full path at
+    // their step boundaries.
+    dir.assert_held()?;
     Ok(Some(out))
 }
 

@@ -82,6 +82,26 @@ struct Binding {
     file: String,
     layout: Layout,
 }
+thread_local! {
+    /// The binding last decided in this thread's capture scope (RS1b, R-CAP-5).
+    static CHECKED: std::cell::RefCell<Option<(u64, String)>> = const { std::cell::RefCell::new(None) };
+    /// Whether this thread is in work that hands text to a provider ([`DecideAfresh`]).
+    static AFRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// While this lives, every check on this thread asks the host and the policy again, also
+/// inside a capture scope. For work that hands text to a provider and publishes what comes
+/// back: a revocation must stop the very next text, not the next capture's.
+pub(in crate::neo) struct DecideAfresh(bool);
+impl DecideAfresh {
+    pub(in crate::neo) fn begin() -> Self {
+        Self(AFRESH.replace(true))
+    }
+}
+impl Drop for DecideAfresh {
+    fn drop(&mut self) {
+        AFRESH.set(self.0);
+    }
+}
 /// Trusted root plus actual host/policy adapters. Opening creates no persistent state.
 pub struct CaptureJournal {
     root: TrustedDirectory,
@@ -178,6 +198,34 @@ impl CaptureJournal {
             file: format!("native-capture-pending-{digest}.json"),
         })
     }
+    /// Make what earlier captures wrote for this caller's workspace durable: every source
+    /// journal there is, and the directory that names them. Runs inside the caller's
+    /// durability scope, whose end is the one full sync. Neither host nor policy is asked:
+    /// nothing is read out or written.
+    pub(in crate::neo) fn sync_sources(&self, context: &RequestContext) -> Result<(), StoreError> {
+        if context.workspace_key.is_empty() {
+            return Ok(());
+        }
+        self.root.assert_unchanged()?;
+        let Some(parent) = optional(self.root.open_child("workspaces"))? else {
+            return Ok(());
+        };
+        let layout = Layout::for_key(&context.workspace_key);
+        let Some(directory) = optional(parent.open_child(&layout.canonical))? else {
+            return Ok(());
+        };
+        let mut found = false;
+        for file in FILES {
+            match directory.sync_file_durable(file) {
+                Ok(()) => found = true,
+                Err(StoreError::Io {
+                    kind: std::io::ErrorKind::NotFound,
+                }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        directory.sync_entries_after_append(found)
+    }
     fn directory(
         &self,
         binding: &Binding,
@@ -204,9 +252,24 @@ impl CaptureJournal {
     ) -> Result<(), EngineError> {
         cancel.check()?;
         binding.workspace.assert_unchanged()?;
+        // RS1b (R-CAP-5): the binding is decided afresh for every capture, once. Later
+        // write steps of the same capture reuse that decision; the path checks above still
+        // run. Work that hands text to a provider never reuses it ([`DecideAfresh`]).
+        let key = crate::store::durability::scope_id()
+            .filter(|_| !AFRESH.get())
+            .map(|scope| (scope, format!("{}|{principal:?}|{agent:?}", binding.file)));
+        if key
+            .as_ref()
+            .is_some_and(|key| CHECKED.with(|checked| checked.borrow().as_ref() == Some(key)))
+        {
+            return Ok(());
+        }
         let current = self.bind(principal, agent)?;
         if current.proof != binding.proof || current.ctx != binding.ctx {
             return Err(StoreError::InvalidInput.into());
+        }
+        if let Some(key) = key {
+            CHECKED.with(|checked| *checked.borrow_mut() = Some(key));
         }
         Ok(())
     }
@@ -290,7 +353,6 @@ impl CaptureJournal {
                     &binding.ctx,
                     &directory,
                     &JsString::from(now.as_str()),
-                    &super::store_policy::StorePolicy::from_config(&self.host.config())?,
                     cancel,
                 )?;
                 if plan.iter().all(Vec::is_empty) {
@@ -552,6 +614,15 @@ impl CaptureJournal {
         // RY-B4: advanced from the verified offset of the previous rebuild when it applies.
         let index = super::candidate_projection::rebuild(directory, &[], cancel)?;
         check()?;
+        let compatibility = super::journal_index::project(directory, cancel)?;
+        if write_json(&compatibility).len() + 1 > journal_io::MAX_BYTES {
+            return Err(StoreError::Corrupt.into());
+        }
+        check()?;
+        // RS1b (R-CAP-3): both projections are computed; the seal goes before the derived
+        // files it describes.
+        super::derived_seal::write(directory, cancel)?;
+        check()?;
         if journal_io::bytes(directory, "candidate-index.jsonl", cancel)?.as_deref()
             != Some(index.as_bytes())
         {
@@ -562,16 +633,12 @@ impl CaptureJournal {
             .map_err(StoreError::from)?;
         }
         check()?;
-        let compatibility = super::journal_index::project(directory, cancel)?;
-        if write_json(&compatibility).len() + 1 > journal_io::MAX_BYTES {
-            return Err(StoreError::Corrupt.into());
-        }
-        check()?;
         crate::store::state_file::StateFile::store(
             &directory.path().join("record-index.json"),
             &compatibility,
         )?;
-        super::append_history::preserve(directory, cancel, &check)?;
+        // R-CAP-7: the dedupe evidence is no longer copied on every capture. Live rows are
+        // their own evidence; a cap or retention preserves rows before removing them.
         check()?;
         journal_io::write_plan(
             directory,

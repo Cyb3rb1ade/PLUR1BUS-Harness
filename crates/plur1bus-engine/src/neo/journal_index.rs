@@ -18,6 +18,8 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "journal_index_offsets.rs"]
 mod offsets;
+#[cfg(test)]
+pub(in crate::neo) use offsets::forget_under;
 
 /// The `record-index.json` projection of the current sources (RY-B4: advanced from the
 /// verified offsets of the previous projection when its file and sources allow it).
@@ -28,7 +30,9 @@ pub(super) fn project(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, E
 /// The projection computed from the complete files, as before RY-B4. Every result of
 /// [`project`] equals this one; debug builds compare them.
 pub(super) fn project_full(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Json, EngineError> {
-    let old = match journal_io::bytes(dir, "record-index.json", cancel)? {
+    // RS1b (R-CAP-3): a file that may reflect lost source rows is not a starting point.
+    let trusted = super::derived_seal::base_trusted(dir, cancel)?;
+    let old = match journal_io::bytes(dir, "record-index.json", cancel)?.filter(|_| trusted) {
         Some(bytes) => parse_json(std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?)
             .map_err(|_| StoreError::Corrupt)?,
         None => object(vec![]),

@@ -37,30 +37,28 @@ pub(super) fn stamp(row: &mut Json, ctx: &RequestContext) -> Result<(), StoreErr
 }
 /// `existing` is the retained history followed by the live source, each with the
 /// `(id, owned)` facts of its rows in order (RY-B4: neither is copied or re-derived).
+/// R-CAP-7: the history is written only when a cap or retention removes rows, so every
+/// owned live row counts as evidence for content dedupe, including rows another writer
+/// appended since the previous capture (before, such rows counted from the next replay on,
+/// and only the newest `appendDedupeTailRecords` of them until then).
 fn new_rows(
     input: Vec<Json>,
     existing: [(&[Json], &[Owned]); 2],
     ctx: &RequestContext,
     content_dedupe: bool,
-    history_len: usize,
-    dedupe_tail: usize,
 ) -> Result<Vec<Json>, StoreError> {
     let mut identities = std::collections::HashMap::new();
     let mut content = std::collections::HashSet::new();
-    let total: usize = existing.iter().map(|(rows, _)| rows.len()).sum();
     let existing = existing
         .iter()
         .flat_map(|(rows, facts)| rows.iter().zip(facts.iter()));
-    for (index, (row, (id, owned))) in existing.enumerate() {
+    for (row, (id, owned)) in existing {
         let owned = *owned;
         identities
             .entry(id.clone())
             .and_modify(|v| *v &= owned)
             .or_insert(owned);
-        if owned
-            && content_dedupe
-            && (index < history_len || index >= total.saturating_sub(dedupe_tail))
-        {
+        if owned && content_dedupe {
             if let Some(Json::String(value)) = field(row, "normalizedStatement") {
                 content.insert(value.clone());
             }
@@ -95,7 +93,6 @@ pub(super) fn build(
     ctx: &RequestContext,
     dir: &TrustedDirectory,
     time: &JsString,
-    policy: &super::store_policy::StorePolicy,
     cancel: &Cancel,
 ) -> Result<Vec<Vec<Json>>, EngineError> {
     let workspace = JsString::from(ctx.workspace_key.as_str());
@@ -161,8 +158,6 @@ pub(super) fn build(
             ],
             ctx,
             index == 1,
-            history[index].len(),
-            policy.dedupe_tail_records,
         )?);
     }
     let mut queue = Vec::new();
@@ -213,8 +208,6 @@ pub(super) fn build(
         ],
         ctx,
         false,
-        history[4].len(),
-        policy.dedupe_tail_records,
     )?);
     Ok(groups)
 }

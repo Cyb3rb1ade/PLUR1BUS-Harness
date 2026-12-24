@@ -552,6 +552,9 @@ impl NeoCaptureHook for ExpiringNeo {
     ) -> Result<(), EngineError> {
         Ok(())
     }
+    fn sync_sources(&self, context: &RequestContext) -> Result<(), EngineError> {
+        self.0.sync_sources(context)
+    }
     fn has_retained(&self) -> bool {
         self.0.has_retained()
     }
@@ -677,6 +680,9 @@ impl NeoCaptureHook for UserScopedNeo {
     }
     fn inventory(&self, cancel: &Cancel) -> Result<(), EngineError> {
         self.hook.inventory(cancel)
+    }
+    fn sync_sources(&self, context: &RequestContext) -> Result<(), EngineError> {
+        self.hook.sync_sources(context)
     }
     fn has_retained(&self) -> bool {
         self.hook.has_retained()

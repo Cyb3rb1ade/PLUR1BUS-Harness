@@ -51,17 +51,22 @@ impl CaptureJournal {
             }
             Ok(())
         };
-        super::super::append_history::preserve(dir, cancel, &guarded)?;
-        for (name, source) in over {
-            super::super::append_cap::compact(
-                dir,
-                name,
-                &source,
-                policy.max_records,
-                cancel,
-                &guarded,
-            )?;
-        }
-        Ok(())
+        // RS1b: a cap removes source rows. Its evidence, archive and replacement keep their
+        // full syncs, each durable before the next destructive step, even inside a capture.
+        crate::store::durability::undeferred(|| {
+            // R-CAP-7: the dedupe evidence is written here, where rows leave the journal.
+            super::super::append_history::preserve(dir, cancel, &guarded)?;
+            for (name, source) in over {
+                super::super::append_cap::compact(
+                    dir,
+                    name,
+                    &source,
+                    policy.max_records,
+                    cancel,
+                    &guarded,
+                )?;
+            }
+            Ok(())
+        })
     }
 }
