@@ -497,12 +497,7 @@ impl Store {
         vector: &[f32],
         limit: usize,
     ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
-        self.search_where(
-            vector,
-            limit,
-            rem_candidate_predicate(scope, week),
-            row::decode_row,
-        )
+        self.search_where(vector, limit, rem_candidate_predicate(scope, week))
     }
 
     pub(crate) fn reminders_for_recall(
@@ -959,19 +954,7 @@ impl Store {
         limit: usize,
         filter: &RowFilter,
     ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
-        self.search_where(vector, limit, filter.to_sql(), row::decode_row)
-    }
-    /// [`Self::search`] with the columns the origin check reads, from the same snapshot as the row.
-    pub(crate) fn search_found(
-        &self,
-        vector: &[f32],
-        limit: usize,
-        filter: &RowFilter,
-    ) -> Result<Vec<Scored<(MemoryRow, serde_json::Value)>>, StoreError> {
-        self.search_where(vector, limit, filter.to_sql(), |value| {
-            let evidence = chat_evidence::of_row(&value);
-            Ok((row::decode_row(value)?, evidence))
-        })
+        self.search_where(vector, limit, filter.to_sql())
     }
     /// Capture's exact duplicate acquisition. Ordinary search/filter semantics are unchanged.
     pub fn search_capture_duplicates(
@@ -983,16 +966,14 @@ impl Store {
             vector,
             limit,
             super::filter::CAPTURE_DUPLICATE_FILTER.to_owned(),
-            row::decode_row,
         )
     }
-    fn search_where<T: Send + 'static>(
+    fn search_where(
         &self,
         vector: &[f32],
         limit: usize,
         filter: String,
-        read: fn(serde_json::Value) -> Result<T, StoreError>,
-    ) -> Result<Vec<Scored<T>>, StoreError> {
+    ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -1021,7 +1002,7 @@ impl Store {
                         .and_then(|value| value.as_f64())
                         .ok_or(StoreError::Corrupt)? as f32;
                     rows.push(Scored {
-                        row: read(value)?,
+                        row: row::decode_row(value)?,
                         distance,
                     });
                 }

@@ -27,7 +27,7 @@ use crate::{
         locale::{resolve_locale, LocaleMessage},
         namespace_pipeline::Pipeline,
         neo_prelude::{NeoPrelude, NeoRequest},
-        origin::{OriginFilter, Surface},
+        origin::{OriginFilter, RequestTables, Surface},
         pattern_source::BoundPatternSource,
         render::{RenderError, RenderRequest},
         runtime::{self, DiagnosticSelection, RuntimeRequest},
@@ -35,7 +35,7 @@ use crate::{
         stages::{StageClocks, StageFlags, StageLimits},
         tombstone_mask::TombstoneMask,
     },
-    store::{directory::TrustedDirectory, recall_stats::RecallStats, Store, StoreRoutes},
+    store::{directory::TrustedDirectory, recall_stats::RecallStats, StoreRoutes},
     text::{
         js::{js_trim, JsString},
         json::{parse_json, write_json, TolerantJsonValue as Json},
@@ -81,11 +81,11 @@ enum RecallAccess<'a> {
     Foreground {
         pools: Result<Arc<NamespaceStores>, EngineError>,
         reminders: CheckedPrivate,
-        sources: Vec<Arc<Store>>,
+        sources: RequestTables,
     },
     Diagnostic {
         routes: &'a dyn StoreRoutes,
-        sources: &'a [Arc<Store>],
+        sources: &'a RequestTables,
         candidate_pool: usize,
         selection: &'a mut DiagnosticSelection,
     },
@@ -385,7 +385,7 @@ fn serve(
         let pools = engine.live_stores.recall_pools();
         let (reminders, sources) = match &pools {
             Ok(pools) => engine.live_stores.admit_recall(pools, context)?,
-            Err(_) => (CheckedPrivate::none(), Vec::new()),
+            Err(_) => (CheckedPrivate::none(), None),
         };
         RecallAccess::Foreground {
             pools,
@@ -396,7 +396,7 @@ fn serve(
         RecallAccess::Foreground {
             pools: Err(StoreError::Unavailable.into()),
             reminders: CheckedPrivate::none(),
-            sources: Vec::new(),
+            sources: None,
         }
     };
     let now = host.now_ms();
@@ -513,7 +513,7 @@ fn retrieve(
             candidate_pool,
             selection,
         } => {
-            origin.attach(sources.iter().cloned());
+            origin.attach(sources.clone());
             (routes, None, Some((candidate_pool, selection)))
         }
     };

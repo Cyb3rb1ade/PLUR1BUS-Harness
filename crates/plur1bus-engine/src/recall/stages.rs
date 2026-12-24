@@ -16,7 +16,7 @@ use std::path::Path;
 use crate::context::RequestContext;
 use crate::contract::{MemoryRow, StoreError};
 use crate::embedding::{Cancel, EmbedError, EmbedKind, EmbeddingProvider};
-use crate::store::{RowFilter, Scored, Store};
+use crate::store::{RowFilter, Store};
 
 use super::acl::{self, DenialSink};
 use super::graph::{
@@ -543,20 +543,13 @@ fn read_hits(
     let found = fetch(
         input,
         |limit| {
-            let found = input.store.search_found(query_vector, limit, &filter)?;
+            let found = input.store.search(query_vector, limit, &filter)?;
             Ok(Batch {
                 exhausted: found.len() < limit,
                 beyond: found
                     .last()
                     .is_some_and(|last| scale.distance_score(f64::from(last.distance)) < minimum),
-                items: found
-                    .into_iter()
-                    .map(|scored| {
-                        let (row, evidence) = scored.row;
-                        let distance = scored.distance;
-                        (Scored { row, distance }, Some(evidence))
-                    })
-                    .collect(),
+                items: found,
             })
         },
         |scored| Some(&scored.row),
@@ -606,11 +599,7 @@ fn fetch<T>(
     let want = fetch_limit(input);
     match input.origin {
         Some(filter) => filter.fetch(input.store, want, &refused(input), read, row),
-        None => Ok(read(want)?
-            .items
-            .into_iter()
-            .map(|(item, _)| item)
-            .collect()),
+        None => Ok(read(want)?.items),
     }
 }
 
@@ -629,7 +618,7 @@ fn hybrid_hits(
             Ok(Batch {
                 exhausted: rows.len() < limit,
                 beyond: false,
-                items: rows.into_iter().map(|row| (row, None)).collect(),
+                items: rows,
             })
         },
         |row| Some(row),
@@ -656,7 +645,7 @@ fn hybrid_hits(
                     .into_iter()
                     .map(|id| {
                         let row = rows.remove(&id);
-                        ((id, row), None)
+                        (id, row)
                     })
                     .collect(),
             })
@@ -780,7 +769,6 @@ fn refine_hits(
     };
     // RE-D153 review N1: a mask failure is not a read failure and is never swallowed.
     let refined = retain_unmasked(input, refined, &mut found)?;
-    let refined = retain_origin(input, refined)?;
     rejections.extend(found);
     let mut combined = hits.to_vec();
     for hit in refined {
@@ -867,16 +855,11 @@ fn resolve_anchor(
         return Ok(None);
     };
     let mut nearest = |limit: usize| {
-        let found = input
-            .store
-            .search_found(&vector, limit, &RowFilter::default())?;
+        let found = input.store.search(&vector, limit, &RowFilter::default())?;
         Ok(Batch {
             exhausted: found.len() < limit,
             beyond: false,
-            items: found
-                .into_iter()
-                .map(|scored| (scored.row.0, Some(scored.row.1)))
-                .collect(),
+            items: found.into_iter().map(|scored| scored.row).collect(),
         })
     };
     // Neither the date nor the existence of a card this chat may not read must steer what it gets to
@@ -890,7 +873,7 @@ fn resolve_anchor(
             };
             filter.fetch(input.store, 1, &refused, &mut nearest, |row| Some(row))
         }
-        None => nearest(1).map(|batch| batch.items.into_iter().map(|(row, _)| row).collect()),
+        None => nearest(1).map(|batch| batch.items),
     }
     .map_err(StageError::Store)?;
     Ok(found

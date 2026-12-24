@@ -16,7 +16,7 @@ use crate::{
         unimport::UnimportStores,
         write::MutationStores,
     },
-    recall::namespaces::NamespaceStores,
+    recall::{namespaces::NamespaceStores, origin::RequestTables},
     store::{shared_pool::SharedPool, Store},
 };
 use std::{
@@ -311,7 +311,7 @@ impl EngineStores {
         &self,
         pools: &Arc<NamespaceStores>,
         context: &RequestContext,
-    ) -> Result<(CheckedPrivate, Vec<Arc<Store>>), EngineError> {
+    ) -> Result<(CheckedPrivate, RequestTables), EngineError> {
         let sources = self.admit_private(pools, context)?;
         if self.shared_origin_unverified(context, false) {
             return Err(origin_refusal());
@@ -328,18 +328,26 @@ impl EngineStores {
 
     /// R-Ü9-5d: the private sources of the pools a read path reads (recall,
     /// comparison), looked at in the table as it is now. A source that cannot be
-    /// leased or looked at refuses. The leases go to the origin check, which looks for copies of a card
-    /// in all of them (RS2-3).
+    /// leased or looked at refuses. The leases go to the origin check with those of the shared pools,
+    /// which recall does not read: a copy of a card there may be the stricter one, and columns there put
+    /// the request under the check (RS2-3). `None` when a shared pool is there and cannot be opened.
     pub(super) fn admit_private(
         &self,
         pools: &Arc<NamespaceStores>,
         context: &RequestContext,
-    ) -> Result<Vec<Arc<Store>>, EngineError> {
-        let sources = PrivateMemoryStores::new(pools.clone())
+    ) -> Result<RequestTables, EngineError> {
+        let mut sources = PrivateMemoryStores::new(pools.clone())
             .sources(context)
             .map_err(|_| origin_refusal())?;
         refuse_unverified_sources(&sources)?;
-        Ok(sources.into_iter().map(|source| source.store).collect())
+        let shared = self.memory_routes().and_then(|routes| match routes {
+            Some(routes) => routes.shared_sources(context),
+            None => Ok(Vec::new()),
+        });
+        Ok(shared.ok().map(|shared| {
+            sources.extend(shared);
+            sources.into_iter().map(|source| source.store).collect()
+        }))
     }
 
     /// R-Ü9-5d for warm-up: exactly the sources it leased and reads. When they

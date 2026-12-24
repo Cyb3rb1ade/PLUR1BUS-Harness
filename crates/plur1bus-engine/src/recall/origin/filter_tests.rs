@@ -218,6 +218,29 @@ fn a_verdict_about_the_original_holds_for_a_shared_copy() {
     assert_eq!(outcome("another"), Outcome::Released);
 }
 
+/// Of two answers about one card the stricter outcome counts, and the lower weight where they agree.
+#[test]
+fn the_stricter_answer_wins_in_either_order() {
+    let verdict = |outcome, weight| Verdict {
+        outcome,
+        weight,
+        enforced: true,
+    };
+    let rising = [
+        verdict(Outcome::SameChat, 1.),
+        verdict(Outcome::Released, 0.85),
+        verdict(Outcome::Released, 0.35),
+        verdict(Outcome::Unjudged, 0.85),
+        verdict(Outcome::Private, 1.),
+    ];
+    for (at, milder) in rising.iter().enumerate() {
+        for stricter in &rising[at..] {
+            assert_eq!(milder.stricter(*stricter), *stricter);
+            assert_eq!(stricter.stricter(*milder), *stricter);
+        }
+    }
+}
+
 fn ranked(number: usize, score: f64, outcome: Outcome) -> Ranked<usize> {
     Ranked {
         item: number,

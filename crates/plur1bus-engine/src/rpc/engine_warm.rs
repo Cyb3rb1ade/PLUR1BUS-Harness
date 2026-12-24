@@ -25,7 +25,7 @@ use crate::{
         tombstone_mask::TombstoneMask,
         warm::{self, WarmParameters, WarmRecall, WarmRequest},
     },
-    store::{tombstone::TombstoneRegistry, RowFilter, Scored, Store},
+    store::{tombstone::TombstoneRegistry, RowFilter, Store},
     text::js::JsString,
 };
 use serde_json::{json, Value};
@@ -232,6 +232,10 @@ impl WarmRecall for WarmVectors<'_> {
             .ok_or_else(|| unavailable("store leases unavailable"))?;
         let identity = try_identity_id(self.embedder.identity())
             .map_err(|_| unavailable("vector identity unavailable"))?;
+        // Before pools of another vector space are left out: they are not searched, but can hold a copy.
+        self.origin.attach(Some(
+            sources.iter().map(|source| source.store.clone()).collect(),
+        ));
         sources.retain(|source| !source.optional || compatible(&source.store, &identity));
         if sources.is_empty() {
             return Ok(());
@@ -260,12 +264,6 @@ impl WarmRecall for WarmVectors<'_> {
         let min_score = self
             .score_scale
             .threshold(self.config["autoRecallMinScore"].as_f64().unwrap_or(0.2));
-        self.origin.attach(
-            sources
-                .iter()
-                .filter(|source| !source.optional)
-                .map(|source| source.store.clone()),
-        );
         for source in sources {
             self.cancel.check().map_err(|_| RenderError::Aborted)?;
             let attempt = self.warm_table(
@@ -311,20 +309,13 @@ impl WarmVectors<'_> {
             limit,
             &refused,
             |limit| {
-                let found = store.search_found(vector, limit, &filter)?;
+                let found = store.search(vector, limit, &filter)?;
                 Ok(Batch {
                     exhausted: found.len() < limit,
                     beyond: found.last().is_some_and(|last| {
                         self.score_scale.distance_score(f64::from(last.distance)) < min_score
                     }),
-                    items: found
-                        .into_iter()
-                        .map(|scored| {
-                            let (row, evidence) = scored.row;
-                            let distance = scored.distance;
-                            (Scored { row, distance }, Some(evidence))
-                        })
-                        .collect(),
+                    items: found,
                 })
             },
             |scored| Some(&scored.row),

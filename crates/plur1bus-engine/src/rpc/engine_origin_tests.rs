@@ -854,8 +854,8 @@ fn columns_speak_only_for_the_text_they_were_stored_with() {
     )
     .unwrap();
     let row = store.get(&id(2)).unwrap().unwrap();
-    let evidence = |row: &MemoryRow| store.chat_evidence(&[row]).unwrap().unwrap().remove(0);
-    assert_eq!(evidence(&row)["sensitivity"], "banal");
+    let filter = filter_for(&fixture, &weighting("active"));
+    assert!(filter.keeps(&store, &row).unwrap());
     let mut text = row.clone();
     text.text.push('!');
     let mut summary = row.clone();
@@ -863,7 +863,7 @@ fn columns_speak_only_for_the_text_they_were_stored_with() {
     let mut gone = row.clone();
     gone.id = id(999);
     for stale in [text, summary, gone] {
-        assert_eq!(evidence(&stale), Value::Null);
+        assert!(!filter.keeps(&store, &stale).unwrap());
     }
 }
 
@@ -1260,7 +1260,7 @@ fn a_rewrite_drops_the_judgment_unless_a_person_set_a_strict_one() {
             let row = store.get(&id(n)).unwrap().unwrap();
             let changed = change(&store, &row);
             let row = store.get(&changed).unwrap().unwrap();
-            let kept = store.chat_evidence(&[&row]).unwrap().unwrap().remove(0);
+            let kept = store.versions(&[&row.id]).unwrap().remove(0);
             let expected = if rewrites && !by_hand {
                 ("", "")
             } else {
@@ -1451,7 +1451,10 @@ fn table(fixture: &Fixture, mode: OpenMode) -> Store {
 
 /// One SQL statement on the table, as a writer outside the engine would run it.
 fn sql_update(fixture: &Fixture, row: u128, column: &str, value: &str) {
-    let path = fixture.root.join("db/current/agent");
+    sql_update_in(&fixture.root.join("db/current/agent"), row, column, value);
+}
+
+fn sql_update_in(path: &Path, row: u128, column: &str, value: &str) {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         lancedb::connect(path.to_str().unwrap())
             .execute()
@@ -1525,7 +1528,7 @@ fn credentials_in_a_summary_keep_a_card_back() {
     }
 }
 
-/// Two rows of one id: nobody can say whose columns a caller holds.
+/// Two rows of one id: nobody can say whose columns a caller holds, so the stricter ones count.
 #[test]
 fn a_doubled_id_is_read_as_the_strictest_case() {
     let cards = [
@@ -1542,16 +1545,14 @@ fn a_doubled_id_is_read_as_the_strictest_case() {
     let fixture = plugin(&weighting("active"), &cards);
     let store = table(&fixture, OpenMode::ReadOnly);
     let row = store.get(&id(2)).unwrap().unwrap();
-    assert_eq!(
-        store.chat_evidence(&[&row]).unwrap().unwrap()[0]["sensitivity"],
-        "banal"
-    );
+    let keeps = |store: &Store| {
+        filter_for(&fixture, &weighting("active"))
+            .keeps(store, &row)
+            .unwrap()
+    };
+    assert!(keeps(&store));
     sql_update(&fixture, 3, "id", &id(2));
-    let store = table(&fixture, OpenMode::ReadOnly);
-    assert_eq!(
-        store.chat_evidence(&[&row]).unwrap().unwrap(),
-        [Value::Null]
-    );
+    assert!(!keeps(&table(&fixture, OpenMode::ReadOnly)));
     for entry in WAYS_IN {
         let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
         assert!(served.is_empty(), "{entry}: {served:?}");
@@ -1871,8 +1872,7 @@ fn a_copy_in_another_namespace_never_softens_the_answer() {
     }
 }
 
-/// A copy with another text shares the chat of its card, not the judgment about the other text. A card
-/// that only a table without plugin columns has stays as it is (O1).
+/// A copy with another text shares the chat of its card, not the judgment about the other text.
 #[test]
 fn a_changed_copy_shares_the_chat_and_not_the_judgment() {
     let config = two_namespaces("active");
@@ -1893,14 +1893,9 @@ fn a_changed_copy_shares_the_chat_and_not_the_judgment() {
         row.text.push_str(", changed");
         row.status = "active".into();
     }
-    let mut native = rows[0].clone();
-    native.id = id(30);
-    native.text = "Native lighthouse note".into();
-    rows.push(native);
     legacy_copy_of(&fixture, &rows);
     let answer = without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
     let text = memories(&answer);
-    assert!(text.contains("Native lighthouse note"), "{text}");
     assert!(text.contains("Own orchard note"), "{text}");
     assert!(!text.contains("Banal bicycle note, changed"), "{text}");
     let listed = without_read_lock(|| {
@@ -1913,16 +1908,22 @@ fn a_changed_copy_shares_the_chat_and_not_the_judgment() {
     .unwrap()
     .to_string();
     assert!(!listed.contains("Banal bicycle note, changed"), "{listed}");
-    assert!(listed.contains("Native lighthouse note"), "{listed}");
+    assert!(listed.contains("Own orchard note"), "{listed}");
 }
 
 /// Copies of withheld cards in a table without plugin columns take no place there either.
 #[test]
 fn withheld_copies_take_no_place_among_the_candidates_of_a_native_table() {
-    let close = |number: u128, row: &mut MemoryRow| row.vector[1] = number as f32 / 10_000.;
-    let cards = (1..=60)
+    let close = |number: u128, row: &mut MemoryRow| {
+        row.vector[1] = number as f32 / 10_000.;
+        if number == 900 {
+            row.status = "superseded".into();
+        }
+    };
+    let mut cards = (1..=60)
         .map(|n| Card(n, "Sealed cellar note", OTHER_DIRECT, "dm", "", ""))
         .collect::<Vec<_>>();
+    cards.push(Card(900, "Own orchard note", OWN, "dm", "", ""));
     let fixture = plugin_in_bulk(&two_namespaces("active"), &cards, &close);
     let mut rows = {
         let store = table(&fixture, OpenMode::ReadOnly);
@@ -1931,11 +1932,8 @@ fn withheld_copies_take_no_place_among_the_candidates_of_a_native_table() {
             .map(|card| store.get(&id(card.0)).unwrap().unwrap())
             .collect::<Vec<_>>()
     };
-    let mut native = rows[59].clone();
-    native.id = id(900);
-    native.text = "Native lighthouse note".into();
-    native.vector[1] = 0.09;
-    rows.push(native);
+    // Only the native copy of the own card is live.
+    rows[60].status = "active".into();
     legacy_copy_of(&fixture, &rows);
     for entry in ["recall", "compare"] {
         let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
@@ -1959,7 +1957,7 @@ fn columns_that_appear_during_a_request_count() {
             &Refused::default(),
             |_| {
                 Ok(Batch {
-                    items: vec![(row.clone(), None)],
+                    items: vec![row.clone()],
                     exhausted: true,
                     beyond: false,
                 })
@@ -1972,11 +1970,7 @@ fn columns_that_appear_during_a_request_count() {
         &fixture.root.join("db/current/agent"),
         &[("sessionKey", &format!("'{OTHER_DIRECT}'"))],
     );
-    let evidence = json!({"sessionKey":OTHER_DIRECT,"origin":"dm"});
-    let verdicts = filter
-        .judge_found(&store, &[(&row, Some(&evidence))])
-        .unwrap();
-    assert!(!verdicts[0].keeps());
+    assert!(!filter.keeps(&store, &row).unwrap());
 }
 
 /// A second table that cannot be read could hold the stricter copy.
@@ -2033,84 +2027,57 @@ fn withheld_cards_take_no_place_among_the_candidates() {
     }
 }
 
-/// The search behind withheld cards ends: at a fixed number of rows, whatever the table holds.
+/// The search behind withheld cards ends: at a fixed number of rows, whatever the caller wants and the
+/// table holds. It ends earlier where the table or the caller's floor does, and where enough is left.
 #[test]
 fn the_search_past_withheld_cards_is_bounded() {
+    use crate::recall::origin::{Batch, Refused};
     let config = weighting("active");
-    let fixture = plugin(&config, &CASES[..1]);
+    let fixture = plugin(&config, &CASES[..4]);
     let store = table(&fixture, OpenMode::ReadOnly);
-    let row = store.get(&id(1)).unwrap().unwrap();
-    let filter = filter_for(&fixture, &config);
-    let mut asked = Vec::new();
-    let found = filter
-        .fetch(
-            &store,
-            40,
-            &crate::recall::origin::Refused::default(),
-            |limit| {
-                asked.push(limit);
-                Ok(crate::recall::origin::Batch {
-                    exhausted: false,
-                    beyond: false,
-                    items: (0..limit)
-                        .map(|n| {
-                            let mut row = row.clone();
-                            row.id = id(1_000 + n as u128);
-                            (row, Some(json!({"sessionKey":OTHER_DIRECT,"origin":"dm"})))
-                        })
-                        .collect(),
-                })
-            },
-            |row| Some(row),
-        )
-        .unwrap();
-    assert!(found.is_empty());
-    assert_eq!(asked, [40, 160, 640, 2_000]);
-
-    // It ends earlier where the table or the caller's floor does, and where enough is left. Cards the
-    // caller refuses for its own reasons are not judged; they stay for it unless it wants them gone.
+    let row = |number| store.get(&id(number)).unwrap().unwrap();
     let context = context_of(&fixture);
-    for (exhausted, beyond, chat, refuse, rounds, left) in [
-        (true, false, OTHER_DIRECT, None, 1, 0),
-        (false, true, OTHER_DIRECT, None, 1, 0),
-        (false, false, OWN, None, 1, 40),
-        (false, false, OTHER_DIRECT, Some(false), 1, 40),
-        (true, false, OWN, Some(true), 1, 0),
-    ] {
-        let filter = filter_for(&fixture, &config);
-        let mut asked = 0;
-        let refused = crate::recall::origin::Refused {
+    let fetch = |want, card, exhausted, beyond, refuse: Option<bool>| {
+        let mut row = row(card);
+        if refuse.is_some() {
+            row.agent_id = "someone-else".into();
+        }
+        let refused = Refused {
             context: refuse.map(|_| &context),
             drop: refuse == Some(true),
-            ..Default::default()
+            ..Refused::default()
         };
-        let found = filter
-            .fetch(
-                &store,
-                40,
-                &refused,
-                |limit| {
-                    asked += 1;
-                    Ok(crate::recall::origin::Batch {
-                        exhausted,
-                        beyond,
-                        items: (0..limit)
-                            .map(|n| {
-                                let mut row = row.clone();
-                                row.id = id(1_000 + n as u128);
-                                if refuse.is_some() {
-                                    row.agent_id = "someone-else".into();
-                                }
-                                (row, Some(json!({"sessionKey":chat,"origin":"dm"})))
-                            })
-                            .collect(),
-                    })
-                },
-                |row| Some(row),
-            )
-            .unwrap();
-        assert_eq!((asked, found.len()), (rounds, left), "{chat} {refuse:?}");
+        let mut asked = Vec::new();
+        let read = |limit| {
+            asked.push(limit);
+            Ok(Batch {
+                exhausted,
+                beyond,
+                items: vec![row.clone(); limit],
+            })
+        };
+        let filter = filter_for(&fixture, &config);
+        let found = filter.fetch(&store, want, &refused, read, |row| Some(row));
+        (found.unwrap().len(), asked)
+    };
+    // Card 4 is withheld, card 1 is not.
+    for want in [1, 8, 40] {
+        assert_eq!(
+            fetch(want, 4, false, false, None),
+            (0, vec![40, 160, 640, 2_000])
+        );
+        assert_eq!(fetch(want, 1, false, false, None), (want, vec![40]));
     }
+    assert_eq!(
+        fetch(100, 4, false, false, None),
+        (0, vec![100, 400, 1_600, 2_000])
+    );
+    assert_eq!(fetch(40, 4, true, false, None), (0, vec![40]));
+    assert_eq!(fetch(40, 4, false, true, None), (0, vec![40]));
+    // Cards the caller refuses for its own reasons are not judged. They stay for it unless it wants them
+    // gone.
+    assert_eq!(fetch(40, 4, false, false, Some(false)), (40, vec![40]));
+    assert_eq!(fetch(40, 1, true, false, Some(true)), (0, vec![40]));
 }
 
 /// The exact and the lexical arm go on past withheld cards like the vector search.
@@ -2296,8 +2263,9 @@ fn an_overlong_chain_keeps_the_card_back() {
             .keeps(&store, &store.get(&id(n)).unwrap().unwrap())
             .unwrap()
     };
-    assert!(keeps(20));
-    assert!(!keeps(length));
+    // The card itself and 63 versions before it.
+    assert!(keeps(64));
+    assert!(!keeps(65));
 }
 
 /// H1: the decision trace a prompt may show counts nothing it keeps back, in whatever state it is.
@@ -2372,4 +2340,458 @@ fn plugin_in_bulk(config: &Value, cards: &[Card], edit: &dyn Fn(u128, &mut Memor
         }
     });
     fixture
+}
+
+// Second review of RS2-3b (N1 to N7).
+
+/// N1: the time anchor goes on past as many withheld cards as every other search.
+#[test]
+fn the_time_anchor_is_found_behind_many_withheld_cards() {
+    let own = [
+        Card(902, "Own orchard note", OWN, "dm", "", ""),
+        Card(903, "Banal bicycle note", OWN, "dm", "", ""),
+        Card(904, "Picnic with a basket", OWN, "dm", "", ""),
+    ];
+    let edit = |number: u128, row: &mut MemoryRow| {
+        let days = match number {
+            904 => -5,
+            902 => -2,
+            _ => 0,
+        };
+        row.created_at = (1_768_305_000_000_i64 + days * 86_400_000).into();
+        row.vector[1] = number as f32 / 10_000.;
+    };
+    for near in [0, 64, 700] {
+        let mut cards = (1..=near)
+            .map(|n| Card(n, "Sealed cellar note", OTHER_DIRECT, "dm", "", ""))
+            .collect::<Vec<_>>();
+        cards.extend(own);
+        let fixture = plugin_in_bulk(&weighting("active"), &cards, &edit);
+        let mut request = fixture.direct();
+        request["query"]["query"] = json!("What happened after the cellar visit?");
+        for entry in ["recall", "compare"] {
+            let served = without_read_lock(|| fixture.served(entry, &request));
+            assert_eq!(served, [902, 903], "{entry} behind {near}");
+        }
+    }
+}
+
+/// N2: one table with plugin columns puts all tables of the request under the check. A card that only a
+/// table without them holds has an unknown origin. With native tables alone nothing changes (O1).
+#[test]
+fn a_native_table_beside_plugin_columns_is_no_side_door() {
+    let copy = |fixture: &Fixture| {
+        let row = table(fixture, OpenMode::ReadOnly)
+            .get(&id(1))
+            .unwrap()
+            .unwrap();
+        let other = |at: usize| MemoryRow {
+            id: id(CASES[at].0),
+            text: CASES[at].1.into(),
+            ..row.clone()
+        };
+        legacy_copy_of(fixture, &[other(2), other(3)]);
+    };
+    let config = two_namespaces("active");
+    let beside = plugin(&config, &CASES[..2]);
+    copy(&beside);
+    let alone = native(&config, &CASES[..2], &|_, _| {});
+    copy(&alone);
+    for (chat, kind, readable) in [("alpha", "direct", &[1, 2][..]), ("garden", "group", &[])] {
+        for entry in ENTRIES {
+            let request = beside.asked_in(chat, kind);
+            let served = without_read_lock(|| beside.served(entry, &request));
+            assert_eq!(set(&served), set(readable), "{entry} in {chat}");
+            let served = alone.served(entry, &alone.asked_in(chat, kind));
+            assert_eq!(
+                set(&served),
+                set(&[1, 2, 3, 4]),
+                "{entry} in {chat}, native"
+            );
+        }
+    }
+}
+
+/// Share `card` with the workspace and the person and return the tables of the two pools.
+fn share_with_both(fixture: &Fixture, card: u128) -> [std::path::PathBuf; 2] {
+    for target in ["workspace", "user"] {
+        fixture
+            .memory(
+                "engine.memory.share",
+                &fixture.direct(),
+                &json!({"id":id(card),"target":target,"opts":{"allowSensitive":true}}),
+            )
+            .unwrap();
+    }
+    let mut found = Vec::new();
+    let mut open = vec![fixture.root.join("db")];
+    while let Some(dir) = open.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.file_name().unwrap() == "memories.lance" {
+                found.push(path.parent().unwrap().to_owned());
+            } else if path.is_dir() {
+                open.push(path);
+            }
+        }
+    }
+    found.retain(|path| !path.ends_with("current/agent"));
+    found.sort();
+    found.try_into().unwrap()
+}
+
+fn judged_columns(path: &Path, level: &str) {
+    append_plugin_values(
+        path,
+        &[
+            ("sessionKey", &format!("'{OTHER_DIRECT}'")),
+            ("sensitivity", &format!("'{level}'")),
+            ("sensitivitySource", "'llm'"),
+        ],
+    );
+}
+
+/// The scopes `memory.list` serves a card from, by topic and by time.
+fn scopes(fixture: &Fixture) -> Vec<Vec<String>> {
+    [
+        json!({"topic":QUERY,"limit":50}),
+        json!({"since":0,"limit":50}),
+    ]
+    .iter()
+    .map(|q| {
+        let listed = without_read_lock(|| {
+            fixture.memory("engine.memory.list", &fixture.direct(), &json!({"q":q}))
+        });
+        listed.unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["scope"].as_str().unwrap().to_owned())
+            .collect()
+    })
+    .collect()
+}
+
+/// N3: shared copies have ids of their own and one original. The strictest judgment of the text holds
+/// for all of them, and columns in a pool put the private tables under the check as well.
+#[test]
+fn shared_copies_of_one_card_count_with_each_other() {
+    let nothing = vec![Vec::<String>::new(); 2];
+    let shared = || {
+        let fixture = native(&weighting("active"), &CASES[1..2], &|_, _| {});
+        let pools = share_with_both(&fixture, 2);
+        (fixture, pools)
+    };
+    // The original is gone, and only one of the pools has columns.
+    for at in [0, 1] {
+        let (fixture, pools) = shared();
+        judged_columns(&pools[at], "confidential");
+        table(&fixture, OpenMode::ReadWrite)
+            .delete(&[&id(2)])
+            .unwrap();
+        assert_eq!(scopes(&fixture), nothing);
+    }
+    // Both have them and judge the same text differently.
+    for (levels, served) in [
+        (["banal", "banal"], true),
+        (["confidential", "banal"], false),
+        (["banal", "confidential"], false),
+    ] {
+        for original in [false, true] {
+            let (fixture, pools) = shared();
+            for (pool, level) in pools.iter().zip(levels) {
+                judged_columns(pool, level);
+            }
+            if original {
+                judged_columns(&fixture.root.join("db/current/agent"), "banal");
+            } else {
+                table(&fixture, OpenMode::ReadWrite)
+                    .delete(&[&id(2)])
+                    .unwrap();
+            }
+            let listed = scopes(&fixture);
+            assert_eq!(
+                listed != nothing,
+                served,
+                "{levels:?} {original}: {listed:?}"
+            );
+            if original {
+                for entry in ["recall", "compare", "show"] {
+                    let found = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+                    assert_eq!(!found.is_empty(), served, "{levels:?} {entry}");
+                }
+            }
+        }
+    }
+    // A pool with columns, and a native private table: the origin of its cards is unknown.
+    let fixture = native(&weighting("active"), &CASES[..2], &|_, _| {});
+    let pools = share_with_both(&fixture, 2);
+    for (columns, readable) in [(false, &[1, 2][..]), (true, &[])] {
+        if columns {
+            judged_columns(&pools[0], "banal");
+        }
+        for entry in ["recall", "compare", "warm", "show"] {
+            let found = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+            assert_eq!(set(&found), set(readable), "{entry}");
+        }
+        let private = scopes(&fixture)
+            .concat()
+            .contains(&"agent-private".to_owned());
+        assert_eq!(private, !columns);
+    }
+}
+
+/// A copy the Harness shared has no chat yet. It must not take its original out of its own chat.
+#[test]
+fn a_shared_copy_without_a_chat_leaves_the_original_where_it_is() {
+    let fixture = native(&weighting("active"), &CASES[..1], &|_, _| {});
+    let pools = share_with_both(&fixture, 1);
+    for path in pools.iter().chain([&fixture.root.join("db/current/agent")]) {
+        append_plugin_values(
+            path,
+            &[
+                ("sessionKey", "''"),
+                ("sensitivity", "''"),
+                ("sensitivitySource", "''"),
+            ],
+        );
+    }
+    sql_update(&fixture, 1, "sessionKey", OWN);
+    for entry in ["recall", "compare", "topic", "show"] {
+        let served = without_read_lock(|| match entry {
+            "topic" => scopes(&fixture)[0].len(),
+            _ => fixture.served(entry, &fixture.direct()).len(),
+        });
+        assert_eq!(served, 1, "{entry}");
+    }
+}
+
+/// N4: the chain starts at the predecessors of every copy, not only of the row that is served.
+#[test]
+fn the_chain_of_another_copy_counts() {
+    let config = two_namespaces("active");
+    for plugin_names_it in [true, false] {
+        let previous = |yes: bool| if yes { id(77) } else { String::new() };
+        let fixture = plugin_with(&config, &CASES[1..2], &|_, row| {
+            row.previous_version = previous(plugin_names_it);
+        });
+        let mut copy = table(&fixture, OpenMode::ReadOnly)
+            .get(&id(2))
+            .unwrap()
+            .unwrap();
+        copy.previous_version = previous(!plugin_names_it);
+        legacy_copy_of(&fixture, &[copy]);
+        write_verdict(&fixture, 77);
+        for entry in ENTRIES {
+            let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+            assert!(served.is_empty(), "{entry} {plugin_names_it}: {served:?}");
+        }
+    }
+}
+
+/// N6: a dead row with the id of a live one is still a row with that id.
+#[test]
+fn the_strict_twin_of_a_doubled_id_counts_when_it_is_dead() {
+    let twin = |level| {
+        let cards = [
+            CASES[1],
+            Card(3, "Banal bicycle note", OTHER_DIRECT, "dm", level, "llm"),
+        ];
+        let fixture = plugin_with(&weighting("active"), &cards, &|number, row| {
+            if number == 3 {
+                row.status = "superseded".into();
+            }
+        });
+        sql_update(&fixture, 3, "id", &id(2));
+        fixture
+    };
+    for (level, readable) in [("banal", true), ("confidential", false)] {
+        let fixture = twin(level);
+        for entry in ["recall", "compare", "warm", "topic", "window"] {
+            let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+            assert_eq!(!served.is_empty(), readable, "{level} {entry}: {served:?}");
+        }
+    }
+}
+
+/// N7: the chain goes on behind an original, from a version to its original, and through copies that
+/// name the same predecessor. What it cannot read keeps the card back.
+#[test]
+fn a_chain_goes_on_behind_an_original() {
+    use crate::store::lance::chat_evidence::faults;
+    let config = two_namespaces("active");
+    let sharing = |path: &Path, source: &str| {
+        append_plugin_values(
+            path,
+            &[
+                ("sourceMemoryId", source),
+                ("sourceAgentId", "'agent'"),
+                ("shareIdempotencyKey", "''"),
+                ("shareProvenance", "''"),
+            ],
+        );
+    };
+    // 2 is a copy of 40 or a later version of it, 40 a later version or a copy of 41.
+    for (first_by_source, then_by_source) in [(true, false), (false, true)] {
+        for (about, readable) in [(41, false), (500, true)] {
+            let fixture = plugin_with(&config, &CASES[1..2], &|_, row| {
+                if !first_by_source {
+                    row.previous_version = id(40);
+                }
+            });
+            let current = fixture.root.join("db/current/agent");
+            let row = table(&fixture, OpenMode::ReadOnly)
+                .get(&id(2))
+                .unwrap()
+                .unwrap();
+            if first_by_source {
+                sharing(&current, &format!("'{}'", id(40)));
+            }
+            let older = |number, previous: String| MemoryRow {
+                id: id(number),
+                previous_version: previous,
+                status: "superseded".into(),
+                ..row.clone()
+            };
+            let named = if then_by_source {
+                String::new()
+            } else {
+                id(41)
+            };
+            let legacy = legacy_copy_of(&fixture, &[older(40, named), older(41, String::new())]);
+            if then_by_source {
+                sharing(&legacy, "''");
+                sql_update_in(&legacy, 40, "sourceMemoryId", &id(41));
+            }
+            write_verdict(&fixture, about);
+            for entry in ["recall", "compare", "topic", "window", "show"] {
+                let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+                assert_eq!(
+                    !served.is_empty(),
+                    readable,
+                    "{entry} {about} {first_by_source}"
+                );
+            }
+        }
+    }
+    // Both copies name one predecessor: no loop. Then the second table fails while the chain is read.
+    let fixture = plugin_with(&config, &CASES[1..2], &|_, row| {
+        row.previous_version = id(40);
+    });
+    let copy = table(&fixture, OpenMode::ReadOnly)
+        .get(&id(2))
+        .unwrap()
+        .unwrap();
+    let older = MemoryRow {
+        id: id(40),
+        previous_version: String::new(),
+        status: "superseded".into(),
+        ..copy.clone()
+    };
+    let legacy = legacy_copy_of(&fixture, &[copy, older.clone()]);
+    let twice = |store: &Store| store.upsert(std::slice::from_ref(&older)).unwrap();
+    twice(&table(&fixture, OpenMode::ReadWrite));
+    write_verdict(&fixture, 500);
+    let show = || {
+        without_read_lock(|| {
+            fixture.memory(
+                "engine.memory.show",
+                &fixture.direct(),
+                &json!({"id":id(2)}),
+            )
+        })
+    };
+    assert!(show().is_ok());
+    faults::break_chains(legacy);
+    assert!(show().unwrap_err().contains("storage"));
+}
+
+/// N7: an end point of an edge that the ACL refuses is not judged either.
+#[test]
+fn a_refused_end_point_is_neither_judged_nor_counted() {
+    let edit = |number, row: &mut MemoryRow| {
+        if number == 4 {
+            row.agent_id = "someone-else".into();
+            for value in &mut row.vector {
+                *value *= 3.;
+            }
+        }
+    };
+    let cards = [CASES[0], CASES[3]];
+    let config = weighting("active");
+    let fixture = plugin_with(&config, &cards, &edit);
+    let edges = [crate::recall::graph::GraphEdge {
+        source: id(1),
+        target: id(4),
+        strength: 1.,
+        directed: false,
+        kind: "related".into(),
+    }];
+    let embedder = fixture.engine.embedding.pipeline_embedder();
+    reports::take();
+    with_stages(
+        &fixture,
+        &config,
+        embedder.as_ref(),
+        QUERY,
+        &edges,
+        false,
+        |input, sink| {
+            crate::recall::stages::run_observed_stage_7(input, sink, None, None).unwrap();
+            input.origin.unwrap().settle_judged();
+        },
+    );
+    let lines = reports::take();
+    assert!(lines[0].contains(" same=1 "), "{lines:?}");
+    assert!(lines[0].contains(" private=0 unjudged=0 "), "{lines:?}");
+}
+
+/// Record a deletion as an interrupted `forget` leaves it. The startup gate has to have run before.
+fn forget_in_registry(fixture: &Fixture, row: &MemoryRow) {
+    without_read_lock(|| fixture.served("recall", &fixture.direct()));
+    let registry =
+        crate::store::tombstone::TombstoneRegistry::new(&fixture.root.join("db"), "agent").unwrap();
+    let attempt = json!({"schemaVersion":1,"tombstoneId":"fixture-attempt","memoryId":row.id,
+        "agentId":"agent","scope":"agent-private","status":"attempted","deletedAt":1,
+        "contentFingerprint":crate::store::tombstone::content_fingerprint(&row.text)});
+    registry
+        .append(&crate::text::json::parse_json(&attempt.to_string()).unwrap())
+        .unwrap();
+}
+
+/// N7: a card of this chat that was forgotten or has expired is no anchor.
+#[test]
+fn a_forgotten_or_expired_card_is_no_anchor() {
+    let cards = [
+        Card(1, "Own lantern note", OWN, "dm", "", ""),
+        Card(2, "Own orchard note", OWN, "dm", "", ""),
+        Card(3, "Banal bicycle note", OWN, "dm", "", ""),
+        Card(4, "Picnic with a basket", OWN, "dm", "", ""),
+    ];
+    for way in ["forgotten", "expired"] {
+        let edit = |number: u128, row: &mut MemoryRow| {
+            let days = match number {
+                1 => -700,
+                4 => -5,
+                2 => -2,
+                _ => 0,
+            };
+            row.created_at = (1_768_305_000_000_i64 + days * 86_400_000).into();
+            if number == 1 && way == "expired" {
+                row.expires_at = 1_768_000_000_000_i64.into();
+            }
+        };
+        let fixture = plugin_with(&weighting("active"), &cards, &edit);
+        if way == "forgotten" {
+            let store = table(&fixture, OpenMode::ReadOnly);
+            let row = store.get(&id(1)).unwrap().unwrap();
+            forget_in_registry(&fixture, &row);
+        }
+        let mut request = fixture.direct();
+        request["query"]["query"] = json!("What happened after the lantern walk?");
+        for entry in ["recall", "compare"] {
+            let served = without_read_lock(|| fixture.served(entry, &request));
+            assert_eq!(served, [2, 3], "{entry} {way}");
+        }
+    }
 }
