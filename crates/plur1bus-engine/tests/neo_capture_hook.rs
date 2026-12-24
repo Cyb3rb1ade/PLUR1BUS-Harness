@@ -151,10 +151,17 @@ fn exercise(cases: &[(bool, bool, bool, bool, bool)], narrative: bool) {
         } else {
             hook
         });
-        let worker =
+        let worker = Arc::new(
             CapturePipeline::new(host.clone(), stores.clone(), embedder, classifier, policy)
                 .unwrap()
-                .with_neo(hook);
+                .with_neo(hook),
+        );
+        // RS1c (R-CAP-8): the drain runs after the answer; its effects are checked once the
+        // pipeline's drains for the agent have run.
+        let person = harness_user_principal("fixture-user");
+        let drained = || {
+            assert!(worker.await_drains("alpha", &person, Duration::from_secs(20)));
+        };
         let queue = Arc::new(
             CaptureQueue::new(
                 RuntimeConfig::from_value(&json!({})),
@@ -166,7 +173,7 @@ fn exercise(cases: &[(bool, bool, bool, bool, bool)], narrative: bool) {
             ReplayGuard::durable(base.join("_capture-turns"), Arc::new(|| 1_710_000_000_000))
                 .unwrap();
         let runtime = capture_pipeline_support::RuntimeGuard(
-            CaptureRuntime::new(host.clone(), Arc::new(worker), queue, replay, false).unwrap(),
+            CaptureRuntime::new(host.clone(), worker.clone(), queue, replay, false).unwrap(),
         );
         let make_turn = |count: usize| -> TurnRecord {
             let mut value = json!({"agentId":"alpha",
@@ -196,6 +203,7 @@ fn exercise(cases: &[(bool, bool, bool, bool, bool)], narrative: bool) {
                 serde_json::to_value(receipt.done.recv_timeout(Duration::from_secs(20)).unwrap())
                     .unwrap();
             assert!(result["stored"].as_u64().unwrap() > 0, "{result}");
+            drained();
             if deferred {
                 assert_eq!(
                     result["diagnostics"][0]["reason"],
@@ -299,6 +307,7 @@ fn exercise(cases: &[(bool, bool, bool, bool, bool)], narrative: bool) {
                 )
                 .unwrap();
                 assert_eq!(result["stored"], 0);
+                drained();
                 assert_eq!(
                     observer.calls.load(std::sync::atomic::Ordering::SeqCst),
                     calls + 1

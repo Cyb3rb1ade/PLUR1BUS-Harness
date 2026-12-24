@@ -75,6 +75,8 @@ pub struct CapturePipeline {
     unsynced: super::unsynced::Unsynced,
     /// Counts stored rows per agent table and compacts detached from the turn (RE-D161).
     compactor: Option<Arc<FragmentCompactor>>,
+    /// RS1c (R-CAP-8): the Neo embedding drains, after the answers.
+    drains: Arc<super::drain_lane::Lane>,
 }
 
 impl CapturePipeline {
@@ -130,7 +132,24 @@ impl CapturePipeline {
             unsynced: Default::default(),
             foreign: std::sync::atomic::AtomicUsize::new(0),
             compactor: None,
+            drains: Arc::default(),
         })
+    }
+
+    /// RS1c (R-CAP-8): wait up to `budget` for the Neo embedding drains handed over for
+    /// `agent` and `person` (the context's owner) so far; true once none of them is pending.
+    #[must_use]
+    pub fn await_drains(&self, agent: &str, person: &str, budget: std::time::Duration) -> bool {
+        let now = std::time::Instant::now();
+        !matches!(
+            super::drain_lane::wait(
+                &self.base_db,
+                agent,
+                person,
+                now.checked_add(budget).unwrap_or(now)
+            ),
+            super::drain_lane::Waited::Expired(_)
+        )
     }
 
     /// Whether retained admission records are still unfinished: an owner scope that waits
