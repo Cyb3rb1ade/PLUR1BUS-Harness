@@ -54,7 +54,7 @@ impl LicenceSource {
 /// Why a licence operation failed.
 #[derive(Debug)]
 pub enum LicenceError {
-    /// `RpcError`: the code (`E_INVALID_PARAMS`, `E_DENIED`), its text and its `reason`, if it has one.
+    /// `RpcError`: the code, its text and its `reason`, if it has one.
     Rpc {
         /// The RPC error code.
         code: &'static str,
@@ -395,6 +395,12 @@ pub fn check_memory_selection(
     changes: &[(String, Value)],
     current: Option<&Value>,
 ) -> Result<(), LicenceError> {
+    if let Some(field) = changes
+        .iter()
+        .find_map(|(key, value)| plur1bus_config::inline_capture_change_path(key, value))
+    {
+        return Err(rpc("E_CONFIG_INVALID", field, None));
+    }
     for (key, value) in changes {
         if !is_memory_key(key) {
             continue;

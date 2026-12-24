@@ -112,6 +112,13 @@ fn without_unsupported_native_neo_keys(
     passthrough.insert("neo".into(), Value::Object(neo));
 }
 
+fn check_capture_credential(cfg: &Value) -> Result<(), PolicyError> {
+    if let Some(field) = plur1bus_config::inline_capture_credential_path(cfg) {
+        return Err(PolicyError::new("E_INVALID_PARAMS", field, None));
+    }
+    Ok(())
+}
+
 /// `buildEngineConfig`: the engine's configuration for a validated harness configuration.
 pub fn build_engine_config(
     cfg: &Value,
@@ -119,6 +126,7 @@ pub fn build_engine_config(
     engine_schema: &Value,
     catalog: &dyn EngineCatalog,
 ) -> Result<Map<String, Value>, PolicyError> {
+    check_capture_credential(cfg)?;
     assert_shared_engine_privacy(cfg, None)?;
     let mut passthrough = obj(cfg.get("engine"));
     let override_path = passthrough.get("baseDbPathOverride").cloned();
@@ -137,7 +145,7 @@ pub fn build_engine_config(
     let rec = obj(passthrough.get("recall"));
     let policy = provider_policy(cfg);
     let memory = obj(plain(Some(cfg)).get("memory"));
-    let embedding = engine_embedding(cfg, layout)?;
+    let embedding = project_embedding(cfg, layout)?;
     let rer_plan =
         resolve_reranker_provider(&rer, obj(memory.get("reranker")).get("privacyAck"), &policy)?;
     assert_engine_features_local(&passthrough, &policy)?;
@@ -271,6 +279,14 @@ pub fn build_media_engine_config(c: &Value, models: &Path) -> Map<String, Value>
 /// `engineEmbedding`: a remote provider as configured, otherwise the local model. E5-small with 384 dimensions stays the
 /// default while `engine.embedding.local.model` names none.
 pub fn engine_embedding(
+    cfg: &Value,
+    layout: &EngineLayout,
+) -> Result<Map<String, Value>, PolicyError> {
+    check_capture_credential(cfg)?;
+    project_embedding(cfg, layout)
+}
+
+fn project_embedding(
     cfg: &Value,
     layout: &EngineLayout,
 ) -> Result<Map<String, Value>, PolicyError> {
@@ -519,6 +535,32 @@ mod tests {
 
     fn build(cfg: &Value) -> Result<Map<String, Value>, PolicyError> {
         build_engine_config(cfg, &layout(), &schema(), &NoCatalog)
+    }
+
+    #[test]
+    fn capture_credential_stops_the_standalone_embedding_projection_before_provider_checks() {
+        let mut cfg = defaults();
+        cfg["engine"]["captureChunkingJev"] = json!({"apiKeyEnv": "CAPTURE_REFERENCE"});
+        assert!(engine_embedding(&cfg, &layout()).is_ok());
+        cfg["engine"]["embedding"] = json!({"provider":"unknown"});
+        for value in [Value::Null, json!({}), json!({"nested":true})] {
+            cfg["engine"]["captureChunkingJev"]["apiKey"] = value;
+            let error = engine_embedding(&cfg, &layout()).unwrap_err();
+            assert_eq!(error.message, "/engine/captureChunkingJev/apiKey");
+            let error = build(&cfg).unwrap_err();
+            assert_eq!(error.message, "/engine/captureChunkingJev/apiKey");
+        }
+    }
+
+    #[test]
+    fn capture_credential_is_refused_before_projection_but_the_reference_is_preserved() {
+        let mut cfg = defaults();
+        let option = json!({"apiKeyEnv": "CAPTURE_REFERENCE"});
+        cfg["engine"]["captureChunkingJev"] = option.clone();
+        assert_eq!(build(&cfg).unwrap()["captureChunkingJev"], option);
+        cfg["engine"]["captureChunkingJev"]["apiKey"] = Value::Null;
+        let error = build(&cfg).unwrap_err();
+        assert_eq!(error.message, "/engine/captureChunkingJev/apiKey");
     }
 
     #[test]

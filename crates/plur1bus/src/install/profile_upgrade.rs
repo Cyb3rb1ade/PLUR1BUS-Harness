@@ -3,6 +3,7 @@ use super::{manifest, setup};
 use crate::paths::Layout;
 use crate::update::Host;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 
@@ -162,6 +163,7 @@ pub fn transaction(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => b"{}".to_vec(),
             Err(e) => return Err(e.to_string()),
         };
+        check_capture(&config_bytes)?;
         let cfg: Value = serde_json::from_slice(&config_bytes).map_err(|e| e.to_string())?;
         for key in ["baseDbPath", "baseDbPathOverride"] {
             if let Some(store) = cfg["engine"][key].as_str() {
@@ -186,7 +188,15 @@ pub fn transaction(
                 if from.is_dir() {
                     hashes(&from, &from, &mut Vec::new())?;
                 }
-                copy(&from, &snap.join(name))?;
+                if name == "config.json" {
+                    if fs::read(&from).map_err(|e| e.to_string())? != config_bytes {
+                        return Err("configuration changed during profile preparation".into());
+                    }
+                    crate::ext::state::write_private_atomic(&snap.join(name), &config_bytes)
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    copy(&from, &snap.join(name))?;
+                }
             }
         }
         let mut checks = Vec::new();
@@ -236,19 +246,62 @@ pub fn transaction(
     Ok(())
 }
 
+fn check_capture(bytes: &[u8]) -> Result<(), String> {
+    if plur1bus_config::has_inline_capture(bytes).map_err(|e| e.to_string())? {
+        return Err(plur1bus_config::INLINE_CAPTURE_PATH.into());
+    }
+    Ok(())
+}
+
+const CHECKSUM_ERROR: &str = "profile snapshot checksum mismatch; leave files and snapshot intact";
+
+// Read the exact bytes to be installed. Check this small entry before stopping
+// a live service, and repeat it with the full snapshot check after the stop.
+fn snapshot_config(dir: &Path, wanted: &[(String, String)]) -> Result<Option<Vec<u8>>, String> {
+    let path = dir.join("snapshot/config.json");
+    let expected = wanted.iter().find(|(name, _)| name == "config.json");
+    if path.is_symlink() {
+        return Err(CHECKSUM_ERROR.into());
+    }
+    match expected {
+        Some((_, digest)) if path.is_file() => {
+            let bytes = fs::read(path).map_err(|e| e.to_string())?;
+            if format!("{:x}", Sha256::digest(&bytes)) != *digest {
+                return Err(CHECKSUM_ERROR.into());
+            }
+            check_capture(&bytes)?;
+            Ok(Some(bytes))
+        }
+        None if !path.exists() => Ok(None),
+        _ => Err(CHECKSUM_ERROR.into()),
+    }
+}
+
+fn checksums(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    serde_json::from_slice(&fs::read(dir.join("checksums.json")).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
 pub fn restore(layout: &Layout) -> Result<(), String> {
     let dir = layout.home.join(".profile-upgrade");
     let snap = dir.join("snapshot");
-    let wanted: Vec<(String, String)> =
-        serde_json::from_slice(&fs::read(dir.join("checksums.json")).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let wanted = checksums(&dir)?;
     let mut actual = Vec::new();
     hashes(&snap, &snap, &mut actual)?;
     if wanted != actual {
-        return Err("profile snapshot checksum mismatch; leave files and snapshot intact".into());
+        return Err(CHECKSUM_ERROR.into());
     }
+    let config = snapshot_config(&dir, &wanted)?;
     for name in ITEMS {
         let dest = layout.home.join(name);
+        if name == "config.json" {
+            match &config {
+                Some(bytes) => crate::ext::state::write_private_atomic(&dest, bytes)
+                    .map_err(|e| e.to_string())?,
+                None => remove(&dest)?,
+            }
+            continue;
+        }
         remove(&dest)?;
         if snap.join(name).exists() {
             copy(&snap.join(name), &dest)?;
@@ -270,6 +323,7 @@ pub fn recover(layout: &Layout, host: &dyn Host, binary: &Path) -> Result<(), St
     }
     let was_running =
         fs::read_to_string(dir.join("was-running")).map_err(|e| e.to_string())? == "true";
+    snapshot_config(&dir, &checksums(&dir)?)?;
     host.stop(layout)?;
     restore(layout)?;
     if was_running {
@@ -302,6 +356,133 @@ mod tests {
             true
         }
     }
+    fn saved_profile(home: &Path, text: &str) {
+        let dir = home.join(".profile-upgrade");
+        let snap = dir.join("snapshot");
+        fs::create_dir_all(&snap).unwrap();
+        fs::write(snap.join("config.json"), text).unwrap();
+        fs::write(snap.join("manifest.json"), "older manifest").unwrap();
+        let mut checks = Vec::new();
+        hashes(&snap, &snap, &mut checks).unwrap();
+        fs::write(
+            dir.join("checksums.json"),
+            serde_json::to_vec(&checks).unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.join("owner"), "0").unwrap();
+        fs::write(dir.join("was-running"), "true").unwrap();
+    }
+
+    #[test]
+    fn capture_credential_rejects_profile_recovery_before_stopping_or_replacing_anything() {
+        for text in [
+            r#"{"engine":{"captureChunkingJev":{"apiKey":null}}}"#,
+            r#"{"engine":{"captureChunkingJev":{"apiKey":{},"apiKeyEnv":"ENV"}},"engine":{}}"#,
+            r#"{"engine":1e400,"engine":{"captureChunkingJev":{"apiKey":false}}}"#,
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let l = Layout::new(tmp.path().into());
+            saved_profile(tmp.path(), text);
+            fs::write(l.config_path(), "{}").unwrap();
+            fs::write(l.install_manifest(), "live manifest").unwrap();
+            let host = Fake {
+                running: Cell::new(true),
+                starts: Cell::new(0),
+            };
+            assert_eq!(
+                recover(&l, &host, Path::new("binary")).unwrap_err(),
+                plur1bus_config::INLINE_CAPTURE_PATH
+            );
+            assert!(host.running.get());
+            assert_eq!(host.starts.get(), 0);
+            assert_eq!(
+                restore(&l).unwrap_err(),
+                plur1bus_config::INLINE_CAPTURE_PATH
+            );
+            assert_eq!(fs::read(l.config_path()).unwrap(), b"{}");
+            assert_eq!(fs::read(l.install_manifest()).unwrap(), b"live manifest");
+            assert_eq!(
+                fs::read(tmp.path().join(".profile-upgrade/snapshot/config.json")).unwrap(),
+                text.as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn capture_credential_in_a_profile_never_arms_the_fallback_or_applies_the_upgrade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path().into());
+        let old = r#"{"engine":{"captureChunkingJev":{"apiKey":null}},"engine":{}}"#;
+        fs::write(l.config_path(), old).unwrap();
+        let host = Fake {
+            running: Cell::new(true),
+            starts: Cell::new(0),
+        };
+        let error =
+            transaction(&l, &host, Path::new("binary"), || panic!("upgrade started")).unwrap_err();
+        assert_eq!(error, plur1bus_config::INLINE_CAPTURE_PATH);
+        assert!(host.running.get());
+        assert_eq!(host.starts.get(), 0);
+        assert_eq!(fs::read_to_string(l.config_path()).unwrap(), old);
+        assert!(!tmp.path().join(".profile-upgrade").exists());
+    }
+
+    #[test]
+    fn changed_profile_config_is_rejected_before_stop_even_when_the_field_is_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = Layout::new(dir.path().into());
+        saved_profile(dir.path(), "{}");
+        let copy = dir.path().join(".profile-upgrade/snapshot/config.json");
+        fs::write(&copy, b"{ }").unwrap();
+        let host = Fake {
+            running: Cell::new(true),
+            starts: Cell::new(0),
+        };
+        assert_eq!(
+            recover(&l, &host, Path::new("binary")).unwrap_err(),
+            CHECKSUM_ERROR
+        );
+        assert!(host.running.get());
+        assert_eq!(host.starts.get(), 0);
+        assert!(!l.config_path().exists());
+        assert_eq!(fs::read(copy).unwrap(), b"{ }");
+    }
+
+    #[test]
+    fn a_profile_without_a_config_restores_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = Layout::new(dir.path().into());
+        let host = Fake {
+            running: Cell::new(false),
+            starts: Cell::new(0),
+        };
+        let result = transaction(&l, &host, Path::new("binary"), || {
+            fs::write(l.config_path(), "{}").unwrap();
+            Err("injected profile failure".into())
+        });
+        assert!(result.unwrap_err().contains("rolled back"));
+        assert!(!l.config_path().exists());
+        assert_eq!(host.starts.get(), 0);
+    }
+
+    #[test]
+    fn capture_reference_restores_exact_verified_profile_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Layout::new(tmp.path().into());
+        let old = " { \"engine\":{\"captureChunkingJev\":{\"apiKeyEnv\":\"ENV\"}} }\n";
+        saved_profile(tmp.path(), old);
+        fs::write(l.config_path(), "{}").unwrap();
+        let host = Fake {
+            running: Cell::new(true),
+            starts: Cell::new(0),
+        };
+        recover(&l, &host, Path::new("binary")).unwrap();
+        assert_eq!(host.starts.get(), 1);
+        assert_eq!(fs::read_to_string(l.config_path()).unwrap(), old);
+        assert_eq!(fs::read(l.install_manifest()).unwrap(), b"older manifest");
+        assert!(!tmp.path().join(".profile-upgrade").exists());
+    }
+
     #[test]
     fn injected_failure_restores_profile_runtime_and_same_store_inode() {
         let tmp = tempfile::tempdir().unwrap();

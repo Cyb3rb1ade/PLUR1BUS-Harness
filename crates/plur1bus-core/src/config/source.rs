@@ -408,10 +408,12 @@ impl Shared {
                 Some(valid)
             }
             Err(errors) => {
-                self.warn(
-                    &format!("{what} is invalid; ignored"),
-                    json!({ "revision": revision, "errors": errors }),
-                );
+                let details = if plur1bus_config::inline_capture_credential_path(config).is_some() {
+                    json!({ "errors": errors })
+                } else {
+                    json!({ "revision": revision, "errors": errors })
+                };
+                self.warn(&format!("{what} is invalid; ignored"), details);
                 None
             }
         }
@@ -717,9 +719,10 @@ impl Shared {
                 return;
             }
             self.prepared_changes();
+            let accepted_revision = self.state().revision.clone();
             self.info(
                 "configuration re-watched",
-                json!({ "revision": watch.revision(), "previousRevision": from }),
+                json!({ "revision": accepted_revision, "previousRevision": from }),
             );
             if let Some(old) = old.filter(|old| !same(old, &watch)) {
                 old.close();
@@ -856,10 +859,16 @@ impl ConfigSource {
                 );
             }
         }
-        let snapshot = first.as_ref().and_then(|watch| {
+        let snapshot = if let Some(watch) = &first {
             let (config, revision) = watch.snapshot();
+            if let Some(field) = plur1bus_config::inline_capture_credential_path(&config) {
+                watch.close();
+                return Err(ConfigLoadError::field_only(field));
+            }
             shared.accept(&config, &revision, "supervisor configuration", false)
-        });
+        } else {
+            None
+        };
         if snapshot.is_none() {
             if let Some(watch) = first.take() {
                 watch.close();
@@ -1388,6 +1397,86 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [["debug", "warn", "core.logLevel"]]);
         assert_eq!(source.revision(), Some(revision));
         assert_eq!(level(&source.current()), "warn");
+    }
+
+    #[test]
+    fn capture_credential_in_first_snapshot_closes_the_watch_without_file_fallback() {
+        let home = home_with(Some(&defaults()));
+        let log = Arc::new(Capture::default());
+        let mut bad = defaults();
+        bad["engine"]["captureChunkingJev"] = json!({"apiKey": null});
+        let watch = FakeWatch::new(bad);
+        let result = ConfigSource::open(options(&home, &Supervisor::offering(&watch), &log));
+        let Err(error) = result else {
+            panic!("an invalid capture credential must stop supervised startup");
+        };
+        let field = "/engine/captureChunkingJev/apiKey";
+        assert_eq!(error.errors(), [field]);
+        assert_eq!(error.to_string(), field);
+        assert!(watch.closed());
+    }
+
+    #[test]
+    fn capture_credential_rewatch_reports_only_the_accepted_revision() {
+        let home = home_with(Some(&defaults()));
+        let log = Arc::new(Capture::default());
+        let a = FakeWatch::at(with_level("info"), "first");
+        let supervisor = Supervisor::offering(&a);
+        let b = FakeWatch::at(with_level("warn"), "accepted");
+        supervisor.offer(&b);
+        let (prepare, preparing, release) = gated();
+        let mut o = options(&home, &supervisor, &log);
+        o.prepare_change = Some(prepare);
+        let source = Arc::new(ConfigSource::open(o).unwrap());
+        let editing = {
+            let source = Arc::clone(&source);
+            std::thread::spawn(move || source.resubscribe())
+        };
+        preparing.recv_timeout(Duration::from_secs(3)).unwrap();
+        let mut bad = with_level("error");
+        bad["engine"]["captureChunkingJev"] = json!({"apiKey":null});
+        // The change listener waits for follow() to finish. The watch itself
+        // publishes its revision first, on the push thread.
+        let push = {
+            let b = Arc::clone(&b);
+            std::thread::spawn(move || b.push_as(bad, "rejected"))
+        };
+        let start = Instant::now();
+        while b.revision() != "rejected" && start.elapsed() < Duration::from_secs(3) {
+            std::thread::yield_now();
+        }
+        let arrived = b.revision() == "rejected";
+        release.send(()).unwrap();
+        editing.join().unwrap();
+        push.join().unwrap();
+        assert!(arrived);
+        assert_eq!(source.revision().as_deref(), Some("accepted"));
+        assert_eq!(level(&source.current()), "warn");
+        assert_eq!(
+            log.fields("configuration re-watched"),
+            json!({"revision":"accepted","previousRevision":"first"})
+        );
+    }
+
+    #[test]
+    fn capture_credential_push_preserves_revision_and_accepts_the_next_reference() {
+        let watch = FakeWatch::new(defaults());
+        let (_home, log, source) = supervised(&defaults(), &watch);
+        let before = source.revision();
+        let mut next = defaults();
+        next["engine"]["captureChunkingJev"] = json!({"apiKeyEnv": "CAPTURE_REFERENCE"});
+        let mut bad = next.clone();
+        bad["engine"]["captureChunkingJev"]["apiKey"] = json!({"nested": {"__proto__": {}}});
+        watch.push(bad);
+        assert_eq!(source.revision(), before);
+        assert_eq!(source.current(), defaults());
+        assert_eq!(
+            log.fields("pushed configuration is invalid; ignored"),
+            json!({"errors": ["/engine/captureChunkingJev/apiKey"]})
+        );
+        let revision = watch.push(next.clone());
+        assert_eq!(source.revision(), Some(revision));
+        assert_eq!(source.current(), next);
     }
 
     #[test]

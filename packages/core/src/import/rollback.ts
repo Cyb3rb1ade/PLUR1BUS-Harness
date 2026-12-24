@@ -20,6 +20,7 @@ import { layout } from "../paths.ts";
 import { withTargetLock } from "./single-writer.ts";
 import type { TargetSnapshotManifest } from "./snapshot-target.ts";
 import { ImportError, type SourceType } from "./types.ts";
+import { checkTargetBytes, checkTargetCapture } from "./target-config.ts";
 import { cleanEmptyDirs, isInsideDir, writeAtomicSync } from "./fs-atomic.ts";
 import type { LedgerEntry } from "./ledger.ts";
 import { createEngine } from "@cyb3rb1ade/plur1bus-memory/engine/create-engine.js";
@@ -166,11 +167,17 @@ const UNIMPORT_KEY_LIMIT = 500;
 /** The engine on the target home, configured like the importer's (target config.json over the defaults). */
 function openTargetEngine(l: ReturnType<typeof layout>, testInternals?: Record<string, unknown>): Engine {
   let rawConfig: any;
+  let parsedText: string | undefined;
   try {
-    rawConfig = existsSync(l.configPath) ? JSON.parse(readFileSync(l.configPath, "utf8")) : defaults();
+    if (existsSync(l.configPath)) {
+      const text = readFileSync(l.configPath, "utf8");
+      rawConfig = JSON.parse(text);
+      parsedText = text;
+    } else rawConfig = defaults();
   } catch {
     rawConfig = defaults();
   }
+  checkTargetCapture(rawConfig, parsedText);
   const base = defaults();
   const target = {
     ...base,
@@ -285,6 +292,7 @@ export async function rollbackImport(opts: RollbackOptions): Promise<RollbackRep
     }
 
     // Validate every manifest key against traversal, absolute paths, and allowed boundaries
+    let checkedConfig: Buffer | undefined;
     for (const [relPath, meta] of Object.entries(manifest.files)) {
       validateManifestKey(relPath, l.home);
       const snapFile = join(snapPath, relPath);
@@ -294,9 +302,14 @@ export async function rollbackImport(opts: RollbackOptions): Promise<RollbackRep
       if (!existsSync(snapFile)) {
         throw invalid("snapshot-corrupt", `snapshot file ${relPath} is missing`);
       }
-      const actualHash = sha256File(snapFile);
+      const bytes = readFileSync(snapFile);
+      const actualHash = createHash("sha256").update(bytes).digest("hex");
       if (actualHash !== meta.sha256) {
         throw invalid("snapshot-corrupt", `snapshot file ${relPath} hash mismatch`);
+      }
+      if (relPath === "config.json") {
+        checkTargetBytes(bytes);
+        checkedConfig = bytes;
       }
     }
 
@@ -624,7 +637,9 @@ export async function rollbackImport(opts: RollbackOptions): Promise<RollbackRep
           const bkp = join(backupDir, c.path);
           writeAtomicSync(bkp, readFileSync(targetPath), 0o600);
         }
-        const snapContent = readFileSync(snapFilePath);
+        // Engine unlinking can yield. Never re-read a different configuration afterwards.
+        const snapContent = c.path === "config.json" ? checkedConfig : readFileSync(snapFilePath);
+        if (!snapContent) throw invalid("snapshot-corrupt", "missing checked configuration");
         writeAtomicSync(targetPath, snapContent, 0o600);
       }
     }

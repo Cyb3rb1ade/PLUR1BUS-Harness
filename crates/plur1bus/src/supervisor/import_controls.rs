@@ -4,7 +4,6 @@ use crate::ext::commit::ModuleHost;
 use crate::ext::ExtError;
 use crate::paths::Layout;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -57,52 +56,13 @@ impl Host<'_> {
 
     fn restore(&self, params: &Value) -> Result<Value, ExtError> {
         closed(params, &["sha256"])?;
-        let base = self.layout.home.join("imports").join(&self.job.run_id);
-        let journal: Value = serde_json::from_slice(&records::read(
-            self.layout,
-            &base.join("maintenance.json"),
-            256 * 1024,
-        )?)
-        .map_err(|_| refused())?;
-        let snapshot = records::read(
-            self.layout,
-            &base.join("cold-snapshot/manifest.json"),
-            32 * 1024 * 1024,
-        )?;
-        let manifest: Value = serde_json::from_slice(&snapshot).map_err(|_| refused())?;
-        if journal["schema"] != "import.maintenance/1"
-            || journal["runId"] != self.job.run_id
-            || journal["phase"] != "rolling-back"
-            || journal["snapshotSha256"] != format!("{:x}", Sha256::digest(&snapshot))
-            || manifest["schema"] != "import.cold-snapshot/1"
-            || manifest["runId"] != self.job.run_id
-        {
+        let saved = records::snapshot_config(self.layout, &self.job.run_id, "rolling-back")
+            .map_err(|_| refused())?;
+        if params.get("sha256") != Some(&saved.digest) {
             return Err(refused());
         }
-        if manifest["config"]["existed"] == false
-            && params.get("sha256") == Some(&Value::Null)
-            && manifest["config"]["sha256"] == Value::Null
-            && manifest["config"]["size"] == 0
-        {
-            return config::restore_maintenance(self.shared, self.layout, None).map_err(set_error);
-        }
-        let digest = params["sha256"]
-            .as_str()
-            .filter(|value| records::hash(value))
-            .ok_or_else(refused)?;
-        let bytes = records::read(
-            self.layout,
-            &base.join("cold-snapshot/config.json"),
-            4 * 1024 * 1024,
-        )?;
-        if manifest["config"]["existed"] != true
-            || manifest["config"]["sha256"] != digest
-            || manifest["config"]["size"] != bytes.len()
-            || format!("{:x}", Sha256::digest(&bytes)) != digest
-        {
-            return Err(refused());
-        }
-        config::restore_maintenance(self.shared, self.layout, Some(&bytes)).map_err(set_error)
+        config::restore_maintenance(self.shared, self.layout, saved.bytes.as_deref())
+            .map_err(set_error)
     }
 
     pub fn request(&mut self, method: &str, params: &Value) -> Result<Value, ExtError> {

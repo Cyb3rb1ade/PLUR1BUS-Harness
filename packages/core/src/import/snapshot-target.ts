@@ -13,6 +13,7 @@ import { dirname, join, relative } from "node:path";
 import type { Layout } from "../paths.ts";
 import { copyAtomicSync, writeAtomicSync } from "./fs-atomic.ts";
 import { ImportError } from "./types.ts";
+import { checkTargetBytes } from "./target-config.ts";
 
 export const DEFAULT_MAX_SNAPSHOT_BYTES = 100 * 1024 * 1024; // 100 MiB
 
@@ -69,7 +70,6 @@ export function createTargetSnapshot(
   maxSnapshotBytes = DEFAULT_MAX_SNAPSHOT_BYTES,
 ): TargetSnapshotResult {
   const snapDir = join(runDir, "snapshot");
-  mkdirSync(snapDir, { recursive: true, mode: 0o700 });
 
   const filesRecord: Record<string, { sha256: string; size: number }> = {};
   let totalBytes = 0;
@@ -84,13 +84,18 @@ export function createTargetSnapshot(
       throw new ImportError("E_SNAPSHOT_TOO_LARGE", "snapshot-too-large", `snapshot size exceeded ${maxSnapshotBytes} bytes`);
     }
     const snapConfig = join(snapDir, "config.json");
-    copyAtomicSync(l.configPath, snapConfig, 0o600);
+    const bytes = readFileSync(l.configPath);
+    checkTargetBytes(bytes);
+    mkdirSync(snapDir, { recursive: true, mode: 0o700 });
+    writeAtomicSync(snapConfig, bytes, 0o600);
     configSha256 = sha256File(snapConfig);
     const origSha = sha256File(l.configPath);
     if (configSha256 !== origSha) {
       throw new ImportError("E_SNAPSHOT_CORRUPT", "snapshot-corrupt", "failed to snapshot config.json: hash mismatch");
     }
     filesRecord["config.json"] = { sha256: configSha256, size: st.size };
+  } else {
+    mkdirSync(snapDir, { recursive: true, mode: 0o700 });
   }
 
   const agentsExisted = existsSync(l.agents);

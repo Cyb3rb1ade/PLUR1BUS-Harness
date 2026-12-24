@@ -101,6 +101,66 @@ fn a_daemon_stop_or_total_deadline_still_bounds_native_work_while_undoing() {
 }
 
 #[test]
+fn restore_checks_the_worker_digest_and_the_later_snapshot_independently() {
+    use sha2::{Digest, Sha256};
+    let home = tempfile::tempdir().unwrap();
+    let layout = Layout::new(home.path().into());
+    records::write(&layout, &layout.config_path(), &plur1bus_config::defaults()).unwrap();
+    let shared = shared(&layout);
+    let mut job = job();
+    job.mode = "rollback".into();
+    let run = records::directory(&layout, &["imports", &job.run_id]).unwrap();
+    let base = records::directory(&layout, &["imports", &job.run_id, "cold-snapshot"]).unwrap();
+    let path = base.join("config.json");
+    let before = std::fs::read(layout.config_path()).unwrap();
+    let bytes = br#"{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKeyEnv":"ENV"}}}"#;
+    let hash = |b: &[u8]| format!("{:x}", Sha256::digest(b));
+    let digest = hash(bytes);
+    let snapshot = serde_json::to_vec(&json!({
+        "schema":"import.cold-snapshot/1","runId":job.run_id,
+        "config":{"existed":true,"size":bytes.len(),"sha256":digest}
+    }))
+    .unwrap();
+    records::write_bytes(&layout, &path, bytes).unwrap();
+    records::write_bytes(&layout, &base.join("manifest.json"), &snapshot).unwrap();
+    let phase = |name: &str| {
+        records::write(
+            &layout,
+            &run.join("maintenance.json"),
+            &json!({
+                "schema":"import.maintenance/1","runId":job.run_id,
+                "phase":name,"snapshotSha256":hash(&snapshot)
+            }),
+        )
+        .unwrap()
+    };
+
+    let host = Host {
+        shared: &shared,
+        layout: &layout,
+        job: &job,
+        deadline: None,
+    };
+    let correct = json!({"sha256":digest});
+    phase("committed");
+    assert!(host.restore(&correct).is_err());
+    phase("rolling-back");
+    for wrong in [
+        json!({}),
+        json!({"sha256":null}),
+        json!({"sha256":hash(b"other")}),
+    ] {
+        assert!(host.restore(&wrong).is_err());
+    }
+    records::write_bytes(&layout, &path, b"{}").unwrap();
+    assert!(host.restore(&correct).is_err());
+    assert_eq!(std::fs::read(layout.config_path()).unwrap(), before);
+    records::write_bytes(&layout, &path, bytes).unwrap();
+    host.restore(&correct).unwrap();
+    assert_eq!(std::fs::read(layout.config_path()).unwrap(), bytes);
+}
+
+#[test]
 fn source_model_preparation_removes_only_the_explicit_generation_selection() {
     let home = tempfile::tempdir().unwrap();
     let layout = Layout::new(home.path().into());

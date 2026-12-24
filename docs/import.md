@@ -950,6 +950,22 @@ ticket with a downtime estimate. A failed preflight keeps Core running. Apply,
 resume and manual rollback require fresh authorization and explicit confirmation;
 a second maintenance attempt receives `E_CONFLICT reason=busy`.
 
+If the target configuration contains `engine.captureChunkingJev.apiKey`, remove
+that field entirely. To use an environment variable, put its name in `apiKeyEnv`.
+Core checks the file on disk even if the Supervisor still runs an earlier accepted
+configuration. A `config-invalid` refusal at this step concerns the target.
+
+- Source detection checks the target before claiming an uploaded snapshot.
+  After correcting the file, you can retry an unclaimed upload until it expires.
+  Once claimed, an upload remains single-use.
+- Apply preflight checks the target again before issuing a ticket. Rollback
+  preflight also checks the original configuration in the retained backup.
+  It leaves the backup and its directory permissions unchanged on refusal.
+- When the Supervisor has already rejected this field, it refuses to queue
+  maintenance even with a previously issued ticket. Core keeps running.
+  The attempted claim consumes the authenticated ticket. After correcting
+  the configuration, run preflight again and confirm the new ticket.
+
 The M methods are additive RPC 1.8.0 contracts. Full maintenance refuses an
 experimental unmanaged Rust Engine owner at preflight: stopping Core alone cannot
 prove that external writer has closed. It does not fall back to a different

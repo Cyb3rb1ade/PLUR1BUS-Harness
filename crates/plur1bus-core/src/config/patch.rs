@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 /// this interval at the latest, whatever the OS reports.
 pub const FILE_POLL_MS: u64 = 1000;
 
-/// A refused patch: a key that would address another path, or nesting beyond 32 levels.
+/// A refused patch: a forbidden field, an invalid key or nesting beyond 32 levels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchError(pub String);
 
@@ -80,6 +80,30 @@ pub fn flatten_patch(
         out.push((path, value.clone()));
         Ok(())
     }
+    // Check the parent and immediate children without cloning or walking the rejected field.
+    let forbidden =
+        plur1bus_config::inline_capture_change_path(prefix, &Value::Null).or_else(|| {
+            patch.iter().find_map(|(key, value)| {
+                plur1bus_config::inline_capture_change_path(&format!("{prefix}.{key}"), value)
+            })
+        });
+    if let Some(field) = forbidden {
+        return Err(PatchError(field.to_owned()));
+    }
+    // The host also submits the whole engine patch. Handle a literal dotted
+    // descendant before a generic segment error can include its suffix.
+    if prefix == "engine" {
+        if let Some(Value::Object(options)) = patch.get("captureChunkingJev") {
+            for child in options.keys().filter(|name| name.contains('.')) {
+                let path = format!("engine.captureChunkingJev.{child}");
+                if let Some(field) =
+                    plur1bus_config::inline_capture_change_path(&path, &Value::Null)
+                {
+                    return Err(PatchError(field.to_owned()));
+                }
+            }
+        }
+    }
     let mut out = Vec::new();
     for (k, v) in patch {
         walk(prefix, format!("{prefix}.{}", segment(k)?), v, 0, &mut out)?;
@@ -95,6 +119,62 @@ mod tests {
     #[allow(clippy::needless_pass_by_value)] // json! literals are passed by value at every call site
     fn map(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn capture_credential_blocks_the_whole_patch_before_flattening() {
+        for api_key in [
+            json!({}),
+            Value::Null,
+            json!({"untrusted.child":false}),
+            json!([]),
+        ] {
+            for (prefix, patch) in [
+                (
+                    "engine",
+                    json!({"recallMinScore":0.42,"captureChunkingJev":{"apiKey":api_key}}),
+                ),
+                ("engine.captureChunkingJev", json!({"apiKey":api_key})),
+                ("engine.captureChunkingJev.apiKey", json!({})),
+                ("engine.captureChunkingJev.apiKey.child", json!({})),
+                ("engine", json!({"captureChunkingJev.apiKey.child":{}})),
+                ("engine.captureChunkingJev", json!({"apiKey.child":{}})),
+                (
+                    "engine",
+                    json!({"captureChunkingJev":{"apiKey.child":api_key}}),
+                ),
+                (
+                    "engine",
+                    json!({"a.invalid":true,"captureChunkingJev":{"apiKey.more.parts":api_key}}),
+                ),
+            ] {
+                assert_eq!(
+                    flatten_patch(prefix, &map(patch)).unwrap_err().0,
+                    "/engine/captureChunkingJev/apiKey"
+                );
+            }
+        }
+        for (object, child) in [
+            ("captureChunkingJev", "apiKeyEnv.child"),
+            ("other", "apiKey.child"),
+        ] {
+            let patch = map(json!({ (object): {(child): {}} }));
+            assert_eq!(
+                flatten_patch("engine", &patch).unwrap_err().0,
+                format!("configuration patch key \"{child}\" is not a valid key")
+            );
+        }
+        assert_eq!(
+            flatten_patch(
+                "engine",
+                &map(json!({"captureChunkingJev":{"apiKeyEnv":"CAPTURE_REFERENCE"}}))
+            )
+            .unwrap(),
+            vec![(
+                "engine.captureChunkingJev.apiKeyEnv".to_owned(),
+                json!("CAPTURE_REFERENCE")
+            )]
+        );
     }
 
     #[test]

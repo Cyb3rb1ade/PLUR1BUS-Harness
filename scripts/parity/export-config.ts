@@ -62,6 +62,8 @@ function buildValidate() {
   raw("proto key in engine", `{"schemaVersion":1,"engine":{"__proto__":{"polluted":1}}}`);
   raw("proto key nested in a module array", `{"schemaVersion":1,"modules":{"m":{"enabled":true,"deep":[{"__proto__":{}}]}}}`);
   raw("empty object", `{}`);
+  raw("capture environment reference", `{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKeyEnv":"CAPTURE_REFERENCE"}}}`);
+  raw("capture inline field present", `{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKey":null}}}`);
   raw("loud log level", `{"schemaVersion":1,"core":{"logLevel":"loud"}}`);
   for (const bad of [{ approvals: { maxGrantDays: 366 } }, { breakglass: { reasonMinChars: 501, reasonMaxChars: 500 } }, { breakglass: { maxWindowMinutes: 1441 } }])
     raw(`security limit ${JSON.stringify(bad)}`, JSON.stringify(sortKeys({ schemaVersion: 1, ...bad })));

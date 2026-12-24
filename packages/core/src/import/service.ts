@@ -20,6 +20,7 @@ import { createImportRecords, type ImportPlanRecord } from "./maintenance-record
 import { preflightImport } from "./maintenance-preflight.ts";
 import { fingerprintImportTarget } from "./target-fingerprint.ts";
 import { readMaintenanceJournal } from "./maintenance-journal.ts";
+import { checkCurrentTarget, inspectColdRestore } from "./target-config.ts";
 import { normalizedRoots, type MutationRoot } from "./maintenance-files.ts";
 import type { ImportProgress } from "./maintenance-types.ts";
 import { importSkills } from "./skills-import.ts";
@@ -157,6 +158,7 @@ export function createImportService(options: ImportServiceOptions) {
       gate(principal, "imports.read");
       if (["path", "wsl", "ssh"].includes(source.kind) && principal.role !== "owner" && !freePaths
         && !options.sources.approves(source, principal)) throw denied();
+      await checkCurrentTarget(options.home, signal);
       return options.sources.detect(source, principal, signal);
     },
     async discover(source: ImportSource, principal: Principal | null, signal?: AbortSignal, freePaths = false) {
@@ -244,6 +246,10 @@ export function createImportService(options: ImportServiceOptions) {
       const { record: plan, sha256 } = await records.readPlan(input.planId, principal.userId, undefined, rollback);
       const preflightSignal = AbortSignal.any([AbortSignal.timeout(600_000), ...(signal ? [signal] : [])]);
       ownerSecrets(principal, plan.options.migrateSecrets);
+      const checkedSource = async () => {
+        await checkCurrentTarget(options.home, preflightSignal);
+        return sourceFor(plan, principal);
+      };
       let source: Source | undefined;
       let values: Map<string, Buffer> | undefined;
       let models: Promise<{ present: boolean; licenceAccepted: boolean }> | undefined;
@@ -260,12 +266,12 @@ export function createImportService(options: ImportServiceOptions) {
         ...(!rollback && plan.options.reembed ? { reembed: plan.options.reembed } : {}) }, {
         sourceFingerprint: async () => {
           if (rollback) return plan.sourceSha256;
-          source = await sourceFor(plan, principal);
+          source = await checkedSource();
           return source.record.sourceSha256;
         },
         dryRun: async () => {
           if (rollback) return { readable: true, parsed: true, configValid: true };
-          const current = await sourceFor(plan, principal);
+          const current = await checkedSource();
           if (plan.sourceEmbedding) {
             if (!plan.options.reembed || !options.sourceStoreProbe
               || digest(sourceStoreModel(current.read.report, plan.sourceEmbedding.storeId)) !== digest(plan.sourceEmbedding)) throw conflict("source-changed");
@@ -288,7 +294,7 @@ export function createImportService(options: ImportServiceOptions) {
           const available = ["keyring", "file"].includes(state.backend) && state.secrets !== undefined
             && process.env.PLUR1BUS_SECRETS_KEYRING !== "memory";
           if (!available) return { available: false };
-          const captured = source ?? await sourceFor(plan, principal);
+          const captured = source ?? await checkedSource();
           values = await acquireLease(() => options.sources.collectSecrets(captured.record.id, principal, preflightSignal,
             resolveImportOptions(captured, plan.options).sourceAgentIds, true),
           entries => { for (const bytes of entries.values()) bytes.fill(0); entries.clear(); }, preflightSignal);
@@ -304,11 +310,24 @@ export function createImportService(options: ImportServiceOptions) {
       signal?.throwIfAborted();
       const targetSha256 = await acquireLease(() => fingerprintImportTarget(options.home, plan.roots, preflightSignal),
         () => {}, preflightSignal);
-      if (rollback) {
-        const journal = readMaintenanceJournal(options.home, plan.runId);
-        if (journal.phase !== "committed" || journal.targetSha256 !== targetSha256) {
-          return { ...result, ok: false, issues: [{ code: "E_CONFLICT", reason: "target-changed" }] };
+      try {
+        if (rollback) {
+          const journal = readMaintenanceJournal(options.home, plan.runId);
+          if (journal.phase !== "committed" || journal.targetSha256 !== targetSha256) {
+            return { ...result, ok: false, issues: [{ code: "E_CONFLICT", reason: "target-changed" }] };
+          }
+          const baseline = journal.snapshotSha256;
+          if (!baseline) throw conflict("target-changed");
+          await acquireLease(() => inspectColdRestore({
+            home: options.home, runId: plan.runId, roots: plan.roots, sha256: baseline,
+          }), () => {}, preflightSignal);
+        } else {
+          // The source probes and optional stages can outlive a hand edit.
+          await checkCurrentTarget(options.home, preflightSignal);
         }
+      } catch (error) {
+        if (!(error instanceof ImportError && error.code === "E_CONFIG_INVALID")) throw error;
+        return { ...result, ok: false, issues: [{ code: "E_CONFIG_INVALID", reason: "config-invalid" }] };
       }
       const ticket = await records.putPreflight({ ownerId: principal.userId, planId: plan.id, runId: plan.runId,
         planSha256: sha256, sourceSha256: plan.sourceSha256, targetSha256, operation: rollback ? "rollback" : "apply" });

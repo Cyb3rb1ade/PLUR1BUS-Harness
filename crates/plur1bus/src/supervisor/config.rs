@@ -519,6 +519,12 @@ fn set_inner(
         let role = principal
             .and_then(|p| p["role"].as_str())
             .unwrap_or("owner");
+        if let Some(field) = changes
+            .iter()
+            .find_map(|(key, value)| cfg::inline_capture_change_path(key, value))
+        {
+            return Err(SetError::Invalid(vec![field.to_owned()]));
+        }
         let changes = super::config_policy::prepare(&running, &changes, remove_nulls, person)
             .map_err(|e| SetError::Invalid(vec![e.into()]))?;
         let plan = if remove_nulls {
@@ -784,9 +790,14 @@ fn poll_locked(
     }
     match parse(&bytes) {
         Err(errors) => {
+            let details = if cfg::field_only_errors(&errors) {
+                json!({ "errors": errors })
+            } else {
+                json!({ "errors": errors, "running": st.revision })
+            };
             shared.log.warn(
                 "config.json rejected; the running configuration stays",
-                json!({ "errors": errors, "running": st.revision }),
+                details,
             );
             st.rejected = Some(Rejected {
                 at: now_ms(),

@@ -14999,6 +14999,22 @@
     "text": "{}"
   },
   {
+    "name": "capture environment reference",
+    "ok": true,
+    "structure": [],
+    "text": "{\"schemaVersion\":1,\"engine\":{\"captureChunkingJev\":{\"apiKeyEnv\":\"CAPTURE_REFERENCE\"}}}",
+    "warnings": []
+  },
+  {
+    "errors": [
+      "/engine/captureChunkingJev/apiKey"
+    ],
+    "name": "capture inline field present",
+    "ok": false,
+    "structure": [],
+    "text": "{\"schemaVersion\":1,\"engine\":{\"captureChunkingJev\":{\"apiKey\":null}}}"
+  },
+  {
     "errors": [
       "/core/logLevel must be equal to one of the allowed values"
     ],

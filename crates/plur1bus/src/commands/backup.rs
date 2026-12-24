@@ -21,6 +21,9 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 fn fail(out: &Out, e: BackupError) -> ! {
     let (code, _) = e.code();
+    if e.reason == "capture-config-invalid" {
+        out.fail(code, plur1bus_config::INLINE_CAPTURE_PATH, json!({}));
+    }
     out.fail(
         code,
         &e.to_string(),

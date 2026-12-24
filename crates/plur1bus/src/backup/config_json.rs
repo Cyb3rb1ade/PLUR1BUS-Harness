@@ -76,3 +76,31 @@ impl<'de> Visitor<'de> for UniqueVisitor {
 pub(super) fn parse(bytes: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice::<UniqueValue>(bytes).map(|value| value.0)
 }
+
+pub(super) fn check_restore(input: impl std::io::Read) -> Result<(), super::BackupError> {
+    if plur1bus_config::has_inline_capture(input)? {
+        return Err(super::BackupError::new(
+            "capture-config-invalid",
+            plur1bus_config::INLINE_CAPTURE_PATH,
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn capture_config_bytes_include_every_exact_member() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/capture-config-bytes.json"
+    ))
+    .unwrap();
+    assert_eq!(cases.len(), 30);
+    let mut differences = Vec::new();
+    for case in &cases {
+        let raw = case["input"].as_str().unwrap().as_bytes();
+        let blocked = check_restore(raw).is_err();
+        if blocked != case["blocked"].as_bool().unwrap() {
+            differences.push(case["name"].as_str().unwrap());
+        }
+    }
+    assert!(differences.is_empty(), "{differences:?}");
+}

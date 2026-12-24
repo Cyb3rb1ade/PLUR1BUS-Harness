@@ -132,6 +132,151 @@ fn set_produces_a_plan_and_refuses_bad_values() {
 }
 
 #[test]
+fn repeated_capture_parents_do_not_hide_a_credential_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let raw = r#"{"schemaVersion":1,"engine":{"captureChunkingJev":{"apiKey":null}},"engine":{}}"#;
+    fs::write(&path, raw).unwrap();
+    for result in [
+        plur1bus_config::parse(raw),
+        plur1bus_config::read(&path),
+        plur1bus_config::read_for_lookup(&path, &[]),
+        load(&path).map(|l| l.config),
+    ] {
+        assert!(
+            matches!(result, Err(ConfigError::Invalid(errors)) if errors == ["/engine/captureChunkingJev/apiKey"])
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+    }
+    assert!(plur1bus_config::parse(r#"{"schemaVersion":1,"engine":{},"engine":{}}"#).is_ok());
+}
+
+#[test]
+fn capture_credential_schema_accepts_the_reference_and_rejects_the_inline_field() {
+    let mut config = defaults();
+    config["engine"]["captureChunkingJev"] = json!({ "apiKeyEnv": "CAPTURE_REFERENCE" });
+    validate(&config).unwrap();
+    config["engine"]["captureChunkingJev"]["apiKey"] = Value::Null;
+    let errors = plur1bus_config::schema_errors(&config);
+    assert!(errors
+        .iter()
+        .any(|e| e.starts_with("/engine/captureChunkingJev/apiKey ")));
+}
+
+#[test]
+fn capture_credential_is_rejected_before_an_earlier_unrelated_unknown_key() {
+    let changes = [
+        ("core.logLevel.unexpected".to_owned(), Value::Null),
+        ("engine.captureChunkingJev.apiKey".to_owned(), Value::Null),
+    ];
+    assert!(
+        matches!(set_many(&defaults(), &changes), Err(ConfigError::Invalid(errors)) if errors == ["/engine/captureChunkingJev/apiKey"])
+    );
+}
+
+#[test]
+fn capture_credential_change_never_echoes_a_descendant_of_a_null_parent() {
+    let mut current = defaults();
+    current["engine"]["captureChunkingJev"] = Value::Null;
+    let field = "/engine/captureChunkingJev/apiKey";
+    for key in [
+        "engine.captureChunkingJev.apiKey.child",
+        "engine.captureChunkingJev.apiKey",
+    ] {
+        let result = set_many(&current, &[(key.into(), Value::Null)]);
+        assert!(matches!(result, Err(ConfigError::Invalid(errors)) if errors == [field]));
+    }
+    let ordinary = set_many(
+        &current,
+        &[("engine.captureChunkingJev.apiKeyEnv".into(), Value::Null)],
+    );
+    assert!(matches!(ordinary, Err(ConfigError::UnknownKey(_))));
+    for (key, value) in [
+        ("engine", json!({"captureChunkingJev":{"apiKey":null}})),
+        ("engine.captureChunkingJev", json!({"apiKey":null})),
+        ("engine.captureChunkingJev.apiKey", Value::Null),
+        ("engine.captureChunkingJev.apiKey.child", Value::Null),
+    ] {
+        assert_eq!(
+            plur1bus_config::inline_capture_change_path(key, &value),
+            Some(field)
+        );
+    }
+    for key in [
+        "engine.captureChunkingJev.apiKeyEnv",
+        "other.captureChunkingJev.apiKey",
+    ] {
+        assert_eq!(
+            plur1bus_config::inline_capture_change_path(key, &Value::Null),
+            None
+        );
+    }
+}
+
+#[test]
+fn capture_parent_probe_is_scoped_to_one_json_value_at_the_requested_depth() {
+    use plur1bus_config::{inline_capture_parent_path, INLINE_CAPTURE_PATH};
+    let nested = "engine.captureChunkingJev";
+    for (key, raw) in [
+        (
+            "engine",
+            r#"{"captureChunkingJev":{"apiKey":null},"captureChunkingJev":{}}"#,
+        ),
+        (nested, r#"{"other":1e410,"api\u004bey":false}"#),
+        (nested, r#"{"other":{"apiKey":null},"apiKey":1e410}"#),
+    ] {
+        assert_eq!(
+            inline_capture_parent_path(key, raw),
+            Some(INLINE_CAPTURE_PATH)
+        );
+    }
+    for (key, raw) in [
+        ("engine", r#"{"apiKey":null}"#),
+        (
+            "engine",
+            r#"{"other":{"captureChunkingJev":{"apiKey":null}}}"#,
+        ),
+        ("engine.other", r#"{"apiKey":null}"#),
+        ("other.captureChunkingJev", r#"{"apiKey":null}"#),
+        ("engine.captureChunkingJev.apiKeyEnv", r#"{"apiKey":null}"#),
+        (nested, r#"{"apiKeyEnv":"REFERENCE","other":1e410}"#),
+        (nested, r#"{"captureChunkingJev":{"apiKey":null}}"#),
+        (nested, r#"[{"apiKey":null}]"#),
+        (nested, r#""{\"apiKey\":null}""#),
+        (nested, r#"{"apiKey":null},{}"#),
+        (nested, "ordinary text"),
+    ] {
+        assert_eq!(inline_capture_parent_path(key, raw), None);
+    }
+}
+
+#[test]
+fn capture_credential_errors_are_path_only_for_files_and_atomic_changes() {
+    let path = "/engine/captureChunkingJev/apiKey";
+    let config = defaults();
+    for value in [
+        Value::Null,
+        json!(false),
+        json!(0),
+        json!(""),
+        json!({"nested": []}),
+    ] {
+        let mut bad = config.clone();
+        bad["engine"]["captureChunkingJev"] = json!({"apiKey": value});
+        assert_eq!(validate(&bad).unwrap_err(), [path]);
+        let error = plur1bus_config::parse(&bad.to_string()).unwrap_err();
+        assert!(matches!(error, ConfigError::Invalid(errors) if errors == [path]));
+        let changes = [
+            ("core.logLevel".into(), json!("debug")),
+            ("engine.captureChunkingJev.apiKey".into(), value),
+        ];
+        let error = set_many(&config, &changes).unwrap_err();
+        assert!(matches!(error, ConfigError::Invalid(errors) if errors == [path]));
+        assert_eq!(config, defaults());
+    }
+}
+
+#[test]
 fn write_atomic_round_trips_and_validate_reports_paths() {
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("config.json");

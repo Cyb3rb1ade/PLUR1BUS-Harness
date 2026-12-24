@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { defaults, type HarnessConfig } from "@plur1bus/config-schema";
 import { readConfigFile } from "../config-load.ts";
+import { rethrowTargetRefusal } from "./target-config.ts";
 import { buildEngineConfig } from "../engine-config.ts";
 import { layout } from "../paths.ts";
 import { artefactDigest, CATALOG, ENGINE_DEFAULTS, type LicenceClass } from "./catalog.ts";
@@ -208,6 +209,7 @@ export function targetIdentity(home: string): TargetIdentity {
   if (!existsSync(l.configPath)) { cfg = defaults(); configSource = "defaults"; }
   else {
     try { cfg = readConfigFile(l.configPath); } catch (e) {
+      rethrowTargetRefusal(e);
       warnings.push(`harness config.json is invalid (${(e as Error).message}); compared against the defaults`);
       cfg = defaults(); configSource = "invalid-config";
     }
