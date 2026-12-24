@@ -22,6 +22,8 @@ use crate::text::{
 
 use super::logging::{CaptureLogSink, CaptureLogStage, SafeCaptureLog, StandardCaptureLog};
 
+/// The answer to a turn that an earlier delivery already settled.
+pub(super) const DUPLICATE_TURN: &str = "duplicate-turn";
 /// Maximum completed or pending turns retained per agent, oldest first.
 pub const REPLAY_GUARD_MAX_ENTRIES: usize = 512;
 /// Inclusive lifetime of completed and pending keys: seven days.
@@ -199,7 +201,7 @@ impl ReplayGuard {
     ) -> Result<CaptureResult, EngineError> {
         if let Some(wal) = &self.0.durable {
             let ticket = match wal.begin_with_wait(agent, key, cancel, on_wait)? {
-                super::wal::Admission::Completed => return Ok(skipped("duplicate-turn")),
+                super::wal::Admission::Completed => return Ok(skipped(DUPLICATE_TURN)),
                 super::wal::Admission::Pending(ticket) => ticket,
             };
             let rows = ReplayRows(Arc::new(RowsInner {
@@ -273,7 +275,7 @@ impl ReplayGuard {
                 .iter()
                 .any(|entry| entry.key == lookup && entry.pending.is_none() && fresh(entry, now))
             {
-                return Admission::Done("duplicate-turn");
+                return Admission::Done(DUPLICATE_TURN);
             }
             if !state.in_flight.contains(&flight) {
                 let stale = entries
@@ -320,7 +322,7 @@ impl ReplayGuard {
         (self.0.clock)() as f64
     }
 
-    fn path(&self, agent: &str) -> PathBuf {
+    pub(super) fn path(&self, agent: &str) -> PathBuf {
         self.0
             .root
             .join(format!("{}.json", encode_component(agent)))

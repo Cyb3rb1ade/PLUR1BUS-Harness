@@ -85,6 +85,22 @@ struct Binding {
 thread_local! {
     /// The binding last decided in this thread's capture scope (RS1b, R-CAP-5).
     static CHECKED: std::cell::RefCell<Option<(u64, String)>> = const { std::cell::RefCell::new(None) };
+    /// Whether this thread is in work that hands text to a provider ([`DecideAfresh`]).
+    static AFRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// While this lives, every check on this thread asks the host and the policy again, also
+/// inside a capture scope. For work that hands text to a provider and publishes what comes
+/// back: a revocation must stop the very next text, not the next capture's.
+pub(in crate::neo) struct DecideAfresh(bool);
+impl DecideAfresh {
+    pub(in crate::neo) fn begin() -> Self {
+        Self(AFRESH.replace(true))
+    }
+}
+impl Drop for DecideAfresh {
+    fn drop(&mut self) {
+        AFRESH.set(self.0);
+    }
 }
 /// Trusted root plus actual host/policy adapters. Opening creates no persistent state.
 pub struct CaptureJournal {
@@ -182,6 +198,34 @@ impl CaptureJournal {
             file: format!("native-capture-pending-{digest}.json"),
         })
     }
+    /// Make what earlier captures wrote for this caller's workspace durable: every source
+    /// journal there is, and the directory that names them. Runs inside the caller's
+    /// durability scope, whose end is the one full sync. Neither host nor policy is asked:
+    /// nothing is read out or written.
+    pub(in crate::neo) fn sync_sources(&self, context: &RequestContext) -> Result<(), StoreError> {
+        if context.workspace_key.is_empty() {
+            return Ok(());
+        }
+        self.root.assert_unchanged()?;
+        let Some(parent) = optional(self.root.open_child("workspaces"))? else {
+            return Ok(());
+        };
+        let layout = Layout::for_key(&context.workspace_key);
+        let Some(directory) = optional(parent.open_child(&layout.canonical))? else {
+            return Ok(());
+        };
+        let mut found = false;
+        for file in FILES {
+            match directory.sync_file_durable(file) {
+                Ok(()) => found = true,
+                Err(StoreError::Io {
+                    kind: std::io::ErrorKind::NotFound,
+                }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        directory.sync_entries_after_append(found)
+    }
     fn directory(
         &self,
         binding: &Binding,
@@ -209,8 +253,10 @@ impl CaptureJournal {
         cancel.check()?;
         binding.workspace.assert_unchanged()?;
         // RS1b (R-CAP-5): the binding is decided afresh for every capture, once. Later
-        // steps of the same capture reuse that decision; the path checks above still run.
+        // write steps of the same capture reuse that decision; the path checks above still
+        // run. Work that hands text to a provider never reuses it ([`DecideAfresh`]).
         let key = crate::store::durability::scope_id()
+            .filter(|_| !AFRESH.get())
             .map(|scope| (scope, format!("{}|{principal:?}|{agent:?}", binding.file)));
         if key
             .as_ref()

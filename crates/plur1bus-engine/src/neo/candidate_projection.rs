@@ -54,7 +54,7 @@ struct Memo {
 
 fn memos() -> &'static Mutex<Lru<Memo>> {
     static MEMOS: OnceLock<Mutex<Lru<Memo>>> = OnceLock::new();
-    MEMOS.get_or_init(|| Mutex::new(Lru::new(PROJECTION_HELD)))
+    MEMOS.get_or_init(|| Mutex::new(Lru::shared(PROJECTION_HELD)))
 }
 /// Store a fold; its lines are about the size of the index, held twice (lines, output).
 fn keep(dir: &TrustedDirectory, memo: Memo) {

@@ -11,6 +11,8 @@ impl EpisodeStore {
         cancel: &Cancel,
         action: impl FnOnce(Session<'_>) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
+        // Every text and every publication below asks the binding and the policy again.
+        let _afresh = crate::neo::capture_journal::DecideAfresh::begin();
         let ctx = RequestContext::build(principal, agent, self.host.as_ref())?;
         if expected.is_some_and(|expected| expected != &ctx) {
             return Err(StoreError::InvalidInput.into());
