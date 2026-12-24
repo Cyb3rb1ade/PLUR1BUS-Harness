@@ -63,6 +63,20 @@ pub fn is_step_reason(reason: &str) -> bool {
     STEP_REASONS.contains(&reason)
 }
 
+/// Whether an attempt that failed with `error` was cut off by its caller or its deadline,
+/// `cancelled` being the state of its own token. A store failure stays one (a failed sync is
+/// neither); any other failure of an attempt already cancelled is part of that.
+#[must_use]
+pub fn interrupted(error: &EngineError, cancelled: bool) -> bool {
+    match error {
+        EngineError::Cancelled(_)
+        | EngineError::Embedding(EmbedError::Cancelled(_))
+        | EngineError::Host(HostError::Cancelled(_)) => true,
+        EngineError::Store(_) => false,
+        _ => cancelled,
+    }
+}
+
 /// Classify a failure of retained capture work.
 #[must_use]
 pub fn classify(error: &EngineError) -> FailureClass {

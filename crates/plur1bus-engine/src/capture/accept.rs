@@ -20,6 +20,7 @@ use crate::contract::{
 use crate::neo::turn_batch::{valid_metadata, MessageMetadata};
 
 use super::cancel_link::CancellationLinks;
+use super::failure;
 use super::queue::{CaptureQueue, QueueMeta};
 use super::replay_guard::{turn_key_of, ReplayGuard, ReplayRows};
 use super::result::counts;
@@ -456,6 +457,7 @@ impl CaptureRuntime {
             let handle = thread::Builder::new()
                 .name("capture-admission".into())
                 .spawn(move || {
+                    let caller = cancel.clone();
                     let result = execute(
                         &inner,
                         (turn, metadata),
@@ -465,7 +467,13 @@ impl CaptureRuntime {
                         active_cancel,
                         &ticket,
                     )
-                    .unwrap_or_else(|error| counts(0, 1, Some(&error_description(&error))));
+                    .unwrap_or_else(|error| {
+                        if failure::interrupted(&error, caller.is_cancelled()) {
+                            counts(0, 1, Some("aborted"))
+                        } else {
+                            counts(0, 1, Some(&error_description(&error)))
+                        }
+                    });
                     let _ = send.send(with_diagnostic(result, &options, inner.scheduled));
                 });
             submissions.reap();
@@ -770,10 +778,18 @@ fn execute(
             if outcome.ok {
                 Ok(outcome.result.unwrap_or_else(|| counts(0, 0, None)))
             } else {
+                // `not_captured` is final for the caller. A turn that its deadline or its
+                // caller cut off has to be delivered again, so it is `aborted`.
+                let cut_off = outcome.aborted
+                    || outcome.timed_out
+                    || outcome
+                        .error
+                        .as_ref()
+                        .is_some_and(|error| failure::interrupted(error, cancel.is_cancelled()));
                 Ok(counts(
                     0,
                     1,
-                    Some(outcome.reason.as_deref().unwrap_or(if outcome.aborted {
+                    Some(outcome.reason.as_deref().unwrap_or(if cut_off {
                         "aborted"
                     } else {
                         "not_captured"

@@ -14,8 +14,9 @@ use plur1bus_engine::capture::replay_guard::{ReplayGuard, ReplayRows};
 use plur1bus_engine::capture::result::result_json;
 use plur1bus_engine::context::RequestContext;
 use plur1bus_engine::contract::{
-    AgentId, Cancel, CaptureOptions, CaptureResult, EgressGate, EngineConfig, EngineError,
-    HostError, HostServices, JournalBacklog, LlmPort, PlatformCapabilities, SecretPort, TurnRecord,
+    AgentId, Cancel, CancelReason, Cancelled, CaptureOptions, CaptureResult, EgressGate,
+    EmbedError, EngineConfig, EngineError, HostError, HostServices, JournalBacklog, LlmPort,
+    PlatformCapabilities, SecretPort, StoreError, TurnRecord,
 };
 use serde_json::{json, Value};
 
@@ -461,4 +462,145 @@ fn physical_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
         .unwrap()
+}
+
+/// Answers every turn with `error`, or blocks for `block` and then stores.
+struct Ending {
+    error: Option<fn() -> EngineError>,
+    block: Duration,
+}
+
+impl CaptureWorker for Ending {
+    fn capture(
+        &self,
+        _turn: &TurnRecord,
+        _context: &RequestContext,
+        _options: &CaptureOptions,
+        replay: ReplayRows,
+        _cancel: &Cancel,
+    ) -> Result<CaptureResult, EngineError> {
+        std::thread::sleep(self.block);
+        if let Some(error) = self.error {
+            return Err(error());
+        }
+        replay.on_rows_settled()?;
+        Ok(serde_json::from_value(json!({"stored":1,"skipped":0})).unwrap())
+    }
+}
+
+fn ending(worker: Ending, config: Value) -> (CaptureRuntime, Fixture) {
+    // The fixture lends its turn and its directory; its own runtime stays idle.
+    let fixture = fixture(false);
+    let dir = fixture.dir.path();
+    let host = Arc::new(support::TestHost::new(dir.into()));
+    host.set_workspace("capture-agent", dir.join("workspace"));
+    let queue = Arc::new(
+        CaptureQueue::new(
+            RuntimeConfig::from_value(&config),
+            Arc::new(PressureSnapshot::disabled),
+        )
+        .unwrap(),
+    );
+    let guard = ReplayGuard::durable(dir.join("_ending-turns"), Arc::new(|| 0)).unwrap();
+    let runtime = CaptureRuntime::new(host, Arc::new(worker), queue, guard, false).unwrap();
+    (runtime, fixture)
+}
+
+fn result_of(runtime: &CaptureRuntime, turn: TurnRecord) -> String {
+    let handle = runtime.accept(turn, CaptureOptions::default()).unwrap();
+    line(&handle.done.recv_timeout(Duration::from_secs(10)).unwrap())
+}
+
+fn cancelled(reason: CancelReason) -> Cancelled {
+    Cancelled { reason }
+}
+
+#[test]
+fn a_worker_cut_off_by_cancellation_is_aborted_and_a_failure_stays_not_captured() {
+    let not_captured = r#"{"stored":0,"skipped":1,"reason":"not_captured"}"#;
+    let cases: [(fn() -> EngineError, &str); 7] = [
+        (
+            || EngineError::Cancelled(cancelled(CancelReason::Caller)),
+            "aborted",
+        ),
+        (
+            || EngineError::Cancelled(cancelled(CancelReason::Deadline)),
+            "aborted",
+        ),
+        (
+            || EngineError::Host(HostError::Cancelled(cancelled(CancelReason::Deadline))),
+            "aborted",
+        ),
+        (
+            || EngineError::Embedding(EmbedError::Cancelled(cancelled(CancelReason::Caller))),
+            "aborted",
+        ),
+        // A failed write or sync is neither a deadline nor an abort.
+        (
+            || {
+                EngineError::Store(StoreError::Io {
+                    kind: std::io::ErrorKind::Other,
+                })
+            },
+            "not_captured",
+        ),
+        (
+            || EngineError::Store(StoreError::Unavailable),
+            "not_captured",
+        ),
+        (|| EngineError::Host(HostError::Unavailable), "not_captured"),
+    ];
+    for (index, (error, reason)) in cases.into_iter().enumerate() {
+        let worker = Ending {
+            error: Some(error),
+            block: Duration::ZERO,
+        };
+        let (runtime, fixture) = ending(worker, json!({"pressureGateEnabled":false}));
+        let expected = match reason {
+            "aborted" => golden("aborted")[0].clone(),
+            _ => not_captured.to_owned(),
+        };
+        assert_eq!(
+            result_of(&runtime, fixture.turn()),
+            expected,
+            "case {index}"
+        );
+    }
+}
+
+#[test]
+fn a_capture_past_its_time_limit_is_aborted() {
+    let worker = Ending {
+        error: None,
+        block: Duration::from_secs(2),
+    };
+    let config = json!({"pressureGateEnabled":false,"captureTimeoutMs":500});
+    let (runtime, fixture) = ending(worker, config);
+    assert_eq!(result_of(&runtime, fixture.turn()), golden("aborted")[0]);
+    assert!(runtime.close(Duration::from_secs(10)));
+}
+
+#[test]
+fn a_turn_cancelled_while_it_waits_for_its_own_replay_is_aborted() {
+    let worker = Ending {
+        error: None,
+        block: Duration::from_secs(2),
+    };
+    let (runtime, fixture) = ending(worker, json!({"pressureGateEnabled":false}));
+    let first = runtime
+        .accept(fixture.turn(), CaptureOptions::default())
+        .unwrap();
+    let again = fixture.turn();
+    let caller = again.cancel.clone();
+    let second = runtime.accept(again, CaptureOptions::default()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    caller.cancel();
+    assert_eq!(
+        line(&second.done.recv_timeout(Duration::from_secs(10)).unwrap()),
+        golden("aborted")[0]
+    );
+    assert_eq!(
+        line(&first.done.recv_timeout(Duration::from_secs(10)).unwrap()),
+        golden("completed")[0]
+    );
 }

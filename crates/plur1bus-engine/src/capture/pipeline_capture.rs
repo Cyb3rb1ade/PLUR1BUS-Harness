@@ -649,6 +649,23 @@ impl CapturePipeline {
         if !recovery && (cancel.is_cancelled() || turn.cancel.is_cancelled()) {
             close(&admission);
         }
+        // Every row is stored and counted: an abort that hit the bookkeeping after them does
+        // not make the turn `aborted`. Ownerless rows are never acknowledged here (see
+        // [`Self::release_rows`]): their redelivery takes them back and captures anew.
+        let result = match result {
+            Err(error)
+                if !recovery
+                    && !context.owner_user_id.is_empty()
+                    && failure::interrupted(
+                        &error,
+                        cancel.is_cancelled() || turn.cancel.is_cancelled(),
+                    ) =>
+            {
+                let known = admission.record.result.clone();
+                known.filter(|known| known.reason.is_none()).ok_or(error)
+            }
+            other => other,
+        };
         // RE-D156: a terminal failure closes the record; only listed transient ones keep it.
         let result = match result {
             Ok(result) => Ok(result),
