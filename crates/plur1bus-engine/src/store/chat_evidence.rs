@@ -10,7 +10,7 @@ use crate::{
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use serde_json::Value;
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 
 /// What the origin filter reads. `sourceMemoryId` ties a shared copy to a verdict about its original.
 const COLUMNS: [&str; 5] = [
@@ -29,47 +29,86 @@ impl Store {
         &self.path
     }
 
-    /// The stored origin and confidentiality columns of `rows`, in their order, or `None` when the
-    /// table as it is now has no plugin column (a native store).
-    ///
-    /// The answer is bound to the content the caller holds: a row that is gone, doubled, or has
-    /// another text or summary by now gives `Value::Null`, which the origin model reads as unreadable
-    /// and therefore as the strictest case. The columns of a replaced card never speak for the old text.
-    pub(crate) fn chat_evidence(
-        &self,
-        rows: &[&MemoryRow],
-    ) -> Result<Option<Vec<Value>>, StoreError> {
+    fn schema_now(&self) -> Result<arrow_schema::SchemaRef, StoreError> {
         #[cfg(test)]
         faults::check(&self.path)?;
         self.trusted()?;
         let table = self.table.clone();
         // A pooled handle keeps its open-time schema; ask for the current one (R-Ü9-5b).
-        let schema = self
-            .executor
-            .run(async move { table.schema().await.map_err(backend_error) })?;
-        if !super::super::plugin_columns::origin_unverified(&schema) {
-            return Ok(None);
-        }
-        let columns = ["id", "text", "summary"]
+        self.executor
+            .run(async move { table.schema().await.map_err(backend_error) })
+    }
+
+    /// Whether the table as it is now carries a plugin column.
+    pub(crate) fn plugin_table_now(&self) -> Result<bool, StoreError> {
+        let schema = self.schema_now()?;
+        Ok(super::super::plugin_columns::origin_unverified(&schema))
+    }
+
+    /// Every row with one of these ids, in whatever state it is, reduced to id, content, predecessor and
+    /// the columns of the origin check. A native table has no value for the last ones. An id without a
+    /// row is absent, a doubled one comes twice.
+    pub(crate) fn versions(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
+        let names = ["id", "text", "summary", "previousVersion"]
             .into_iter()
-            .chain(COLUMNS)
+            .chain(COLUMNS);
+        self.read_by("id", ids, names)
+    }
+
+    /// The shared copies of these cards in this table, as [`Self::versions`].
+    pub(crate) fn copies_of(&self, originals: &[&str]) -> Result<Vec<Value>, StoreError> {
+        let names = ["id", "text", "summary"].into_iter().chain(COLUMNS);
+        self.read_by("sourceMemoryId", originals, names)
+    }
+
+    /// The ids each of these rows was made from: its predecessor and, for a shared copy, its original.
+    pub(crate) fn made_from(&self, ids: &[&str]) -> Result<Vec<(String, Vec<String>)>, StoreError> {
+        #[cfg(test)]
+        faults::check_chain(&self.path)?;
+        let rows = self.read_by(
+            "id",
+            ids,
+            ["id", "previousVersion", "sourceMemoryId"].into_iter(),
+        )?;
+        rows.iter()
+            .map(|row| {
+                let id = row["id"].as_str().ok_or(StoreError::Corrupt)?;
+                Ok((id.to_owned(), made_from(row).map(str::to_owned).collect()))
+            })
+            .collect()
+    }
+
+    fn read_by(
+        &self,
+        key: &'static str,
+        ids: &[&str],
+        names: impl Iterator<Item = &'static str>,
+    ) -> Result<Vec<Value>, StoreError> {
+        let mut rows = Vec::new();
+        if ids.is_empty() {
+            return Ok(rows);
+        }
+        let schema = self.schema_now()?;
+        if schema.index_of(key).is_err() {
+            return Ok(rows);
+        }
+        let columns = names
             .filter(|name| schema.index_of(name).is_ok())
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let mut found: HashMap<String, Value> = HashMap::with_capacity(rows.len());
-        for chunk in rows.chunks(CHUNK) {
+        for chunk in ids.chunks(CHUNK) {
             let list = chunk
                 .iter()
-                .map(|row| super::super::filter::sql_string(&row.id))
+                .map(|id| super::super::filter::sql_string(id))
                 .collect::<Vec<_>>()
                 .join(", ");
             let table = self.table.clone();
             let columns = columns.clone();
-            let values = self.executor.run(async move {
+            rows.extend(self.executor.run(async move {
                 let batches = table
                     .query()
                     .select(Select::columns(&columns))
-                    .only_if(format!("id IN ({list})"))
+                    .only_if(format!("{key} IN ({list})"))
                     .execute()
                     .await
                     .map_err(backend_error)?
@@ -81,31 +120,24 @@ impl Store {
                     values.extend(row::json_rows(batch)?);
                 }
                 Ok(values)
-            })?;
-            for value in values {
-                let id = value["id"].as_str().ok_or(StoreError::Corrupt)?.to_owned();
-                // Two rows of one id: which of them the caller holds cannot be told.
-                found
-                    .entry(id)
-                    .and_modify(|kept| *kept = Value::Null)
-                    .or_insert(value);
-            }
+            })?);
         }
-        Ok(Some(
-            rows.iter()
-                .map(|row| {
-                    found
-                        .get(&row.id)
-                        .filter(|value| {
-                            value["text"].as_str().unwrap_or_default() == row.text
-                                && value["summary"].as_str().unwrap_or_default() == row.summary
-                        })
-                        .cloned()
-                        .unwrap_or(Value::Null)
-                })
-                .collect(),
-        ))
+        Ok(rows)
     }
+}
+
+/// The ids a version read by [`Store::versions`] was made from.
+pub(crate) fn made_from(version: &Value) -> impl Iterator<Item = &str> {
+    ["previousVersion", "sourceMemoryId"]
+        .into_iter()
+        .filter_map(|name| version[name].as_str())
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether a version read by [`Store::versions`] holds the text and summary of `row`.
+pub(crate) fn same_content(version: &Value, row: &MemoryRow) -> bool {
+    version["text"].as_str().unwrap_or_default() == row.text
+        && version["summary"].as_str().unwrap_or_default() == row.summary
 }
 
 /// A table whose columns cannot be read, for tests. Recall asks from worker threads, so this goes by
@@ -119,13 +151,30 @@ pub(crate) mod faults {
     };
 
     static UNREADABLE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    static BROKEN_CHAINS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     pub(super) fn check(table: &Path) -> Result<(), StoreError> {
-        let unreadable = UNREADABLE.lock().unwrap_or_else(PoisonError::into_inner);
-        if unreadable.iter().any(|path| path == table) {
+        find(&UNREADABLE, table)
+    }
+
+    pub(super) fn check_chain(table: &Path) -> Result<(), StoreError> {
+        find(&BROKEN_CHAINS, table)
+    }
+
+    fn find(list: &Mutex<Vec<PathBuf>>, table: &Path) -> Result<(), StoreError> {
+        let list = list.lock().unwrap_or_else(PoisonError::into_inner);
+        if list.iter().any(|path| path == table) {
             return Err(StoreError::Unavailable);
         }
         Ok(())
+    }
+
+    /// Only the chain of versions of this table fails from now on.
+    pub(crate) fn break_chains(table: PathBuf) {
+        BROKEN_CHAINS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(table);
     }
 
     /// Fail every later question about this table. Test tables live in directories of their own.

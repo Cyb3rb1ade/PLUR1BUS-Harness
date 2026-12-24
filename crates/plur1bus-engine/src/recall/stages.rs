@@ -28,6 +28,7 @@ use super::knowledge::{self, CanonicalHit};
 use super::lifecycle::{self, epoch};
 use super::namespace_observation::Observations;
 use super::namespace_trace::{NamespaceTrace, TraceLimits};
+use super::origin::{Batch, Refused};
 use super::score::{self, ScoreScale};
 use super::temporal::{self, range_from_anchor, Temporal};
 
@@ -496,12 +497,11 @@ fn search_hits(
         sink,
         rejections,
     )?;
-    let hits = retain_unmasked(input, hits, rejections)?;
-    retain_origin(input, hits)
+    retain_unmasked(input, hits, rejections)
 }
 
-/// RS2-3: drop cards of other chats that may not be read in this one, before their text reaches the
-/// refiner, the trace, the graph or a reranker. Only rows past ACL and mask get here (R3). Nothing is
+/// RS2-3: drop cards of other chats that may not be read in this one. The searches have already left them
+/// out ([`fetch`]); this is for hits of other origin, before their text is embedded or served. Only rows past ACL and mask get here (R3). Nothing is
 /// recorded about a dropped card but a count in the filter: no id, no reason.
 fn retain_origin(input: &StageInput<'_>, hits: Vec<Hit>) -> Result<Vec<Hit>, StageError> {
     let Some(filter) = input.origin else {
@@ -539,10 +539,21 @@ fn read_hits(
         valid_at: input.clocks.valid_at,
         ..RowFilter::default()
     };
-    let found = input
-        .store
-        .search(query_vector, fetch_limit(input), &filter)
-        .map_err(StageError::Store)?;
+    let found = fetch(
+        input,
+        |limit| {
+            let found = input.store.search(query_vector, limit, &filter)?;
+            Ok(Batch {
+                exhausted: found.len() < limit,
+                beyond: found
+                    .last()
+                    .is_some_and(|last| scale.distance_score(f64::from(last.distance)) < minimum),
+                items: found,
+            })
+        },
+        |scored| Some(&scored.row),
+    )
+    .map_err(StageError::Store)?;
     let mut hits = Vec::new();
     for scored in found {
         let score = scale.distance_score(f64::from(scored.distance));
@@ -568,6 +579,29 @@ fn read_hits(
     Ok(hits)
 }
 
+/// The rows a source is not asked about: what ACL and deletion mask refuse stays for the caller, which
+/// records it.
+fn refused<'a>(input: &StageInput<'a>) -> Refused<'a> {
+    Refused {
+        context: Some(input.context),
+        mask: input.tombstones,
+        ..Refused::default()
+    }
+}
+
+/// One source of candidates, read past the cards this chat may not know about.
+fn fetch<T>(
+    input: &StageInput<'_>,
+    mut read: impl FnMut(usize) -> Result<Batch<T>, StoreError>,
+    row: impl Fn(&T) -> Option<&MemoryRow>,
+) -> Result<Vec<T>, StoreError> {
+    let want = fetch_limit(input);
+    match input.origin {
+        Some(filter) => filter.fetch(input.store, want, &refused(input), read, row),
+        None => Ok(read(want)?.items),
+    }
+}
+
 fn hybrid_hits(
     input: &StageInput<'_>,
     query: &str,
@@ -575,24 +609,54 @@ fn hybrid_hits(
     vector: Vec<Hit>,
 ) -> Result<Vec<Hit>, StoreError> {
     use std::collections::HashMap;
-    let limit = fetch_limit(input);
     input.store.prepare_lexical_recall()?;
-    let exact = input.store.exact_recall(query, filter, limit)?;
-    let lexical = input.store.lexical_ids(query, limit)?;
+    let exact = fetch(
+        input,
+        |limit| {
+            let rows = input.store.exact_recall(query, filter, limit)?;
+            Ok(Batch {
+                exhausted: rows.len() < limit,
+                beyond: false,
+                items: rows,
+            })
+        },
+        |row| Some(row),
+    )?;
+    // The ranks count every id the index names, also one whose row the filter leaves out.
+    let lexical = fetch(
+        input,
+        |limit| {
+            let ids = input.store.lexical_ids(query, limit)?;
+            let mut rows = if ids.is_empty() {
+                HashMap::new()
+            } else {
+                let filter = RowFilter {
+                    ids: Some(ids.clone()),
+                    ..filter.clone()
+                };
+                let rows = input.store.scan(&filter, limit)?;
+                rows.into_iter().map(|row| (row.id.clone(), row)).collect()
+            };
+            Ok(Batch {
+                exhausted: ids.len() < limit,
+                beyond: false,
+                items: ids
+                    .into_iter()
+                    .map(|id| {
+                        let row = rows.remove(&id);
+                        (id, row)
+                    })
+                    .collect(),
+            })
+        },
+        |(_, row): &(String, Option<MemoryRow>)| row.as_ref(),
+    )?;
     if exact.is_empty() && lexical.is_empty() {
         return Ok(vector);
     }
-    let lexical_rows = if lexical.is_empty() {
-        Vec::new()
-    } else {
-        input.store.scan(
-            &RowFilter {
-                ids: Some(lexical.clone()),
-                ..filter.clone()
-            },
-            limit,
-        )?
-    };
+    let (lexical, lexical_rows): (Vec<String>, Vec<Option<MemoryRow>>) =
+        lexical.into_iter().unzip();
+    let lexical_rows = lexical_rows.into_iter().flatten().collect::<Vec<_>>();
     let exact_ids: Vec<_> = exact.iter().map(|row| row.id.clone()).collect();
     let vector_ids: Vec<_> = vector.iter().map(|hit| hit.id.clone()).collect();
     let mut hits: HashMap<_, _> = vector
@@ -704,7 +768,6 @@ fn refine_hits(
     };
     // RE-D153 review N1: a mask failure is not a read failure and is never swallowed.
     let refined = retain_unmasked(input, refined, &mut found)?;
-    let refined = retain_origin(input, refined)?;
     rejections.extend(found);
     let mut combined = hits.to_vec();
     for hit in refined {
@@ -790,24 +853,31 @@ fn resolve_anchor(
     let Some(vector) = vectors.into_iter().next() else {
         return Ok(None);
     };
-    let found = input
-        .store
-        .search(&vector, 1, &RowFilter::default())
-        .map_err(StageError::Store)?;
-    let Some(row) = found.into_iter().next() else {
-        return Ok(None);
+    let mut nearest = |limit: usize| {
+        let found = input.store.search(&vector, limit, &RowFilter::default())?;
+        Ok(Batch {
+            exhausted: found.len() < limit,
+            beyond: false,
+            items: found.into_iter().map(|scored| scored.row).collect(),
+        })
     };
-    // The date of a card this chat may not read must not steer what it gets to see.
-    if let Some(filter) = input.origin {
-        if acl::allowed(&row.row, input.context).is_ok()
-            && !filter
-                .keeps(input.store, &row.row)
-                .map_err(StageError::Store)?
-        {
-            return Ok(None);
+    // Neither the date nor the existence of a card this chat may not read must steer what it gets to
+    // see. Where such cards are withheld, the nearest card counts that recall could serve.
+    let found = match input.origin {
+        Some(filter) => {
+            let refused = Refused {
+                live_at: Some((input.clocks.now_ms, input.clocks.valid_at)),
+                drop: true,
+                ..refused(input)
+            };
+            filter.fetch(input.store, 1, &refused, &mut nearest, |row| Some(row))
         }
+        None => nearest(1).map(|batch| batch.items),
     }
-    Ok(range_from_anchor(epoch(&row.row.created_at)))
+    .map_err(StageError::Store)?;
+    Ok(found
+        .first()
+        .and_then(|row| range_from_anchor(epoch(&row.created_at))))
 }
 
 fn canonical_hits(
@@ -1204,7 +1274,17 @@ fn allowed_endpoints(
     // RE-D231: one table read for all endpoints; each is then judged in its own order.
     let ids: Vec<&str> = endpoints.iter().map(String::as_str).collect();
     let rows = input.store.get_many(&ids).map_err(StageError::Store)?;
+    // A card this chat may not read is no end point, and the trace says nothing about it.
+    let withheld = input
+        .origin
+        .map(|filter| filter.withheld(input.store, rows.values().collect(), &refused(input)))
+        .transpose()
+        .map_err(StageError::Store)?
+        .unwrap_or_default();
     for endpoint in endpoints {
+        if withheld.contains(endpoint) {
+            continue;
+        }
         match rows.get(endpoint.as_str()).cloned() {
             None => rejections.push(Rejection {
                 memory_id: endpoint.clone(),
@@ -1235,16 +1315,12 @@ fn allowed_endpoints(
                 if acl_allows(input, &shell, "graph-endpoint-acl", sink, rejections)
                     && !masked(input, &shell, rejections)?
                 {
-                    allowed.push(shell);
+                    allowed.push(endpoint.clone());
                 }
             }
         }
     }
-    // Nor is a card this chat may not read.
-    Ok(retain_origin(input, allowed)?
-        .into_iter()
-        .map(|hit| hit.id)
-        .collect())
+    Ok(allowed)
 }
 
 /// Single steps of the stages with hits nobody asked the origin check about, for tests in the RPC layer,
