@@ -8,7 +8,11 @@ use crate::{
         MemoryOpErrorCode, MemoryRow, Principal, StoreError,
     },
     embedding::{EmbedKind, EmbeddingProvider},
-    recall::{acl, lifecycle::is_recall_entry_live},
+    recall::{
+        acl,
+        lifecycle::is_recall_entry_live,
+        origin::{self, OriginFilter, Ranked, Surface},
+    },
     store::{shared_row::MemoryRecord, tombstone::TombstoneRegistry, Store},
 };
 use serde_json::{json, Value};
@@ -129,6 +133,7 @@ impl MemoryReader {
         // R-Ü9-5d: exactly the sources read below, looked at before the first read.
         self.context.admit_sources(&sources)?;
         sources.sort_by_key(|source| source.kind);
+        let filter = self.origin_filter(ctx, Surface::List)?;
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
         for source in sources {
@@ -152,51 +157,76 @@ impl MemoryReader {
                     Err(_) => return Err(error(MemoryOpErrorCode::Storage)),
                 };
                 let exhausted = rows.len() < acquisition;
-                let mut visible = Vec::new();
-                let mut origins = seen.clone();
+                let mut allowed = Vec::new();
                 for (row, score) in rows {
-                    if self.visible(&row, ctx, now)?
-                        && row.origin().is_none_or(|origin| origins.insert(origin))
-                    {
-                        visible.push((row, score));
+                    if self.visible(&row, ctx, now)? {
+                        allowed.push((row, score));
                     }
                 }
-                if exhausted || visible.len() > limit {
-                    visible.truncate(limit + 1);
+                // RS2-3: the same check as recall, after the ACL.
+                let verdicts = filter
+                    .judge(
+                        &source.store,
+                        &allowed.iter().map(|(row, _)| &row.row).collect::<Vec<_>>(),
+                    )
+                    .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+                let mut visible = Vec::new();
+                let mut origins = seen.clone();
+                for ((row, score), verdict) in allowed.into_iter().zip(verdicts) {
+                    if row.origin().is_none_or(|origin| origins.insert(origin)) {
+                        visible.push(Ranked {
+                            item: row,
+                            score,
+                            verdict,
+                        });
+                    }
+                }
+                // Cards of other chats are dropped, or ranked down and capped, so they do not fill a page.
+                let own = visible
+                    .iter()
+                    .filter(|card| !card.verdict.foreign())
+                    .count();
+                if exhausted || own > limit {
+                    let mut places = origin::places(&visible);
+                    places.truncate(limit + 1);
+                    let mut at = 0;
+                    visible.retain(|_| {
+                        at += 1;
+                        places.contains(&(at - 1))
+                    });
                     break visible;
                 }
                 acquisition = acquisition
                     .checked_mul(2)
                     .ok_or_else(|| error(MemoryOpErrorCode::Storage))?;
             };
-            for (row, score) in rows {
-                if let Some(key) = row.origin() {
+            for card in rows {
+                if let Some(key) = card.item.origin() {
                     if !seen.insert(key) {
                         continue;
                     }
                 }
-                candidates.push((row, score));
+                candidates.push(card);
             }
         }
-        candidates.sort_by(|(a, ascore), (b, bscore)| {
+        candidates.sort_by(|a, b| {
             if vector.is_some() {
-                bscore
+                b.score
                     .unwrap_or(f64::NEG_INFINITY)
-                    .total_cmp(&ascore.unwrap_or(f64::NEG_INFINITY))
+                    .total_cmp(&a.score.unwrap_or(f64::NEG_INFINITY))
             } else {
-                b.row
-                    .created_at
-                    .as_f64()
-                    .unwrap_or(0.)
-                    .total_cmp(&a.row.created_at.as_f64().unwrap_or(0.))
+                let created =
+                    |card: &Ranked<MemoryRecord>| card.item.row.created_at.as_f64().unwrap_or(0.);
+                created(b).total_cmp(&created(a))
             }
         });
+        let candidates = filter.settle(candidates);
         let truncated = candidates.len() > limit;
         let provenance = Provenance::load(&self.base, ctx.agent_id.as_str());
         let items = candidates
             .into_iter()
             .take(limit)
-            .map(|(row, score)| record_card(&row, score, &provenance))
+            .map(|card| record_card(&card.item, card.score, &provenance))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(MemoryListResult {
             agent_id: ctx.agent_id.clone(),
@@ -231,7 +261,10 @@ impl MemoryReader {
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
         // R-Ü9-5d: exactly the sources searched below, looked at before the first read.
         self.context.admit_sources(&sources)?;
-        let row = self.find_visible_in(sources, id, &operation.context, now)?;
+        let filter = self.origin_filter(&operation.context, Surface::Show)?;
+        let row = self.find_visible_in(sources, id, &operation.context, now, Some(&filter));
+        filter.settle_judged();
+        let row = row?;
         record_card(
             &row,
             None,
@@ -253,19 +286,42 @@ impl MemoryReader {
         ctx: &RequestContext,
         now: i64,
     ) -> Result<MemoryRecord, EngineError> {
+        self.find_readable_record(id, ctx, now, None)
+    }
+    /// [`Self::find_visible_record`] for an entry that tells the caller about the card.
+    pub(super) fn find_readable_record(
+        &self,
+        id: &str,
+        ctx: &RequestContext,
+        now: i64,
+        origin: Option<&OriginFilter>,
+    ) -> Result<MemoryRecord, EngineError> {
         let sources = self
             .stores
             .sources(ctx)
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
-        self.find_visible_in(sources, id, ctx, now)
+        self.find_visible_in(sources, id, ctx, now, origin)
     }
-    /// The newest-preference lookup over already leased sources.
+    /// The origin and confidentiality check of one request, with the configuration as it is now.
+    pub(super) fn origin_filter(
+        &self,
+        ctx: &RequestContext,
+        surface: Surface,
+    ) -> Result<OriginFilter, EngineError> {
+        let config = serde_json::to_value(self.context.host().config())
+            .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        Ok(OriginFilter::new(ctx, surface, &config, &self.base))
+    }
+    /// The newest-preference lookup over already leased sources. `origin` is the check of an entry that
+    /// answers with the card; a card it holds back is not found, like one the ACL refuses. Mutations
+    /// look a card up without it (RS2-7).
     fn find_visible_in(
         &self,
         mut sources: Vec<ReadSource>,
         id: &str,
         ctx: &RequestContext,
         now: i64,
+        origin: Option<&OriginFilter>,
     ) -> Result<MemoryRecord, EngineError> {
         sources.sort_by_key(|source| source.kind);
         for source in sources {
@@ -273,7 +329,16 @@ impl MemoryReader {
                 continue;
             }
             match source.store.get_record(id) {
-                Ok(Some(row)) if self.visible(&row, ctx, now)? => return Ok(row),
+                Ok(Some(row)) if self.visible(&row, ctx, now)? => {
+                    let read = origin.map_or(Ok(true), |filter| {
+                        filter
+                            .keeps(&source.store, &row.row)
+                            .map_err(|_| error(MemoryOpErrorCode::Storage))
+                    })?;
+                    if read {
+                        return Ok(row);
+                    }
+                }
                 Ok(_) => {}
                 Err(_) if source.optional => {}
                 Err(_) => return Err(error(MemoryOpErrorCode::Storage)),

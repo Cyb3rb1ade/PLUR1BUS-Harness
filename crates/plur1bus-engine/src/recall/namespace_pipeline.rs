@@ -40,6 +40,9 @@ pub struct Pipeline<'a> {
     pub bound_graph: Option<&'a super::graph_source::BoundGraphSource>,
     /// Committed-deletion mask for every row source (RE-D153); `None` reads unmasked.
     pub tombstones: Option<&'a super::tombstone_mask::TombstoneMask>,
+    /// Origin and confidentiality check for every row source and the merged ranking (RS2-3);
+    /// `None` reads unchecked.
+    pub origin: Option<&'a super::origin::OriginFilter>,
     /// Shared caller/deadline cancellation.
     pub cancel: &'a Cancel,
     /// Stage 1–7 limits.
@@ -55,6 +58,10 @@ pub struct Pipeline<'a> {
 impl TableRecall for Pipeline<'_> {
     fn has_reranker(&self) -> bool {
         self.reranker.is_some()
+    }
+
+    fn origin_filter(&self) -> Option<&super::origin::OriginFilter> {
+        self.origin
     }
 
     fn rerank_merged(
@@ -121,13 +128,14 @@ impl Pipeline<'_> {
                 }
                 Err(error) => return Err(NamespaceError::Stage(error)),
             };
+        let marks = self.origin.map(|origin| (origin, store));
         self.complete(
-            namespace,
-            routed.identity,
+            (namespace, routed.identity),
             snapshot,
             queries,
             control,
             filter,
+            marks,
         )
     }
     fn snapshot(
@@ -153,6 +161,7 @@ impl Pipeline<'_> {
             edges: self.edges,
             bound_graph: self.bound_graph,
             tombstones: self.tombstones,
+            origin: self.origin,
             limits,
             flags,
             clocks: self.clocks.clone(),
@@ -176,12 +185,12 @@ impl Pipeline<'_> {
 
     fn complete(
         &self,
-        namespace: Option<&str>,
-        identity: Option<String>,
+        (namespace, identity): (Option<&str>, Option<String>),
         snapshot: stages::StageSnapshot,
         queries: &RequestQueries,
         mut control: Option<&mut super::control::RecallControl>,
         filter: Option<&dyn super::filter::CandidateFilter>,
+        marks: Option<(&super::origin::OriginFilter, &Store)>,
     ) -> Result<NamespaceResult, NamespaceError> {
         let candidates = snapshot
             .hydrated
@@ -239,7 +248,7 @@ impl Pipeline<'_> {
             output
         }
         .map_err(|failure| NamespaceError::Finalise(failure.error))?;
-        let memories = wrappers(&snapshot.hydrated, &finalised);
+        let memories = wrappers(&snapshot.hydrated, &finalised, marks);
         let mut trace = snapshot.trace;
         append_final_observations(&mut trace, &finalised);
         Ok(NamespaceResult {
@@ -261,6 +270,7 @@ impl Pipeline<'_> {
 fn wrappers(
     hydrated: &[stages::HydratedMemory],
     finalised: &finalise::FinaliseOutput,
+    marks: Option<(&super::origin::OriginFilter, &Store)>,
 ) -> Vec<serde_json::Value> {
     finalised
         .ids
@@ -276,6 +286,9 @@ fn wrappers(
                 }
                 if let Some(depth) = hit.depth {
                     value["depth"] = json!(depth);
+                }
+                if let Some((origin, store)) = marks {
+                    origin.mark(store, &hit.row, &mut value);
                 }
                 value
             })

@@ -409,6 +409,7 @@ fn main() {
         "schema/native-neo-n1.schema.json",
         "schema/native-recall-hybrid.schema.json",
         "schema/native-recall-score.schema.json",
+        "schema/native-recall-context.schema.json",
         "schema/DRIFT.json",
         "schema/input-limits.json",
     ] {
@@ -465,6 +466,11 @@ fn main() {
         &mut config,
         "recall.hybridEnabled",
         read("schema/native-recall-hybrid.schema.json"),
+    );
+    install_field(
+        &mut config,
+        "recall.contextWeighting",
+        read("schema/native-recall-context.schema.json"),
     );
     for (name, field) in read("schema/native-recall-score.schema.json")["properties"]
         .as_object()

@@ -37,6 +37,8 @@ mod plugin_column_tests;
 
 #[path = "capture_compare.rs"]
 mod capture_compare;
+#[path = "chat_evidence.rs"]
+pub(crate) mod chat_evidence;
 #[path = "daily_decay.rs"]
 mod daily_decay;
 /// Bounded fragment statistics and compaction (RE-D161).
@@ -1054,6 +1056,10 @@ impl Store {
     /// only seen by re-reading the latest version. A failure to read it is an
     /// error, never an answer: the lock does not open because it could not look.
     pub fn origin_unverified_now(&self) -> Result<bool, StoreError> {
+        #[cfg(test)]
+        if read_lock_lifted() {
+            return Ok(false);
+        }
         if self.carries_unverified_origin() {
             return Ok(true);
         }
@@ -1344,6 +1350,7 @@ impl Store {
                 self.schema.clone(),
                 predicate,
                 values,
+                (patch.text.clone(), patch.summary.clone()),
             )));
         }
         let table = self.table.clone();
@@ -1388,42 +1395,6 @@ impl Store {
             }
             Ok(deleted)
         }))
-    }
-
-    /// Remove only a still-private row of the capture turn named by its durable plan.
-    /// The ownership predicates are evaluated by Lance at the deletion commit too.
-    pub(crate) fn delete_capture_replay_row(
-        &self,
-        id: &str,
-        agent: &str,
-        run: &str,
-    ) -> Result<(), StoreError> {
-        self.writable()?;
-        if !super::filter::uuid(id) || agent.is_empty() || run.is_empty() {
-            return Err(StoreError::InvalidInput);
-        }
-        let quote = super::filter::sql_string;
-        let filter = format!(
-            "id = {} AND storedBy = {} AND sourceTurnId = {} AND scope = 'agent-private' AND ownerUserId = '' AND agentId = '' AND workspaceId = '' AND workspaceKey = ''",
-            quote(id), quote(agent), quote(run),
-        );
-        let mut filter = filter;
-        for column in self.schema.fields() {
-            if let Some(term) = super::plugin_columns::default_predicate(column.name()) {
-                filter.push_str(" AND ");
-                filter.push_str(&term);
-            }
-        }
-        self.executor.run(super::plugin_columns::delete_capture(
-            self.table.clone(),
-            self.schema.clone(),
-            filter,
-        ))?;
-        self.maintain_lexical(Ok(()))?;
-        if self.get(id)?.is_some() {
-            return Err(StoreError::Corrupt);
-        }
-        Ok(())
     }
 
     /// Purge only expired rows in the physical agent table with the exact proved background owner.
@@ -1490,6 +1461,30 @@ impl Store {
         self.purge_expired(now)
     }
 }
+#[cfg(test)]
+thread_local! {
+    static READ_LOCK_LIFTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(test)]
+fn read_lock_lifted() -> bool {
+    READ_LOCK_LIFTED.get()
+}
+/// Run one request on this thread as it will run once the read lock of R-Ü9-5 is gone (RS2-11), so
+/// that the origin check behind it is tested through the real entries. Tests only: no build that ships
+/// has a way to lift the lock.
+#[cfg(test)]
+pub(crate) fn without_read_lock<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            READ_LOCK_LIFTED.set(false);
+        }
+    }
+    let _restore = Restore;
+    READ_LOCK_LIFTED.set(true);
+    run()
+}
+
 fn backend_error(_: lancedb::Error) -> StoreError {
     StoreError::Unavailable
 }

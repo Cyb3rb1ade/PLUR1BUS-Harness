@@ -114,6 +114,7 @@ impl Fixture {
                 edges,
                 bound_graph: None,
                 tombstones: mask,
+                origin: None,
                 limits,
                 flags,
                 clocks: StageClocks {

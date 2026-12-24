@@ -981,6 +981,7 @@ fn knowledge_update_publishes_only_the_granted_owners_pending_sources() {
             (-1., 10),
             &Cancel::never(),
             (&store, &mask, NOW),
+            None,
         )
     };
     assert!(read(&owned)
@@ -1691,6 +1692,7 @@ fn reminder_dispatch_reserves_once_and_caps_http_retries_for_the_bound_owner() {
         &TombstoneMask::new(&base),
         NOW + 600_001,
         &Cancel::never(),
+        None,
     )
     .unwrap();
     assert!(due.is_empty());

@@ -53,6 +53,7 @@ pub(crate) fn recall_rows(
     tombstones: &TombstoneMask,
     now: i64,
     cancel: &Cancel,
+    origin: Option<&crate::recall::origin::OriginFilter>,
 ) -> Result<(Vec<Value>, Vec<Value>), EngineError> {
     cancel.check()?;
     if request.owner_user_id.is_empty()
@@ -68,7 +69,9 @@ pub(crate) fn recall_rows(
     let mut pending = vec![];
     for row in store.reminders_for_recall(&filter(request), now)? {
         cancel.check()?;
-        if owned(&row, request) && !tombstones.masks(&row)? {
+        // RS2-3: a reminder is a card; the block shows its text in this chat.
+        let shown = || origin.map_or(Ok(true), |filter| filter.keeps(&store, &row));
+        if owned(&row, request) && !tombstones.masks(&row)? && shown()? {
             let value = json!({"id":row.id,"text":row.text,"remindAt":row.remind_at});
             if row.reminder_status == "pending" {
                 pending.push(value);

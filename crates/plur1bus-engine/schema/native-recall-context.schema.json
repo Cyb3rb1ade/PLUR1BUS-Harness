@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "description": "Origin and confidentiality check of the native read paths. Shadow (the default) changes no answer and logs counts. Active applies the check to tables that carry plugin columns.",
+  "properties": {
+    "mode": {
+      "type": "string",
+      "enum": ["shadow", "active"],
+      "description": "Mode of every read path without a setting of its own."
+    },
+    "recall": {
+      "type": "string",
+      "enum": ["shadow", "active"],
+      "description": "Automatic recall and recall comparison."
+    },
+    "warm": {
+      "type": "string",
+      "enum": ["shadow", "active"],
+      "description": "Warm-up."
+    },
+    "list": {
+      "type": "string",
+      "enum": ["shadow", "active"],
+      "description": "Memory search and listing."
+    },
+    "show": {
+      "type": "string",
+      "enum": ["shadow", "active"],
+      "description": "A single memory card."
+    }
+  }
+}

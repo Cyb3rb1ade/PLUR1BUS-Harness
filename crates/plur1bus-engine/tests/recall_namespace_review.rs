@@ -236,6 +236,7 @@ fn fixture_with_routes(
         edges: &[],
         bound_graph: None,
         tombstones: None,
+        origin: None,
         cancel: &cancel,
         limits: StageLimits {
             score_scale: Default::default(),

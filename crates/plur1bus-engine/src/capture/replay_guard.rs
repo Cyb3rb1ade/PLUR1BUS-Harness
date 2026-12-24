@@ -32,7 +32,7 @@ const MAX_PENDING_ROW_IDS: usize = 10_000;
 /// never waits without bound: the library's bounded lock wait (`store/tombstone.rs`
 /// `LOCK_TIMEOUT`). Past it the acknowledgement fails and the turn stays replayable.
 const ACKNOWLEDGE_BUDGET: Duration = Duration::from_secs(5);
-fn acknowledge() -> Cancel {
+pub(super) fn acknowledge() -> Cancel {
     Cancel::with_deadline(Instant::now() + ACKNOWLEDGE_BUDGET)
 }
 
@@ -429,6 +429,14 @@ impl ReplayRows {
     #[must_use]
     pub fn stale_row_ids(&self) -> &[String] {
         &self.0.stale
+    }
+
+    /// Row ids planned by this or an earlier attempt that nothing has settled or released.
+    pub(super) fn unsettled_row_ids(&self) -> Result<Vec<String>, StoreError> {
+        self.0
+            .durable
+            .as_ref()
+            .map_or(Ok(Vec::new()), |ticket| ticket.unsettled_rows())
     }
 
     /// Persist planned ids, unioned with stale ids, before writing any row.
