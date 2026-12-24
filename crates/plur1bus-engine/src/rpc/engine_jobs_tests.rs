@@ -845,6 +845,7 @@ fn knowledge_update_publishes_only_the_granted_owners_pending_sources() {
         serde_json::from_value(json!({
             "baseDbPath":base,"neo":{"enabled":true},
             "schicht15":{"enabled":true,"maxPromotionsPerRun":1},
+            "dailyConsolidation":{"enabled":true},
         }))
         .unwrap(),
     ));
@@ -1882,7 +1883,8 @@ fn daily_consolidation_prunes_the_capture_workspace_and_expires_only_owned_memor
     let host = Arc::new(FakeHost::new(
         temp.path().join("state"),
         serde_json::from_value(json!({
-            "baseDbPath":base, "neo":{"enabled":true,"retention":{"days":90,"softMaxRecords":500}}
+            "baseDbPath":base, "neo":{"enabled":true,"retention":{"days":90,"softMaxRecords":500}},
+            "dailyConsolidation":{"enabled":true}
         }))
         .unwrap(),
     ));
@@ -3940,7 +3942,8 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     let host = Arc::new(FakeHost::new(
         temp.path().join("state"),
         serde_json::from_value(
-            json!({"baseDbPath":base,"neo":{"enabled":true},"schicht15":{"enabled":false},"merging":{"enabled":true}}),
+            json!({"baseDbPath":base,"neo":{"enabled":true},"schicht15":{"enabled":false},"merging":{"enabled":true},
+                "dailyConsolidation":{"enabled":true}}),
         )
         .unwrap(),
     ));
@@ -4172,7 +4175,8 @@ fn daily_compaction_preserves_proposal_bytes_when_another_selected_source_change
     let host = Arc::new(FakeHost::new(
         temp.path().join("state"),
         serde_json::from_value(
-            json!({"baseDbPath":base,"neo":{"enabled":false},"merging":{"enabled":true}}),
+            json!({"baseDbPath":base,"neo":{"enabled":false},"merging":{"enabled":true},
+                "dailyConsolidation":{"enabled":true}}),
         )
         .unwrap(),
     ));
@@ -4309,6 +4313,8 @@ fn origin_jobs_with(columns: &[&str]) -> OriginJobs {
     let config = json!({
         "baseDbPath": temp.path().join("db"),
         "neo": {"enabled": true},
+        "dailyConsolidation": {"enabled": true},
+        "merging": {"enabled": true},
         "reminders": {"deliveryMode": "webhook", "webhookUrl": "http://127.0.0.1:9/hook"},
         "skillMiner": {"enabled": true},
     });
@@ -4618,6 +4624,7 @@ fn legacy_route(columns: &[&str]) -> LegacyRoute {
             temp.path().join("state"),
             serde_json::from_value(json!({
                 "baseDbPath":base,"neo":{"enabled":true},
+                "dailyConsolidation":{"enabled":true},
                 "schicht15":{"enabled":true,"maxPromotionsPerRun":5},
                 "namespaces":namespaces,
             }))

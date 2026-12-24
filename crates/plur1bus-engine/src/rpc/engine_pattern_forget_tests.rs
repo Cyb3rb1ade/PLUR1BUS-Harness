@@ -51,6 +51,7 @@ impl Fixture {
             temp.path().join("state"),
             serde_json::from_value(json!({"baseDbPath":base,"neo":{"enabled":true},
                 "merging":{"enabled":true},"timezone":"UTC",
+                "continuityEngine":{"patternSurfacing":{"enabled":true}},
                 "dreaming":{"narrative":{"enabled":false}}}))
             .unwrap(),
         ));

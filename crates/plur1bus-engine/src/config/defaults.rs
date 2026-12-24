@@ -15,7 +15,12 @@ pub fn effective_config(raw: &Value) -> Result<Value, Vec<ConfigError>> {
 /// and still gets every default beside them: no unnamed switch turns on because another is wrong.
 pub(crate) fn with_manifest_defaults(raw: &Value) -> Value {
     let supplied = normalize(raw).unwrap_or_else(|_| raw.clone());
-    materialize(schema(), Some(&supplied)).embedded("root object is supplied")
+    let mut effective = materialize(schema(), Some(&supplied)).embedded("root object is supplied");
+    // The retired field has a manifest default and no place in the engine's type (`validate`).
+    if let Some(properties) = effective.as_object_mut() {
+        properties.remove("forgetThreshold");
+    }
+    effective
 }
 
 /// Return a private manifest-default configuration; changing it cannot alter later results.

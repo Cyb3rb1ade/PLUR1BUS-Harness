@@ -395,6 +395,11 @@ fn authorized_episode_rebuild_completes_through_the_attributed_core_port() {
     std::fs::create_dir(&workspace).unwrap();
     let workspace_key = format!("workspace-dir:v1:{}", workspace.display());
     let owner = harness_user_principal("episode-owner");
+    // The titles come from a model only when the user switched model work on.
+    let config = root.join("config.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    value["engine"]["merging"] = json!({"enabled":true});
+    std::fs::write(config, serde_json::to_vec(&value).unwrap()).unwrap();
     let directory = workspace.clone();
     let principal = json!({
         "agentId":"alpha","workspace":workspace_key,"user":owner,"channel":"telegram",

@@ -6,10 +6,10 @@
 //! composed separately as their runtime dependencies become available.
 //! Selecting a flat embedding seam never installs a fake memory pipeline.
 
-#[path = "engine_effective.rs"]
-mod engine_effective;
 #[path = "engine_capture.rs"]
 mod engine_capture;
+#[path = "engine_effective.rs"]
+mod engine_effective;
 #[path = "engine_jobs.rs"]
 mod engine_jobs;
 #[path = "engine_memory.rs"]
@@ -338,7 +338,9 @@ impl ProcessEngine {
         // manifest defaults. Embedding, stores and the mood keep the host's own answer above.
         let effective: Arc<dyn HostServices> =
             Arc::new(engine_effective::EffectiveHost::new(host.clone()));
-        let operations = Arc::new(crate::ops::context::OperationContext::new(effective.clone()));
+        let operations = Arc::new(crate::ops::context::OperationContext::new(
+            effective.clone(),
+        ));
         let scoped_jobs = base.as_ref().map_or_else(Vec::new, |base| {
             let scope = Arc::new(crate::jobs::lance_scope::LanceScope {
                 operations: operations.clone(),
@@ -1745,6 +1747,10 @@ mod capture_tests;
 #[cfg(test)]
 #[path = "engine_jobs_tests.rs"]
 mod jobs_tests;
+
+#[cfg(test)]
+#[path = "engine_effective_tests.rs"]
+mod effective_tests;
 
 #[cfg(test)]
 #[path = "engine_pattern_forget_tests.rs"]
