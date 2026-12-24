@@ -488,7 +488,7 @@ impl CaptureWorker for Ending {
     }
 }
 
-fn ending(worker: Ending, config: Value) -> (CaptureRuntime, Fixture) {
+fn ending(worker: Ending, config: &Value) -> (CaptureRuntime, Fixture) {
     // The fixture lends its turn and its directory; its own runtime stays idle.
     let fixture = fixture(false);
     let dir = fixture.dir.path();
@@ -496,7 +496,7 @@ fn ending(worker: Ending, config: Value) -> (CaptureRuntime, Fixture) {
     host.set_workspace("capture-agent", dir.join("workspace"));
     let queue = Arc::new(
         CaptureQueue::new(
-            RuntimeConfig::from_value(&config),
+            RuntimeConfig::from_value(config),
             Arc::new(PressureSnapshot::disabled),
         )
         .unwrap(),
@@ -505,6 +505,9 @@ fn ending(worker: Ending, config: Value) -> (CaptureRuntime, Fixture) {
     let runtime = CaptureRuntime::new(host, Arc::new(worker), queue, guard, false).unwrap();
     (runtime, fixture)
 }
+
+/// Builds the error an [`Ending`] worker fails with.
+type Failing = fn() -> EngineError;
 
 fn result_of(runtime: &CaptureRuntime, turn: TurnRecord) -> String {
     let handle = runtime.accept(turn, CaptureOptions::default()).unwrap();
@@ -518,7 +521,7 @@ fn cancelled(reason: CancelReason) -> Cancelled {
 #[test]
 fn a_worker_cut_off_by_cancellation_is_aborted_and_a_failure_stays_not_captured() {
     let not_captured = r#"{"stored":0,"skipped":1,"reason":"not_captured"}"#;
-    let cases: [(fn() -> EngineError, &str); 7] = [
+    let cases: [(Failing, &str); 7] = [
         (
             || EngineError::Cancelled(cancelled(CancelReason::Caller)),
             "aborted",
@@ -555,7 +558,7 @@ fn a_worker_cut_off_by_cancellation_is_aborted_and_a_failure_stays_not_captured(
             error: Some(error),
             block: Duration::ZERO,
         };
-        let (runtime, fixture) = ending(worker, json!({"pressureGateEnabled":false}));
+        let (runtime, fixture) = ending(worker, &json!({"pressureGateEnabled":false}));
         let expected = match reason {
             "aborted" => golden("aborted")[0].clone(),
             _ => not_captured.to_owned(),
@@ -575,7 +578,7 @@ fn a_capture_past_its_time_limit_is_aborted() {
         block: Duration::from_secs(2),
     };
     let config = json!({"pressureGateEnabled":false,"captureTimeoutMs":500});
-    let (runtime, fixture) = ending(worker, config);
+    let (runtime, fixture) = ending(worker, &config);
     assert_eq!(result_of(&runtime, fixture.turn()), golden("aborted")[0]);
     assert!(runtime.close(Duration::from_secs(10)));
 }
@@ -586,7 +589,7 @@ fn a_turn_cancelled_while_it_waits_for_its_own_replay_is_aborted() {
         error: None,
         block: Duration::from_secs(2),
     };
-    let (runtime, fixture) = ending(worker, json!({"pressureGateEnabled":false}));
+    let (runtime, fixture) = ending(worker, &json!({"pressureGateEnabled":false}));
     let first = runtime
         .accept(fixture.turn(), CaptureOptions::default())
         .unwrap();
