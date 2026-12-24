@@ -347,10 +347,11 @@ fn a_cut_off_turn_leaves_no_stamped_row() {
         let engine = cut_off(root, &chat.line(root), 1, true);
         assert_drained_once("terminal", root, &engine, &TERMINAL.line(root));
         assert_stored_in("terminal", root, TERMINAL);
-        // Cut off after its last row the turn is complete and keeps its chat.
+        // Cut off after its last row the turn is complete, is reported so, and keeps its chat.
         let scratch = plugin_scratch();
         let root = scratch.path();
-        let engine = cut_off(root, &chat.line(root), 2, true);
+        let engine = cut_off_reporting(root, &chat.line(root), 2, true, 2);
+        assert_stored_in("reported", root, chat);
         assert_drained_once("complete", root, &engine, &TERMINAL.line(root));
         assert_stored_in("complete", root, chat);
     }
@@ -365,7 +366,19 @@ fn a_long_message_on_a_plugin_table_drains_whole() {
             let case = format!("after {after} of {}, cancelled {cancelled}", whole.len());
             let scratch = plugin_scratch();
             let root = scratch.path();
-            let engine = cut_off(root, &GROUP.long_line(root), after, cancelled);
+            // As in `abort`: only a turn cancelled after its last row is reported as stored.
+            let reported = if cancelled && after == whole.len() {
+                after
+            } else {
+                0
+            };
+            let line = GROUP.long_line(root);
+            let engine = cut_off_reporting(root, &line, after, cancelled, reported);
+            if cancelled {
+                // What was reported is what is there: the rows of an unfinished turn are gone. A
+                // turn whose Core went away keeps them for its recovery.
+                assert_eq!(rows(root, "agent").len(), reported, "{case}");
+            }
             let redelivered = capture(&engine, GROUP.long_line(root));
             assert!(handled(&redelivered), "{case}: {redelivered}");
             assert_eq!(texts(root), whole, "{case}");
