@@ -137,8 +137,8 @@ pub(crate) fn search_canonical_with_cancel(
 }
 
 /// Promotion copies a card below `## {date} · {id}` as a block quote. Once the card is
-/// forgotten, only what was written below that quote remains. A registry that cannot be read
-/// withholds the copy.
+/// forgotten by any agent of the workspace, only what was written below that quote remains. A
+/// registry that cannot be read withholds the copy.
 fn without_forgotten_copy(
     mut chunk: Chunk,
     mask: &super::tombstone_mask::TombstoneMask,

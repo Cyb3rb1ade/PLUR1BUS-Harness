@@ -60,6 +60,11 @@ fn value_or(value: &TolerantJsonValue, key: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
+/// Whether `agent` can name a registry.
+pub(crate) fn is_registry_owner(agent: &str) -> bool {
+    safe_agent(agent)
+}
+
 fn safe_agent(agent: &str) -> bool {
     (1..=64).contains(&agent.len())
         && agent

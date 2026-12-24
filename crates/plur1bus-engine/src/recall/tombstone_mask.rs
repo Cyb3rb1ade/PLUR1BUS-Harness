@@ -8,10 +8,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::contract::{MemoryRow, StoreError};
-use crate::store::tombstone::TombstoneRegistry;
+use crate::store::tombstone::{is_registry_owner, TombstoneRegistry};
 
 type Resolved = Result<Arc<HashSet<String>>, StoreError>;
 
@@ -22,6 +22,8 @@ type Resolved = Result<Arc<HashSet<String>>, StoreError>;
 pub struct TombstoneMask {
     base: PathBuf,
     resolved: Arc<Mutex<HashMap<String, Resolved>>>,
+    /// Agents that have a registry, listed on first use.
+    owners: Arc<OnceLock<Result<Vec<String>, StoreError>>>,
 }
 
 impl TombstoneMask {
@@ -31,6 +33,7 @@ impl TombstoneMask {
         Self {
             base: base.to_owned(),
             resolved: Arc::default(),
+            owners: Arc::default(),
         }
     }
 
@@ -85,9 +88,53 @@ impl TombstoneMask {
         Self::new(&self.base)
     }
 
-    /// The same check for a card that only its ID names; the registry of `agent` decides.
+    /// Whether any registry blocks this card, for text that a workspace's agents share and
+    /// that names only the card. `agent` is asked even without a registry file of its own.
+    ///
+    /// # Errors
+    ///
+    /// No registry records the card and one of them, or their directory, cannot be read.
     pub(crate) fn masks_card(&self, id: &str, agent: &str) -> Result<bool, StoreError> {
-        self.masks_id(id, agent, "")
+        let owners = self.owners.get_or_init(|| self.registry_owners()).as_ref();
+        let mut unread = owners.err().cloned();
+        for owner in std::iter::once(agent).chain(owners.into_iter().flatten().map(String::as_str))
+        {
+            match self.blocked(owner) {
+                Ok(blocked) if blocked.contains(id) => return Ok(true),
+                Ok(_) => {}
+                Err(error) => unread = Some(error),
+            }
+        }
+        unread.map_or(Ok(false), Err)
+    }
+
+    fn registry_owners(&self) -> Result<Vec<String>, StoreError> {
+        let directory = self
+            .base
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("_tombstones");
+        let entries = match std::fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(StoreError::Unavailable),
+        };
+        let mut owners = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|_| StoreError::Unavailable)?.path();
+            // Lock files and names that no writer can produce are not registries.
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+            {
+                if let Some(owner) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    if is_registry_owner(owner) {
+                        owners.push(owner.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(owners)
     }
 
     pub(crate) fn base(&self) -> &Path {
