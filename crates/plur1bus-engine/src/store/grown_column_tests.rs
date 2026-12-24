@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, reason = "fixture assertions")]
+#![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 
 #[allow(
     clippy::duplicate_mod,

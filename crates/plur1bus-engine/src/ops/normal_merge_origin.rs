@@ -74,7 +74,7 @@ impl NormalMergeOrigin {
         ctx: &RequestContext,
         config: &Value,
         dirs: (&TrustedDirectory, &TrustedDirectory),
-        store: &crate::store::Store,
+        store: &Store,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         if !matches!(self.version, 1 | 2)
