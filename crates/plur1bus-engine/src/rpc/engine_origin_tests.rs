@@ -1725,6 +1725,8 @@ fn the_wider_merge_leaves_the_knowledge_part_alone() {
         let mut config = weighting(mode);
         config["recall"]["maxPromptMemories"] = json!(2);
         config["recall"]["canonicalMinScore"] = json!(0.0);
+        // The budget would cut the sections to the same number afterwards.
+        config["recall"]["adaptiveBudget"] = json!({"enabled":false});
         let fixture = plugin(&config, &CASES[..2]);
         let memory = fixture.root.join("workspace/memory");
         fs::create_dir(&memory).unwrap();
