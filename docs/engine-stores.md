@@ -2699,8 +2699,10 @@ another owner wait here because of this owner's retained work.
 Neo attempt counts. A binding's attempt count
 (`<neoRoot>/.native-recovery-attempts/`) is cleared when its plans are recovered
 or closed, and also when its owner's own journal write replays a prepared plan
-live and when a new plan is written for the binding. A count never outlives the
-plan it was counted for, so a later kill of the same binding starts at zero. A
+live and when a new plan is written for the binding. The file also names the
+content of the plan it was counted for: if it could not be removed, the next plan
+does not inherit it. A count never outlives the plan it was counted for, so a
+later kill of the same binding starts at zero. A
 count that cannot be read allows exactly one more attempt (it stands for the
 bound minus one): the plans are neither closed without an attempt nor retried
 without bound. The inventory's bound of 50 000 scanned entries holds per

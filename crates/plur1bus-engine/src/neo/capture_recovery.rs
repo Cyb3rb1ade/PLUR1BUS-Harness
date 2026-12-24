@@ -5,7 +5,7 @@ use crate::neo::{
     derived_fields::{field, validate_object},
 };
 use crate::text::json::parse_json;
-use std::fs;
+use std::{collections::BTreeMap, fs};
 const MAX_CALLERS: usize = 512;
 
 fn pending_kind(name: &str) -> Result<Option<&'static str>, StoreError> {
@@ -82,8 +82,18 @@ pub(in crate::neo) struct PendingPlans {
     /// When the oldest plan file that holds content was written (its modification time,
     /// milliseconds since the epoch); None when no such time could be read.
     pub written_ms: Option<i64>,
+    /// The plan files that hold content, by name, each with the digest of its bytes.
+    pub contents: BTreeMap<String, String>,
 }
 impl PendingPlans {
+    /// Which plans these are: attempts are counted for this content, not for the binding.
+    fn identity(&self) -> String {
+        let mut hash = Sha256::new();
+        for (name, content) in &self.contents {
+            hash.update(format!("{name}/{content}\n").as_bytes());
+        }
+        format!("{:x}", hash.finalize())
+    }
     /// Keep the oldest modification time among the plan files that hold content.
     fn note_written(&mut self, at: Option<i64>) {
         self.written_ms = match (self.written_ms, at) {
@@ -207,17 +217,17 @@ impl CaptureJournal {
                             files: Vec::new(),
                             caller: None,
                             written_ms: None,
+                            contents: BTreeMap::new(),
                         });
                         found.len() - 1
                     }
                 };
-                if caller.is_some() {
+                if let Some((caller, content)) = caller {
                     found[index].note_written(modified_ms(&directory, &filename));
+                    found[index].contents.insert(filename.clone(), content);
+                    found[index].caller.get_or_insert(caller);
                 }
                 found[index].files.push(filename);
-                if found[index].caller.is_none() {
-                    found[index].caller = caller;
-                }
             }
             // A binding without a caller has only settled plan files: a capture plan
             // without rows, or an episode or embedding file whose plan is null. It holds no
@@ -253,6 +263,7 @@ impl CaptureJournal {
             files: Vec::new(),
             caller: None,
             written_ms: None,
+            contents: BTreeMap::new(),
         };
         for prefix in PLAN_PREFIXES {
             let filename = format!("{prefix}{digest}.json");
@@ -263,13 +274,12 @@ impl CaptureJournal {
             }
             match self.plan_caller(&directory, &filename, prefix, cancel) {
                 Ok(caller) => {
-                    if caller.is_some() {
+                    if let Some((caller, content)) = caller {
                         plans.note_written(modified_ms(&directory, &filename));
+                        plans.contents.insert(filename.clone(), content);
+                        plans.caller.get_or_insert(caller);
                     }
                     plans.files.push(filename);
-                    if plans.caller.is_none() {
-                        plans.caller = caller;
-                    }
                 }
                 Err(EngineError::Cancelled(cancelled)) => {
                     return Err(EngineError::Cancelled(cancelled))
@@ -302,21 +312,26 @@ impl CaptureJournal {
             .ok_or(StoreError::Corrupt)?;
         Ok(Some(format!("{}/{digest}", binding.layout.canonical)))
     }
-    /// The caller and ownership stored in one plan file; None for a settled (empty) plan.
+    /// The caller and ownership stored in one plan file, and the digest of the file; None for
+    /// a settled (empty) plan.
     fn plan_caller(
         &self,
         directory: &TrustedDirectory,
         filename: &str,
         prefix: &str,
         cancel: &Cancel,
-    ) -> Result<Option<(Caller, Json)>, EngineError> {
+    ) -> Result<Option<((Caller, Json), String)>, EngineError> {
         let bytes = journal_io::bytes(directory, filename, cancel)?.ok_or(StoreError::Corrupt)?;
         let value = parse_json(std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?)
             .map_err(|_| StoreError::Corrupt)?;
         let Some(caller) = active_caller(&value, prefix != "native-capture-pending-")? else {
             return Ok(None);
         };
-        Ok(Some((caller, field(&value, "ownership")?.clone())))
+        let ownership = field(&value, "ownership")?.clone();
+        Ok(Some((
+            (caller, ownership),
+            format!("{:x}", Sha256::digest(&bytes)),
+        )))
     }
     /// Check one binding's plans against the current host, policy and binding. Host and
     /// store errors are returned for classification; refusals are assessments.
@@ -486,7 +501,9 @@ impl CaptureJournal {
     }
     /// The durable recovery attempt count of a binding's plans (RE-D159): `change > 0` counts
     /// one before an attempt starts, `change < 0` gives one back (maintenance), `0` clears it.
-    /// Returns the attempts made before this call.
+    /// Returns the attempts made before this call. The file belongs to the binding and names
+    /// the plan content it was counted for: a count that stayed behind, because its removal
+    /// failed, is no count of the next plan. Plans that change are plans that made progress.
     pub(in crate::neo) fn note_plan_attempt(
         &self,
         plans: &PendingPlans,
@@ -494,16 +511,20 @@ impl CaptureJournal {
     ) -> Result<u32, EngineError> {
         let dir = self.root.create_child(ATTEMPTS)?;
         let name = attempts_file(&plans.canonical, &plans.digest);
+        let plan = plans.identity();
         let before = match journal_io::bytes(&dir, &name, &Cancel::never())? {
             None => 0,
-            // A count that cannot be read allows exactly one more attempt (RE-D162 / m1):
-            // it stands for the bound minus one, so this attempt runs and writes the bound.
-            // Neither "exhausted at once" nor "counted from zero again".
-            Some(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .and_then(|value| value["attempts"].as_u64())
-                .and_then(|value| u32::try_from(value).ok())
-                .unwrap_or(crate::capture::failure::MAX_RECOVERY_ATTEMPTS - 1),
+            Some(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                Ok(count) if count.is_object() && count["plan"] != plan.as_str() => 0,
+                // A count that cannot be read allows exactly one more attempt (RE-D162 / m1):
+                // it stands for the bound minus one, so this attempt runs and writes the
+                // bound. Neither "exhausted at once" nor "counted from zero again".
+                count => count
+                    .ok()
+                    .and_then(|count| count["attempts"].as_u64())
+                    .and_then(|count| u32::try_from(count).ok())
+                    .unwrap_or(crate::capture::failure::MAX_RECOVERY_ATTEMPTS - 1),
+            },
         };
         let after = if change == 0 {
             match dir.remove_file(&name) {
@@ -520,14 +541,17 @@ impl CaptureJournal {
         };
         crate::store::state_file::StateFile::store(
             &dir.path().join(&name),
-            &object(vec![("attempts", Json::Number(after.to_string()))]),
+            &object(vec![
+                ("attempts", Json::Number(after.to_string())),
+                ("plan", text(&plan)),
+            ]),
         )?;
         Ok(before)
     }
     /// Forget a binding's attempt count (RE-D162 / m1): after its owner's own successful
     /// live replay, and when a new plan is written for it. A count never outlives the plan
-    /// it was counted for. Creates nothing; a failure leaves the count, which only brings
-    /// the bound closer.
+    /// it was counted for. Creates nothing; a failure leaves a count that no other plan takes
+    /// for its own ([`Self::note_plan_attempt`]).
     pub(in crate::neo) fn forget_attempts(&self, canonical: &str, digest: &str) {
         let Ok(Some(dir)) = optional(self.root.open_child(ATTEMPTS)) else {
             return;
@@ -660,12 +684,13 @@ mod tests {
     #[test]
     fn an_unreadable_attempt_count_allows_exactly_one_more_attempt() {
         let (root, journal) = journal();
-        let plans = PendingPlans {
+        let mut plans = PendingPlans {
             canonical: "workspace".into(),
             digest: "d".repeat(64),
             files: Vec::new(),
             caller: None,
             written_ms: None,
+            contents: BTreeMap::from([("plan".into(), "one".into())]),
         };
         let bound = crate::capture::failure::MAX_RECOVERY_ATTEMPTS;
         assert_eq!(journal.note_plan_attempt(&plans, 1).unwrap(), 0);
@@ -680,6 +705,13 @@ mod tests {
         // One more attempt: fewer than the bound were made before it, the bound after it.
         assert_eq!(journal.note_plan_attempt(&plans, 1).unwrap(), bound - 1);
         assert_eq!(journal.note_plan_attempt(&plans, 1).unwrap(), bound);
+        // Another plan of the binding starts from zero, whatever stayed behind; so does one
+        // whose count was written before counts named their plan.
+        plans.contents.insert("plan".into(), "two".into());
+        assert_eq!(journal.note_plan_attempt(&plans, 1).unwrap(), 0);
+        assert_eq!(journal.note_plan_attempt(&plans, 1).unwrap(), 1);
+        fs::write(&file, br#"{"attempts":4}"#).unwrap();
+        assert_eq!(journal.note_plan_attempt(&plans, 1).unwrap(), 0);
         journal.forget_attempts(&plans.canonical, &plans.digest);
         assert!(!file.exists());
         assert_eq!(journal.note_plan_attempt(&plans, 1).unwrap(), 0);
