@@ -8,9 +8,11 @@
 //! after a rename are left out: a lost rename brings back the previous version, which the
 //! plans and derived-file checks already handle. Before the attempt returns, [`Capture::finish`]
 //! makes the source journals durable with one full sync of the last one written (the drive
-//! cache flush covers every barrier before it) and one full sync of each directory in which
-//! a source file was created. An attempt that wrote no source (Neo switched off) ends with
-//! one full sync of the last file it did write. Files written on other threads keep their
+//! cache flush covers every barrier before it) and one full sync of each directory whose
+//! entries are not known to be durable: a source file was created in it and no full sync has
+//! succeeded since, or this process has not synced it yet, whatever its predecessor left. An
+//! attempt that wrote no source (Neo switched off) ends with one full sync of the last file
+//! it did write. Files written on other threads keep their
 //! full syncs; Lance rows are not synced here, inside a scope or outside.
 use std::{
     cell::RefCell,
@@ -34,6 +36,7 @@ struct Scope {
     last_source: Option<(PathBuf, File)>,
     /// The last file of any kind, for an attempt without a source.
     last_file: Option<(PathBuf, File)>,
+    #[cfg(unix)]
     directories: Vec<(PathBuf, File)>,
     /// Work that hears whether the scope's sources became durable (RS1c, R-CAP-8).
     after: Vec<After>,
@@ -115,8 +118,51 @@ pub(crate) fn sync_existing(path: &Path) -> io::Result<()> {
     sync_file(&file, path, Kind::Replace, "atomic-file")
 }
 
+/// Per source directory how many creations this process saw, and how many of them its last
+/// full sync covered. A directory it has not met yet counts as one creation: a predecessor
+/// may have died, or failed to sync, after creating a file.
+#[cfg(unix)]
+static ENTRIES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (u64, u64)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(unix)]
+fn with_entries<T>(path: &Path, action: impl FnOnce(&mut (u64, u64)) -> T) -> T {
+    let mut entries = ENTRIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    action(entries.entry(path.to_path_buf()).or_insert((1, 0)))
+}
+
+/// An entry was created in this directory. Said at once, so that it stays owed however the
+/// attempt that created it ends, until a full sync of the directory succeeded.
+pub(crate) fn entry_created(path: &Path) {
+    #[cfg(unix)]
+    with_entries(path, |(created, _)| *created += 1);
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Whether a full sync of this directory is owed before a capture may answer.
+#[cfg(unix)]
+pub(crate) fn entries_owed(path: &Path) -> bool {
+    with_entries(path, |(created, synced)| synced < created)
+}
+
+/// One full sync of a directory's entries. What is created meanwhile stays owed.
+#[cfg(unix)]
+fn sync_entries(directory: &File, path: &Path, probe: &'static str) -> io::Result<()> {
+    let covered = with_entries(path, |(created, _)| *created);
+    directory.sync_all()?;
+    #[cfg(test)]
+    super::durability_probe::record(path, probe);
+    #[cfg(not(test))]
+    let _ = probe;
+    with_entries(path, |(_, synced)| *synced = covered.max(*synced));
+    Ok(())
+}
+
 /// Sync a directory's entries: a full sync outside a capture scope. Inside, only a
-/// directory that received a new source file is synced, once, by [`Capture::finish`].
+/// directory that owes one ([`entries_owed`]) is synced, once, by [`Capture::finish`].
 /// Unix only: Windows has no directory sync, as before RS1b.
 #[cfg(unix)]
 pub(crate) fn sync_directory(
@@ -125,12 +171,15 @@ pub(crate) fn sync_directory(
     created_source: bool,
     probe: &'static str,
 ) -> io::Result<()> {
+    if created_source {
+        entry_created(path);
+    }
     let deferred = SCOPE.with(|scope| -> io::Result<bool> {
         let mut scope = scope.borrow_mut();
         let Some(scope) = scope.as_mut() else {
             return Ok(false);
         };
-        if created_source && !scope.directories.iter().any(|(known, _)| known == path) {
+        if entries_owed(path) && !scope.directories.iter().any(|(known, _)| known == path) {
             scope
                 .directories
                 .push((path.to_path_buf(), directory.try_clone()?));
@@ -140,12 +189,7 @@ pub(crate) fn sync_directory(
     if deferred {
         return Ok(());
     }
-    directory.sync_all()?;
-    #[cfg(test)]
-    super::durability_probe::record(path, probe);
-    #[cfg(not(test))]
-    let _ = probe;
-    Ok(())
+    sync_entries(directory, path, probe)
 }
 
 /// The durability scope of one capture attempt on this thread. A nested scope is inert.
@@ -170,8 +214,8 @@ impl Capture {
     }
 
     /// Make the attempt durable: one full sync of the last source file (of the last file
-    /// written if there was no source) and one of each directory that received a new source
-    /// file. Nothing written, nothing synced. Ends the scope.
+    /// written if there was no source) and one of each source directory that owes one.
+    /// Nothing written, nothing synced. Ends the scope.
     pub(crate) fn finish(mut self) -> io::Result<()> {
         if !self.owner {
             return Ok(());
@@ -199,14 +243,11 @@ impl Capture {
             #[cfg(not(test))]
             let _ = path;
         }
+        #[cfg(unix)]
         for (path, directory) in &scope.directories {
-            directory.sync_all()?;
+            sync_entries(directory, path, "full-directory")?;
             #[cfg(test)]
             abort_point();
-            #[cfg(test)]
-            super::durability_probe::record(path, "full-directory");
-            #[cfg(not(test))]
-            let _ = path;
         }
         Ok(())
     }

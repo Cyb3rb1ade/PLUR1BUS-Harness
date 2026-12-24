@@ -96,13 +96,15 @@ pub trait CaptureWorker: Send + Sync {
     ) {
     }
 
-    /// Whether a full sync is owed before a turn of this agent may be called a duplicate.
+    /// Whether any workspace of this agent is known to owe a full sync, or none is known to
+    /// have had one. Decides for a duplicate whose caller has no identity.
     fn owes_sync(&self, _agent: &str) -> bool {
         false
     }
 
-    /// Pay it: make this caller's earlier captures durable, the agent's replay file `wal`
-    /// among them. An error leaves it owed.
+    /// Before a turn is called a duplicate: make this caller's earlier captures durable, the
+    /// agent's replay file `wal` among them, unless they are known to be. An error leaves it
+    /// owed.
     fn pay_sync(
         &self,
         _context: &RequestContext,
@@ -809,8 +811,10 @@ fn execute(
     )?;
     // "Duplicate" tells the caller that the turn is kept. Its first delivery may have ended
     // with a full sync that failed, or in a process that never got that far; the same full
-    // sync is then made up for first. Only then is the caller's identity needed here.
-    if result.reason.as_deref() == Some(DUPLICATE_TURN) && inner.worker.owes_sync(&replay_agent) {
+    // sync is then made up for first. What is owed depends on the workspace, so the caller's
+    // identity is needed; no other turn of the agent waits for it behind this one.
+    if result.reason.as_deref() == Some(DUPLICATE_TURN) {
+        ticket.release();
         let answered = match known.take() {
             Some(result) => Some(result),
             None => await_lookup(inner, &admission, cancel, inner.queue.capture_timeout()),
@@ -818,9 +822,16 @@ fn execute(
         let Some(context) = answered else {
             return Ok(unanswered(inner, cancel));
         };
+        let context = match context {
+            Ok(context) => context,
+            // No identity, for example because the caller names a workspace the agent has
+            // left: only what is known of the agent can decide.
+            Err(error) if inner.worker.owes_sync(&replay_agent) => return Err(error),
+            Err(_) => return Ok(result),
+        };
         if let Err(error) = inner
             .worker
-            .pay_sync(&context?, &inner.replay.path(&replay_agent))
+            .pay_sync(&context, &inner.replay.path(&replay_agent))
         {
             StandardCaptureLog.record(SafeCaptureLog::from_error(
                 CaptureLogStage::ReplayState,

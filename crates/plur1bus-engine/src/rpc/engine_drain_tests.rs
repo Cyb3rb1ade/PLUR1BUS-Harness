@@ -924,3 +924,42 @@ fn a_drain_job_waits_for_another_drain_or_says_that_it_was_left_out() {
     drain_lane::gate(&base(root), None);
     engine.close(None).unwrap();
 }
+
+/// Warm-up and the recall comparison read the same vectors as a recall and wait for the
+/// capture's drain as well.
+#[test]
+fn warm_up_and_comparison_wait_for_the_drain_too() {
+    for reader in ["warm-up", "comparison"] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let engine = open(drain_host(root));
+        drain_lane::set_patience(&base(root), Duration::from_secs(60));
+        drain_lane::gate(&base(root), Some(false));
+        let turn = about(root, "agent", "owner-a", reader);
+        assert_eq!(capture(&engine, turn)["stored"], 2, "{reader}");
+        assert!(!pending(root).is_empty(), "{reader}");
+        let release = base(root);
+        let releaser = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drain_lane::gate(&release, None);
+        });
+        let budget = json!({"softMs":30_000,"hardMs":60_000});
+        let mut params = recall_params(root, Some(budget));
+        if reader == "warm-up" {
+            params["query"]["warmOnly"] = json!(true);
+            let recalled = recall(&engine, &params);
+            assert!(drain_phase(&recalled, "completed").is_some(), "{recalled}");
+        } else {
+            let query = serde_json::from_value(params["query"].clone()).unwrap();
+            let options = serde_json::from_value(params["options"].clone()).unwrap();
+            engine
+                .compare_recall(&query, &options, &Cancel::never())
+                .unwrap();
+        }
+        // Read after the drain: nothing of it is pending any more.
+        let left = pending(root);
+        releaser.join().unwrap();
+        assert!(left.is_empty(), "{reader}: {left:?}");
+        engine.close(None).unwrap();
+    }
+}

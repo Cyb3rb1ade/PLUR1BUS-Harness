@@ -77,6 +77,9 @@ impl TrustedDirectory {
         }
         cancel.check()?;
         if present < suffix.len() {
+            if current == 0 {
+                super::super::durability::entry_created(self.path());
+            }
             file.write_at_end(&suffix[present..])?;
         }
         // Even a complete suffix may come from a process killed between write and fsync.
@@ -105,6 +108,29 @@ impl TrustedDirectory {
         file.sync_contents()?;
         file.sync_parent()?;
         file.check()
+    }
+
+    /// Sync an existing ordinary file that an earlier capture wrote. Nothing is read out or
+    /// written, so neither its permissions to write nor a second name of it matter: both
+    /// refuse an append, not the promise about what is already in it.
+    pub(crate) fn sync_existing_file(&self, name: &str) -> Result<(), StoreError> {
+        self.assert_unchanged()?;
+        let Some(file) = open_to_sync(self, name)? else {
+            return Ok(());
+        };
+        let (synced, _) = identity_and_links(&file)?;
+        super::super::durability::sync_file(
+            &file,
+            &self.path().join(name),
+            super::super::durability::Kind::Source,
+            "append-file",
+        )?;
+        // The name still leads to the file that was synced.
+        self.assert_unchanged()?;
+        if identity_and_links(&self.open_file(name)?)?.0 != synced {
+            return Err(StoreError::UntrustedPath);
+        }
+        Ok(())
     }
 
     /// Publish separately synced JSONL files with one final directory sync. The caller
@@ -308,7 +334,11 @@ impl<'a> AppendFile<'a> {
         self.check()?;
         let mut record = Vec::with_capacity(line.len() + 2);
         let length = self.file.metadata()?.len();
-        self.created |= length == 0;
+        if length == 0 && !self.created {
+            self.created = true;
+            // Said before the write: the next append sees a file that is not new.
+            super::super::durability::entry_created(self.directory.path());
+        }
         if length > 0 {
             self.file.seek(SeekFrom::End(-1))?;
             let mut last = [0];
@@ -398,6 +428,27 @@ fn open_child(directory: &TrustedDirectory, name: &str, create: bool) -> Result<
         return Err(StoreError::UntrustedPath);
     }
     Ok(file)
+}
+/// A handle for [`TrustedDirectory::sync_existing_file`]; `None` leaves the file out.
+#[cfg(unix)]
+fn open_to_sync(directory: &TrustedDirectory, name: &str) -> Result<Option<File>, StoreError> {
+    directory.open_file(name).map(Some)
+}
+/// Windows flushes through a handle with write access only, which a read-only file refuses.
+/// Every append there was flushed by the append itself, before its turn was settled, so such
+/// a file owes nothing; the replay file is still synced.
+#[cfg(windows)]
+fn open_to_sync(directory: &TrustedDirectory, name: &str) -> Result<Option<File>, StoreError> {
+    match open_child(directory, name, false) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) => {
+            let file = directory.open_file(name)?;
+            if file.metadata()?.permissions().readonly() {
+                return Ok(None);
+            }
+            Err(error)
+        }
+    }
 }
 pub(crate) fn identity(file: &File) -> Result<(u64, u64), StoreError> {
     let (identity, links) = identity_and_links(file)?;

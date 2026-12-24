@@ -212,25 +212,25 @@ impl CaptureJournal {
             file: format!("native-capture-pending-{digest}.json"),
         })
     }
-    /// Make what earlier captures wrote for this caller's workspace durable: every source
+    /// Make what earlier captures wrote for the workspace with this key durable: every source
     /// journal there is, and the directory that names them. Runs inside the caller's
     /// durability scope, whose end is the one full sync. Neither host nor policy is asked:
-    /// nothing is read out or written.
-    pub(in crate::neo) fn sync_sources(&self, context: &RequestContext) -> Result<(), StoreError> {
-        if context.workspace_key.is_empty() {
+    /// nothing is read out or written, and no file has to be writable.
+    pub(in crate::neo) fn sync_sources(&self, workspace: &str) -> Result<(), StoreError> {
+        if workspace.is_empty() {
             return Ok(());
         }
         self.root.assert_unchanged()?;
         let Some(parent) = optional(self.root.open_child("workspaces"))? else {
             return Ok(());
         };
-        let layout = Layout::for_key(&context.workspace_key);
+        let layout = Layout::for_key(workspace);
         let Some(directory) = optional(parent.open_child(&layout.canonical))? else {
             return Ok(());
         };
         let mut found = false;
         for file in FILES {
-            match directory.sync_file_durable(file) {
+            match directory.sync_existing_file(file) {
                 Ok(()) => found = true,
                 Err(StoreError::Io {
                     kind: std::io::ErrorKind::NotFound,
@@ -246,11 +246,14 @@ impl CaptureJournal {
         create: bool,
     ) -> Result<Option<TrustedDirectory>, StoreError> {
         if create {
-            return Ok(Some(
-                self.root
-                    .create_child("workspaces")?
-                    .create_child(&binding.layout.canonical)?,
-            ));
+            let parent = self.root.create_child("workspaces")?;
+            let directory = parent.create_child(&binding.layout.canonical)?;
+            // What a capture finds here may be new and still owe its sync, and a workspace's
+            // own directory is such an entry too. (`workspaces` itself is created once per
+            // installation; its entry is not synced on its own.)
+            parent.settle_entries()?;
+            directory.settle_entries()?;
+            return Ok(Some(directory));
         }
         let Some(parent) = optional(self.root.open_child("workspaces"))? else {
             return Ok(None);
