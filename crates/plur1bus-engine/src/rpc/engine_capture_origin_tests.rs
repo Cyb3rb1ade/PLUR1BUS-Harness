@@ -834,3 +834,5 @@ fn a_reminder_names_its_chat() {
 mod duplicates;
 #[path = "engine_handover_tests.rs"]
 mod handover;
+#[path = "engine_reminder_tests.rs"]
+mod reminders;

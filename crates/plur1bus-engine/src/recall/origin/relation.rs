@@ -192,6 +192,11 @@ impl RowOrigin {
             && (self.chat.kind() != ChatKind::Direct || self.chat.has_account())
     }
 
+    /// Whether the row was certainly made in a direct chat, which one person has with the agent.
+    pub(crate) fn certainly_direct(&self) -> bool {
+        self.certain() && self.chat.kind() == ChatKind::Direct
+    }
+
     /// Whether the two columns disagree on direct versus group. The plugin's backfill allows `dm` with
     /// `direct` and `group` with `group` or `channel`; a missing origin contradicts nothing.
     fn contradicts(&self) -> bool {

@@ -49,8 +49,8 @@ impl CardOrigin {
         origin_word(self.kind)
     }
 
-    #[cfg(test)]
-    pub(super) fn session_key(&self) -> &str {
+    /// The key of the chat as its cards store it; empty where the chat is not known.
+    pub(crate) fn session_key(&self) -> &str {
         &self.session_key
     }
 

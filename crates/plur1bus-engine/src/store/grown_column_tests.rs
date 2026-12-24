@@ -160,7 +160,7 @@ fn compare_and_write_operations_find_their_row_on_every_grown_form() {
         let archived = store.archive_gc_row(&scope, &get(52));
         assert_eq!(archived, Ok(1), "{stage} archive");
         store
-            .reminders_for_recall(&scope, 1_900_000_000_000)
+            .reminders_for_recall(&scope, None, 1_900_000_000_000)
             .unwrap();
         store.stale_criticals(&scope, 1_900_000_000_000).unwrap();
         store.purge_expired(1_900_000_000_000).unwrap();

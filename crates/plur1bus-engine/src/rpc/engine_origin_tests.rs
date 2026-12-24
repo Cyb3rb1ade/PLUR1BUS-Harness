@@ -679,9 +679,10 @@ fn withheld_text_reaches_neither_the_reranker_nor_the_trace() {
     }
 }
 
-/// The reminder block and the private knowledge of a recall show card text as well.
+/// The private knowledge of a recall shows card text as well and is asked about. A reminder of the person who
+/// asks is not: it is shown to them alone, wherever they made it.
 #[test]
-fn reminders_and_private_knowledge_follow_the_same_check() {
+fn private_knowledge_follows_the_check_and_an_own_reminder_does_not() {
     let owner = harness_user_principal("alpha");
     let scope = std::cell::RefCell::new(String::new());
     let cards = [CASES[0], CASES[2]];
@@ -739,10 +740,16 @@ fn reminders_and_private_knowledge_follow_the_same_check() {
         let result = without_read_lock(|| fixture.call("engine.recall", &request)).unwrap();
         let reminder = block(&result, "reminder")["text"].as_str().unwrap();
         assert!(reminder.contains("Own orchard note"), "{result}");
-        assert_eq!(
+        assert!(
             reminder.contains("Sealed cellar note"),
+            "{mode}: {reminder}"
+        );
+        // The exemption is the block's alone: the card beside it stays held back.
+        let memories = block(&result, "memories")["text"].as_str().unwrap();
+        assert_eq!(
+            memories.contains("Sealed cellar note"),
             expected,
-            "{reminder}"
+            "{mode}: {memories}"
         );
         let wire = result.to_string();
         assert!(wire.contains("Orchard section"), "{wire}");
@@ -1346,37 +1353,44 @@ fn unreadable_columns_keep_back_what_stands_beside_the_search() {
         let result =
             without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
         let wire = result.to_string();
+        // Such a table ends the whole recall, own reminders included.
         assert_eq!(wire.contains("Own orchard note"), readable, "{wire}");
         assert_eq!(wire.contains("Section 1."), readable, "{wire}");
     }
 }
 
-/// A reminder the scope, the owner check or the deletion mask refuses is not asked about (R3).
+/// The reminder block shows what the scope, the owner check and the deletion mask let through, and the
+/// origin check neither judges nor counts any of it.
 #[test]
-fn a_refused_reminder_is_neither_judged_nor_counted() {
-    let fixture = plugin(&weighting("active"), &CASES[..3]);
-    bind_reminders_and_knowledge(&fixture, &CASES[..3], &|number, row| {
-        if number == 3 {
-            row.stored_by = "someone-else".into();
-        }
-        row.text = format!("Reminder {number}");
-        // Out of the search: only the reminder block looks at them.
-        for value in &mut row.vector {
-            *value *= -9.;
-        }
-    });
-    reports::take();
-    let result = without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
-    let block = block(&result, "reminder")["text"].as_str().unwrap();
-    assert!(block.contains("Reminder 1"), "{block}");
+fn a_reminder_is_neither_judged_nor_counted() {
+    let asked = |due: bool| {
+        let fixture = plugin(&weighting("active"), &CASES[..3]);
+        bind_reminders_and_knowledge(&fixture, &CASES[..3], &|number, row| {
+            if number == 3 {
+                row.stored_by = "someone-else".into();
+            }
+            if !due {
+                row.remind_at = 4_000_000_000_000_i64.into();
+            }
+            row.text = format!("Reminder {number}");
+            for value in &mut row.vector {
+                *value *= -9.;
+            }
+        });
+        reports::take();
+        let result =
+            without_read_lock(|| fixture.call("engine.recall", &fixture.direct())).unwrap();
+        let block = block(&result, "reminder")["text"].as_str().unwrap();
+        (block.to_owned(), reports::take())
+    };
+    let (block, lines) = asked(true);
     assert!(
-        !block.contains("Reminder 2") && !block.contains("Reminder 3"),
+        block.contains("Reminder 1") && block.contains("Reminder 2"),
         "{block}"
     );
-    let lines = reports::take();
-    // Card 2 lost its judgment with its text and is counted; card 3 is not.
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains(" private=0 unjudged=1 "), "{lines:?}");
+    assert!(!block.contains("Reminder 3"), "{block}");
+    // What the search and the private knowledge ask about is the same without a due reminder.
+    assert_eq!(asked(false), (String::new(), lines));
 }
 
 /// Bind `cards` to the asking person as pending reminders and as sources of private knowledge.
