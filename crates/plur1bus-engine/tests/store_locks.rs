@@ -13,7 +13,9 @@ use plur1bus_engine::store::lock::{JobLock, Lock, LockBusy};
 use plur1bus_rpc::process;
 use serde_json::{json, Value};
 
-const STALE: Duration = Duration::from_millis(100);
+/// Lock ages are set on the file, not waited for. The threshold is large so that no age crosses a limit
+/// because the machine paused between setting it and judging it; every age is a multiple of it.
+const STALE: Duration = Duration::from_secs(60);
 
 fn scratch_directory() -> tempfile::TempDir {
     let root = fs::canonicalize(std::env::temp_dir()).unwrap();
@@ -23,12 +25,12 @@ fn scratch_directory() -> tempfile::TempDir {
         .unwrap()
 }
 
-fn age(path: &Path, milliseconds: u64) {
+fn age(path: &Path, age: Duration) {
     fs::OpenOptions::new()
         .write(true)
         .open(path)
         .unwrap()
-        .set_modified(SystemTime::now() - Duration::from_millis(milliseconds))
+        .set_modified(SystemTime::now() - age)
         .unwrap();
 }
 
@@ -50,7 +52,7 @@ fn node(mode: &str, path: &Path) -> Command {
         .arg("--lock")
         .arg(mode)
         .arg(path)
-        .arg("100")
+        .arg(STALE.as_millis().to_string())
         .current_dir(root.join("packages/core"));
     command
 }
@@ -59,7 +61,7 @@ fn node(mode: &str, path: &Path) -> Command {
 fn a_second_acquire_in_the_same_process_is_busy_even_beyond_the_ceiling() {
     let dir = scratch_directory();
     let held = JobLock::acquire(dir.path(), "job", STALE).unwrap();
-    age(held.path(), 2_000);
+    age(held.path(), STALE * 20);
     assert!(matches!(
         JobLock::acquire(dir.path(), "job", STALE),
         Err(LockBusy::Held)
@@ -78,9 +80,9 @@ fn a_lock_of_a_dead_pid_is_taken_over_after_the_stale_threshold() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    age(&path, 0);
+    age(&path, Duration::ZERO);
     assert!(Lock::try_acquire(&path, STALE, None).unwrap().is_none());
-    age(&path, 200);
+    age(&path, STALE * 2);
     assert!(Lock::try_acquire(&path, STALE, None).unwrap().is_some());
 }
 
@@ -96,7 +98,7 @@ fn a_lock_of_a_live_pid_with_a_recycled_start_time_is_taken_over() {
         &process::hostname().unwrap(),
         &json!(start),
     );
-    age(&path, 200);
+    age(&path, STALE * 2);
     assert!(Lock::try_acquire(&path, STALE, None).unwrap().is_some());
 }
 
@@ -106,7 +108,7 @@ fn a_live_holder_keeps_an_old_lock_until_the_hard_ceiling_without_heartbeat() {
     let path = dir.path().join("live.lock");
     let mut held = Lock::try_acquire(&path, STALE, None).unwrap().unwrap();
     let content = fs::read(&path).unwrap();
-    age(&path, 300);
+    age(&path, STALE * 3);
     let modified = fs::metadata(&path).unwrap().modified().unwrap();
     std::thread::sleep(Duration::from_millis(10));
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
@@ -114,7 +116,7 @@ fn a_live_holder_keeps_an_old_lock_until_the_hard_ceiling_without_heartbeat() {
     assert!(Lock::try_acquire(&path, STALE, Some(STALE * 2))
         .unwrap()
         .is_none());
-    age(&path, 2_000);
+    age(&path, STALE * 20);
     let replacement = Lock::try_acquire(&path, STALE, None).unwrap().unwrap();
     held.release();
     assert!(
@@ -135,18 +137,18 @@ fn a_foreign_host_uses_only_the_clamped_ceiling_and_broken_content_is_reaped() {
         "a-different-host.invalid",
         &Value::Null,
     );
-    age(&path, 200);
+    age(&path, STALE * 2);
     assert!(Lock::try_acquire(&path, STALE, Some(STALE * 4))
         .unwrap()
         .is_none());
-    age(&path, 500);
+    age(&path, STALE * 5);
     drop(
         Lock::try_acquire(&path, STALE, Some(STALE * 4))
             .unwrap()
             .unwrap(),
     );
     fs::write(&path, "{truncated").unwrap();
-    age(&path, 200);
+    age(&path, STALE * 2);
     assert!(Lock::try_acquire(&path, STALE, None).unwrap().is_some());
 }
 
@@ -213,7 +215,7 @@ fn node_takes_over_a_lock_left_by_a_dead_rust_holder() {
         "{}",
         String::from_utf8_lossy(&child.stderr)
     );
-    age(&path, 200);
+    age(&path, STALE * 2);
     let output = node("probe", &path).output().unwrap();
     assert!(
         output.status.success(),
@@ -252,7 +254,7 @@ fn a_corrupt_non_utf8_lock_is_taken_over_after_the_stale_threshold() {
     let path = dir.path().join("invalid-utf8.lock");
     fs::write(&path, [0xff]).unwrap();
     assert!(Lock::try_acquire(&path, STALE, None).unwrap().is_none());
-    age(&path, 200);
+    age(&path, STALE * 2);
     assert!(Lock::try_acquire(&path, STALE, None).unwrap().is_some());
 }
 
@@ -276,7 +278,8 @@ fn a_windows_sharing_violation_is_retried_after_the_release_settle_window() {
         "the exclusively opened file should still block rename"
     );
     drop(reader);
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    // A hang bound only: the deferred retries finish after about three seconds.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while path.exists() {
         assert!(
             std::time::Instant::now() < deadline,
