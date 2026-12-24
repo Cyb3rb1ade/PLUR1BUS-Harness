@@ -348,7 +348,7 @@ fn work(shared: &Arc<Shared>, mut drain: Drain) {
             left_out(1, "the engine closed first");
         } else if std::panic::catch_unwind(AssertUnwindSafe(|| job(&shared.stop))).is_err() {
             // A failing drain must not take the ones behind it with it.
-            log::error!("neo: an embedding drain panicked; its entries stay pending");
+            crate::rpc::diagnostics::degraded("neo", "drain-panicked");
         }
         drop(tickets);
         let mut state = lock(&shared.state);

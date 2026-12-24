@@ -188,7 +188,7 @@ impl NativeNeoCaptureHook {
     /// hour ago (RE-D163); what was removed is logged with its count.
     fn remove_stale(&self, cancel: &Cancel) {
         if let Ok(removed @ 1..) = self.episodes.remove_stale_temporaries(cancel) {
-            log::warn!("neo: {removed} stale temporary plan files removed");
+            log::info!("neo: {removed} stale temporary plan files removed");
         }
     }
     /// After the owner's own journal write: its binding no longer waits once no plan of it
