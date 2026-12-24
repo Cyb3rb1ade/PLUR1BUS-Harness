@@ -158,6 +158,10 @@ pub(super) struct Record {
     /// Recovery attempts so far, counted before each attempt (RE-D156); bounded.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub recovery_attempts: u32,
+    /// `rows` holds the last row of a turn none of whose texts failed. Saved with that row's
+    /// digest, before the row is written; from the result on, the result tells.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 #[allow(
     clippy::trivially_copy_pass_by_ref,
@@ -480,6 +484,7 @@ impl Admissions {
             reminders: BTreeMap::new(),
             post_skipped: Vec::new(),
             recovery_attempts: 0,
+            whole: false,
         };
         let (scope, name) = self.place(&expected)?;
         let locks = root.create_child(LEASES)?;

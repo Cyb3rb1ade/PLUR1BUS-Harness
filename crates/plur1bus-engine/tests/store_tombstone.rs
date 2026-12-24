@@ -224,7 +224,7 @@ fn torn_tail_is_quarantined_once_and_complete_invalid_rows_remain_fail_closed() 
     assert!(!corrupt.torn_tail);
     assert_eq!(
         assert_card_write_allowed(&base, &card("anything")),
-        Err(StoreError::TombstoneBlocked)
+        Err(StoreError::Corrupt)
     );
     fs::write(registry.path(), b"{}").unwrap();
     let invalid = registry.read(true).unwrap();
@@ -237,7 +237,7 @@ fn torn_tail_is_quarantined_once_and_complete_invalid_rows_remain_fail_closed() 
     assert_eq!(registry.read(true).unwrap().invalid, 1);
     assert_eq!(
         assert_card_write_allowed(&base, &card("anything")),
-        Err(StoreError::TombstoneBlocked)
+        Err(StoreError::Corrupt)
     );
     assert_card_write_allowed(&base, &card("")).unwrap();
 }
@@ -267,7 +267,7 @@ fn append_repairs_a_torn_tail_and_registry_agent_mismatch_blocks() {
     assert_eq!(registry.read(true).unwrap().invalid, 1);
     assert_eq!(
         assert_card_write_allowed(&base, &card("anything")),
-        Err(StoreError::TombstoneBlocked)
+        Err(StoreError::Corrupt)
     );
 }
 

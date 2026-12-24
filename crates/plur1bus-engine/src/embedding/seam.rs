@@ -9,6 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// While set, a text that contains [`UNEMBEDDABLE`] fails, as at a provider that refuses it.
+#[cfg(test)]
+pub(crate) static REFUSES_MARKED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) const UNEMBEDDABLE: &str = "[unembeddable]";
+
 /// A unit vector in the configured space, with an optional serialized cold start.
 pub struct FlatEmbedder {
     identity: VectorSpaceIdentity,
@@ -108,6 +115,12 @@ impl EmbeddingProvider for FlatEmbedder {
         }
         if kind == EmbedKind::Query {
             self.cold_delay(cancel)?;
+        }
+        #[cfg(test)]
+        if REFUSES_MARKED.load(Ordering::SeqCst)
+            && texts.iter().any(|text| text.contains(UNEMBEDDABLE))
+        {
+            return Err(EmbedError::ProviderFailed { status: Some(500) });
         }
         let mut vector = vec![0.0; self.width];
         vector[0] = 1.0;

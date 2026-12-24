@@ -1224,6 +1224,24 @@ fn rem_dream_prefilters_neighbors_and_retries_without_repeating_its_pattern_publ
 
 #[test]
 fn light_dream_keeps_exact_sources_and_resumes_the_durable_narrative() {
+    light_dream(None);
+}
+
+/// A narrative whose text was forgotten completes without a memory.
+#[test]
+fn light_dream_does_not_store_a_forgotten_narrative() {
+    light_dream(Some(true));
+}
+
+/// A registry that cannot be read is no such answer: the run fails and is repeated.
+#[test]
+fn light_dream_is_repeated_after_an_unreadable_deletion_registry() {
+    light_dream(Some(false));
+}
+
+/// `forgotten`: `Some(true)` buries the narrative before it is stored, `Some(false)` damages the
+/// registry for one run.
+fn light_dream(forgotten: Option<bool>) {
     use crate::{
         context::{harness_user_principal, RouteVocabulary},
         contract::{HostError, LlmResult},
@@ -1234,11 +1252,14 @@ fn light_dream_keeps_exact_sources_and_resumes_the_durable_narrative() {
     use std::sync::atomic::AtomicUsize;
     let temp = scratch();
     let base = temp.path().join("db");
+    let mut config = json!({"baseDbPath":base,"neo":{"enabled":true},
+        "merging":{"enabled":true}, "timezone":"UTC"});
+    if forgotten == Some(false) {
+        config["namespaces"] = json!({"activeWriteNamespace":"current"});
+    }
     let host = Arc::new(FakeHost::new(
         temp.path().join("state"),
-        serde_json::from_value(json!({"baseDbPath":base,"neo":{"enabled":true},
-            "merging":{"enabled":true}, "timezone":"UTC"}))
-        .unwrap(),
+        serde_json::from_value(config).unwrap(),
     ));
     host.set_now_ms(NOW);
     host.set_workspace(&alpha(), temp.path().to_owned());
@@ -1424,6 +1445,32 @@ fn light_dream_keeps_exact_sources_and_resumes_the_durable_narrative() {
     assert_eq!(row["ownerUserId"], owner);
     assert_eq!(row["scope"], "agent_private");
     fs::remove_dir(&diary).unwrap();
+    let mut buried = crate::capture::row_defaults::schema_defaults(vec![]);
+    buried.id = uuid::Uuid::from_u128(77).to_string();
+    buried.agent_id = "alpha".into();
+    buried.text = narrative.into();
+    if forgotten == Some(true) {
+        forget_job_fixture(temp.path(), &buried);
+        let resumed = run("harness");
+        assert_eq!(resumed.outcome, JobOutcome::Completed, "{resumed:?}");
+        assert_eq!(resumed.counts["dreamMemoriesStored"].as_u64(), Some(0));
+        let store = engine
+            .live_stores
+            .existing_private(grant().request())
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.count(&crate::store::RowFilter::default()).unwrap(), 0);
+        return;
+    }
+    if forgotten == Some(false) {
+        // Beside the namespace, where only the table's own guard looks.
+        let registry = base.join("_tombstones");
+        crate::store::paths::secure_dir(&registry).unwrap();
+        fs::write(registry.join("alpha.jsonl"), "{}\n").unwrap();
+        let refused = run("harness");
+        assert_eq!(refused.outcome, JobOutcome::Failed, "{refused:?}");
+        fs::remove_file(registry.join("alpha.jsonl")).unwrap();
+    }
     let resumed = run("harness");
     assert_eq!(resumed.outcome, JobOutcome::Completed, "{resumed:?}");
     assert_eq!(calls.load(Ordering::SeqCst), 6);

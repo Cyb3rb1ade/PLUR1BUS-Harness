@@ -1641,7 +1641,7 @@ SOFTWARE.
 ============================================================
 
 SHA256 02b6448337b757772d90e5f31caaa0f9e6afaad2221c01771d0a3deaa4d4196c
-cargo:tao@0.37.1/LICENSE.spdx
+cargo:tao@0.37.2/LICENSE.spdx
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -21697,7 +21697,7 @@ SOFTWARE.
 
 SHA256 6dc0e068dcf3a5bc8e054205b85b7720e1d49265bbc64bf515d2cf79197df69a
 cargo:dpi@0.1.2/LICENSE
-cargo:tao@0.37.1/LICENSE
+cargo:tao@0.37.2/LICENSE
 
 Apache License
                            Version 2.0, January 2004

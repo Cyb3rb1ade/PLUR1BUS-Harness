@@ -474,7 +474,7 @@ row without `id` or `vector` is corrupt. Like Node's scans, the filters `status 
 also match NULL and empty values. `Store::delete` refuses an ID that is not a UUID before deleting anything, as Node's
 `MemoryDB.delete` throws for one, and deletes every ID, in lists of at most 100. Updates use
 native partial Lance updates, so concurrent changes to different columns do not overwrite each other. Content writes
-and content patches consult the actual tombstone registry; legacy rows with blank agent metadata use the physical
+and content patches consult the actual tombstone registries (RE-D242); legacy rows with blank agent metadata use the physical
 namespace solely for this guard. Stored fields remain unchanged. Registry repair only quarantines and truncates an
 incomplete final record under the shared lock; complete corrupt records fail closed. Table compaction runs only
 through the capture compactor (`Store::optimize_fragments` under its per-table busy claim, RE-D161); expiry purge preserves `neverForget` and core rows, with the existing
@@ -1935,6 +1935,62 @@ The process parity run uses deterministic receipt IDs with its explicitly author
 runs allocate UUIDs normally. The pinned Node recording for list/show/forget matches the Rust process, including
 the receipt, post-delete visibility and the remaining ordered cards.
 
+### Where a deletion is recorded and looked up (RE-D242)
+
+`forget` records a deletion in `_tombstones/<agent>.jsonl` beside the configured
+`baseDbPath`, whatever namespace or re-embedding generation is active. Every read
+path, import, sharing, promotion, the jobs, S5 recovery and the reapply after a
+restore look there too.
+
+The write guard of a table (`Store::upsert*`, `Store::patch`) used to derive the
+registry from the table's own directory instead, as the pin does
+(`splitAgentDbPath` in `MemoryDB.store` and `MemoryDB.update`, unchanged in
+7.29.3). Both places agree only while the tables lie directly below the
+configured base:
+
+| Layout | Tables below | Guard looked beside |
+|---|---|---|
+| flat | `<base>` | `<base>` |
+| base ends in the writer namespace | `<base>` | `<base>` |
+| `namespaces`, base is the parent | `<base>/<ns>` | `<base>/<ns>` |
+| `reembedding.activeGeneration` | `<base>/generations/<id>[/<ns>]` | the generation or its namespace |
+
+In the last two rows a forgotten text could be captured again under a new run and
+a card could be corrected to it. An embedding switch leads there without any
+`namespaces` setting. The pin has the same gap in auto-capture; its `memory_store`
+tool and its import check the configured base first.
+
+Now the pools of `NamespaceStores` hand every private table the list of
+registries that guard it: beside the configured base, the namespace parent, the
+`generations` directory, the selected generation and the active namespace. A
+committed deletion in any of them blocks. `forget` writes only the first. The
+others keep the effect of registries from an earlier configuration of the same
+tables, for example one whose base was the namespace directory itself.
+
+A registry that cannot be read refuses the write too, but it is no deletion. Only
+a deletion on record answers `TombstoneBlocked`, which capture settles as skipped.
+A damaged or unreadable registry answers `Corrupt`, one held by another writer
+`Busy`: capture then ends with `capture-incomplete`, so the turn stays in the Core
+journal and is stored once the file is repaired. A dream run fails and is
+repeated, an import rejects the card with `storage`. If one registry records the
+deletion and another cannot be read, the deletion counts. The process log names
+the file once with `engine.deletions.unreadable` (error level, path and cause
+only) and again if it is damaged anew after a repair. Startup recovery still
+checks only the registries beside the configured base, so damage at another level
+does not show in the engine status.
+
+The registries are found by place and agent name alone. Stores that share a parent
+directory share one registry, as at the pin. When the configured base ends in the
+writer namespace (`<root>/<ns>`), the registry beside `<root>` counts as well,
+because the same tables may have been configured through `<root>`. If another
+store with the same agent name lives beside `<root>`, its deletions block here
+too. Nothing in a record tells the two cases apart.
+
+A table opened on its own, without a pool, still has only the registry beside its
+parent directory. Shared pools take their copies through `upsert_shared`, which
+asks the registry beside the configured base. Lookups by card id (listing, recall
+mask, reapply) stay there as well.
+
 ### Process schema maintenance (RE-D143)
 
 The existing `engine.admin.migrate` wire method calls the native `SchemaMigrator` with an F7 grant. For each
@@ -2592,7 +2648,7 @@ failure, or recovery closing it for good: `config-changed`,
 `workspace-identity-changed`, `caller-changed`, `recovery-exhausted`), the engine
 first compares the turn's rows with the digests in the record:
 
-- Every row is there: the replay entry is settled, bounded like every
+- The turn is stored whole: the replay entry is settled, bounded like every
   acknowledgement and without a host call. Every redelivery hears
   `duplicate-turn`. The post-store steps (reminders, Neo episode) are dropped, as
   for any abort after the settlement.
@@ -2603,8 +2659,9 @@ first compares the turn's rows with the digests in the record:
   planned, so any redelivery captures the turn. The aborted capture reports
   `stored: 0`, so its caller does not take a part for the whole.
 
-If any of this fails, the record stays and its scope is marked. Killed half way,
-the next start resumes the record. Ownerless rows are left as they are, because
+If any of this fails, the record stays and its scope is marked, but never past the
+seven days: an expired record is discarded even if its rows could not be released.
+Killed half way, the next start resumes the record. Ownerless rows are left as they are, because
 any redelivery takes those back itself. A policy revocation keeps its own rule
 (rows stay, the entry is released).
 
@@ -2624,10 +2681,28 @@ recovery or a redelivery:
   it was; missing parts of that message are then left out.
 
 A turn can therefore consist of rows of different ages, and of rows of two person
-keys. It is never refused because of a changed row, and a repetition never brings
-back what somebody forgot, archived or replaced. This supersedes RE-D156 where it
+keys. It is never refused because of a changed row, and as long as the replay entry
+lives (seven days) a repetition does not bring back what somebody forgot, archived
+or replaced. After that only the deletion registry still keeps a forgotten text
+out, as at the pin. This supersedes RE-D156 where it
 dropped the rest of such a turn. An unreadable deletion registry refuses the
 repetition; the entry stays planned.
+
+Whether a turn without a result is whole is told by its record, not by the replay
+entry: that one plans the rows of every attempt, also replaced ones, and knows nothing
+of a message whose embedding failed. The optional field `whole` is set with the digest
+of the last row, before that row is written, if no text of the turn failed in this
+attempt. That save happens anyway, so a capture writes and syncs no more often than
+before. A turn cut off before its result is whole when its record says so and every
+recorded row is there. Without the field, as in a record of an earlier version, it is
+taken back. The field goes when an attempt replaces rows and once the result is
+recorded. A binary that does not know it reads a record that has it as malformed, as
+with the fields of RE-D156.
+
+The take-back relies on a redelivery, and only the journal of `memory add` makes
+one. A Core session keeps no journal: if the Core stops between two rows of its
+capture, nothing of that turn is stored, where before one part of it stayed. The
+same holds for a `memory add` that runs into the engine's own deadline.
 
 A retained record can also be met by a redelivery under another person key, for
 example when the Core went away without an abort. That redelivery then has this

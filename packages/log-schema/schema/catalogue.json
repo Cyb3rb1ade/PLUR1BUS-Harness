@@ -2174,6 +2174,22 @@
         }
       }
     },
+    "engine_deletions_unreadable": {
+      "description": "The deletion registry that stops the writes of its agent, and why it cannot be read; never its content.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "cause": {
+          "enum": [
+            "damaged",
+            "io",
+            "untrusted-path"
+          ]
+        }
+      }
+    },
     "engine_process_lifecycle": {
       "description": "Content-free engine process transitions; never memory, method parameters or paths.",
       "properties": {
@@ -8216,6 +8232,44 @@
             "runs": 2,
             "schedules": 3,
             "candidates": 1
+          }
+        }
+      ]
+    },
+    {
+      "event": "engine.deletions.unreadable",
+      "note": "RE-D242: writes of the agent are refused until the named deletion registry can be read. Once per file until it is readable again.",
+      "kinds": [
+        "harness"
+      ],
+      "stream": "diagnostic",
+      "level": "error",
+      "levels": [
+        "error"
+      ],
+      "msg": "engine deletion registry cannot be read",
+      "attrs": "engine_deletions_unreadable",
+      "requiredAttrs": [
+        "path",
+        "cause"
+      ],
+      "activity": false,
+      "since": "RE-D242",
+      "stability": "experimental",
+      "examples": [
+        {
+          "ts": "2026-11-01T12:00:00.000Z",
+          "level": "error",
+          "source": {
+            "kind": "harness",
+            "id": "engine",
+            "version": "0.1.0"
+          },
+          "event": "engine.deletions.unreadable",
+          "msg": "engine deletion registry cannot be read",
+          "attrs": {
+            "path": "/home/user/.plur1bus/state/_tombstones/main.jsonl",
+            "cause": "damaged"
           }
         }
       ]
