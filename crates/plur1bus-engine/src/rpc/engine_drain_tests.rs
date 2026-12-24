@@ -516,7 +516,7 @@ fn a_drain_past_the_recalls_patience_is_noted_and_the_recall_goes_on() {
     drain_lane::gate(&base(root), None);
     // No error: the wait ends and is noted in the timing, and the recall goes on.
     let recalled = recalled.unwrap();
-    let patience = crate::rpc::engine::engine_recall::drain_patience(60_000.0);
+    let patience = engine_recall::drain_patience(60_000.0);
     assert!(elapsed >= patience, "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
     assert_eq!(recalled["degraded"], Value::Null, "{recalled}");
