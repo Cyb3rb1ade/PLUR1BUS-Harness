@@ -30,11 +30,15 @@ enum LifelineArg {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Count memory rows without an owner in existing physical Lance stores, and the open reminders
-    /// among them that are shown to nobody.
+    /// Count memory rows without an owner in one existing physical Lance store.
     OwnerlessInventory {
-        #[arg(long, required = true)]
-        store: Vec<PathBuf>,
+        #[arg(long)]
+        store: PathBuf,
+    },
+    /// Count the open reminders of a memory store tree that name no person and so come up nowhere.
+    RemindersWithoutPerson {
+        #[arg(long)]
+        root: PathBuf,
     },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
@@ -70,22 +74,28 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             test_internals,
         } => (home, lifeline, instance, test_internals),
         Command::VerifyStore { .. } => return Err((2, "handled before".into())),
-        Command::OwnerlessInventory { store } => {
-            use plur1bus_engine::store::{OpenMode, Store};
-            let (mut rows, mut reminders) = (0, 0);
-            for path in store {
-                let store = Store::open(&path, OpenMode::ReadOnly, None)
-                    .map_err(|error| (2, error.to_string()))?;
-                rows += store
-                    .count_ownerless_rows()
-                    .map_err(|error| (2, error.to_string()))?;
-                reminders += plur1bus_engine::jobs::stranded_reminders(&store)
-                    .map_err(|error| (2, error.to_string()))?;
-            }
+        Command::RemindersWithoutPerson { root } => {
+            let count = plur1bus_engine::jobs::stranded_reminders(&root)
+                .map_err(|error| (2, error.to_string()))?;
             writeln!(
                 io::stdout().lock(),
                 "{}",
-                serde_json::json!({"ownerlessRows":rows,"strandedReminders":reminders})
+                serde_json::json!({"remindersWithoutPerson":count})
+            )
+            .map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
+        Command::OwnerlessInventory { store } => {
+            use plur1bus_engine::store::{OpenMode, Store};
+            let store = Store::open(&store, OpenMode::ReadOnly, None)
+                .map_err(|error| (2, error.to_string()))?;
+            let rows = store
+                .count_ownerless_rows()
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(
+                io::stdout().lock(),
+                "{}",
+                serde_json::json!({"ownerlessRows":rows})
             )
             .map_err(|error| (2, error.to_string()))?;
             return Ok(());

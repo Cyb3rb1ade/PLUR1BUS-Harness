@@ -273,9 +273,8 @@ fn a_reminder_without_a_person_comes_up_in_its_own_direct_chat_or_is_counted() {
             assert_eq!(run["counts"]["dispatched"], 0, "{case}: {run}");
             let counted = usize::from(!there);
             assert_eq!(run["counts"]["withoutPerson"], counted, "{case}: {run}");
-            let store = Store::open(&root.join("db/current/agent"), OpenMode::ReadOnly, None);
             assert_eq!(
-                stranded_reminders(&store.unwrap()).unwrap(),
+                stranded_reminders(&root.join("db")).unwrap(),
                 counted,
                 "{case}"
             );
@@ -298,6 +297,35 @@ fn a_reminder_without_a_person_comes_up_in_its_own_direct_chat_or_is_counted() {
             assert_eq!(status, expected, "{case}");
         }
     }
+}
+
+/// Embedding a table anew leaves a copy of every row; a reminder in both is one.
+#[test]
+fn a_reminder_without_a_person_counts_once_for_all_generations() {
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let to = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    let scratch = scratch();
+    let root = scratch.path();
+    let (_, engine) = setup(root, "shadow");
+    say(&engine, root, Me, DIRECT, "run");
+    drop(engine);
+    unname(root, false);
+    let base = root.join("db");
+    copy(
+        &base.join("current/agent"),
+        &base.join("generations/next/agent"),
+    );
+    assert_eq!(stranded_reminders(&base).unwrap(), 1);
 }
 
 /// A person who is shown the reminder while its delivery is on the way has seen it: the job neither calls

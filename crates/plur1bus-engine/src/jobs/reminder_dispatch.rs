@@ -12,12 +12,13 @@ use crate::{
         origin::{CardOrigin, RowOrigin},
         tombstone_mask::TombstoneMask,
     },
-    store::{RowFilter, RowPatch, Store},
+    store::{OpenMode, RowFilter, RowPatch, Store},
     transport::{DeliveryFailure, GuardedClient, HttpRequest},
 };
 use serde_json::{json, Value};
 use std::{
-    path::PathBuf,
+    collections::BTreeSet,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -56,14 +57,26 @@ fn owned(row: &MemoryRow, request: &RequestContext) -> bool {
     whose && row.stored_by == request.agent_id.as_str() && acl::allowed(row, request).is_ok()
 }
 
-/// How many open reminders name neither a person nor the direct chat they were made in. Whose they are
+/// The open reminders that name neither a person nor the direct chat they were made in. Whose they are
 /// cannot be told, so they are shown to nobody.
-pub fn stranded(store: &Store) -> Result<usize, StoreError> {
+fn stranded(store: &Store) -> Result<BTreeSet<String>, StoreError> {
     let unnamed = store.unnamed_reminders()?;
     let stranded = unnamed
         .iter()
-        .filter(|row| !RowOrigin::from_json_row(row).certainly_direct());
-    Ok(stranded.count())
+        .filter(|row| !RowOrigin::from_json_row(row).certainly_direct())
+        .filter_map(|row| row["id"].as_str().map(str::to_owned));
+    Ok(stranded.collect())
+}
+
+/// How many such reminders the agents' tables below `root` hold. A table that was embedded anew has a
+/// copy of each, which counts once.
+pub fn stranded_reminders(root: &Path) -> Result<usize, StoreError> {
+    let root = root.canonicalize().map_err(|_| StoreError::Unavailable)?;
+    let mut found = BTreeSet::new();
+    for table in crate::verify::inventory::agent_tables(&root) {
+        found.extend(stranded(&Store::open(&table, OpenMode::ReadOnly, None)?)?);
+    }
+    Ok(found.len())
 }
 
 /// The reminders of one recall, and the table they lie in.
@@ -188,7 +201,7 @@ impl JobBody for ReminderDispatch {
         let Some(store) = scope.stores.existing_private(request)? else {
             return Ok(JobReport::completed());
         };
-        context.note_count("withoutPerson", stranded(&store)?)?;
+        context.note_count("withoutPerson", stranded(&store)?.len())?;
         let filter = filter(request);
         let now = context.now_ms;
         let tombstones = TombstoneMask::new(&self.base);

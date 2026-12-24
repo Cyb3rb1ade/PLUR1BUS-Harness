@@ -36,7 +36,7 @@ pub mod review_approval;
 pub(crate) mod semantic_discovery;
 pub mod skill_decisions;
 pub(crate) mod skill_miner;
-pub use reminder_dispatch::stranded as stranded_reminders;
+pub use reminder_dispatch::stranded_reminders;
 
 use crate::contract::{
     JobName, JobSpec, JobSpecDefaultSchedule, JobSpecDefaultScheduleKind, JobSpecPhase,

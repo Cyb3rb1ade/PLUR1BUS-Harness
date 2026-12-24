@@ -11,7 +11,7 @@ use plur1bus_rpc::RpcError;
 use serde_json::{json, Value};
 use std::{
     io::Read,
-    path::PathBuf,
+    path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -263,33 +263,20 @@ pub(super) fn reminders(layout: &Layout, deadline: Instant) -> Check {
             "the Node engine is selected or the selection cannot be read; it shows a reminder to whoever asks first",
         );
     }
-    let stores = stores(layout);
-    if stores.is_empty() {
+    let root = layout.state().join("lancedb");
+    if !root.is_dir() {
         return Check::ok(REMINDERS, "there is no memory store yet");
     }
     let deadline = deadline.min(Instant::now() + COUNT_TIMEOUT);
-    reminders_row(count(&stores, deadline))
+    reminders_row(count(&root, deadline))
 }
 
-/// Every agent's table under the home.
-fn stores(layout: &Layout) -> Vec<PathBuf> {
-    let agents = std::fs::read_dir(layout.state().join("lancedb"));
-    let mut stores = agents
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.join("memories.lance").is_dir())
-        .collect::<Vec<_>>();
-    stores.sort();
-    stores
-}
-
-fn count(stores: &[PathBuf], deadline: Instant) -> Option<u64> {
+fn count(root: &Path, deadline: Instant) -> Option<u64> {
     let mut command = Command::new(crate::engine_process::executable().ok()?);
-    command.arg("ownerless-inventory");
-    for store in stores {
-        command.arg("--store").arg(store);
-    }
+    command
+        .arg("reminders-without-person")
+        .arg("--root")
+        .arg(root);
     // stderr is dropped: a storage library error on a damaged file may quote its content.
     let mut child = command
         .stdin(Stdio::null())
@@ -314,12 +301,12 @@ fn count(stores: &[PathBuf], deadline: Instant) -> Option<u64> {
     let mut answer = String::new();
     child.stdout.take()?.read_to_string(&mut answer).ok()?;
     let answer = ended.then(|| serde_json::from_str::<Value>(&answer).ok())??;
-    answer["strandedReminders"].as_u64()
+    answer["remindersWithoutPerson"].as_u64()
 }
 
 fn reminders_row(count: Option<u64>) -> Check {
     match count {
-        None => Check::skip(REMINDERS, "the reminders could not be counted in time"),
+        None => Check::skip(REMINDERS, "the reminders could not be counted"),
         Some(0) => Check::ok(REMINDERS, "every open reminder names its person"),
         Some(count) => Check::warn(
             REMINDERS,
