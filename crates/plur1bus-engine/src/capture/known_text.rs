@@ -23,11 +23,12 @@ use crate::{
 };
 use std::{cell::OnceCell, path::Path, sync::Arc};
 
-/// How many nearest cards are looked at, step by step. One is enough unless it says the same and is
-/// from another chat, or not for this one to read. The last step is a limit and not a guess at the
-/// number of chats: more than this many cards with one text, none of which counts, means that one more
-/// does not matter, while each further step reads four times as many rows with their vectors.
-const NEAREST: [usize; 5] = [1, 10, 40, 160, 640];
+/// How many cards that say the same are looked at. This is a limit and not a guess at the number of
+/// chats: if none of so many cards with one text counts, one more does not matter, and the text is
+/// stored. Only the ids and chats of these cards are read.
+const NEAREST: usize = 640;
+/// How many whole cards are read at once where the check needs them.
+const CARDS: usize = 40;
 
 /// The cards one request may be told it has already.
 pub(crate) struct KnownText<'a> {
@@ -87,14 +88,19 @@ impl<'a> KnownText<'a> {
     /// Whether `card`, which says the same, counts for this request.
     pub(crate) fn counts(&self, store: &Store, card: &MemoryRow, session_key: &str) -> bool {
         !elsewhere(&RowOrigin::new(session_key, &card.origin), &self.chat)
-            && self.check().is_none_or(|filter| {
-                is_recall_entry_live(card, self.host.now_ms(), None)
-                    && acl::allowed(card, self.request).is_ok()
-                    && TombstoneMask::new(self.base)
-                        .masks(card)
-                        .is_ok_and(|gone| !gone)
-                    && filter.keeps(store, card).unwrap_or(false)
-            })
+            && self.readable(store, card)
+    }
+
+    /// Whether this request could read `card`; always where the check is not applied.
+    fn readable(&self, store: &Store, card: &MemoryRow) -> bool {
+        self.check().is_none_or(|filter| {
+            is_recall_entry_live(card, self.host.now_ms(), None)
+                && acl::allowed(card, self.request).is_ok()
+                && TombstoneMask::new(self.base)
+                    .masks(card)
+                    .is_ok_and(|gone| !gone)
+                && filter.keeps(store, card).unwrap_or(false)
+        })
     }
 
     /// Whether a text with this vector is stored already.
@@ -104,23 +110,24 @@ impl<'a> KnownText<'a> {
         vector: &[f32],
         threshold: f64,
     ) -> Result<bool, StoreError> {
-        let mut seen = 0;
-        for limit in NEAREST {
-            let nearest = store.search_capture_duplicates(vector, limit)?;
-            let exhausted = nearest.len() < limit;
-            // Nearest first; the ones of the step before did not count.
-            for (card, session_key) in nearest.iter().skip(seen) {
-                if !dedupe::is_duplicate(Some(card), threshold) {
-                    return Ok(false);
-                }
-                if self.counts(store, &card.row, session_key) {
-                    return Ok(true);
-                }
+        let near = store.chats_within(vector, dedupe::too_far(threshold), NEAREST)?;
+        let same = near.iter().filter(|card| {
+            let score = dedupe::distance_to_score(card["_distance"].as_f64());
+            dedupe::score_is_duplicate(score, threshold)
+                && !elsewhere(&RowOrigin::from_json_row(card), &self.chat)
+        });
+        let ids = same
+            .filter_map(|card| card["id"].as_str())
+            .collect::<Vec<_>>();
+        if !self.is_checked() {
+            return Ok(!ids.is_empty());
+        }
+        for ids in ids.chunks(CARDS) {
+            // Cards that cannot be read back do not count either.
+            let cards = store.get_many(ids).unwrap_or_default();
+            if cards.values().any(|card| self.readable(store, card)) {
+                return Ok(true);
             }
-            if exhausted {
-                break;
-            }
-            seen = limit;
         }
         Ok(false)
     }

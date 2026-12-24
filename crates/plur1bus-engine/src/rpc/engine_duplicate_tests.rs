@@ -115,6 +115,18 @@ fn every_known_chat_keeps_the_same_sentence_once() {
     }
 }
 
+/// At the highest threshold only the very same vector is near enough, and it still is.
+#[test]
+fn the_same_vector_is_found_at_a_threshold_of_one() {
+    for (threshold, second) in [(1.0, skipped()), (1.01, stored_once())] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let engine = telling_from(&core(root, "shadow"), threshold);
+        assert_eq!(say(root, &engine, GROUP, "first"), stored_once());
+        assert_eq!(say(root, &engine, GROUP, "again"), second, "{threshold}");
+    }
+}
+
 /// In `shadow` a card or a speaker nobody knows the chat of changes nothing: one card, as before.
 #[test]
 fn in_shadow_an_unknown_chat_makes_no_second_card() {

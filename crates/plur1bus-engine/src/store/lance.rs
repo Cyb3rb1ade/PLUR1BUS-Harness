@@ -971,34 +971,12 @@ impl Store {
     ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
         self.search_where(vector, limit, filter.to_sql())
     }
-    /// Capture's exact duplicate acquisition, nearest first, each card with its `sessionKey` (empty
-    /// where there is none). Ordinary search/filter semantics are unchanged.
-    pub(crate) fn search_capture_duplicates(
-        &self,
-        vector: &[f32],
-        limit: usize,
-    ) -> Result<Vec<(Scored<MemoryRow>, String)>, StoreError> {
-        self.search_with_chat(
-            vector,
-            limit,
-            super::filter::CAPTURE_DUPLICATE_FILTER.to_owned(),
-        )
-    }
     fn search_where(
         &self,
         vector: &[f32],
         limit: usize,
         filter: String,
     ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
-        let found = self.search_with_chat(vector, limit, filter)?;
-        Ok(found.into_iter().map(|(card, _)| card).collect())
-    }
-    fn search_with_chat(
-        &self,
-        vector: &[f32],
-        limit: usize,
-        filter: String,
-    ) -> Result<Vec<(Scored<MemoryRow>, String)>, StoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -1026,9 +1004,10 @@ impl Store {
                         .and_then(|row| row.remove("_distance"))
                         .and_then(|value| value.as_f64())
                         .ok_or(StoreError::Corrupt)? as f32;
-                    let chat = value["sessionKey"].as_str().unwrap_or_default().to_owned();
-                    let row = row::decode_row(value)?;
-                    rows.push((Scored { row, distance }, chat));
+                    rows.push(Scored {
+                        row: row::decode_row(value)?,
+                        distance,
+                    });
                 }
             }
             Ok(rows)

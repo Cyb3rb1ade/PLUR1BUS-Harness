@@ -100,6 +100,47 @@ impl Store {
             .collect()
     }
 
+    /// The active cards nearer to a text than `distance`, nearest first and at most `limit`,
+    /// reduced to id, `_distance` and what says where a card comes from. One scan of the table whatever
+    /// is found: whole cards cost several times as much to read.
+    pub(crate) fn chats_within(
+        &self,
+        vector: &[f32],
+        distance: f32,
+        limit: usize,
+    ) -> Result<Vec<Value>, StoreError> {
+        self.trusted()?;
+        self.validate_vector(vector)?;
+        let (table, vector) = (self.table.clone(), vector.to_vec());
+        self.executor.run(async move {
+            let schema = table.schema().await.map_err(backend_error)?;
+            let columns = ["id", "origin", "sessionKey"]
+                .into_iter()
+                .filter(|name| schema.index_of(name).is_ok())
+                .chain(["_distance"])
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let batches = table
+                .vector_search(vector)
+                .map_err(backend_error)?
+                .distance_range(None, Some(distance))
+                .select(Select::columns(&columns))
+                .only_if(super::super::filter::CAPTURE_DUPLICATE_FILTER)
+                .limit(limit)
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)?;
+            let mut rows = Vec::new();
+            for batch in &batches {
+                rows.extend(row::json_rows(batch)?);
+            }
+            Ok(rows)
+        })
+    }
+
     fn read_by(
         &self,
         key: &'static str,

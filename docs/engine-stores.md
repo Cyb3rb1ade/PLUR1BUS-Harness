@@ -3712,7 +3712,7 @@ A shared copy has the chat and the level of its original, whose text it has. The
 
 Capture drops a text whose vector is as near to an active card as `duplicateThreshold` asks. Such a card does not count if it was certainly made in another chat than the one that speaks: each chat keeps what was said in it, once. Both chats have to be known. A card without a chat, one from before the origin columns and a request without a proved chat count as before, so an old card does not make every text come twice. The role of the speaker is not compared. `recall::origin::elsewhere` is the one place that says when two chats are different. The direct chats of one person, such as the terminal and Telegram, are two chats there until the owner has decided otherwise.
 
-The search asks for the nearest card, as before. Only if that one says the same and does not count does it look further, at 10, 40, 160 and at last 640 cards. If none of 640 cards with the same text counts, the text is stored.
+One scan of the table finds the cards that are near enough, the nearest 640 at most, and reads only their ids and chats. In `active` the cards that remain are read whole. If none of 640 cards with the same text counts, the text is stored.
 
 In `active` a card also counts only if the speaker's request could read it: alive, not forgotten, allowed by the ACL and kept by the origin check. What was just said can therefore always be found, and `skipped` does not tell of a card the speaker may not know. If the check cannot answer, the text is stored. **When a store is switched from `shadow` to `active`**, a text that `shadow` skipped because of a card without a chat cannot be found until it is said again.
 
