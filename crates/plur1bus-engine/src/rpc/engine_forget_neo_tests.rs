@@ -367,6 +367,47 @@ fn a_media_marker_does_not_hide_the_message() {
     engine.close(None).unwrap();
 }
 
+/// Two people in one session: the second says a sentence of the first and one of their own.
+/// Both messages reach the journal, a repetition adds nothing, and forgetting one person's card
+/// names that person's message and leaves the other's as it is.
+#[test]
+fn two_people_can_say_the_same_in_one_session() {
+    let own = "The harbor crane is painted green.";
+    for (forgets, stays) in [("owner-b", "owner-a"), ("owner-a", "owner-b")] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let engine = open(root);
+        capture(&engine, say(root, "owner-a", "run-a", &[("user", USER)]));
+        let path = journal(root, "turn-journal.jsonl");
+        let first = fs::read_to_string(&path).unwrap();
+        let both = [("user", USER), ("user", own)];
+        capture(&engine, say(root, "owner-b", "run-b", &both));
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.starts_with(&first));
+        assert_eq!(lines(&path).len(), 3);
+        for (owner, said) in [("owner-a", &both[..1]), ("owner-b", &both[..])] {
+            // The same person says it again.
+            capture(&engine, say(root, owner, "run-again", said));
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
+        assert_eq!(turns(root, "owner-b", "user", own).len(), 1);
+        let (gone, kept) = (
+            turns(root, forgets, "user", USER),
+            turns(root, stays, "user", USER),
+        );
+        assert_eq!((gone.len(), kept.len()), (1, 1));
+        assert_ne!(gone, kept);
+        let mine = card(root, forgets, |row| row.text == USER);
+        let refs = forget(&engine, root, forgets, &mine);
+        assert_eq!(named(&refs), gone, "{refs}");
+        assert!(!refs.to_string().contains(&kept[0]), "{refs}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
+        let theirs = card(root, stays, |row| row.text == USER);
+        assert_eq!(named(&forget(&engine, root, stays, &theirs)), kept);
+        engine.close(None).unwrap();
+    }
+}
+
 /// The Node plugin shares the registry and the journals. It reads both as before, refuses the
 /// deleted text, and what it appends is read here.
 #[test]

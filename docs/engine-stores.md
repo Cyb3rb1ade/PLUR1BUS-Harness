@@ -643,8 +643,22 @@ Twelve creation and 31 binding/expiry vectors were recorded twice from the froze
 `CaptureJournal` consumes the existing role/content TurnRecord and explicit expected RequestContext.
 It creates no files for incognito, cancelled or policy-denied capture. Newly captured turns, candidates,
 reactions, behavior and embedding-queue entries carry canonical ownership and agent-private visibility;
-a workspace association does not authorize sharing. Same-ID foreign or ownerless records are refused,
-and candidate-content deduplication is restricted to the proved owner/agent/workspace.
+a workspace association does not authorize sharing. Candidate-content deduplication is restricted to
+the proved owner/agent/workspace.
+
+The ID of a turn does not contain the person, as in the Node plugin. Two people who say the same in one
+session therefore meet at one ID. The row of the first one is neither reused nor changed. The second
+person's turn gets an ID with the person in it (`turns::own_turn_id`), and so does everything whose ID
+comes from the turn's: candidates, reactions, behavior cards and queue entries. The same holds beside a
+row without an owner. The choice is made in one place (`turn_batch::PersonIds`), for the capture and for
+the episodes that look the turns up later:
+
+1. A row of this person under their own ID: that ID, also when the other row is gone by now.
+2. A row of somebody else under the shared ID: the person's own ID.
+3. Otherwise the shared ID, the same as in the Node plugin.
+
+If somebody else's turn is gone and a row derived from it is left, the turns that are new get the
+person's own IDs. A collision that remains after that is still refused.
 
 A frozen plan retains original timestamps across interruption. Complete JSONL records are individually
 fsynced; only an incomplete final line may be truncated during recovery under both writer leases.

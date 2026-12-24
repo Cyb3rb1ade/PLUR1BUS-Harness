@@ -3,9 +3,9 @@ use super::{
     derived,
     derived_fields::{object, set, text},
     journal_io::{self, FILES},
-    journal_memo::{self, Facts, Owned, Rows},
+    journal_memo::{self, Owned},
     merged_order::field,
-    turn_batch::{self, BatchOptions},
+    turn_batch::{self, BatchOptions, Holder, PersonIds},
     turns::{self, TurnBuilder},
 };
 use crate::{
@@ -14,6 +14,7 @@ use crate::{
     store::directory::TrustedDirectory,
     text::{js::JsString, json::TolerantJsonValue as Json},
 };
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn stamp(row: &mut Json, ctx: &RequestContext) -> Result<(), StoreError> {
     let authority = [
@@ -35,56 +36,76 @@ pub(super) fn stamp(row: &mut Json, ctx: &RequestContext) -> Result<(), StoreErr
     }
     Ok(())
 }
-/// `existing` is the retained history followed by the live source, each with the
-/// `(id, owned)` facts of its rows in order (RY-B4: neither is copied or re-derived).
-/// R-CAP-7: the history is written only when a cap or retention removes rows, so every
-/// owned live row counts as evidence for content dedupe, including rows another writer
-/// appended since the previous capture (before, such rows counted from the next replay on,
-/// and only the newest `appendDedupeTailRecords` of them until then).
-fn new_rows(
-    input: Vec<Json>,
-    existing: [(&[Json], &[Owned]); 2],
-    ctx: &RequestContext,
-    content_dedupe: bool,
-) -> Result<Vec<Json>, StoreError> {
-    let mut identities = std::collections::HashMap::new();
-    let mut content = std::collections::HashSet::new();
-    let existing = existing
-        .iter()
-        .flat_map(|(rows, facts)| rows.iter().zip(facts.iter()));
-    for (row, (id, owned)) in existing {
-        let owned = *owned;
-        identities
-            .entry(id.clone())
-            .and_modify(|v| *v &= owned)
-            .or_insert(owned);
-        if owned && content_dedupe {
-            if let Some(Json::String(value)) = field(row, "normalizedStatement") {
-                content.insert(value.clone());
-            }
-        }
-    }
-    let mut accepted = Vec::new();
-    for mut row in input {
-        stamp(&mut row, ctx)?;
-        let id = journal_io::id(&row)?;
-        if let Some(owned) = identities.get(&id) {
-            if !owned {
-                return Err(StoreError::InvalidInput);
-            }
-            continue;
-        }
-        if content_dedupe {
-            if let Some(Json::String(value)) = field(&row, "normalizedStatement") {
-                if !content.insert(value.clone()) {
-                    continue;
+/// What one journal holds already: the retained history followed by the live source, each with
+/// the `(id, owned)` facts of its rows in order (RY-B4: neither is copied or re-derived).
+struct Known {
+    ids: HashMap<JsString, Holder>,
+    statements: HashSet<JsString>,
+}
+impl Known {
+    /// R-CAP-7: the history is written only when a cap or retention removes rows, so every
+    /// owned live row counts as evidence for content dedupe, including rows another writer
+    /// appended since the previous capture (before, such rows counted from the next replay on,
+    /// and only the newest `appendDedupeTailRecords` of them until then).
+    fn of(existing: [(&[Json], &[Owned]); 2], content_dedupe: bool) -> Self {
+        let mut known = Self {
+            ids: HashMap::new(),
+            statements: HashSet::new(),
+        };
+        let existing = existing
+            .iter()
+            .flat_map(|(rows, facts)| rows.iter().zip(facts.iter()));
+        for (row, (id, owned)) in existing {
+            let holder = Holder::of(*owned);
+            known
+                .ids
+                .entry(id.clone())
+                .and_modify(|known| {
+                    if !owned {
+                        *known = Holder::Foreign;
+                    }
+                })
+                .or_insert(holder);
+            if *owned && content_dedupe {
+                if let Some(Json::String(value)) = field(row, "normalizedStatement") {
+                    known.statements.insert(value.clone());
                 }
             }
         }
-        identities.insert(id, true);
-        accepted.push(row);
+        known
     }
-    Ok(accepted)
+
+    /// The rows of `input` that are not there yet, or `None` when somebody else's row has the
+    /// ID of one.
+    fn new_rows(
+        &self,
+        input: Vec<Json>,
+        ctx: &RequestContext,
+        content_dedupe: bool,
+    ) -> Result<Option<Vec<Json>>, StoreError> {
+        let (mut ids, mut statements) = (HashSet::new(), HashSet::new());
+        let mut accepted = Vec::new();
+        for mut row in input {
+            stamp(&mut row, ctx)?;
+            let id = journal_io::id(&row)?;
+            match self.ids.get(&id) {
+                Some(Holder::Foreign) => return Ok(None),
+                Some(Holder::Own) => continue,
+                None if ids.contains(&id) => continue,
+                None => (),
+            }
+            if content_dedupe {
+                if let Some(Json::String(value)) = field(&row, "normalizedStatement") {
+                    if self.statements.contains(value) || !statements.insert(value.clone()) {
+                        continue;
+                    }
+                }
+            }
+            ids.insert(id);
+            accepted.push(row);
+        }
+        Ok(Some(accepted))
+    }
 }
 
 pub(super) fn build(
@@ -95,6 +116,37 @@ pub(super) fn build(
     time: &JsString,
     cancel: &Cancel,
 ) -> Result<Vec<Vec<Json>>, EngineError> {
+    // RY-B4: the retained history and each live source come with the ownership facts of
+    // their rows, carried forward from the verified offsets of the previous capture.
+    let (history, history_owned) = super::append_history::read_owned(dir, ctx, cancel)?;
+    let mut known = Vec::new();
+    for (index, name) in FILES.iter().enumerate() {
+        let bytes = journal_io::bytes(dir, name, cancel)?.unwrap_or_default();
+        let (rows, owned) = journal_memo::owned(&dir.path().join(name), &bytes, ctx, cancel)?;
+        let history = (&history[index][..], &history_owned[index][..]);
+        known.push(Known::of([history, (&rows[..], &owned[..])], index == 1));
+    }
+    // Everything derived from a turn has the turn's ID in its own. So a row of somebody else
+    // can stand in the way although their turn is gone: then the turns that are new here get
+    // the person's own IDs, and with them all that is derived.
+    for separate in [false, true] {
+        if let Some(plan) = plan(turn, metadata, ctx, &known, separate, time, cancel)? {
+            return Ok(plan);
+        }
+    }
+    Err(StoreError::InvalidInput.into())
+}
+
+/// The new rows of every journal, or `None` when one of them has the ID of somebody else's.
+fn plan(
+    turn: &TurnRecord,
+    metadata: Option<&[turn_batch::MessageMetadata]>,
+    ctx: &RequestContext,
+    known: &[Known],
+    separate: bool,
+    time: &JsString,
+    cancel: &Cancel,
+) -> Result<Option<Vec<Vec<Json>>>, EngineError> {
     let workspace = JsString::from(ctx.workspace_key.as_str());
     let agent = JsString::from(ctx.agent_id.as_str());
     let session = JsString::from(turn.session_key.as_deref().unwrap_or(""));
@@ -105,7 +157,8 @@ pub(super) fn build(
             .or(turn.run_id.as_deref())
             .unwrap_or(""),
     );
-    let mut turns = turn_batch::from_host_messages_since(
+    let holder = |id: &JsString| known[0].ids.get(id).copied();
+    let mut turns = turn_batch::for_person(
         &TurnBuilder::new()?,
         &turn.messages,
         metadata,
@@ -118,6 +171,11 @@ pub(super) fn build(
             created_at: time,
         },
         0,
+        Some(&PersonIds {
+            owner: &ctx.owner_user_id,
+            holder: &holder,
+            separate,
+        }),
         cancel,
     )?;
     let mut context = vec![
@@ -132,13 +190,6 @@ pub(super) fn build(
         set(row, "captureContext", object(context.clone()))?;
     }
     let derived = derived::from_turns(&turns, time, cancel)?;
-    // RY-B4: the retained history and each live source come with the ownership facts of
-    // their rows, carried forward from the verified offsets of the previous capture.
-    let (history, history_owned) = super::append_history::read_owned(dir, ctx, cancel)?;
-    let live = |index: usize| -> Result<(Rows, Facts), EngineError> {
-        let bytes = journal_io::bytes(dir, FILES[index], cancel)?.unwrap_or_default();
-        journal_memo::owned(&dir.path().join(FILES[index]), &bytes, ctx, cancel)
-    };
     let mut groups = Vec::new();
     for (index, input) in [
         turns,
@@ -150,16 +201,10 @@ pub(super) fn build(
     .enumerate()
     {
         cancel.check()?;
-        let (rows, owned) = live(index)?;
-        groups.push(new_rows(
-            input,
-            [
-                (&history[index][..], &history_owned[index][..]),
-                (&rows[..], &owned[..]),
-            ],
-            ctx,
-            index == 1,
-        )?);
+        let Some(rows) = known[index].new_rows(input, ctx, index == 1)? else {
+            return Ok(None);
+        };
+        groups.push(rows);
     }
     let mut queue = Vec::new();
     for (index, kind) in [(0, "turn"), (1, "memory"), (3, "behavior")] {
@@ -200,15 +245,9 @@ pub(super) fn build(
             queue.push(item);
         }
     }
-    let (rows, owned) = live(4)?;
-    groups.push(new_rows(
-        queue,
-        [
-            (&history[4][..], &history_owned[4][..]),
-            (&rows[..], &owned[..]),
-        ],
-        ctx,
-        false,
-    )?);
-    Ok(groups)
+    let Some(rows) = known[4].new_rows(queue, ctx, false)? else {
+        return Ok(None);
+    };
+    groups.push(rows);
+    Ok(Some(groups))
 }

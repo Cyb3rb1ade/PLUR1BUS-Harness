@@ -8,5 +8,5 @@
     "RE-D61 retains those authority fields in candidate-index entries.",
     "Temporary physical workspace keys and their dependent stable IDs/references are normalized bijectively by record kind/order. Separate actual Node turn/derived golden suites verify hashes without normalization."
   ],
-  "persistence": "Native frozen pending plan and durable files replace Node per-file index dedupe; same-ID foreign-owner collisions fail closed. Native content dedupe is restricted to proven owner/agent/workspace."
+  "persistence": "Native frozen pending plan and durable files replace Node per-file index dedupe; a same-ID row of a foreign owner is never reused or changed, the turn gets an ID with its own owner in the hash. Native content dedupe is restricted to proven owner/agent/workspace."
 }

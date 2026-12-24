@@ -167,7 +167,11 @@ pub(super) fn build(
     let workspace = JsString::from(ctx.workspace_key.as_str());
     let agent = JsString::from(ctx.agent_id.as_str());
     let raw_session = JsString::from(turn.session_key.as_deref().unwrap_or(""));
-    let selected = turn_batch::from_host_messages_since(
+    let holder = |id: &JsString| {
+        rows.get(id)
+            .map(|row| turn_batch::Holder::of(journal_io::owned(row, ctx)))
+    };
+    let selected = turn_batch::for_person(
         &TurnBuilder::new()?,
         &turn.messages,
         input.metadata,
@@ -180,6 +184,11 @@ pub(super) fn build(
             created_at: now,
         },
         watermark.count as usize,
+        Some(&turn_batch::PersonIds {
+            owner: &ctx.owner_user_id,
+            holder: &holder,
+            separate: false,
+        }),
         cancel,
     )?;
     let mut required = Vec::new();
