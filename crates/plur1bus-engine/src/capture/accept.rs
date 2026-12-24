@@ -489,11 +489,9 @@ impl CaptureRuntime {
                         &ticket,
                     )
                     .unwrap_or_else(|error| {
-                        if failure::interrupted(&error, caller.is_cancelled()) {
-                            counts(0, 1, Some("aborted"))
-                        } else {
-                            counts(0, 1, Some(&error_description(&error)))
-                        }
+                        let reason = failed_reason(&error, caller.is_cancelled())
+                            .unwrap_or_else(|| error_description(&error));
+                        counts(0, 1, Some(&reason))
                     });
                     let _ = send.send(with_diagnostic(result, &options, inner.scheduled));
                 });
@@ -800,21 +798,19 @@ fn execute(
                 Ok(outcome.result.unwrap_or_else(|| counts(0, 0, None)))
             } else {
                 // `not_captured` is final for the caller. A turn that its deadline or its
-                // caller cut off has to be delivered again, so it is `aborted`.
-                let cut_off = outcome.aborted
-                    || outcome.timed_out
-                    || outcome
-                        .error
-                        .as_ref()
-                        .is_some_and(|error| failure::interrupted(error, cancel.is_cancelled()));
+                // caller cut off has to be delivered again, so it is `aborted`; see
+                // [`failed_reason`] for the other failures that keep it.
+                let reason = outcome.reason.or_else(|| {
+                    if outcome.aborted || outcome.timed_out {
+                        return Some("aborted".into());
+                    }
+                    let error = outcome.error.as_ref()?;
+                    failed_reason(error, cancel.is_cancelled())
+                });
                 Ok(counts(
                     0,
                     1,
-                    Some(outcome.reason.as_deref().unwrap_or(if cut_off {
-                        "aborted"
-                    } else {
-                        "not_captured"
-                    })),
+                    Some(reason.as_deref().unwrap_or("not_captured")),
                 ))
             }
         },
@@ -839,7 +835,7 @@ fn execute(
                 &error,
                 1,
             ));
-            return Ok(counts(0, 1, Some("not_captured")));
+            return Err(error);
         }
     }
     Ok(result)
@@ -857,6 +853,21 @@ fn with_diagnostic(
         }]);
     }
     result
+}
+
+/// The reason for a failure after which the caller has to keep the turn: cut off, a workspace
+/// in maintenance, or a store that failed. `None` for any other failure.
+fn failed_reason(error: &EngineError, cancelled: bool) -> Option<String> {
+    if failure::interrupted(error, cancelled) {
+        return Some("aborted".into());
+    }
+    match error {
+        EngineError::NotAvailable { reason } if reason == "workspace-maintenance" => {
+            Some(reason.clone())
+        }
+        EngineError::Store(_) => Some(error_description(error)),
+        _ => None,
+    }
 }
 
 fn error_description(error: &EngineError) -> String {

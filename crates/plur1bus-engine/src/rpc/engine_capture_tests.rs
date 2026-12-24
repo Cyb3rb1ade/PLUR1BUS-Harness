@@ -1275,6 +1275,29 @@ fn start_maintenance(root: &Path) -> PathBuf {
     state
 }
 
+/// Maintenance is temporary, not switched off: the caller is told so, keeps the text and
+/// delivers it again under the same run ID, as `memory add`'s journal line is replayed.
+#[test]
+fn a_turn_refused_for_maintenance_is_stored_once_when_delivered_again() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = ProcessEngine::new(host(root), Some(Seam::FlatEmbedder)).unwrap();
+    let line = || turn("agent", "journal:line-1");
+    let state = start_maintenance(root);
+    assert_eq!(
+        capture(&engine, line()),
+        json!({"reason":"workspace-maintenance","skipped":1,"stored":0})
+    );
+    fs::remove_file(state).unwrap();
+    let stored = capture(&engine, line());
+    assert!(stored.get("reason").is_none(), "{stored}");
+    let kept = rows(root, "agent").len();
+    assert_eq!(stored["stored"], kept, "{stored}");
+    assert!(kept > 0);
+    assert_eq!(capture(&engine, line())["reason"], "duplicate-turn");
+    assert_eq!(rows(root, "agent").len(), kept);
+}
+
 /// RE-D163 / R4: the Neo switch is no capture semantics. A restart with Neo switched off
 /// completes the retained turn; its Neo step follows the current switch.
 #[test]
@@ -2084,7 +2107,10 @@ fn every_retained_kind_and_trigger_stays_isolated_and_bounded() {
                 ] {
                     if trigger == "maintenance" {
                         // Maintenance switches every workspace off, not only this owner's.
-                        assert_eq!(result["reason"], "not_captured", "{case} {round}: {result}");
+                        assert_eq!(
+                            result["reason"], "workspace-maintenance",
+                            "{case} {round}: {result}"
+                        );
                     } else {
                         assert_eq!(result["stored"], 2, "{case} {round}: {result}");
                     }
@@ -2095,7 +2121,12 @@ fn every_retained_kind_and_trigger_stays_isolated_and_bounded() {
                     &engine,
                     user_turn(&root, "owner-b", &format!("run-second-{round}")),
                 );
-                if matches!(trigger, "maintenance" | "revoked") {
+                if trigger == "maintenance" {
+                    assert_eq!(
+                        second["reason"], "workspace-maintenance",
+                        "{case} {round}: {second}"
+                    );
+                } else if trigger == "revoked" {
                     assert_eq!(second["reason"], "not_captured", "{case} {round}: {second}");
                 } else {
                     assert_eq!(second["stored"], 2, "{case} {round}: {second}");

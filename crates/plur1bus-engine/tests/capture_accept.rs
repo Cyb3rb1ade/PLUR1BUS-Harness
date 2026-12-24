@@ -519,9 +519,9 @@ fn cancelled(reason: CancelReason) -> Cancelled {
 }
 
 #[test]
-fn a_worker_cut_off_by_cancellation_is_aborted_and_a_failure_stays_not_captured() {
+fn a_worker_failure_after_which_the_caller_keeps_the_turn_says_so() {
     let not_captured = r#"{"stored":0,"skipped":1,"reason":"not_captured"}"#;
-    let cases: [(Failing, &str); 7] = [
+    let cases: [(Failing, &str); 8] = [
         (
             || EngineError::Cancelled(cancelled(CancelReason::Caller)),
             "aborted",
@@ -545,11 +545,17 @@ fn a_worker_cut_off_by_cancellation_is_aborted_and_a_failure_stays_not_captured(
                     kind: std::io::ErrorKind::Other,
                 })
             },
-            "not_captured",
+            "Error textLen=",
         ),
         (
             || EngineError::Store(StoreError::Unavailable),
-            "not_captured",
+            "Error textLen=",
+        ),
+        (
+            || EngineError::NotAvailable {
+                reason: "workspace-maintenance".into(),
+            },
+            "workspace-maintenance",
         ),
         (|| EngineError::Host(HostError::Unavailable), "not_captured"),
     ];
@@ -559,15 +565,15 @@ fn a_worker_cut_off_by_cancellation_is_aborted_and_a_failure_stays_not_captured(
             block: Duration::ZERO,
         };
         let (runtime, fixture) = ending(worker, &json!({"pressureGateEnabled":false}));
-        let expected = match reason {
-            "aborted" => golden("aborted")[0].clone(),
-            _ => not_captured.to_owned(),
-        };
-        assert_eq!(
-            result_of(&runtime, fixture.turn()),
-            expected,
-            "case {index}"
-        );
+        let expected = not_captured.replace("not_captured", reason);
+        let answer = result_of(&runtime, fixture.turn());
+        if reason == "Error textLen=" {
+            // The description names the length and a digest of the failure.
+            let start = expected.trim_end_matches("\"}");
+            assert!(answer.starts_with(start), "case {index}: {answer}");
+        } else {
+            assert_eq!(answer, expected, "case {index}");
+        }
     }
 }
 

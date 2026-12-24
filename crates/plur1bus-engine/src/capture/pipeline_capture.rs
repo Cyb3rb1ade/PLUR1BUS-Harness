@@ -659,6 +659,10 @@ impl CapturePipeline {
                 })
             }
             Err(error) if recovery => return Err(error),
+            // Temporary, not switched off: the caller keeps the turn.
+            Ok(PolicyDecision::Maintenance) => {
+                return Ok(counts(0, 1, Some("workspace-maintenance")))
+            }
             _ => return Ok(counts(0, 1, Some("not_captured"))),
         }
         cancel.check()?;
