@@ -76,6 +76,26 @@ plur1bus memory proposals reject --agent main <proposal-id> --note "Not correct"
 - `memory propose` suggests a correction to a shared card instead of changing it. `memory proposals list` filters by `--status` (`pending`, `accepted`, `rejected` or `stale`); `accept` and `reject` settle a proposal, `reject` takes an optional `--note`.
 - Switching to another embedding model has its own page, [reembed.md](reembed.md).
 
+### When `memory add` could not store the text
+
+Exit code 0 does not always mean the text was stored. The output says what happened:
+
+| Answer | What `memory add` does |
+|---|---|
+| No core, or the core is stopping | writes the text to the journal; the core replays it at its next start |
+| Nothing stored: `aborted`, `engine-closed`, `capture-incomplete`, `capture-failed`, `queue-full`, `queue-depth-evicted`, `capture-worker-unavailable`, an error or memory-pressure text, or any reason not listed here | writes the text to the journal |
+| Nothing stored: `not_captured`, `workspace-policy-disabled`, `incognito`, `incognito-unclassifiable` | fails with `E_NOT_AVAILABLE` (exit code 2); no copy is kept |
+| Nothing stored: `duplicate-turn`, `principal-agent-mismatch` | nothing more; sending it again would not change the answer |
+| Nothing stored and no reason (already known, forgotten before, nothing worth keeping) | nothing more |
+| Only part stored (for example `capture-incomplete` or `aborted`) | says so; not journaled |
+| Still running after `core.capture.waitMs` (`pending`) | says it is not confirmed; not journaled |
+
+A journaled text stays in the journal until a replay has stored it or found nothing left to store.
+
+If capture is switched off on purpose, no copy of the text is kept and it is not stored later: add it again once capture is on. `not_captured` counts as such a case because the engine does not say whether capture was off or it gave up for another reason, for example on a time limit. One exception remains: a text journaled while no core was running, or refused for a passing reason before the engine looked at the workspace setting, stays in the journal and is stored once capture is switched on.
+
+In the last two cases of the table check with `memory recall` or `memory list` before you add the text again. They are not journaled because a later replay could bring back something you have forgotten in the meantime.
+
 The memory commands other than `add` and `recall` are marked experimental in the command reference. Your role and your rights on the agent decide what you may do; the server refuses the rest.
 
 ## Next
