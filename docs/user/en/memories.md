@@ -76,6 +76,21 @@ plur1bus memory proposals reject --agent main <proposal-id> --note "Not correct"
 - `memory propose` suggests a correction to a shared card instead of changing it. `memory proposals list` filters by `--status` (`pending`, `accepted`, `rejected` or `stale`); `accept` and `reject` settle a proposal, `reject` takes an optional `--note`.
 - Switching to another embedding model has its own page, [reembed.md](reembed.md).
 
+### When `memory add` could not store the text
+
+Exit code 0 means the text was stored, was set aside for good, is waiting, or is still being worked on. The output says which:
+
+| Answer | What `memory add` does |
+|---|---|
+| No core, or the core is stopping | writes the text to the journal; the core replays it at its next start |
+| Nothing stored: `not_captured`, `aborted`, `engine-closed`, `capture-incomplete`, `capture-failed`, `queue-full`, `queue-depth-evicted`, `capture-worker-unavailable`, `incognito-unclassifiable`, an error or memory-pressure text, or any reason not listed here | writes the text to the journal |
+| Nothing stored: `duplicate-turn`, `incognito`, `principal-agent-mismatch` | nothing more; sending it again would not change the answer |
+| Nothing stored and no reason (already known, forgotten before, nothing worth keeping) | nothing more |
+| Only part stored (for example `capture-incomplete` or `aborted`) | says so; not journaled |
+| Still running after `core.capture.waitMs` (`pending`) | says it is not confirmed; not journaled |
+
+A journaled text stays in the journal until a replay has stored it or found nothing left to store. `not_captured` is also the answer while capture is switched off for the workspace, so such a line is stored once capture is switched on again. In the last two cases check with `memory recall` or `memory list` before you add the text again. They are not journaled because a later replay could bring back something you have forgotten in the meantime.
+
 The memory commands other than `add` and `recall` are marked experimental in the command reference. Your role and your rights on the agent decide what you may do; the server refuses the rest.
 
 ## Next

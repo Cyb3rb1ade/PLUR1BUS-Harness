@@ -99,26 +99,22 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
                         "waitMs": wait_ms
                     });
                     match c.call("memory.capture", strip_nulls(params)) {
-                        Ok(v) => out.ok("memory.add/1", &v, || {
-                            format!(
-                                "stored {} / skipped {}{}",
-                                v["stored"],
-                                v["skipped"],
-                                v["reason"]
-                                    .as_str()
-                                    .map(|r| format!(" ({r})"))
-                                    .unwrap_or_default()
-                            )
-                        }),
-                        Err(e) if is_unavailable(&e) || refused_as_unavailable(&e) => {
-                            journaled(out, layout, line, &unavailable_detail(layout, &e))
-                        }
+                        Ok(v) => captured(out, layout, line, &v),
+                        Err(e) if is_unavailable(&e) || refused_as_unavailable(&e) => journaled(
+                            out,
+                            layout,
+                            line,
+                            Degraded::CoreUnavailable(unavailable_detail(layout, &e)),
+                        ),
                         Err(e) => out.from_rpc_error(&e),
                     }
                 }
-                Err(e) if is_unavailable(&e) => {
-                    journaled(out, layout, line, &unavailable_detail(layout, &e))
-                }
+                Err(e) if is_unavailable(&e) => journaled(
+                    out,
+                    layout,
+                    line,
+                    Degraded::CoreUnavailable(unavailable_detail(layout, &e)),
+                ),
                 Err(e) => out.from_rpc_error(&e),
             }
         }
@@ -235,8 +231,53 @@ fn refused_as_unavailable(e: &RpcError) -> bool {
     )
 }
 
+/// Reasons of a `stored: 0` answer after which the same text must not be sent again. An answer without
+/// a reason (deduplicated, forgotten, nothing worth keeping) is final too. Every other reason, known or
+/// not, is taken as passing: losing the text is worse than one more replay under the same run ID.
+const FINAL_REASONS: [&str; 3] = ["duplicate-turn", "incognito", "principal-agent-mismatch"];
+
+/// Acts on the answer of a `memory.capture` call: exit 0 alone does not say the text was stored.
+fn captured(out: &Out, layout: &Layout, line: JournalLine<'_>, v: &Value) {
+    let reason = v["reason"].as_str();
+    let stored = v["stored"].as_u64();
+    if v["pending"] == true {
+        // Not journaled: the line would replay only at a later core start, possibly after the engine's
+        // replay guard has expired, and could then bring back what was forgotten in between.
+        eprintln!(
+            "! capture still running; not confirmed stored and not journaled (check `plur1bus memory recall` before adding it again)"
+        );
+        return out.ok("memory.add/1", v, || "pending".into());
+    }
+    match (stored, reason) {
+        (Some(0), Some(reason)) if !FINAL_REASONS.contains(&reason) => {
+            return journaled(out, layout, line, Degraded::NotStored(reason.into()));
+        }
+        // Not journaled, for the same reason as `pending`: a part is already stored.
+        (Some(n), Some(reason)) if n > 0 => eprintln!(
+            "! only part of the text was stored ({reason}); not journaled (check `plur1bus memory recall` before adding the rest)"
+        ),
+        _ => {}
+    }
+    out.ok("memory.add/1", v, || {
+        format!(
+            "stored {} / skipped {}{}",
+            v["stored"],
+            v["skipped"],
+            reason.map(|r| format!(" ({r})")).unwrap_or_default()
+        )
+    })
+}
+
+/// Why a capture went to the journal instead of into memory.
+enum Degraded {
+    /// No core to take it; carries the transport or refusal detail.
+    CoreUnavailable(String),
+    /// The core answered `stored: 0`; carries the engine's reason.
+    NotStored(String),
+}
+
 /// `line.id` is the one the live capture's runId carried (`journal:<id>`), so the replay's runId matches it.
-fn journaled(out: &Out, layout: &Layout, mut line: JournalLine<'_>, detail: &str) {
+fn journaled(out: &Out, layout: &Layout, mut line: JournalLine<'_>, why: Degraded) {
     line.at = journal::now_ms();
     journal::append(layout, &line).unwrap_or_else(|e| {
         out.fail(
@@ -245,13 +286,23 @@ fn journaled(out: &Out, layout: &Layout, mut line: JournalLine<'_>, detail: &str
             json!({}),
         )
     });
-    eprintln!("! core unavailable ({detail}); journaled for replay");
+    let (reason, detail, said) = match why {
+        Degraded::CoreUnavailable(detail) => {
+            let said = format!("core unavailable ({detail})");
+            ("core-unavailable", detail, said)
+        }
+        Degraded::NotStored(detail) => {
+            let said = format!("not stored ({detail})");
+            ("capture-not-stored", detail, said)
+        }
+    };
+    eprintln!("! {said}; journaled for replay");
     out.ok(
         "memory.add/1",
         &json!({
             "journaled": true,
             "id": line.id,
-            "degraded": { "reason": "core-unavailable", "capability": "capture", "detail": detail }
+            "degraded": { "reason": reason, "capability": "capture", "detail": detail }
         }),
         || "journaled (the core replays it at start)".into(),
     );

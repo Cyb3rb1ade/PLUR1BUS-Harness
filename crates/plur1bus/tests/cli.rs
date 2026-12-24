@@ -3834,3 +3834,121 @@ mod import_text {
         assert!(calls(dir.path()).is_empty());
     }
 }
+
+/// Runs `memory add` against a core that answers `memory.capture` with `result`: exit 0, the JSON
+/// document, stderr, and the journal the call left (empty when none).
+#[cfg(unix)]
+fn add_answered_with(result: serde_json::Value) -> (serde_json::Value, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let h = dir.path().to_str().unwrap();
+    bin()
+        .args(["--home", h, "agent", "create", "bernd"])
+        .assert()
+        .success();
+    fake_core::spawn(
+        dir.path(),
+        fake_core::hello_with_capabilities(&[]),
+        Some(("memory.capture", serde_json::json!({ "result": result }))),
+    );
+    let out = bin()
+        .args(["--json", "--home", h, "memory", "add", "--agent", "bernd"])
+        .args(["--session", "s1", "keep", "this"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let journal =
+        std::fs::read_to_string(dir.path().join("state/journal/bernd.jsonl")).unwrap_or_default();
+    if !journal.is_empty() {
+        // The line replays under the run ID of the live call, so a stored turn is not stored twice.
+        let line: serde_json::Value = serde_json::from_str(journal.trim()).unwrap();
+        let requests = std::fs::read_to_string(dir.path().join("requests.log")).unwrap();
+        let sent = format!("\"runId\":\"journal:{}\"", line["id"].as_str().unwrap());
+        assert!(requests.contains(&sent), "{requests}");
+        assert_eq!(line["sessionKey"], "s1");
+        assert_eq!(line["messages"][0]["content"], "keep this");
+    }
+    (
+        serde_json::from_slice(&out.stdout).unwrap(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        journal,
+    )
+}
+
+#[cfg(unix)]
+fn verdict(stored: u64, skipped: u64, reason: Option<&str>) -> serde_json::Value {
+    let mut v = serde_json::json!({
+        "id": "c1", "acceptedAt": 1, "stored": stored, "skipped": skipped
+    });
+    if let Some(reason) = reason {
+        v["reason"] = reason.into();
+    }
+    v
+}
+
+#[cfg(unix)]
+#[test]
+fn memory_add_journals_a_text_the_engine_did_not_store_for_a_passing_reason() {
+    for reason in [
+        "not_captured",
+        "aborted",
+        "engine-closed",
+        "capture-incomplete",
+        "capture-failed",
+        "queue-full",
+        "queue-depth-evicted",
+        "capture-worker-unavailable",
+        "incognito-unclassifiable",
+        "Error textLen=12 sha=0123456789ab",
+        "a-reason-nobody-knows",
+    ] {
+        let (v, stderr, journal) = add_answered_with(verdict(0, 1, Some(reason)));
+        assert_eq!(v["journaled"], true, "{reason}: {v}");
+        assert_eq!(v["degraded"]["reason"], "capture-not-stored", "{reason}");
+        assert_eq!(v["degraded"]["detail"], reason);
+        assert_eq!(journal.lines().count(), 1, "{reason}");
+        assert!(stderr.contains("journaled for replay"), "{stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn memory_add_does_not_journal_a_final_answer() {
+    for answer in [
+        verdict(0, 1, Some("duplicate-turn")),
+        verdict(0, 1, Some("incognito")),
+        verdict(0, 1, Some("principal-agent-mismatch")),
+        // No reason: deduplicated, forgotten or nothing worth keeping.
+        verdict(0, 1, None),
+        verdict(0, 0, None),
+        verdict(1, 0, None),
+    ] {
+        let (v, _, journal) = add_answered_with(answer.clone());
+        assert!(journal.is_empty(), "{answer}: {journal}");
+        assert!(v.get("journaled").is_none(), "{v}");
+    }
+}
+
+/// A later replay could bring back a part the person has since forgotten, so it is only said.
+#[cfg(unix)]
+#[test]
+fn memory_add_says_that_only_part_was_stored_and_does_not_journal_it() {
+    for reason in ["capture-incomplete", "aborted"] {
+        let (v, stderr, journal) = add_answered_with(verdict(1, 0, Some(reason)));
+        assert!(journal.is_empty(), "{journal}");
+        assert_eq!(v["stored"], 1);
+        assert!(stderr.contains("only part of the text"), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn memory_add_says_that_a_pending_capture_is_not_confirmed_and_not_journaled() {
+    let (v, stderr, journal) = add_answered_with(serde_json::json!({
+        "id": "c1", "acceptedAt": 1, "pending": true
+    }));
+    assert!(journal.is_empty(), "{journal}");
+    assert_eq!(v["pending"], true);
+    assert!(stderr.contains("not confirmed"), "{stderr}");
+}

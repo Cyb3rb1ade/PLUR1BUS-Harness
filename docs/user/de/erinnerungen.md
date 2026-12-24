@@ -76,6 +76,21 @@ plur1bus memory proposals reject --agent main <proposal-id> --note "Not correct"
 - `memory propose` schlägt eine Korrektur einer geteilten Karte vor, statt sie zu ändern. `memory proposals list` filtert mit `--status` (`pending`, `accepted`, `rejected` oder `stale`); `accept` und `reject` erledigen einen Vorschlag, `reject` nimmt optional `--note`.
 - Der Wechsel auf ein anderes Embedding-Modell hat eine eigene Seite, [reembed.md](reembed.md).
 
+### Wenn `memory add` den Text nicht speichern konnte
+
+Exit-Code 0 heißt: Der Text ist gespeichert, endgültig aussortiert, vorgemerkt oder noch in Arbeit. Welcher Fall vorliegt, steht in der Ausgabe:
+
+| Antwort | Was `memory add` tut |
+|---|---|
+| Kein Core, oder der Core fährt herunter | schreibt den Text ins Journal; der Core holt ihn beim nächsten Start nach |
+| Nichts gespeichert: `not_captured`, `aborted`, `engine-closed`, `capture-incomplete`, `capture-failed`, `queue-full`, `queue-depth-evicted`, `capture-worker-unavailable`, `incognito-unclassifiable`, ein Fehler- oder Speicherdruck-Text oder ein hier nicht genannter Grund | schreibt den Text ins Journal |
+| Nichts gespeichert: `duplicate-turn`, `incognito`, `principal-agent-mismatch` | nichts weiter; erneutes Senden ergäbe dieselbe Antwort |
+| Nichts gespeichert und kein Grund (schon bekannt, früher vergessen, nichts Merkenswertes) | nichts weiter |
+| Nur ein Teil gespeichert (etwa `capture-incomplete` oder `aborted`) | meldet das; kein Journal |
+| Nach `core.capture.waitMs` noch in Arbeit (`pending`) | meldet, dass nichts bestätigt ist; kein Journal |
+
+Ein vorgemerkter Text bleibt im Journal, bis ein Nachholen ihn gespeichert hat oder nichts mehr zu speichern findet. `not_captured` kommt auch, solange die Erfassung für den Workspace ausgeschaltet ist; eine solche Zeile wird gespeichert, sobald die Erfassung wieder eingeschaltet ist. Prüfe in den letzten beiden Fällen mit `memory recall` oder `memory list`, bevor du den Text erneut hinzufügst. Sie kommen nicht ins Journal, weil ein späteres Nachholen etwas zurückbringen könnte, das du inzwischen vergessen hast.
+
 Die Gedächtnis-Befehle außer `add` und `recall` sind in der Befehlsreferenz als experimentell markiert. Deine Rolle und deine Rechte am Agenten entscheiden, was du darfst; den Rest lehnt der Server ab.
 
 ## Weiter
