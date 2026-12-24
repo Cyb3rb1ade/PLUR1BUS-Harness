@@ -215,8 +215,11 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `capture`: `reminder-refused` (that reminder is not stored), `composition-incomplete`,
     `close-budget-exceeded`, `close-budget-exceeded-composing`, `recovery-first-pass-panicked`,
     `recovery-sweep-panicked`, `contradiction-check-unavailable`.
-  - `neo`: `drain-panicked` (entries stay pending). `neo-plans`: any reason means that prepared
-    plans were discarded for good.
+  - `neo`: `drain-panicked` (entries stay pending); `attempt-count-not-cleared` (the next plans of
+    that owner may be discarded early). `neo-plans`: any reason means that prepared plans were
+    discarded for good.
+  - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
+    written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and
     `chat-not-stored-columns-not-added` (new cards of a table do not record their chat).
   - `store-compaction`: a table is not being compacted.

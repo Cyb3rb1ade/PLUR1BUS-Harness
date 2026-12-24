@@ -32,6 +32,16 @@ impl EffectiveHost {
     }
 }
 
+/// The materialized configuration as the engine's type. Without it the engine decides on the
+/// host's own answer, so switches the operator left unnamed are not at their defaults.
+fn typed(materialized: Value) -> Option<EngineConfig> {
+    let effective = serde_json::from_value(materialized).ok();
+    if effective.is_none() {
+        crate::rpc::diagnostics::degraded("configuration", "manifest-defaults-not-applied");
+    }
+    effective
+}
+
 impl HostServices for EffectiveHost {
     fn state_dir(&self) -> &Path {
         self.inner.state_dir()
@@ -47,10 +57,7 @@ impl HostServices for EffectiveHost {
                 return effective.clone();
             }
         }
-        let Ok(effective) =
-            serde_json::from_value::<EngineConfig>(crate::config::with_manifest_defaults(&raw))
-        else {
-            log::info!("configuration: the manifest defaults could not be applied");
+        let Some(effective) = typed(crate::config::with_manifest_defaults(&raw)) else {
             return own;
         };
         *seen = Some((raw, effective.clone()));
@@ -79,5 +86,24 @@ impl HostServices for EffectiveHost {
     }
     fn journal_backlog(&self) -> Option<JournalBacklog> {
         self.inner.journal_backlog()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rpc::diagnostics::reported;
+    use serde_json::json;
+
+    #[test]
+    fn defaults_that_cannot_be_applied_are_reported() {
+        reported::take();
+        assert!(typed(crate::config::with_manifest_defaults(&json!({}))).is_some());
+        assert!(reported::take().is_empty());
+        assert!(typed(json!("not a configuration")).is_none());
+        assert_eq!(
+            reported::take(),
+            [("configuration", "manifest-defaults-not-applied")]
+        );
     }
 }

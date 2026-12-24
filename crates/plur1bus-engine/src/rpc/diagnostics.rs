@@ -539,7 +539,27 @@ fn write(line: Option<String>) {
     }
 }
 
+/// What this thread reported, for the tests of the places that report.
+#[cfg(test)]
+pub(crate) mod reported {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static PAIRS: RefCell<Vec<(&'static str, &'static str)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn note(subject: &'static str, reason: &'static str) {
+        PAIRS.with_borrow_mut(|pairs| pairs.push((subject, reason)));
+    }
+
+    pub(crate) fn take() -> Vec<(&'static str, &'static str)> {
+        PAIRS.take()
+    }
+}
+
 fn report(key: Key) {
+    #[cfg(test)]
+    reported::note(key.subject, key.reason);
     if let Some(queue) = queue() {
         queue.report(key, Instant::now());
     }
