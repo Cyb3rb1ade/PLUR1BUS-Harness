@@ -1,7 +1,6 @@
 //! RS2-7c: what a copy and a new version keep of the chat of their card, through the methods of the
 //! process, and that the chat a shared copy notes is in nothing anybody gets to see.
 use super::*;
-use std::sync::{Mutex, PoisonError};
 
 const PLAIN: &str = "The orchard gate is painted in dark green.";
 const PRIVATE: &str = "Die Diagnose kommt am Montag per Post.";
@@ -161,24 +160,6 @@ fn an_active_check_serves_a_shared_copy_in_its_own_chat_only() {
     }
 }
 
-/// Every line the process logs, from whatever test.
-struct Lines(Mutex<Vec<String>>);
-impl log::Log for Lines {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-    fn log(&self, record: &log::Record<'_>) {
-        let line = format!("{} {}", record.target(), record.args());
-        let mut lines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // Only lines this file could ask about are worth keeping.
-        if line.contains(PEER) || line.contains("handover log probe") {
-            lines.push(line);
-        }
-    }
-    fn flush(&self) {}
-}
-static LINES: Lines = Lines(Mutex::new(Vec::new()));
-
 /// Part of every chat id below, and of nothing else.
 const PEER: &str = "peer7731leak";
 const NOTED: [Chat; 2] = [
@@ -206,12 +187,10 @@ fn files_under(path: &Path, found: &mut Vec<PathBuf>) {
 }
 
 /// Other people read the shared table. The chat its copies note names a peer or a group and is in no
-/// answer, no refusal, no event, no log line and no file written next to the stores.
+/// answer, no refusal, no event and no file written next to the stores. For log lines see
+/// `tests/shared_copy_log.rs`.
 #[test]
 fn the_chat_a_shared_copy_notes_is_in_nothing_anybody_sees() {
-    log::set_logger(&LINES).unwrap();
-    log::set_max_level(log::LevelFilter::Trace);
-    log::warn!("handover log probe");
     for mode in ["shadow", "active"] {
         for chat in NOTED {
             let scratch = scratch();
@@ -338,8 +317,4 @@ fn the_chat_a_shared_copy_notes_is_in_nothing_anybody_sees() {
             }
         }
     }
-    let lines = LINES.0.lock().unwrap_or_else(PoisonError::into_inner);
-    assert!(lines.iter().any(|line| line.contains("handover log probe")));
-    let leaked = lines.iter().filter(|line| line.contains(PEER));
-    assert_eq!(leaked.collect::<Vec<_>>(), Vec::<&String>::new());
 }
