@@ -219,13 +219,6 @@ pub(super) fn build(
             ("skipped", "unsupported_target")
         } else if target.as_ref().is_none_or(|t| !live(t, session.ctx)) {
             ("skipped", "missing_target")
-        } else if target
-            .as_ref()
-            .map(|target| forgotten(session, target))
-            .transpose()?
-            .unwrap_or(false)
-        {
-            ("skipped", "deleted_target")
         } else if let (Some(p), Some(target)) = (provider, target.as_ref()) {
             (session.check)()?;
             // Re-read the exact queued source immediately before disclosure. A custom provider
@@ -267,32 +260,37 @@ pub(super) fn build(
             }
             // The last word before the text leaves: the reads above took their time.
             (session.check)()?;
-            #[cfg(test)]
-            crate::embedding::seam::EmbedHook::run(
-                std::slice::from_ref(&content),
-                crate::embedding::seam::Handed::Drain,
-                embedding,
-            );
-            let response = p.embed(&[content], EmbedKind::Passage, embedding);
-            cancel.check()?;
-            (session.check)()?;
-            match response {
-                // Cut off by the time limit, whatever the provider calls it: that says
-                // nothing about this text. A vector that came back all the same is used.
-                Err(_) if embedding.is_cancelled() => break,
-                Err(EmbedError::Cancelled(error)) => return Err(error.into()),
-                Err(EmbedError::InvalidVector) => ("deferred", "invalid_embedding"),
-                Err(_) => ("deferred", "embedder_failed"),
-                Ok(mut response)
-                    if response.len() == 1
-                        && !response[0].is_empty()
-                        && Some(response[0].len() as u64) == p.identity().dimension.as_u64()
-                        && response[0].iter().all(|v| v.is_finite()) =>
-                {
-                    output = response.pop();
-                    ("done", "low_impact_auto_processed")
+            if forgotten(session, target)? {
+                ("skipped", "deleted_target")
+            } else {
+                #[cfg(test)]
+                crate::embedding::seam::EmbedHook::run(
+                    std::slice::from_ref(&content),
+                    crate::embedding::seam::Handed::Drain,
+                    embedding,
+                );
+                let response = p.embed(&[content], EmbedKind::Passage, embedding);
+                cancel.check()?;
+                (session.check)()?;
+                match response {
+                    // Cut off by the time limit, whatever the provider calls it: that says
+                    // nothing about this text. A vector that came back all the same is used.
+                    Err(_) if embedding.is_cancelled() => break,
+                    Err(EmbedError::Cancelled(error)) => return Err(error.into()),
+                    Err(EmbedError::InvalidVector) => ("deferred", "invalid_embedding"),
+                    Err(_) => ("deferred", "embedder_failed"),
+                    Ok(mut response)
+                        if response.len() == 1
+                            && !response[0].is_empty()
+                            && Some(response[0].len() as u64)
+                                == p.identity().dimension.as_u64()
+                            && response[0].iter().all(|v| v.is_finite()) =>
+                    {
+                        output = response.pop();
+                        ("done", "low_impact_auto_processed")
+                    }
+                    Ok(_) => ("deferred", "invalid_embedding"),
                 }
-                Ok(_) => ("deferred", "invalid_embedding"),
             }
         } else {
             ("deferred", "embedder_unavailable")
