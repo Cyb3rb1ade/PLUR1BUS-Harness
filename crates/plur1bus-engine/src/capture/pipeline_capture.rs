@@ -658,7 +658,8 @@ impl CapturePipeline {
                     reason: "workspace-policy-disabled".into(),
                 })
             }
-            Err(error) if recovery => return Err(error),
+            // An unreadable policy is a failure, not a switch somebody turned off.
+            Err(error) => return Err(error),
             // Temporary, not switched off: the caller keeps the turn.
             Ok(PolicyDecision::Maintenance) => {
                 return Ok(counts(0, 1, Some("workspace-maintenance")))

@@ -1298,6 +1298,24 @@ fn a_turn_refused_for_maintenance_is_stored_once_when_delivered_again() {
     assert_eq!(rows(root, "agent").len(), kept);
 }
 
+/// A policy that cannot be read refuses the capture, but nobody switched it off: the caller
+/// keeps the text and delivers it again.
+#[test]
+fn an_unreadable_policy_is_a_failure_and_not_a_switched_off_capture() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = ProcessEngine::new(host(root), Some(Seam::FlatEmbedder)).unwrap();
+    let line = || turn("agent", "journal:line-1");
+    let state = root.join("db/control/workspace-policy.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(&state, b"{").unwrap();
+    sync::sync_failed(&capture(&engine, line()));
+    fs::remove_file(state).unwrap();
+    let stored = capture(&engine, line());
+    assert_eq!(stored["stored"], rows(root, "agent").len(), "{stored}");
+    assert!(stored.get("reason").is_none(), "{stored}");
+}
+
 /// RE-D163 / R4: the Neo switch is no capture semantics. A restart with Neo switched off
 /// completes the retained turn; its Neo step follows the current switch.
 #[test]

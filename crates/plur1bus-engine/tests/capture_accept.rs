@@ -519,9 +519,9 @@ fn cancelled(reason: CancelReason) -> Cancelled {
 }
 
 #[test]
-fn a_worker_failure_after_which_the_caller_keeps_the_turn_says_so() {
-    let not_captured = r#"{"stored":0,"skipped":1,"reason":"not_captured"}"#;
-    let cases: [(Failing, &str); 8] = [
+#[allow(clippy::panic, reason = "a worker that panics is one of the cases")]
+fn only_a_capture_switched_off_on_purpose_answers_not_captured() {
+    let cases: [(Failing, &str); 12] = [
         (
             || EngineError::Cancelled(cancelled(CancelReason::Caller)),
             "aborted",
@@ -538,7 +538,19 @@ fn a_worker_failure_after_which_the_caller_keeps_the_turn_says_so() {
             || EngineError::Embedding(EmbedError::Cancelled(cancelled(CancelReason::Caller))),
             "aborted",
         ),
-        // A failed write or sync is neither a deadline nor an abort.
+        (
+            || EngineError::NotAvailable {
+                reason: "workspace-maintenance".into(),
+            },
+            "workspace-maintenance",
+        ),
+        (
+            || EngineError::NotAvailable {
+                reason: "workspace-policy-disabled".into(),
+            },
+            "not_captured",
+        ),
+        // Every other failure names itself without saying what it was about.
         (
             || {
                 EngineError::Store(StoreError::Io {
@@ -548,16 +560,27 @@ fn a_worker_failure_after_which_the_caller_keeps_the_turn_says_so() {
             "Error textLen=",
         ),
         (
-            || EngineError::Store(StoreError::Unavailable),
+            || EngineError::Host(HostError::Unavailable),
+            "Error textLen=",
+        ),
+        (
+            || EngineError::Embedding(EmbedError::Unavailable),
             "Error textLen=",
         ),
         (
             || EngineError::NotAvailable {
-                reason: "workspace-maintenance".into(),
+                reason: "something-nobody-knows".into(),
             },
-            "workspace-maintenance",
+            "Error textLen=",
         ),
-        (|| EngineError::Host(HostError::Unavailable), "not_captured"),
+        (
+            || EngineError::Invalid {
+                field: "card".into(),
+                message: "/home/somebody/card-text".into(),
+            },
+            "Error textLen=",
+        ),
+        (|| panic!("card-text"), "Error textLen="),
     ];
     for (index, (error, reason)) in cases.into_iter().enumerate() {
         let worker = Ending {
@@ -565,15 +588,16 @@ fn a_worker_failure_after_which_the_caller_keeps_the_turn_says_so() {
             block: Duration::ZERO,
         };
         let (runtime, fixture) = ending(worker, &json!({"pressureGateEnabled":false}));
-        let expected = not_captured.replace("not_captured", reason);
         let answer = result_of(&runtime, fixture.turn());
+        let expected = format!(r#"{{"stored":0,"skipped":1,"reason":"{reason}"#);
         if reason == "Error textLen=" {
-            // The description names the length and a digest of the failure.
-            let start = expected.trim_end_matches("\"}");
-            assert!(answer.starts_with(start), "case {index}: {answer}");
+            // The description names the length and a digest of the failure, nothing else.
+            assert!(answer.starts_with(&expected), "case {index}: {answer}");
+            assert!(!answer.contains("card"), "case {index}: {answer}");
         } else {
-            assert_eq!(answer, expected, "case {index}");
+            assert_eq!(answer, format!("{expected}\"}}"), "case {index}");
         }
+        assert!(runtime.close(Duration::from_secs(3)), "case {index}");
     }
 }
 
