@@ -188,6 +188,11 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **Downloads give up on a silent server.** `setup`, `update` and `1staid repair` waited up to the whole-request
+  deadline (15 minutes in `setup`) when a connection stood still. They now stop after 30 s without a connection or 60 s
+  without any data, and the message names the address and says that a firewall may be blocking `plur1bus`. A slow download
+  that keeps sending is not affected.
+
 - Refresh the gap inventory against current source markers, distinguish prior fixes from SH closures, and record
   remaining redaction, release-audit and remote-state coverage boundaries.
 
