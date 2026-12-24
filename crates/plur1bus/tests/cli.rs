@@ -3901,6 +3901,7 @@ fn memory_add_journals_a_text_the_engine_did_not_store_for_a_passing_reason() {
         "engine-closed",
         "capture-incomplete",
         "capture-failed",
+        "workspace-maintenance",
         "queue-full",
         "queue-depth-evicted",
         "capture-worker-unavailable",
