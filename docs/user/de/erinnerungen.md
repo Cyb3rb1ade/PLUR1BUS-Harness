@@ -112,6 +112,7 @@ Das bleibt:
 Der Inhalt kann deshalb wieder auftauchen:
 
 - Eine lange Nachricht wird oft als Ganzes und zusätzlich in Stücken gespeichert. Vergisst du ein Stück, bleibt die ganze Nachricht erhalten.
+- Die Nachricht, aus der eine Karte stammt, bleibt im Protokoll deiner Gespräche. Träume und Hintergrundaufgaben können sie weiter verwenden.
 - Träume können denselben Inhalt in anderen Worten enthalten.
 - Er kann in der Wissensdatei deines Arbeitsbereichs stehen.
 - Er kann aus dem laufenden Gespräch kommen.

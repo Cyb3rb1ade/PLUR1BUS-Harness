@@ -112,6 +112,7 @@ This stays:
 So the content can show up again:
 
 - A long message is often stored as a whole and also in pieces. If you forget one piece, the whole message is still there.
+- The message a card came from stays in the log of your conversations. Dreams and background jobs can still use it.
 - Dreams can hold the same content in other words.
 - It can be in the knowledge file of your workspace.
 - It can come from the conversation you are in.
