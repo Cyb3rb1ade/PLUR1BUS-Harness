@@ -706,7 +706,7 @@ fn an_unreadable_record_of_deletions_stops_the_drain() {
     let registry = crate::store::tombstone::TombstoneRegistry::new(&base(root), "agent").unwrap();
     let record = registry.path();
     fs::create_dir_all(record.parent().unwrap()).unwrap();
-    fs::write(&record, "{}\n").unwrap();
+    fs::write(record, "{}\n").unwrap();
     drain_lane::gate(&base(root), None);
     drained(root);
     assert_eq!(handed.load(SeqCst), 0);

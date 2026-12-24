@@ -362,11 +362,7 @@ fn a_deleted_text_is_neither_handed_out_nor_published() {
         let result = f.drain(&provider, 60).unwrap();
         let out = provider.texts.lock().unwrap().clone();
         let handed = out.iter().filter(|text| **text == gone).count();
-        assert_eq!(
-            handed,
-            usize::from(deleted + 1 <= at) * same.min(at),
-            "{case}"
-        );
+        assert_eq!(handed, usize::from(deleted < at) * same.min(at), "{case}");
         assert_eq!(result.processed, all - same, "{case}");
         assert_eq!(result.pending, handed, "{case}");
         assert_eq!(result.skipped, same - handed, "{case}");
