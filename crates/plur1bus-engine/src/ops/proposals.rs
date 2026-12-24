@@ -14,7 +14,11 @@ use crate::{
         MemoryProposalRejectResult, MemoryProposalsOps, MemoryProposeResult, Principal,
         ProposalRejectOptions, ProposeOptions,
     },
-    recall::{acl, lifecycle::is_recall_entry_live},
+    recall::{
+        acl,
+        lifecycle::is_recall_entry_live,
+        origin::{OriginFilter, Surface},
+    },
     text::js::js_trim,
 };
 use serde_json::json;
@@ -113,6 +117,15 @@ impl Proposals {
         }
         check_note(options.note.as_deref())?;
         let _mutation = self.writer.context.mutation()?;
+        // A card this chat may not know of is answered like one that is not there, before anything else
+        // is said about it, and leaves no more behind (RS2-7d).
+        let host = self.writer.context.host();
+        let config = serde_json::to_value(host.config()).map_err(|_| storage())?;
+        let origin = OriginFilter::new(ctx, Surface::Show, &config, &self.writer.base);
+        origin.read_verdicts_first();
+        if let Some(sharing) = &self.writer.sharing {
+            sharing.reader.name_tables(&origin, ctx);
+        }
         if let Some(store) = self
             .writer
             .stores
@@ -120,7 +133,9 @@ impl Proposals {
             .map_err(|_| storage())?
         {
             if store.get(id).map_err(|_| storage())?.is_some_and(|row| {
-                acl::allowed(&row, ctx).is_ok() && is_recall_entry_live(&row, now, None)
+                acl::allowed(&row, ctx).is_ok()
+                    && is_recall_entry_live(&row, now, None)
+                    && origin.keeps(&store, &row).unwrap_or(false)
             }) {
                 return Err(error(MemoryOpErrorCode::InvalidInput));
             }
@@ -132,7 +147,7 @@ impl Proposals {
             .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
         let card = services
             .reader
-            .find_shared_record(id, ctx, now, false)
+            .find_shared_record(id, ctx, now, false, Some(&origin))
             .ok()
             .flatten()
             .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
@@ -198,9 +213,10 @@ impl Proposals {
             }
             return Err(failure.into());
         }
-        let card = services
-            .reader
-            .find_shared_record(proposal.text("sharedId"), ctx, now, true)?;
+        let card =
+            services
+                .reader
+                .find_shared_record(proposal.text("sharedId"), ctx, now, true, None)?;
         let card = card.filter(|c| {
             c.row.text == proposal.text("oldText")
                 && c.sharing

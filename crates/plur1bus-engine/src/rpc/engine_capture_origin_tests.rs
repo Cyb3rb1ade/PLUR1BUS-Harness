@@ -3,7 +3,9 @@
 //! Every case runs a real capture on a table a plugin has extended and reads the stored columns back.
 //! The take-back of an unfinished turn compares them, so its cases from `abort` run here on such a table.
 use super::*;
+use crate::rpc::engine::capture_tests::sync::sync_failed;
 use crate::store::{
+    durability_probe::{fail_full_syncs, Probe},
     lance::{origin_step::refusal, without_read_lock},
     plugin_columns::OriginColumns,
 };
@@ -347,6 +349,67 @@ fn a_turn_keeps_every_row_when_its_table_gets_the_columns_meanwhile() {
     // The row from before the step names none.
     assert_eq!(chats.remove(0), "absent");
     assert!(!chats.is_empty() && chats.iter().all(|chat| chat == GROUP.key));
+}
+
+/// The table gets its columns between two rows of the turn, and then the turn's full sync fails
+/// too. The caller hears the store failure, every row is there, and no delivery is called a
+/// duplicate before a sync has succeeded.
+#[test]
+fn a_turn_whose_table_got_the_columns_still_owes_its_failed_sync() {
+    let whole = scratch_whole();
+    for neo in [false, true] {
+        let scratch = scratch();
+        let root = scratch.path();
+        plugin_table(root, &[]);
+        let path = root.join("db/current/agent");
+        refusal::begin(&path);
+        let stepped = Arc::new(AtomicBool::new(false));
+        let seen = stepped.clone();
+        let inner = if neo { neo_host(root) } else { host(root) };
+        let core = living(inner, root, move |root| {
+            // After the two rows of the turn before and the first one of this turn.
+            if rows(root, "agent").len() == 3 && !seen.swap(true, Ordering::SeqCst) {
+                refusal::end(&path);
+                let mut store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+                store.ensure_origin_columns();
+                assert_eq!(store.origin_columns_now().unwrap(), OriginColumns::Own);
+            }
+            Fate::Alive
+        });
+        let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
+        recovery_settled(&engine);
+        // The agent owes nothing when the turn begins: this duplicate has paid.
+        let before = || user_turn(root, "local-owner", "run-before");
+        assert_eq!(capture(&engine, before())["stored"], 2, "neo {neo}");
+        assert_eq!(capture(&engine, before())["reason"], "duplicate-turn");
+        fail_full_syncs(root, 2);
+        sync_failed(&capture(&engine, GROUP.long_line(root)));
+        assert!(stepped.load(Ordering::SeqCst), "neo {neo}");
+        let mut expected = texts(whole.path());
+        expected.extend([ASSISTANT.to_owned(), USER.to_owned()]);
+        expected.sort();
+        assert_eq!(texts(root), expected, "neo {neo}");
+        // Only the three rows from before the step name no chat.
+        let named = stored(root)
+            .into_iter()
+            .filter(|(_, [chat, ..])| chat == GROUP.key)
+            .count();
+        assert_eq!(named, expected.len() - 3, "neo {neo}");
+        let committed = snapshot(root);
+        let probe = Probe::start(root);
+        let synced = || probe.counts().get("full-file").copied().unwrap_or(0);
+        // The sync is owed: the second one fails as well, and only the third settles it.
+        sync_failed(&capture(&engine, GROUP.long_line(root)));
+        assert_eq!(synced(), 0, "neo {neo}");
+        for _ in 0..2 {
+            let again = capture(&engine, GROUP.long_line(root));
+            assert_eq!(again["reason"], "duplicate-turn", "neo {neo}");
+            assert_eq!(synced(), 1, "neo {neo}");
+        }
+        assert_eq!(snapshot(root), committed, "neo {neo}");
+        assert_eq!(pending_admissions(root), 0, "neo {neo}");
+        engine.close(None).unwrap();
+    }
 }
 
 /// An engine over `root` that applies the origin check in `mode`.
@@ -767,5 +830,7 @@ fn a_reminder_names_its_chat() {
     }
 }
 
+#[path = "engine_duplicate_tests.rs"]
+mod duplicates;
 #[path = "engine_handover_tests.rs"]
 mod handover;

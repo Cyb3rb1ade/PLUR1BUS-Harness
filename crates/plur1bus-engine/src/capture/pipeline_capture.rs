@@ -713,8 +713,9 @@ impl CapturePipeline {
             close(&admission);
         }
         // Every row is stored and counted: an abort that hit the bookkeeping after them does
-        // not make the turn `aborted`. Ownerless rows are never acknowledged here (see
-        // [`Self::release_rows`]): their redelivery takes them back and captures anew.
+        // not make the turn `aborted`. A turn without an owner still hears `aborted`, because
+        // it may not have been acknowledged ([`Self::release_rows`]). If it was, it is stored
+        // all the same: its rows stay, and its redelivery is a duplicate.
         let result = match result {
             Err(error)
                 if !recovery
@@ -850,7 +851,9 @@ impl CapturePipeline {
     ///   stays planned, so any redelivery captures it without the texts of the rows that
     ///   stayed (`capture_inner`).
     ///
-    /// Ownerless rows stay as they are: any redelivery takes those back (`capture_inner`).
+    /// Ownerless rows stay as they are. Until `finish_post` has acknowledged the turn, any
+    /// redelivery takes them back and captures it anew (`capture_inner`). From then on the
+    /// turn is stored like any other, and there is nothing to release.
     /// No host is asked. An error leaves the turn planned; the record must then stay.
     fn release_rows(&self, record: &Record, replay: &ReplayRows) -> Result<(), EngineError> {
         // Settled, or answered as partly stored and released: the rows are not ours to touch.
@@ -1059,13 +1062,13 @@ impl CapturePipeline {
         let mut selected = Vec::new();
         let prepared_count = prepared.len();
         let threshold = self.config["duplicateThreshold"].as_f64().unwrap_or(0.95);
+        let sources = self.sources.as_deref();
+        let known = KnownText::new(context, self.host.as_ref(), &self.base_db, sources);
         for (prep, vector) in prepared {
             cancel.check()?;
-            match store.search_capture_duplicates(&vector, 1) {
-                Ok(nearest) if !dedupe::is_duplicate(nearest.first(), threshold) => {
-                    selected.push((prep, vector))
-                }
-                Ok(_) => {}
+            match known.is_stored(&store, &vector, threshold) {
+                Ok(false) => selected.push((prep, vector)),
+                Ok(true) => {}
                 Err(error) => {
                     failed += 1;
                     self.warn(&error.into(), CaptureLogStage::CapturePipeline, 1);

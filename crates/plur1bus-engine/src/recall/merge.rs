@@ -9,8 +9,9 @@ use serde_json::{json, Value};
 
 use super::acl::AclMemory;
 use super::candidate::RecallCandidate;
-use super::dedupe::{dedup_results, has_disjoint_validity_windows};
+use super::dedupe::{dedup_results, has_disjoint_validity_windows, says_the_same};
 use super::namespace_trace::{NamespaceTrace, Replay, TraceLimits};
+use super::origin::is_foreign;
 use crate::text::js;
 
 /// One completed table recall or the merged result. Wrappers are cloned before tagging.
@@ -82,6 +83,7 @@ pub fn merge(results: &[NamespaceResult], options: &MergeOptions) -> NamespaceRe
     let mut unique = origins(memories, &mut replay);
     unique.sort_by(compare);
     dedup_ids(&mut unique, &mut replay);
+    own_first(&mut unique, options);
     let slots = options.max_out.saturating_sub(canonical.len());
     let selected = select(&unique, slots, options);
     note_unselected(&unique, &selected, &mut replay);
@@ -250,6 +252,42 @@ fn origins(memories: Vec<Candidate>, replay: &mut Option<Replay>) -> Vec<Candida
     unique
 }
 
+fn threshold(options: &MergeOptions) -> f64 {
+    if options.dedup_jaccard.is_finite() {
+        options.dedup_jaccard
+    } else {
+        0.78
+    }
+}
+
+/// Of two cards that say the same the deduper keeps the first. Where the origin check is applied that
+/// has to be the one of the asking chat (RS2-7d): it moves in front of the first card of another chat
+/// that says the same. The weights put the list in its final order afterwards.
+fn own_first(unique: &mut Vec<Candidate>, options: &MergeOptions) {
+    let foreign = |candidate: &Candidate| is_foreign(&candidate.item);
+    if !options.dedup_enabled || !unique.iter().any(foreign) {
+        return;
+    }
+    for at in 0..unique.len() {
+        if !foreign(&unique[at]) {
+            continue;
+        }
+        let there = candidate_of(&unique[at].item);
+        let own = (at + 1..unique.len()).find(|&later| {
+            !foreign(&unique[later])
+                && says_the_same(
+                    &there,
+                    &candidate_of(&unique[later].item),
+                    threshold(options),
+                )
+        });
+        if let Some(own) = own {
+            let own = unique.remove(own);
+            unique.insert(at, own);
+        }
+    }
+}
+
 fn select(unique: &[Candidate], slots: usize, options: &MergeOptions) -> Vec<usize> {
     if !options.dedup_enabled {
         return (0..unique.len().min(slots)).collect();
@@ -258,12 +296,7 @@ fn select(unique: &[Candidate], slots: usize, options: &MergeOptions) -> Vec<usi
         .iter()
         .map(|candidate| candidate_of(&candidate.item))
         .collect::<Vec<_>>();
-    let threshold = if options.dedup_jaccard.is_finite() {
-        options.dedup_jaccard
-    } else {
-        0.78
-    };
-    let selected = dedup_results(&candidates, slots, threshold);
+    let selected = dedup_results(&candidates, slots, threshold(options));
     let mut used = HashSet::new();
     selected
         .iter()

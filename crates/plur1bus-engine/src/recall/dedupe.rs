@@ -83,11 +83,17 @@ fn group_full(groups: &HashMap<String, i32>, row: &RecallCandidate) -> bool {
 }
 
 fn near_duplicate(out: &[RecallCandidate], row: &RecallCandidate, threshold: f64) -> bool {
-    let text = dedupe_text(row);
-    out.iter().any(|kept| {
-        jaccard_similarity(&text, &dedupe_text(kept)) >= threshold
-            && !has_disjoint_validity_windows(row, kept)
-    })
+    out.iter().any(|kept| says_the_same(row, kept, threshold))
+}
+
+/// Whether [`dedup_results`] takes one of the two for a near-duplicate of the other.
+pub(crate) fn says_the_same(
+    left: &RecallCandidate,
+    right: &RecallCandidate,
+    threshold: f64,
+) -> bool {
+    jaccard_similarity(&dedupe_text(left), &dedupe_text(right)) >= threshold
+        && !has_disjoint_validity_windows(left, right)
 }
 
 fn adjust_group(groups: &mut HashMap<String, i32>, row: &RecallCandidate, delta: i32) {

@@ -415,8 +415,9 @@ fn one_long_message_cut_off_at_any_row_drains_from_the_journal() {
     }
 }
 
-/// Rows without an owner stay planned: any redelivery takes them back and captures anew,
-/// with the post-store steps an acknowledgement would drop.
+/// Rows without an owner stay planned until the turn itself has acknowledged them: any
+/// redelivery takes them back and captures anew, with the post-store steps an acknowledgement
+/// by the cleanup would drop.
 #[test]
 fn a_complete_ownerless_turn_is_captured_anew() {
     let scratch = scratch();
@@ -427,6 +428,51 @@ fn a_complete_ownerless_turn_is_captured_anew() {
         json!({"stored":2,"skipped":0})
     );
     assert_eq!(texts(root), [ASSISTANT, USER]);
+}
+
+/// The caller of a turn without an owner gives up at every host call after its last row. Up to
+/// the acknowledgement the redelivery replaces the rows. From then on the turn is stored: the
+/// rows stay and the redelivery is a duplicate, also where the caller still heard `aborted`.
+#[test]
+fn an_ownerless_turn_is_stored_once_its_rows_are_acknowledged() {
+    let (mut anew, mut unheard, mut heard) = (0, 0, 0);
+    for at in 1.. {
+        let scratch = scratch();
+        let root = scratch.path();
+        let turn = ownerless(root);
+        let (cancel, calls) = (turn.cancel.clone(), Arc::new(AtomicUsize::new(0)));
+        let seen = calls.clone();
+        let core = living(host(root), root, move |root| {
+            if rows(root, "agent").len() == 2 && seen.fetch_add(1, Ordering::SeqCst) + 1 == at {
+                cancel.cancel();
+            }
+            Fate::Alive
+        });
+        let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
+        let first = capture(&engine, turn);
+        if calls.load(Ordering::SeqCst) < at {
+            break;
+        }
+        assert_eq!(pending_admissions(root), 0, "call {at}");
+        let committed = snapshot(root);
+        let again = capture(&engine, ownerless(root));
+        assert_eq!(texts(root), [ASSISTANT, USER], "call {at}");
+        let told = first == json!({"stored":2,"skipped":0});
+        assert!(told || first == json!({"stored":0,"skipped":1,"reason":"aborted"}));
+        if again["reason"] == "duplicate-turn" {
+            assert_eq!(snapshot(root), committed, "call {at}");
+            unheard += usize::from(!told);
+            heard += usize::from(told);
+        } else {
+            assert_eq!(again, json!({"stored":2,"skipped":0}), "call {at}");
+            assert!(!told && unheard + heard == 0, "call {at}: {first}");
+            anew += 1;
+        }
+    }
+    assert!(
+        anew > 0 && unheard > 0 && heard > 0,
+        "{anew} {unheard} {heard}"
+    );
 }
 
 /// How somebody else changes the first row of a retained turn.
