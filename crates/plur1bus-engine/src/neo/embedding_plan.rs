@@ -16,12 +16,15 @@ use super::{
 };
 use crate::{
     context::RequestContext,
-    contract::{Cancel, EmbedError, EmbedKind, EngineError, StoreError},
+    contract::{deadline_now, Cancel, EmbedError, EmbedKind, EngineError, StoreError},
     embedding::EmbeddingProvider,
     store::directory::TrustedDirectory,
     text::{js::JsString, json::TolerantJsonValue as Json},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::Duration,
+};
 pub(super) const TARGETS: [&str; 3] = [
     "memory-candidates.jsonl",
     "behavior-cards.jsonl",
@@ -190,12 +193,14 @@ fn vectors(
 }
 
 /// Under the workspace lease: the entries this drain works on, in queue order, and how many
-/// pending ones the caller has.
+/// pending ones the caller has. A drain that looks `again` leaves the deferred ones alone:
+/// it has just tried them.
 pub(super) fn choose(
     session: &Session<'_>,
     provider: Option<&dyn EmbeddingProvider>,
     space: Option<&str>,
     options: &DrainOptions,
+    again: bool,
     cancel: &Cancel,
 ) -> Result<(Vec<Chosen>, usize), EngineError> {
     (session.check)()?;
@@ -210,11 +215,7 @@ pub(super) fn choose(
         .iter()
         .map(|rows| journal_io::latest_refs(rows))
         .collect::<Result<Vec<_>, _>>()?;
-    let limit = if options.max_items == 0 {
-        100
-    } else {
-        options.max_items
-    };
+    let limit = options.limit();
     let mut chosen = Vec::new();
     for item in queue.iter().map(|&at| &rows[at]) {
         cancel.check()?;
@@ -224,7 +225,7 @@ pub(super) fn choose(
             || !options.impact.accepts(&impact)
             || (!status.is_empty()
                 && status != JsString::from("pending")
-                && !(status == JsString::from("deferred") && provider.is_some()))
+                && !(status == JsString::from("deferred") && provider.is_some() && !again))
         {
             continue;
         }
@@ -274,15 +275,24 @@ fn content(target: &Json) -> Result<String, StoreError> {
     Ok(content)
 }
 
-/// Embed the chosen entries while the workspace lease is free: captures, corrections and
-/// deletions go on meanwhile. Nothing is written.
+/// What a drain embeds before it publishes, at most: this many entries, or what it is done
+/// with after this long. A publication that fails costs no more than that. A publication
+/// takes a fraction of a second and reads the vectors and journals of the workspace anew,
+/// so much smaller parts would make a long drain of publications.
+pub(super) const PART_ITEMS: usize = 50;
+const PART_TIME: Duration = Duration::from_secs(10);
+
+/// Embed the next part of the chosen entries while the workspace lease is free: captures,
+/// corrections and deletions go on meanwhile. Nothing is written. Whatever ends the drain's
+/// embedding empties `rest`.
 ///
 /// Every text is compared with its journal and with the deletions on record right before it
-/// goes out, so what was deleted or corrected since is left out. The journals are read beside their writers: they
-/// grow by whole lines or are replaced as a whole, and a read that such a replacement hits
-/// ends the embedding. [`plan`] looks at everything again under the lease.
+/// goes out, so what was deleted or corrected since is left out. The journals are read
+/// beside their writers: they grow by whole lines or are replaced as a whole, and a read
+/// that such a replacement hits ends the embedding. [`plan`] looks at everything again under
+/// the lease.
 pub(super) fn embed(
-    chosen: Vec<Chosen>,
+    rest: &mut VecDeque<Chosen>,
     beside: &Beside<'_>,
     provider: Option<&dyn EmbeddingProvider>,
     embedding: &Cancel,
@@ -290,10 +300,15 @@ pub(super) fn embed(
 ) -> Result<Vec<Attempt>, EngineError> {
     let Beside { dir, ctx, .. } = *beside;
     let mut attempts = Vec::new();
-    for chosen in chosen {
+    let end = deadline_now() + PART_TIME;
+    while attempts.len() < PART_ITEMS && (attempts.is_empty() || deadline_now() < end) {
+        let Some(chosen) = rest.pop_front() else {
+            break;
+        };
         cancel.check()?;
         // Out of time: what is done so far is published, the rest stays pending.
         if embedding.is_cancelled() {
+            rest.clear();
             break;
         }
         let known = chosen
@@ -309,8 +324,9 @@ pub(super) fn embed(
                 let (Ok(targets), Ok(queue)) = (read(TARGETS[kind]), read(QUEUE)) else {
                     cancel.check()?;
                     log::info!(
-                        "neo: a journal was replaced beside an embedding drain, which ends early"
+                        "neo: a journal was replaced beside an embedding drain, which looks again"
                     );
+                    rest.clear();
                     break;
                 };
                 let item = latest_queue_positions(&queue)?
@@ -340,7 +356,10 @@ pub(super) fn embed(
                     match response {
                         // Cut off by the time limit, whatever the provider calls it: that says
                         // nothing about this text. A vector that came back all the same is used.
-                        Err(_) if embedding.is_cancelled() => break,
+                        Err(_) if embedding.is_cancelled() => {
+                            rest.clear();
+                            break;
+                        }
                         Err(EmbedError::Cancelled(error)) => return Err(error.into()),
                         Err(EmbedError::InvalidVector) => {
                             Outcome::Settled("deferred", "invalid_embedding")

@@ -127,6 +127,19 @@ pub(crate) fn neo_budget(host: &dyn HostServices) -> Duration {
         .max(1000);
     Duration::from_millis(capture.min(neo))
 }
+/// The limits of a step that needs the workspace: its own, and how long it waits for the
+/// workspace lease and the Neo write lock.
+#[derive(Clone, Copy)]
+pub(in crate::neo) struct Limits<'a> {
+    pub cancel: &'a Cancel,
+    /// Without one the wait ends with the Neo budget ([`neo_budget`]).
+    pub wait: Option<&'a Cancel>,
+}
+impl<'a> From<&'a Cancel> for Limits<'a> {
+    fn from(cancel: &'a Cancel) -> Self {
+        Self { cancel, wait: None }
+    }
+}
 impl CaptureJournal {
     /// The same journal over another view of the host (RE-D163): a recovery attempt
     /// replays a binding with the host's answers taken before any lease.
@@ -321,7 +334,7 @@ impl CaptureJournal {
             &directory,
             &turn.principal,
             &turn.agent,
-            cancel,
+            cancel.into(),
             |check| {
                 let check = || -> Result<(), EngineError> {
                     turn.cancel.check()?;
@@ -398,7 +411,8 @@ impl CaptureJournal {
         if journal_io::read_plan(&directory, &binding.file, &binding.proof, cancel)?.is_none() {
             return Ok(0);
         }
-        self.with_locks(&binding, &directory, principal, agent, cancel, |check| {
+        let limits = cancel.into();
+        self.with_locks(&binding, &directory, principal, agent, limits, |check| {
             super::revision_io::guard_pending(&directory, cancel)?;
             self.replay(&binding, &directory, cancel, check)
                 .map(|r| r.total())
@@ -454,10 +468,11 @@ impl CaptureJournal {
         directory: &TrustedDirectory,
         principal: &Principal,
         agent: &AgentContext,
-        cancel: &Cancel,
+        limits: Limits<'_>,
         action: impl FnOnce(&dyn Fn() -> Result<(), EngineError>) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        self.with_leases(binding, directory, principal, agent, cancel, |check| {
+        let cancel = limits.cancel;
+        self.with_leases(binding, directory, principal, agent, limits, |check| {
             // Active durable plans must settle before compaction can remove source evidence.
             match self.cap(binding, directory, cancel, check) {
                 Err(EngineError::Store(StoreError::Busy)) => (),
@@ -474,17 +489,23 @@ impl CaptureJournal {
         directory: &TrustedDirectory,
         principal: &Principal,
         agent: &AgentContext,
-        cancel: &Cancel,
+        limits: Limits<'_>,
         action: impl FnOnce(&dyn Fn() -> Result<(), EngineError>) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(300));
+        let cancel = limits
+            .cancel
+            .limited_to(Instant::now() + Duration::from_secs(300));
         self.check(binding, principal, agent, &cancel)?;
         let locks = directory.create_child(".native-capture-leases")?;
         // RE-D163: a Neo step waits for the workspace lease and the Neo write lock no longer
         // than the pin's Neo budget, whatever its caller's own budget is. A holder that does
         // not let go defers this step (a cancellation, which is transient); it never holds
-        // up the turn's rows or ends the turn as aborted.
-        let wait = cancel.limited_to(Instant::now() + neo_budget(self.host.as_ref()));
+        // up the turn's rows or ends the turn as aborted. An embedding drain holds up nobody
+        // and brings a limit of its own.
+        let wait = match limits.wait {
+            Some(wait) => wait.clone(),
+            None => cancel.limited_to(Instant::now() + neo_budget(self.host.as_ref())),
+        };
         #[cfg(test)]
         use crate::capture::isolation_probe::{budget, event, Phase, Span};
         #[cfg(test)]
@@ -554,15 +575,17 @@ impl CaptureJournal {
         self.policy.forgotten(context, text)
     }
     /// Run `action` as the only embedding drain of this caller's workspace, in this process
-    /// or another; `None` when another one works there, without waiting for it. This lease is
-    /// a drain's own: it is taken before the workspace lease and keeps no other writer
-    /// waiting. It is a lock of the operating system, so it ends with its process. The check
-    /// given to `action` covers the lease, the directory, the binding and the policy.
+    /// or another; `None` when another one works there. Only a caller that brings a `wait`
+    /// gives it that long to end. This lease is a drain's own: it is taken before the
+    /// workspace lease and keeps no other writer waiting. It is a lock of the operating
+    /// system, so it ends with its process. The check given to `action` covers the lease, the
+    /// directory, the binding and the policy.
     pub(in crate::neo) fn with_drain_lease<T>(
         &self,
         principal: &Principal,
         agent: &AgentContext,
         expected: &RequestContext,
+        wait: Option<&Cancel>,
         cancel: &Cancel,
         action: impl FnOnce(&Beside<'_>) -> Result<T, EngineError>,
     ) -> Result<Option<T>, EngineError> {
@@ -575,7 +598,14 @@ impl CaptureJournal {
             .directory(&binding, true)?
             .ok_or(StoreError::Unavailable)?;
         let locks = directory.create_child(".native-capture-leases")?;
-        let Some(lease) = kernel_lock::try_acquire(&locks, "embedding-drain")? else {
+        let lease = match wait {
+            None => kernel_lock::try_acquire(&locks, "embedding-drain")?,
+            Some(wait) => match kernel_lock::acquire(&locks, "embedding-drain", wait, &mut || {}) {
+                Err(EngineError::Cancelled(_)) if !cancel.is_cancelled() => None,
+                lease => Some(lease?),
+            },
+        };
+        let Some(lease) = lease else {
             return Ok(None);
         };
         let check = || -> Result<(), EngineError> {

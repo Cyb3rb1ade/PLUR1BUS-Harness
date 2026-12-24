@@ -67,8 +67,17 @@ struct Fixture {
 const MESSAGES: usize = 6;
 
 fn fixture() -> Fixture {
+    fixture_with(json!({}))
+}
+
+/// [`fixture`] with more of the `neo` configuration.
+fn fixture_with(neo: Value) -> Fixture {
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
-    let config = json!({"neo":{"enabled":true,"embeddingDrain":{"enabled":true,"impact":"all"}}});
+    let mut config =
+        json!({"neo":{"enabled":true,"embeddingDrain":{"enabled":true,"impact":"all"}}});
+    for (key, value) in neo.as_object().unwrap() {
+        config["neo"][key] = value.clone();
+    }
     let host = Arc::new(FakeHost::new(
         root.path().join("state"),
         serde_json::from_value(config).unwrap(),
@@ -139,6 +148,22 @@ impl Fixture {
             self.drain_with(provider, &cancel)
         })
     }
+    /// One drain that has worked off its maximum after its first look.
+    fn one_look(&self, provider: &Arc<Provider>) -> DrainResult {
+        let options = DrainOptions {
+            max_items: self.statuses().len(),
+            impact: Impact::All,
+        };
+        EmbeddingDrain::bind(self.episodes(), Some(provider.clone()))
+            .unwrap()
+            .drain(
+                &self.turn.principal,
+                &self.turn.agent,
+                &options,
+                &Cancel::never(),
+            )
+            .unwrap()
+    }
     fn drain_with(
         &self,
         provider: &Arc<Provider>,
@@ -159,6 +184,24 @@ impl Fixture {
         EmbeddingDrain::bind(self.episodes_on(host), Some(provider.clone()))
             .unwrap()
             .drain(&self.turn.principal, &self.turn.agent, &options, cancel)
+    }
+    /// Another turn of the same person with this many messages, recorded by a store of its own.
+    fn record_more(&self, run: &str, messages: usize) {
+        let mut turn = serde_json::to_value(&self.turn).unwrap();
+        turn["runId"] = json!(run);
+        turn["sessionKey"] = json!(format!("session-{run}"));
+        turn["messages"] = (0..messages)
+            .map(|n| {
+                json!({"role":if n % 2 == 0 {"user"} else {"assistant"},
+                    "content":format!("The {run} project number {n} has {n} painted windows.")})
+            })
+            .collect();
+        let turn: TurnRecord = serde_json::from_value(turn).unwrap();
+        let context =
+            RequestContext::build(&turn.principal, &turn.agent, self.host.as_ref()).unwrap();
+        self.episodes()
+            .record(&turn, &context, &Cancel::never())
+            .unwrap();
     }
     fn file(&self, name: &str) -> PathBuf {
         let workspaces = self.root.path().join("workspaces");
@@ -369,7 +412,7 @@ fn a_deleted_text_is_neither_handed_out_nor_published() {
             Ok(())
         });
         let case = format!("text {deleted} at call {at}");
-        let result = f.drain(&provider, 60).unwrap();
+        let result = f.one_look(&provider);
         let out = provider.texts.lock().unwrap().clone();
         let handed = out.iter().filter(|text| **text == gone).count();
         assert_eq!(handed, usize::from(deleted < at) * same.min(at), "{case}");
@@ -488,7 +531,7 @@ fn what_others_change_beside_a_drain_is_neither_handed_out_nor_published() {
         }
         Ok(())
     });
-    let result = f.drain(&provider, 60).unwrap();
+    let result = f.one_look(&provider);
     assert_eq!(result.processed, all.len() - 4);
     assert_eq!(result.pending, 3);
     assert_eq!(provider.texts.lock().unwrap().len(), all.len() - 3);
@@ -544,7 +587,7 @@ fn a_text_deleted_between_its_embedding_and_the_publication_gets_no_vector() {
         .unwrap();
     let text = row["statement"].as_str().or(row["content"].as_str());
     *first.lock().unwrap() = text.unwrap().to_owned();
-    let result = f.drain(&provider, 60).unwrap();
+    let result = f.one_look(&provider);
     let out = provider.texts.lock().unwrap().clone();
     assert_eq!(out.len(), all.len());
     let same = out.iter().filter(|text| **text == *first.lock().unwrap());
@@ -631,7 +674,7 @@ fn a_card_that_comes_back_beside_a_drain_keeps_its_entry() {
         Ok(())
     };
     let provider = Fixture::provider(back);
-    let result = f.drain(&provider, 60).unwrap();
+    let result = f.one_look(&provider);
     let counts = (result.processed, result.skipped, result.pending);
     assert_eq!(counts, (all.len() - 1, 0, 1));
     assert_eq!(f.statuses()[&all[0].0], ["pending"]);
@@ -650,10 +693,12 @@ fn a_second_drain_leaves_the_workspace_to_the_first() {
     let provider = Fixture::provider(move |call, _| {
         if call == 1 {
             let (other, unused) = (other.clone(), unused.clone());
+            let started = Instant::now();
             let second =
                 std::thread::spawn(move || other.drain_with(&unused, &Cancel::never()).unwrap());
-            // It is back while the first one still works.
+            // It is back while the first one still works, and has not waited for the Neo budget.
             assert_eq!(second.join().unwrap(), DrainResult::default());
+            assert!(started.elapsed() < Duration::from_secs(10));
         }
         Ok(())
     });
@@ -789,4 +834,174 @@ fn a_workspace_replaced_beside_a_drain_gets_none_of_its_vectors() {
             assert_eq!(queue.lines().count(), all, "{after}");
         }
     }
+}
+
+/// Another writer that has the workspace to itself: both leases every writer takes.
+struct Holder(
+    #[allow(dead_code, reason = "held")] crate::store::kernel_lease::KernelLease,
+    #[allow(dead_code, reason = "held")] crate::store::lock::LockGuard,
+);
+fn hold(partition: &std::path::Path) -> Holder {
+    let leases = partition.join(".native-capture-leases");
+    let leases = crate::store::directory::TrustedDirectory::open(&leases).unwrap();
+    let kernel =
+        crate::store::kernel_lease::acquire(&leases, "workspace", &Cancel::never(), &mut || {})
+            .unwrap();
+    let neo = crate::store::lock::Lock::try_acquire_neo(
+        &partition.join(".neo-write.lock"),
+        Duration::from_secs(300),
+    )
+    .unwrap();
+    Holder(kernel, neo.unwrap())
+}
+
+/// A writer takes the workspace after the last embedding and keeps it for longer than a
+/// capture's Neo step would wait. The drain has more time than that and publishes after it.
+#[test]
+fn a_drain_waits_with_its_own_time_for_a_long_writer() {
+    let f = fixture_with(json!({"agentEndBudgetMs":1000}));
+    let all = f.statuses().len();
+    let partition = f.file("");
+    let writer = Arc::new(Mutex::new(None));
+    let handle = writer.clone();
+    let provider = Fixture::provider(move |call, _| {
+        if call == all {
+            let held = hold(&partition);
+            *handle.lock().unwrap() = Some(std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(2000));
+                drop(held);
+            }));
+        }
+        Ok(())
+    });
+    let cancel = Cancel::with_deadline(Instant::now() + Duration::from_secs(60));
+    let result = f.drain_with(&provider, &cancel);
+    writer.lock().unwrap().take().unwrap().join().unwrap();
+    assert_eq!(result.unwrap().processed, all);
+    assert_eq!(f.count("done"), all);
+    assert_eq!(provider.texts.lock().unwrap().len(), all);
+}
+
+/// A large backlog is published part by part. A writer that takes the workspace after the first
+/// part and keeps it to the end of the drain costs what came after that part, no more.
+#[test]
+fn a_writer_that_does_not_let_go_costs_a_drain_one_part_at_most() {
+    let f = fixture();
+    let part = embedding_plan::PART_ITEMS;
+    for n in 0.. {
+        if f.statuses().len() > part + 10 {
+            break;
+        }
+        f.record_more(&format!("backlog {n}"), 12);
+    }
+    let all = f.statuses().len();
+    let (partition, queue) = (f.file(""), f.file("embedding-queue.jsonl"));
+    let writer = Arc::new(Mutex::new(None));
+    let taken = writer.clone();
+    let cancel = Cancel::never();
+    let end = cancel.clone();
+    let provider = Fixture::provider(move |call, _| {
+        if call == part + 1 {
+            let rows = std::fs::read_to_string(&queue).unwrap();
+            assert_eq!(rows.matches("\"status\":\"done\"").count(), part);
+            *taken.lock().unwrap() = Some(hold(&partition));
+        }
+        if call == all {
+            // The drain's time ends while it waits for the workspace.
+            let end = end.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                end.cancel();
+            });
+        }
+        Ok(())
+    });
+    let stopped = f.drain_with(&provider, &cancel).unwrap_err();
+    assert!(matches!(stopped, EngineError::Cancelled(_)), "{stopped:?}");
+    assert_eq!((f.count("done"), f.count("pending")), (part, all - part));
+    drop(writer.lock().unwrap().take());
+    let rest = Fixture::provider(|_, _| Ok(()));
+    assert_eq!(f.drain(&rest, 60).unwrap().processed, all - part);
+    assert_eq!(rest.texts.lock().unwrap().len(), all - part);
+}
+
+/// A slow provider fills no part in a long time: what it has done is published all the same.
+#[test]
+fn a_part_ends_with_its_time_too() {
+    let f = fixture();
+    let all = f.statuses().len();
+    let queue = f.file("embedding-queue.jsonl");
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let seen = done.clone();
+    let provider = Fixture::provider(move |_, _| {
+        let rows = std::fs::read_to_string(&queue).unwrap();
+        let count = rows.matches("\"status\":\"done\"").count();
+        seen.lock().unwrap().push(count);
+        takes(4);
+        Ok(())
+    });
+    assert_eq!(f.drain(&provider, 200).unwrap().processed, all);
+    // Three calls of four seconds go past the ten of a part.
+    let before: Vec<_> = (0..all).map(|call| call / 3 * 3).collect();
+    assert_eq!(*done.lock().unwrap(), before);
+}
+
+/// The second look is part of the same drain: its entries count against the same maximum.
+#[test]
+fn both_looks_of_a_drain_share_its_maximum() {
+    let f = Arc::new(fixture());
+    let first = f.statuses().len();
+    let other = f.clone();
+    let provider = Fixture::provider(move |call, _| {
+        if call == 1 {
+            other.record_more("side", 4);
+        }
+        Ok(())
+    });
+    for max_items in [first + 1, 3] {
+        let options = DrainOptions {
+            max_items,
+            impact: Impact::All,
+        };
+        let result = EmbeddingDrain::bind(f.episodes(), Some(provider.clone()))
+            .unwrap()
+            .drain(&f.turn.principal, &f.turn.agent, &options, &Cancel::never())
+            .unwrap();
+        assert_eq!(result.processed, max_items);
+        assert_eq!(result.pending, f.count("pending"));
+        assert!(result.pending > 0);
+    }
+}
+
+/// A capture beside a drain hands over entries that nobody else drains: its own drain finds
+/// this one at work. The drain looks once more after it has published and embeds them. What
+/// failed the first time is not tried again.
+#[test]
+fn a_drain_looks_once_more_for_entries_that_came_beside_it() {
+    let f = Arc::new(fixture());
+    let first = f.statuses().len();
+    let other = f.clone();
+    let provider = Fixture::provider(move |call, _| {
+        if call == 1 {
+            other.record_more("side", 4);
+            return Err(EmbedError::Unavailable);
+        }
+        // They come beside the second look: a third one would never end.
+        if call == first + 1 {
+            other.record_more("late", 4);
+        }
+        Ok(())
+    });
+    let result = f.drain(&provider, 60).unwrap();
+    let late = f
+        .statuses()
+        .into_values()
+        .filter(|all| *all == ["pending"])
+        .count();
+    let all = f.statuses().len();
+    assert!(late > 0 && all - late > first, "{first} {late} {all}");
+    assert_eq!(provider.texts.lock().unwrap().len(), all - late);
+    assert_eq!(result.processed, all - late - 1);
+    assert_eq!((result.deferred, result.pending), (1, late));
+    assert_eq!((f.count("deferred"), f.count("pending")), (1, late));
 }

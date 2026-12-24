@@ -864,3 +864,63 @@ fn a_drain_lease_ends_with_its_process() {
     }
     engine.close(None).unwrap();
 }
+
+/// The drain job behind another drain: it waits a moment for it and works then, and says so
+/// when the other one does not end. A run that did nothing must not read `completed`.
+#[test]
+fn a_drain_job_waits_for_another_drain_or_says_that_it_was_left_out() {
+    use crate::{
+        context::RouteVocabulary,
+        contract::{JobName, JobOutcome},
+        jobs::authority::JobAuthority,
+        store::{directory::TrustedDirectory, kernel_lease},
+    };
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["neo"]["agentEndBudgetMs"] = json!(1000);
+    host.set_config(serde_json::from_value(config).unwrap());
+    let engine = open(host.clone());
+    // The capture's own drain stays behind the gate.
+    drain_lane::gate(&base(root), Some(false));
+    let turn = about(root, "agent", "owner-a", "job");
+    capture(&engine, turn.clone());
+    let open_entries = pending(root).len();
+    assert!(open_entries > 0);
+    let queue_file = find(root, "embedding-queue.jsonl").unwrap();
+    let leases = queue_file.with_file_name(".native-capture-leases");
+    let leases = TrustedDirectory::open(&leases).unwrap();
+    let run = || {
+        let authority = JobAuthority::from_host(
+            host.as_ref(),
+            JobName::EmbeddingDrain,
+            &turn.agent_id,
+            turn.principal.clone(),
+            serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
+            RouteVocabulary::shared(),
+        )
+        .unwrap();
+        let options = serde_json::from_value(json!({"trigger":"cron"})).unwrap();
+        engine
+            .run_authorized_job(authority, options, &Cancel::never())
+            .unwrap()
+    };
+    let other = kernel_lease::try_acquire(&leases, "embedding-drain")
+        .unwrap()
+        .unwrap();
+    let left_out = run();
+    assert_eq!(left_out.outcome, JobOutcome::Skipped);
+    assert_eq!(left_out.reason.as_deref(), Some("already_running"));
+    assert_eq!(pending(root).len(), open_entries);
+    let ends = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(other);
+    });
+    let done = run();
+    ends.join().unwrap();
+    assert_eq!((done.outcome, done.reason), (JobOutcome::Completed, None));
+    assert!(pending(root).is_empty());
+    drain_lane::gate(&base(root), None);
+    engine.close(None).unwrap();
+}
