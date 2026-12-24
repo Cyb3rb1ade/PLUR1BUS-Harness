@@ -1055,13 +1055,13 @@ impl CapturePipeline {
         let mut selected = Vec::new();
         let prepared_count = prepared.len();
         let threshold = self.config["duplicateThreshold"].as_f64().unwrap_or(0.95);
+        let sources = self.sources.as_deref();
+        let known = KnownText::new(context, self.host.as_ref(), &self.base_db, sources);
         for (prep, vector) in prepared {
             cancel.check()?;
-            match store.search_capture_duplicates(&vector, 1) {
-                Ok(nearest) if !dedupe::is_duplicate(nearest.first(), threshold) => {
-                    selected.push((prep, vector))
-                }
-                Ok(_) => {}
+            match known.is_stored(&store, &vector, threshold) {
+                Ok(false) => selected.push((prep, vector)),
+                Ok(true) => {}
                 Err(error) => {
                     failed += 1;
                     self.warn(&error.into(), CaptureLogStage::CapturePipeline, 1);
