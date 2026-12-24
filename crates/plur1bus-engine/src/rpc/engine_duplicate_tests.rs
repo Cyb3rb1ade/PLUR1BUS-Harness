@@ -10,8 +10,11 @@ const MODES: [&str; 2] = ["shadow", "active"];
 
 /// An engine that tells texts apart, with the threshold of a normal configuration.
 fn telling(host: &Arc<FakeHost>) -> ProcessEngine {
+    telling_from(host, 0.95)
+}
+fn telling_from(host: &Arc<FakeHost>, threshold: f64) -> ProcessEngine {
     let mut config = serde_json::to_value(host.config()).unwrap();
-    config["duplicateThreshold"] = json!(0.95);
+    config["duplicateThreshold"] = json!(threshold);
     host.set_config(serde_json::from_value(config).unwrap());
     ProcessEngine::new(host.clone(), Some(Seam::HashEmbedder)).unwrap()
 }
@@ -67,6 +70,18 @@ fn plant(root: &Path, engine: &ProcessEngine, own: bool, edit: impl FnOnce(&mut 
     row.epistemic_status = "observed".into();
     edit(&mut row);
     store.upsert(std::slice::from_ref(&row)).unwrap();
+}
+
+/// Set a column of the card with the sentence past the engine.
+fn update(root: &Path, column: &str, value: &str) {
+    let path = root.join("db/current/agent");
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let database = lancedb::connect(path.to_str().unwrap()).execute().await;
+        let table = database.unwrap().open_table("memories").execute().await;
+        let table = table.unwrap();
+        let update = table.update().only_if(format!("text = '{SAID}'"));
+        update.column(column, value).execute().await.unwrap();
+    });
 }
 
 /// Two chats that are certainly known and different each keep the sentence, once, however many chats
@@ -163,6 +178,48 @@ fn in_active_what_was_just_said_can_always_be_found() {
         // Said again, it is there.
         assert_eq!(say(root, &engine, GROUP, "again"), skipped(), "{case}");
     }
+}
+
+/// A card that was forgotten and came back with a restored table is still forgotten for every reader, so
+/// it stands for nothing that is said in other words.
+#[test]
+fn in_active_a_forgotten_card_that_came_back_is_no_duplicate() {
+    const TURNED: &str = "In dark green the orchard gate is painted.";
+    for (mode, expected) in [("active", stored_once()), ("shadow", skipped())] {
+        let scratch = scratch();
+        let root = scratch.path();
+        // The fixture's vectors know no likeness of texts, so every card is near enough here.
+        let engine = telling_from(&core(root, mode), 0.2);
+        assert_eq!(say(root, &engine, GROUP, "run"), stored_once());
+        let id = rows(root, "agent").remove(0).id;
+        let request = asks(root, GROUP, &json!({"id":id}));
+        call(&engine, "engine.memory.forget", &request).unwrap();
+        update(root, "status", "'active'");
+        update(root, "epistemicStatus", "'observed'");
+        let turn = said_by(root, GROUP, "again", "user", TURNED);
+        assert_eq!(hear(&engine, turn), expected, "{mode}");
+    }
+}
+
+/// Every table of the request is asked, as at a recall: beside a plugin's table an old card is held back,
+/// so it stands for nothing there.
+#[test]
+fn in_active_an_old_card_beside_a_plugin_table_is_no_duplicate() {
+    let scratch = scratch();
+    let root = scratch.path();
+    plugin_table(root, &PLUGIN);
+    fs::create_dir_all(root.join("db/legacy")).unwrap();
+    fs::rename(root.join("db/current/agent"), root.join("db/legacy/agent")).unwrap();
+    let host = core(root, "active");
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["namespaces"] = json!({"activeWriteNamespace":"current",
+        "legacyReadOnlyNamespaces":["legacy"],"crossNamespaceRecall":true});
+    host.set_config(serde_json::from_value(config).unwrap());
+    let engine = telling(&host);
+    plant(root, &engine, false, |_| {});
+    let turn = said_by(root, GROUP, "run", "user", SAID);
+    assert_eq!(hear(&engine, turn.clone()), stored_once());
+    assert!(without_read_lock(|| lists(&engine, &turn)));
 }
 
 /// The check cannot answer: the text is stored rather than lost.
@@ -310,15 +367,7 @@ fn recall_keeps_the_card_of_this_chat_of_two_that_say_the_same() {
         let here = said_by(root, DIRECT, "here", "user", &longer);
         assert_eq!(hear(&engine, here), stored_once());
         // A model has judged the card of the group, so it may leave its chat.
-        let path = root.join("db/current/agent");
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let database = lancedb::connect(path.to_str().unwrap()).execute().await;
-            let table = database.unwrap().open_table("memories").execute().await;
-            let update = table.unwrap();
-            let update = update.update().only_if(format!("text = '{SAID}'"));
-            let update = update.column("sensitivitySource", "'llm'");
-            update.execute().await.unwrap();
-        });
+        update(root, "sensitivitySource", "'llm'");
         let turn = DIRECT.turn(root, "ask", &Value::Null);
         let asked = json!({"query":{"query":SAID,"principal":turn["principal"],"agent":turn["agent"]},
             "options":{"reranker":"off"}});
