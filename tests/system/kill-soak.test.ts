@@ -127,6 +127,15 @@ function allCards(h: string, agent: string): any[] {
   }
 }
 
+/** A recall over a plugin's table: the refusal the engine owes it, or whatever the core answers while it is away. */
+function lockedRecall(h: string, args: string[]): any {
+  const out = cli(h, args, { allowFail: true });
+  if (typeof out.exit !== "number") return out;
+  const refusal = JSON.parse(out.stdout);
+  assert.equal(refusal.reason, ORIGIN_LOCK, out.stdout);
+  return { degraded: { reason: ORIGIN_LOCK } };
+}
+
 function journalLines(h: string, sample?: (counts: ReturnType<typeof journalFiles>) => void): number {
   const counts = journalFiles(h);
   sample?.(counts);
@@ -237,7 +246,7 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
       };
       const timed = (args: string[], into: number[], budgetMs: number): any => {
         const s = performance.now();
-        const out = cli(h, args);
+        const out = PLUGIN_TABLE && args[1] === "recall" ? lockedRecall(h, args) : cli(h, args);
         const ms = performance.now() - s;
         into.push(ms);
         if (ms >= budgetMs) t.diagnostic(`slow call at turn ${into.length - 1}: ${JSON.stringify(slowCall(phase, out))}`);
