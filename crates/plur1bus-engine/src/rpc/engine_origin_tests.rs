@@ -1876,7 +1876,12 @@ fn a_copy_in_another_namespace_never_softens_the_answer() {
 #[test]
 fn a_changed_copy_shares_the_chat_and_not_the_judgment() {
     let config = two_namespaces("active");
-    let fixture = plugin(&config, &CASES[..2]);
+    // The card itself is replaced, so only the changed copy of it is live.
+    let fixture = plugin_with(&config, &CASES[..2], &|number, row| {
+        if number == 2 {
+            row.status = "superseded".into();
+        }
+    });
     let mut rows = {
         let store = table(&fixture, OpenMode::ReadOnly);
         CASES[..2]
@@ -1886,6 +1891,7 @@ fn a_changed_copy_shares_the_chat_and_not_the_judgment() {
     };
     for row in &mut rows {
         row.text.push_str(", changed");
+        row.status = "active".into();
     }
     let mut native = rows[0].clone();
     native.id = id(30);
@@ -1908,6 +1914,69 @@ fn a_changed_copy_shares_the_chat_and_not_the_judgment() {
     .to_string();
     assert!(!listed.contains("Banal bicycle note, changed"), "{listed}");
     assert!(listed.contains("Native lighthouse note"), "{listed}");
+}
+
+/// Copies of withheld cards in a table without plugin columns take no place there either.
+#[test]
+fn withheld_copies_take_no_place_among_the_candidates_of_a_native_table() {
+    let close = |number: u128, row: &mut MemoryRow| row.vector[1] = number as f32 / 10_000.;
+    let cards = (1..=60)
+        .map(|n| Card(n, "Sealed cellar note", OTHER_DIRECT, "dm", "", ""))
+        .collect::<Vec<_>>();
+    let fixture = plugin_in_bulk(&two_namespaces("active"), &cards, &close);
+    let mut rows = {
+        let store = table(&fixture, OpenMode::ReadOnly);
+        cards
+            .iter()
+            .map(|card| store.get(&id(card.0)).unwrap().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let mut native = rows[59].clone();
+    native.id = id(900);
+    native.text = "Native lighthouse note".into();
+    native.vector[1] = 0.09;
+    rows.push(native);
+    legacy_copy_of(&fixture, &rows);
+    for entry in ["recall", "compare"] {
+        let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
+        assert_eq!(served, [900], "{entry}");
+    }
+}
+
+/// Plugin columns that appear while a request runs count for the rows that were read with them.
+#[test]
+fn columns_that_appear_during_a_request_count() {
+    use crate::recall::origin::{Batch, Refused};
+    let config = weighting("active");
+    let fixture = native(&config, &CASES[1..2], &|_, _| {});
+    let filter = filter_for(&fixture, &config);
+    let store = table(&fixture, OpenMode::ReadOnly);
+    let row = store.get(&id(2)).unwrap().unwrap();
+    let before = filter
+        .fetch(
+            &store,
+            1,
+            &Refused::default(),
+            |_| {
+                Ok(Batch {
+                    items: vec![(row.clone(), None)],
+                    exhausted: true,
+                    beyond: false,
+                })
+            },
+            |row| Some(row),
+        )
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    append_plugin_values(
+        &fixture.root.join("db/current/agent"),
+        &[("sessionKey", &format!("'{OTHER_DIRECT}'"))],
+    );
+    let evidence = json!({"sessionKey":OTHER_DIRECT,"origin":"dm"});
+    let verdicts = filter
+        .judge_found(&store, &[(&row, Some(&evidence))])
+        .unwrap();
+    assert!(!verdicts[0].keeps());
 }
 
 /// A second table that cannot be read could hold the stricter copy.
@@ -2286,7 +2355,8 @@ fn plugin_in_bulk(config: &Value, cards: &[Card], edit: &dyn Fn(u128, &mut Memor
             .execute()
             .await
             .unwrap();
-        for ((key, level, source), ids) in groups {
+        // An update moves its rows behind the others. In reverse the cards of the asking chat come last.
+        for ((key, level, source), ids) in groups.into_iter().rev() {
             if key.is_empty() && level.is_empty() {
                 continue;
             }

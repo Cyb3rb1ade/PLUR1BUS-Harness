@@ -155,14 +155,10 @@ impl Verdict {
             Outcome::NotCurrent | Outcome::Unjudged => 2,
             Outcome::Private => 3,
         };
-        let stricter = if (rank(&other), -other.weight) > (rank(&self), -self.weight) {
+        if (rank(&other), -other.weight) > (rank(&self), -self.weight) {
             other
         } else {
             self
-        };
-        Self {
-            enforced: self.enforced || other.enforced,
-            ..stricter
         }
     }
 
