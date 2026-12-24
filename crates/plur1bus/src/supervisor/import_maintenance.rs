@@ -7,7 +7,7 @@ use crate::{
     ext::ExtError,
     paths::{core_address, Layout},
 };
-use plur1bus_rpc::{Client, ConnectOptions, Endpoint};
+use plur1bus_rpc::{Client, ConnectOptions, Endpoint, RpcError};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -164,6 +164,52 @@ fn control(job: &Job) -> Value {
     json!({"runId":job.run_id,"planId":job.plan_id,"planSha256":job.plan_sha256})
 }
 
+/// How often one call to the held Core is repeated after it missed the call deadline.
+const RUNTIME_CALL_RETRIES: usize = 2;
+
+/// One control call to the held Core. A slow host can stall a Core that has just started for longer than the call
+/// deadline. `complete` and `status` are safe to repeat, so a missed deadline waits for a Core that answers again and
+/// asks once more on a new connection. A refusal is an answer and fails at once.
+fn runtime_call(
+    shared: &Shared,
+    layout: &Layout,
+    monitors: &Monitors,
+    job: &Job,
+    deadline: Instant,
+    core: &mut Client,
+    method: &str,
+) -> Result<Value, ExtError> {
+    let mut retries = 0;
+    loop {
+        let error = match core.call(method, control(job)) {
+            Ok(status) => return Ok(status),
+            Err(error) => error,
+        };
+        let cause = match &error {
+            RpcError::Call { reason, .. } => reason.as_deref(),
+            RpcError::Unavailable { reason, .. } => Some(reason.as_str()),
+            _ => None,
+        };
+        let missed =
+            matches!(&error, RpcError::Unavailable { reason, .. } if reason == "call-timeout");
+        let retry = missed && retries < RUNTIME_CALL_RETRIES;
+        shared.log.warn(
+            if retry {
+                "import held runtime did not answer in time"
+            } else {
+                "import held runtime failed"
+            },
+            json!({"runId":job.run_id,"method":method,"reason":"runtime-control-failed",
+                "error":error.code_name(),"cause":cause}),
+        );
+        if !retry {
+            return Err(failed());
+        }
+        retries += 1;
+        *core = wait_core(shared, layout, monitors, job, deadline)?;
+    }
+}
+
 fn complete_runtime(
     shared: &Arc<Shared>,
     layout: &Layout,
@@ -178,13 +224,7 @@ fn complete_runtime(
     let mut last_progress = Value::Null;
     while Instant::now() < deadline && !stopping(shared) {
         check_abort(shared, job)?;
-        let status = core.call(method, control(job)).map_err(|_| {
-            shared.log.warn(
-                "import held runtime failed",
-                json!({"runId":job.run_id,"method":method,"reason":"runtime-control-failed"}),
-            );
-            failed()
-        })?;
+        let status = runtime_call(shared, layout, monitors, job, deadline, &mut core, method)?;
         if status["runId"] != job.run_id {
             return Err(failed());
         }
@@ -554,3 +594,7 @@ fn finish_imported_core(
 #[cfg(test)]
 #[path = "import_abort_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "import_runtime_tests.rs"]
+mod runtime_tests;

@@ -3,7 +3,7 @@ use super::*;
 use crate::supervisor::{config, import_records as records, imports::RunRecord, Log};
 use std::sync::Mutex;
 
-fn fixture() -> (tempfile::TempDir, Layout, Arc<Shared>, Job) {
+pub(super) fn fixture() -> (tempfile::TempDir, Layout, Arc<Shared>, Job) {
     let temp = tempfile::tempdir().unwrap();
     let layout = Layout::new(temp.path().to_path_buf());
     let shared = Arc::new(Shared {
