@@ -1,7 +1,9 @@
 //! Cross-runtime store compatibility and persistence invariants.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use plur1bus_engine::contract::VectorSpaceIdentity;
-use plur1bus_engine::store::{IdentityStatus, OpenMode, RowFilter, Store, StoreSchemaVersion};
+use plur1bus_engine::store::{
+    IdentityStatus, OpenMode, RowFilter, Store, StorePool, StoreSchemaVersion,
+};
 use std::path::PathBuf;
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/store-v1")
@@ -127,6 +129,33 @@ fn node_appends_and_rust_reads_them_back() {
         .get("20000000-0000-4000-8000-000000000005")
         .unwrap()
         .is_some());
+}
+/// The origin columns the engine gives a table (R-RS27-1) stand in nobody's way: the pinned Node engine
+/// reads and writes a table it made itself after the step, and the table stays the engine's own.
+#[test]
+fn node_reads_and_writes_a_table_with_the_engines_origin_columns() {
+    let copied = copied_fixture("store-v1");
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let path = base.join("agent");
+    std::fs::rename(copied.path(), &path).unwrap();
+    let pool = StorePool::open(&base, OpenMode::ReadWrite, Some(&identity()), 2).unwrap();
+    let store = pool.get("agent").unwrap();
+    assert_eq!(store.arrow_schema().fields().len(), 72);
+    store.upsert(&appended_rows(&store)).unwrap();
+    assert_eq!(node(&[path.to_str().unwrap(), "17"])["count"], 17);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let status = std::process::Command::new("node")
+        .arg(root.join("crates/plur1bus-engine/tests/fixtures/store-v1/make.mjs"))
+        .args(["--append", path.to_str().unwrap()])
+        .current_dir(root.join("packages/core"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(store.count(&RowFilter::default()).unwrap(), 22);
+    assert!(!store.origin_unverified_now().unwrap());
+    let written = store.get("20000000-0000-4000-8000-000000000005").unwrap();
+    store.upsert(&[written.unwrap()]).unwrap();
 }
 #[test]
 fn a_write_is_visible_only_after_commit() {
