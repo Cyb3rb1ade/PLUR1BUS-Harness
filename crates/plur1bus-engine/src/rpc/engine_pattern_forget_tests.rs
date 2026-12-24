@@ -192,7 +192,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn rem(&self) -> crate::contract::JobOutcome {
+    fn rem(&self) -> JobOutcome {
         self.engine
             .run_authorized_job(
                 self.grant(),
@@ -262,7 +262,7 @@ fn rem_dream_does_not_carry_a_pattern_with_a_forgotten_source_forward() {
     tainted["participants"] = json!(["Nachbar"]);
     let before = f.write_patterns(&[tainted, f.pattern("untouched", &[1, 2])]);
     f.forget(9);
-    assert_eq!(f.rem(), crate::contract::JobOutcome::Completed);
+    assert_eq!(f.rem(), JobOutcome::Completed);
     let new = f.appended(&before);
     let names: Vec<_> = new.iter().map(|row| row["patternName"].clone()).collect();
     assert_eq!(names, [json!("Garten"), json!("untouched")], "{new:?}");
@@ -282,7 +282,7 @@ fn a_resumed_rem_dream_does_not_publish_a_pattern_whose_source_was_forgotten_sin
     let file = f.patterns_file();
     let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
     mode(0o400);
-    assert_eq!(f.rem(), crate::contract::JobOutcome::Failed);
+    assert_eq!(f.rem(), JobOutcome::Failed);
     let record = file.parent().unwrap().join("dream-diary.jsonl");
     assert!(
         fs::read_to_string(record).unwrap().contains("tainted"),
@@ -291,7 +291,7 @@ fn a_resumed_rem_dream_does_not_publish_a_pattern_whose_source_was_forgotten_sin
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
     mode(0o600);
     f.forget(9);
-    assert_eq!(f.rem(), crate::contract::JobOutcome::Completed);
+    assert_eq!(f.rem(), JobOutcome::Completed);
     let new = f.appended(&before);
     let names: Vec<_> = new.iter().map(|row| row["patternName"].clone()).collect();
     assert_eq!(names, [json!("Garten")], "{new:?}");
