@@ -333,6 +333,9 @@ fn a_payment_in_a_new_workspace_does_not_hide_what_the_old_one_owes() {
     let engine = open(host.clone());
     fs::create_dir_all(root.join("workspace-new")).unwrap();
     host.set_workspace(&agent(), root.join("workspace-new"));
+    // Nothing is known of the agent yet, and this caller names a workspace it has left.
+    let unknown = capture(&engine, in_workspace(root, "workspace-agent", "run-1"));
+    assert!(refused(&unknown), "{unknown}");
     let moved = capture(&engine, in_workspace(root, "workspace-new", "run-1"));
     assert_eq!(moved["reason"], "duplicate-turn", "{moved}");
     host.set_workspace(&agent(), root.join("workspace-agent"));
