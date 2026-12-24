@@ -468,6 +468,34 @@ fn a_recall_right_after_the_answer_waits_for_the_drain_and_reads_after_it() {
     engine.close(None).unwrap();
 }
 
+/// The rule itself, without a clock: a quarter of the soft budget, never more than 100 ms.
+#[test]
+fn the_patience_for_a_drain_is_a_quarter_of_the_soft_budget_and_at_most_100_ms() {
+    use crate::{recall::budget::RecallBudget, rpc::engine::engine_recall::drain_patience};
+    for (soft_ms, micros) in [
+        (0.0, 0),
+        (40.0, 10_000),
+        (200.0, 50_000),
+        (399.0, 99_750),
+        (400.0, 100_000),
+        (401.0, 100_000),
+        (1e12, 100_000),
+        (f64::MAX, 100_000),
+    ] {
+        assert_eq!(
+            drain_patience(soft_ms),
+            Duration::from_micros(micros),
+            "{soft_ms}"
+        );
+    }
+    let unasked = RecallBudget::resolve(&json!({}), &json!({}));
+    assert_eq!(
+        drain_patience(unasked.soft_ms),
+        Duration::from_millis(100),
+        "without a budget"
+    );
+}
+
 #[test]
 fn a_drain_past_the_recalls_patience_is_noted_and_the_recall_goes_on() {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
@@ -481,20 +509,24 @@ fn a_drain_past_the_recalls_patience_is_noted_and_the_recall_goes_on() {
     let recalled = methods::dispatch(
         &engine,
         "engine.recall",
-        &recall_params(root, Some(json!({"softMs":40,"hardMs":10000}))),
+        &recall_params(root, Some(json!({"softMs":60_000,"hardMs":120_000}))),
         &Cancel::never(),
     );
     let elapsed = started.elapsed();
     drain_lane::gate(&base(root), None);
-    // No error: the wait ends with a quarter of the soft budget and is noted in the timing.
+    // No error: the wait ends and is noted in the timing, and the recall goes on.
     let recalled = recalled.unwrap();
-    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+    let patience = crate::rpc::engine::engine_recall::drain_patience(60_000.0);
+    assert!(elapsed >= patience, "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert_eq!(recalled["degraded"], Value::Null, "{recalled}");
     assert!(drain_phase(&recalled, "errors").is_some(), "{recalled}");
     let waited = drain_phase(&recalled, "completed").unwrap_or_else(|| panic!("{recalled}"));
-    assert!(
-        (10.0..40.0).contains(&waited["ms"].as_f64().unwrap()),
-        "{recalled}"
-    );
+    // Half the patience as the floor: its end is set a moment before the wait is timed. A
+    // quarter of this budget would be 15 s, so the upper bound also shows the 100 ms limit.
+    let least = patience.as_secs_f64() * 1000.0;
+    let ms = waited["ms"].as_f64().unwrap();
+    assert!(ms >= least / 2.0 && ms < least + 5_000.0, "{recalled}");
     drained(root);
     assert!(pending(root).is_empty());
     engine.close(None).unwrap();
