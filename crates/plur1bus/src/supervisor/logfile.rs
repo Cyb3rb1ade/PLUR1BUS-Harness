@@ -66,8 +66,19 @@ impl RotatingFile {
 }
 
 pub(super) fn open_private_append(path: &Path) -> io::Result<File> {
+    open_private(path, true)
+}
+
+/// Makes a log that already exists private; `NotFound` when it does not. Never creates one: a file that its owner has
+/// just deleted must not come back empty.
+#[cfg(unix)]
+pub(super) fn secure_existing_file(path: &Path) -> io::Result<()> {
+    open_private(path, false).map(drop)
+}
+
+fn open_private(path: &Path, create: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true).write(true);
+    options.create(create).append(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -168,7 +179,8 @@ mod tests {
         let mut first = open_private_append(&path).unwrap();
         first.write_all(b"before\n").unwrap();
         // Startup tightens existing logs while an adopted child may still have a writer open.
-        super::super::tighten_log_file(&path).expect("secure an existing log with an open writer");
+        super::super::tighten_log_file(&path, &mut |_, _| {})
+            .expect("secure an existing log with an open writer");
         let mut second = open_private_append(&path).unwrap();
         second.write_all(b"after\n").unwrap();
         first.write_all(b"still open\n").unwrap();
