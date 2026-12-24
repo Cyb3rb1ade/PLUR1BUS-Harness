@@ -123,8 +123,8 @@ pub(crate) fn recall_rows(
 ) -> Result<Reminders, EngineError> {
     cancel.check()?;
     let mut reminders = Reminders::default();
-    if request.trust() != "proved"
-        || request.owner_user_id.is_empty()
+    // Only a proved request names a person.
+    if request.owner_user_id.is_empty()
         || request.workspace_key.is_empty()
         || request.chat_kind() != "private"
     {

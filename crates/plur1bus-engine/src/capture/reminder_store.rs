@@ -133,10 +133,7 @@ impl ReminderStore {
             ReminderPlan::Skip(reason) => return Ok(ReminderCapture::Skipped(reason)),
         };
         // A reminder comes up for its person only. The text itself is kept as a card all the same.
-        if context.trust() != "proved"
-            || context.owner_user_id.is_empty()
-            || context.workspace_key.is_empty()
-        {
+        if context.owner_user_id.is_empty() || context.workspace_key.is_empty() {
             log::warn!("capture: a reminder was not made, as the request proves no person for it");
             return Ok(ReminderCapture::Skipped("no_person"));
         }

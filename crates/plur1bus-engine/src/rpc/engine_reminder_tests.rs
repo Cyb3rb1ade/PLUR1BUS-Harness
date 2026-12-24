@@ -353,13 +353,13 @@ fn a_reminder_shown_during_its_delivery_is_settled() {
         let shown = scope.spawn(|| {
             // A job that sends nothing fails the test instead of leaving it here.
             listener.set_nonblocking(true).unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
             let mut socket = loop {
                 if let Ok((socket, _)) = listener.accept() {
                     break socket;
                 }
                 assert!(std::time::Instant::now() < deadline, "nothing was sent");
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
             };
             socket.set_nonblocking(false).unwrap();
             let mut part = [0; 4096];

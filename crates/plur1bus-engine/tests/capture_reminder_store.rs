@@ -418,10 +418,41 @@ fn a_prepared_reminder_without_a_person_is_finished_as_it_was_prepared() {
         assert_eq!(new, created);
         assert_eq!(row_builder::to_node_json(&row).unwrap(), prepared);
     }
-    // What was prepared for somebody else is not finished in this person's name.
+}
+
+/// What was prepared for somebody else is not finished by this person's request.
+#[test]
+fn a_reminder_prepared_for_somebody_else_is_refused() {
+    let f = fixture();
+    let mut journal = EffectJournal {
+        at: NOW,
+        effects: Default::default(),
+        stop_after_plan: true,
+    };
+    let call = |journal: &mut EffectJournal| {
+        f.service.capture_recoverable(
+            plur1bus_engine::capture::reminder_store::ReminderInput {
+                text: &JsString::from(TEXT),
+                role: "user",
+                enabled: true,
+                principal: &f.principal,
+                agent: &agent(),
+            },
+            0,
+            journal,
+            &Cancel::never(),
+        )
+    };
+    assert!(call(&mut journal).is_err());
+    journal.stop_after_plan = false;
     let row = &mut journal.effects.get_mut(&0).unwrap().row;
     row.owner_user_id = harness_user_principal("somebody-else");
-    assert!(call(&mut journal).is_err());
+    assert!(matches!(
+        call(&mut journal),
+        Err(EngineError::Store(StoreError::Corrupt))
+    ));
+    let store = f.stores.get("alpha").unwrap();
+    assert_eq!(store.count(&RowFilter::default()).unwrap(), 0);
 }
 
 fn registry(f: &Fixture, text: &str) -> std::path::PathBuf {
