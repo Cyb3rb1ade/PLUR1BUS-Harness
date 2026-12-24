@@ -5,6 +5,9 @@
 //! CLI caller (`user:v1:`). The Core's stop cancels a live capture, the CLI then journals the
 //! turn, and the next Core replays it. Whatever the first attempt left must neither refuse
 //! that line for good nor store the turn twice.
+//!
+//! Neo is off except where a test needs it: its projection memos are shared by the whole
+//! test process and hold 64 workspaces, and other tests count on finding theirs again.
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -154,7 +157,7 @@ fn cut_off_with(
     cancelled: bool,
     at_death: Option<AtDeath>,
 ) -> (ProcessEngine, Arc<DyingCore>, Value) {
-    cut_off_on(neo_host(root), root, turn, plan, cancelled, at_death)
+    cut_off_on(host(root), root, turn, plan, cancelled, at_death)
 }
 fn cut_off_on(
     inner: Arc<FakeHost>,
@@ -197,7 +200,7 @@ fn scratch() -> tempfile::TempDir {
     scratch
 }
 fn reopen(root: &Path) -> ProcessEngine {
-    ProcessEngine::new(neo_host(root), Some(Seam::FlatEmbedder)).unwrap()
+    ProcessEngine::new(host(root), Some(Seam::FlatEmbedder)).unwrap()
 }
 
 /// The turn as the live `memory add` delivers it: the local owner's.
@@ -285,7 +288,9 @@ fn a_turn_cut_off_after_its_last_row_is_captured_whoever_redelivers_it() {
     for (case, line) in LINES {
         let scratch = scratch();
         let root = scratch.path();
-        let engine = cut_off(root, &live(root), 2, true);
+        let plan = after_rows(2);
+        let (engine, _, first) = cut_off_on(neo_host(root), root, &live(root), plan, true, None);
+        assert_eq!(first["stored"], 0, "{case}: {first}");
         assert_eq!(pending_admissions(root), 0, "{case}");
         let committed = snapshot(root);
         assert_drained_once(case, root, &engine, &line(root));
@@ -321,7 +326,7 @@ fn a_turn_cancelled_between_its_rows_reports_nothing_as_stored() {
         let root = scratch.path();
         let turn = live(root);
         let (cancel, calls) = (turn.cancel.clone(), AtomicUsize::new(0));
-        let core = living(neo_host(root), root, move |root| {
+        let core = living(host(root), root, move |root| {
             let recorded = admission_files(root).iter().any(|file| {
                 fs::read_to_string(file).is_ok_and(|record| !record.contains("\"rows\":{}"))
             });
@@ -1040,7 +1045,7 @@ fn a_policy_revoked_between_two_rows_leaves_the_first() {
     let scratch = scratch();
     let root = scratch.path();
     let revoked = AtomicBool::new(false);
-    let core = living(neo_host(root), root, move |root| {
+    let core = living(host(root), root, move |root| {
         if !rows(root, "agent").is_empty() && !revoked.swap(true, Ordering::SeqCst) {
             revoke_for(root, &live(root));
         }
@@ -1154,7 +1159,7 @@ fn a_whole_turn_whose_replacement_fails_for_good_is_captured_anew() {
 fn a_foreign_delivery_that_runs_out_of_time_gives_the_attempt_back() {
     let scratch = scratch();
     let root = scratch.path();
-    let inner = neo_host(root);
+    let inner = host(root);
     let mut config = serde_json::to_value(inner.config()).unwrap();
     config["runtime"]["captureTimeoutMs"] = json!(6_000);
     inner.set_config(serde_json::from_value(config).unwrap());
@@ -1296,7 +1301,7 @@ fn a_turn_with_a_failed_message_is_not_acknowledged_by_its_abort() {
 }
 
 fn changed_config(root: &Path) -> Arc<FakeHost> {
-    let host = neo_host(root);
+    let host = host(root);
     let mut config = serde_json::to_value(host.config()).unwrap();
     config["summaryMaxWords"] = json!(77);
     host.set_config(serde_json::from_value(config).unwrap());
@@ -1318,7 +1323,7 @@ fn rows_answered_as_stored_stay_when_their_record_is_closed() {
             .any(|file| fs::read_to_string(file).is_ok_and(|r| r.contains("\"neoStarted\":true")))
             && calls.fetch_add(1, Ordering::SeqCst) >= 2
     });
-    let (engine, _, first) = cut_off_with(root, &live(root), plan, false, None);
+    let (engine, _, first) = cut_off_on(neo_host(root), root, &live(root), plan, false, None);
     assert_eq!(first["reason"], "capture-incomplete", "{first}");
     assert_eq!(first["stored"], 1, "{first}");
     assert_eq!(pending_admissions(root), 1);
@@ -1394,7 +1399,7 @@ fn an_expired_turn_is_discarded_even_if_its_rows_cannot_be_released() {
         } else {
             engine.close(None).unwrap();
             drop(engine);
-            let later = neo_host(root);
+            let later = host(root);
             later.set_now_ms(expired);
             let engine = ProcessEngine::new(later, Some(Seam::FlatEmbedder)).unwrap();
             engine.open(&"agent".parse().unwrap()).unwrap();
