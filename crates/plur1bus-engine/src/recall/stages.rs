@@ -96,6 +96,8 @@ pub struct StageInput<'a> {
     pub bound_graph: Option<&'a super::graph_source::BoundGraphSource>,
     /// Committed-deletion mask applied after the ACL to every row source (RE-D153).
     pub tombstones: Option<&'a super::tombstone_mask::TombstoneMask>,
+    /// Origin and confidentiality check applied after ACL and mask to every row source (RS2-3).
+    pub origin: Option<&'a super::origin::OriginFilter>,
     /// Numeric limits.
     pub limits: StageLimits,
     /// Stage switches.
@@ -407,6 +409,9 @@ fn finish_progress(
     state
         .hits
         .retain(|hit| acl_allows(input, hit, "acl", sink, &mut state.rejections));
+    // The last word over every source of hits, also one that did not ask on its own. What the stages
+    // asked before is remembered; a check that fails here serves nothing.
+    state.hits = retain_origin(input, std::mem::take(&mut state.hits)).unwrap_or_default();
     state.hits.truncate(slice_limit(input));
     observations.rejections(&state.rejections);
     if control.stopped() == Some(super::control::Stop::SoftBudget) {
@@ -491,7 +496,29 @@ fn search_hits(
         sink,
         rejections,
     )?;
-    retain_unmasked(input, hits, rejections)
+    let hits = retain_unmasked(input, hits, rejections)?;
+    retain_origin(input, hits)
+}
+
+/// RS2-3: drop cards of other chats that may not be read in this one, before their text reaches the
+/// refiner, the trace, the graph or a reranker. Only rows past ACL and mask get here (R3). Nothing is
+/// recorded about a dropped card but a count in the filter: no id, no reason.
+fn retain_origin(input: &StageInput<'_>, hits: Vec<Hit>) -> Result<Vec<Hit>, StageError> {
+    let Some(filter) = input.origin else {
+        return Ok(hits);
+    };
+    let rows = hits
+        .iter()
+        .filter_map(|hit| hit.row.as_ref())
+        .collect::<Vec<_>>();
+    let mut verdicts = filter
+        .judge(input.store, &rows)
+        .map_err(StageError::Store)?
+        .into_iter();
+    Ok(hits
+        .into_iter()
+        .filter(|hit| hit.row.is_none() || verdicts.next().is_some_and(|v| v.keeps()))
+        .collect())
 }
 
 /// Vector read, score filter, lifecycle and ACL; the tombstone mask is applied separately.
@@ -677,6 +704,7 @@ fn refine_hits(
     };
     // RE-D153 review N1: a mask failure is not a read failure and is never swallowed.
     let refined = retain_unmasked(input, refined, &mut found)?;
+    let refined = retain_origin(input, refined)?;
     rejections.extend(found);
     let mut combined = hits.to_vec();
     for hit in refined {
@@ -769,6 +797,16 @@ fn resolve_anchor(
     let Some(row) = found.into_iter().next() else {
         return Ok(None);
     };
+    // The date of a card this chat may not read must not steer what it gets to see.
+    if let Some(filter) = input.origin {
+        if acl::allowed(&row.row, input.context).is_ok()
+            && !filter
+                .keeps(input.store, &row.row)
+                .map_err(StageError::Store)?
+        {
+            return Ok(None);
+        }
+    }
     Ok(range_from_anchor(epoch(&row.row.created_at)))
 }
 
@@ -803,6 +841,7 @@ fn canonical_hits(
             ),
             cancel,
             (input.store, mask, input.clocks.now_ms),
+            input.origin,
         );
         hits.extend(private);
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -992,6 +1031,11 @@ fn hydrate_one(
     {
         return Ok(None);
     }
+    // Before the relevance check, which may send the text to the embedding provider. The end points of
+    // the edges were asked already; this row was read after them.
+    let Some(kept) = retain_origin(input, vec![kept])?.pop() else {
+        return Ok(None);
+    };
     Ok(graph_relevance_allows(input.embedder, query_vector, &kept, rejections).then_some(kept))
 }
 
@@ -1191,12 +1235,64 @@ fn allowed_endpoints(
                 if acl_allows(input, &shell, "graph-endpoint-acl", sink, rejections)
                     && !masked(input, &shell, rejections)?
                 {
-                    allowed.push(endpoint.clone());
+                    allowed.push(shell);
                 }
             }
         }
     }
-    Ok(allowed)
+    // Nor is a card this chat may not read.
+    Ok(retain_origin(input, allowed)?
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect())
+}
+
+/// Single steps of the stages with hits nobody asked the origin check about, for tests in the RPC layer,
+/// which has the tables. No path through the stages gets such hits this far today.
+#[cfg(test)]
+pub(crate) mod steps {
+    use super::*;
+
+    fn hit(id: String, row: Option<MemoryRow>) -> Hit {
+        Hit {
+            depth: Some(1),
+            id,
+            row,
+            score: 1.0,
+            source: "graph",
+        }
+    }
+
+    /// The ids the last step keeps.
+    pub(crate) fn last(
+        input: &StageInput<'_>,
+        sink: &dyn DenialSink,
+        rows: Vec<MemoryRow>,
+    ) -> Vec<String> {
+        let state = Progress {
+            hits: rows
+                .into_iter()
+                .map(|row| hit(row.id.clone(), Some(row)))
+                .collect(),
+            ..Progress::default()
+        };
+        let control = super::super::control::RecallControl::unbounded();
+        finish_progress(input, sink, state, Observations::new(None, None), &control).ordered_ids
+    }
+
+    /// The ids of the edge hits that hydration fills in.
+    pub(crate) fn hydrated(
+        input: &StageInput<'_>,
+        sink: &dyn DenialSink,
+        ids: &[String],
+        query: &[f32],
+    ) -> Result<Vec<String>, StageError> {
+        let hits = ids.iter().map(|id| hit(id.clone(), None)).collect();
+        Ok(hydrate(input, hits, query, sink, &mut Vec::new())?
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect())
+    }
 }
 
 #[cfg(test)]

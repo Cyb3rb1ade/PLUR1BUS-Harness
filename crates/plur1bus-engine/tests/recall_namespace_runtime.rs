@@ -459,6 +459,7 @@ fn pipeline<'a>(
         edges,
         bound_graph: None,
         tombstones: None,
+        origin: None,
         cancel,
         limits: StageLimits {
             score_scale: Default::default(),

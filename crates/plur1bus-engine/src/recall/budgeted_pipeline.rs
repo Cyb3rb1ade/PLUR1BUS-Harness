@@ -152,6 +152,10 @@ impl TableRecall for BudgetedPipeline<'_> {
         self.pipeline.has_reranker()
     }
 
+    fn origin_filter(&self) -> Option<&super::origin::OriginFilter> {
+        self.pipeline.origin_filter()
+    }
+
     fn recall(
         &self,
         namespace: Option<&str>,

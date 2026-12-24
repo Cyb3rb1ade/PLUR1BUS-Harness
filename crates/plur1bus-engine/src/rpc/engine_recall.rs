@@ -27,6 +27,7 @@ use crate::{
         locale::{resolve_locale, LocaleMessage},
         namespace_pipeline::Pipeline,
         neo_prelude::{NeoPrelude, NeoRequest},
+        origin::{OriginFilter, Surface},
         pattern_source::BoundPatternSource,
         render::{RenderError, RenderRequest},
         runtime::{self, DiagnosticSelection, RuntimeRequest},
@@ -505,6 +506,8 @@ fn retrieve(
     let patterns = optional(BoundPatternSource::open(&neo, context))?;
     // The same registry the memory readers consult (RE-D153).
     let tombstones = TombstoneMask::new(base);
+    // RS2-3: one check for the block, the reminders, the private knowledge and the comparison.
+    let origin = OriginFilter::new(context, Surface::Recall, raw, base);
     let recall = &raw["recall"];
     let continuity = raw["continuityEngine"]["enabled"] != false;
     let top_n = engine_warm::bounded(&recall["maxPromptMemories"], 12, 1, 100);
@@ -523,6 +526,7 @@ fn retrieve(
         edges: &[],
         bound_graph: graph.as_ref(),
         tombstones: Some(&tombstones),
+        origin: Some(&origin),
         cancel: caller,
         limits: StageLimits {
             score_scale,
@@ -594,6 +598,7 @@ fn retrieve(
             &tombstones,
             now,
             &control.cancel,
+            Some(&origin),
         ) {
             Ok((due, pending)) => {
                 render.due_reminders = due;

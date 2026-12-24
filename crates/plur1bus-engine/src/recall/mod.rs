@@ -124,7 +124,7 @@ pub mod warm;
 /// A1 statistics from complete final rendered records.
 pub mod stats;
 
-/// Chat origin of a memory card relative to the asking chat (RS2-1, shadow; no caller yet).
+/// Chat origin of a memory card relative to the asking chat, and the check of the read paths (RS2-1, RS2-3).
 pub mod origin;
 
 /// Request-bound graph source with actual per-table endpoint verification.

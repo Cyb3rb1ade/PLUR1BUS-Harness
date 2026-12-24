@@ -18,6 +18,7 @@ use crate::{
         control::RecallControl,
         lifecycle::is_recall_entry_live,
         neo_prelude::{NeoPrelude, NeoRequest},
+        origin::{OriginFilter, Surface},
         render::RenderError,
         score::ScoreScale,
         timing::PhaseTimer,
@@ -99,9 +100,11 @@ pub(super) fn run(
         top_n: bounded(&recall["maxPromptMemories"], 12, 1, 100),
         allowed,
     };
+    let origin = OriginFilter::new(context, Surface::Warm, &raw, base);
     let mut vectors = WarmVectors {
         score_scale,
         leased: Cell::new(Some(leased)),
+        origin: &origin,
         context,
         base,
         sources: OnceCell::new(),
@@ -117,6 +120,7 @@ pub(super) fn run(
     let answer = warm::run(&request, &mut vectors, &neo);
     control.timer.end("prelude");
     control.checkpoint(false);
+    origin.settle_judged();
     let degraded = match answer {
         Ok(answer) => answer.degraded.map_or(Value::Null, |failure| {
             json!({
@@ -189,6 +193,8 @@ struct WarmVectors<'a> {
     score_scale: ScoreScale,
     /// The leases the read lock looked at; the only stores warm-up reads.
     leased: Cell<Option<Result<Vec<ReadSource>, StoreError>>>,
+    /// The check the served recall applies, so a reranker warms on nothing it would not see there.
+    origin: &'a OriginFilter,
     context: &'a RequestContext,
     base: &'a Path,
     sources: OnceCell<Vec<ReadSource>>,
@@ -337,6 +343,14 @@ impl WarmVectors<'_> {
                 if (agent != *owner || id != row.id) && blocked(&agent, &id)? {
                     continue;
                 }
+            }
+            // RS2-3: warm-up sends card text to a reranker, so the served recall's check applies here.
+            if !self
+                .origin
+                .keeps(store, row)
+                .map_err(|_| unavailable("card origin unavailable"))?
+            {
+                continue;
             }
             docs.push(row.text.clone());
             if docs.len() == rerank_limit {

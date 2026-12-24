@@ -7,6 +7,7 @@ use crate::{
     contract::{
         AgentContext, Cancel, EngineError, MemoryOpErrorCode, MemoryStatsResult, Principal,
     },
+    recall::origin::Surface,
     store::recall_stats::RecallStats,
 };
 use serde_json::json;
@@ -31,9 +32,11 @@ impl MemoryReader {
             .read(ctx.agent_id.as_str(), ids, &Cancel::never())
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
         let now = self.context.host().now_ms();
+        // RS2-3: a card `show` does not find has no counters either, or they would tell that it exists.
+        let filter = self.origin_filter(ctx, Surface::Show)?;
         let mut items = Vec::new();
         for row in rows {
-            match self.find_visible_record(&row.id, ctx, now) {
+            match self.find_readable_record(&row.id, ctx, now, Some(&filter)) {
                 Ok(_) => items.push(row),
                 Err(EngineError::MemoryOp(e)) if e.code == MemoryOpErrorCode::NotFound => {}
                 Err(e) => return Err(e),

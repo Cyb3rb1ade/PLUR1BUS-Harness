@@ -37,6 +37,8 @@ mod plugin_column_tests;
 
 #[path = "capture_compare.rs"]
 mod capture_compare;
+#[path = "chat_evidence.rs"]
+pub(crate) mod chat_evidence;
 #[path = "daily_decay.rs"]
 mod daily_decay;
 /// Bounded fragment statistics and compaction (RE-D161).
@@ -1049,6 +1051,10 @@ impl Store {
     /// only seen by re-reading the latest version. A failure to read it is an
     /// error, never an answer: the lock does not open because it could not look.
     pub fn origin_unverified_now(&self) -> Result<bool, StoreError> {
+        #[cfg(test)]
+        if read_lock_lifted() {
+            return Ok(false);
+        }
         if self.carries_unverified_origin() {
             return Ok(true);
         }
@@ -1320,6 +1326,7 @@ impl Store {
                 self.schema.clone(),
                 predicate,
                 values,
+                (patch.text.clone(), patch.summary.clone()),
             )));
         }
         let table = self.table.clone();
@@ -1430,6 +1437,30 @@ impl Store {
         self.purge_expired(now)
     }
 }
+#[cfg(test)]
+thread_local! {
+    static READ_LOCK_LIFTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(test)]
+fn read_lock_lifted() -> bool {
+    READ_LOCK_LIFTED.get()
+}
+/// Run one request on this thread as it will run once the read lock of R-Ü9-5 is gone (RS2-11), so
+/// that the origin check behind it is tested through the real entries. Tests only: no build that ships
+/// has a way to lift the lock.
+#[cfg(test)]
+pub(crate) fn without_read_lock<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            READ_LOCK_LIFTED.set(false);
+        }
+    }
+    let _restore = Restore;
+    READ_LOCK_LIFTED.set(true);
+    run()
+}
+
 fn backend_error(_: lancedb::Error) -> StoreError {
     StoreError::Unavailable
 }

@@ -1,4 +1,4 @@
-//! Confidentiality of a memory card (RS2-2, shadow).
+//! Confidentiality of a memory card (RS2-2).
 //!
 //! Three levels, `banal`, `personal` and `confidential` (plugin 7.29.3 `lib/sensitivity.js`), plus
 //! unclassified for a card nobody has judged. Four kinds of evidence meet here and the most restrictive
@@ -36,8 +36,8 @@
 //! }
 //! ```
 //!
-//! A library with no caller on a read, write or job path: nothing filters or stores a level. No card
-//! text leaves this module, not through `Debug` either. No model is called. The group model verdict
+//! The read paths ask through [`super::OriginFilter`]; no write or job path does, and nothing stores a
+//! level. No card text leaves this module, not through `Debug` either. No model is called. The group model verdict
 //! (R6, R12) is a later task; [`Assessment::origins`] says what it will need to know.
 
 mod imported;
@@ -299,15 +299,15 @@ fn rule_level(card: &Card<'_>) -> Level {
     text.max(summary)
 }
 
-/// How private a card is: the most restrictive of the stored columns and the Harness verdict, or
-/// unclassified if neither is a judgment; raised by the current rules and by an imported verdict, never
-/// lowered by either (R11, R-RS2-l).
+/// What a model or a person said about a card: the most restrictive of the stored columns and the
+/// Harness verdict, or unclassified if neither is a judgment. Rules and imported verdicts are not asked,
+/// and as both only raise a level, a card that may not leave its chat by this answer may not leave it
+/// by [`effective`] either. A caller can stop here and spare the text from the rules.
 #[must_use]
-pub fn effective(
+pub fn judged(
     columns: SensitivityColumns,
     card: &Card<'_>,
     harness: Option<&dyn SensitivitySource>,
-    imported: Option<&ImportedVerdicts>,
 ) -> Assessment {
     let mut origins = Origins {
         column: columns.judged.is_some(),
@@ -322,8 +322,25 @@ pub fn effective(
         judged = judged.max(Some(level));
         origins = origins.union(from);
     }
-    let mut level = judged.unwrap_or(Level::Unclassified);
+    Assessment {
+        level: judged.unwrap_or(Level::Unclassified),
+        origins,
+    }
+}
 
+/// How private a card is: [`judged`], raised by the current rules and by an imported verdict, never
+/// lowered by either (R11, R-RS2-l).
+#[must_use]
+pub fn effective(
+    columns: SensitivityColumns,
+    card: &Card<'_>,
+    harness: Option<&dyn SensitivitySource>,
+    imported: Option<&ImportedVerdicts>,
+) -> Assessment {
+    let Assessment {
+        mut level,
+        mut origins,
+    } = judged(columns, card, harness);
     let rules = rule_level(card);
     if rules > Level::Banal {
         origins.rules = true;

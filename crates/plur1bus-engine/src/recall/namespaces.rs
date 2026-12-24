@@ -28,6 +28,10 @@ pub trait TableRecall: Sync {
     fn has_reranker(&self) -> bool {
         false
     }
+    /// The origin and confidentiality check whose weights and cap apply to the merged result (RS2-3).
+    fn origin_filter(&self) -> Option<&super::origin::OriginFilter> {
+        None
+    }
     /// Rerank only after fusion, after every child passed its provider ACL.
     fn rerank_merged(
         &self,
@@ -125,7 +129,10 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     let children = namespace_fanout::settle(request, &leases, &queries)?;
     let mut options = request.merge.clone();
     let global_rerank = queries.is_multi_identity() && request.pipeline.has_reranker();
-    if global_rerank {
+    let origin = request.pipeline.origin_filter();
+    // Cards of other chats may lose their places, so the weights need the ones that follow.
+    let weighed = origin.is_some_and(super::origin::OriginFilter::enforces);
+    if global_rerank || weighed {
         options.max_out = CANDIDATE_HARD_LIMIT;
     }
     let mut result = if queries.is_multi_identity() {
@@ -135,6 +142,14 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     };
     if global_rerank {
         request.pipeline.rerank_merged(&mut result, &queries)?;
+    }
+    if weighed {
+        result.canonical.truncate(request.merge.max_out);
+    }
+    if let Some(origin) = origin {
+        origin.settle_wrappers(&mut result.memories);
+    }
+    if global_rerank || weighed {
         result
             .memories
             .truncate(request.merge.max_out.saturating_sub(result.canonical.len()));

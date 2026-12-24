@@ -133,6 +133,7 @@ impl Fixture {
             edges: &[],
             bound_graph: None,
             tombstones: None,
+            origin: None,
             limits: StageLimits {
                 score_scale: Default::default(),
                 top_n: 12,
@@ -300,6 +301,7 @@ impl Fixture {
                 edges: &[],
                 bound_graph: None,
                 tombstones: None,
+                origin: None,
                 cancel: caller,
                 limits: input.limits,
                 flags: input.flags,
