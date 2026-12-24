@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { groups, macCliRoute, rustShardMatrix, verifyPartition } from './rust-workspace-shards.mjs';
+import { groups, macCliRoute, rustShardMatrix, verifyEngineTargets, verifyPartition, windowsShardMatrix }
+  from './rust-workspace-shards.mjs';
 
 const names = Object.values(groups).flat();
 const metadata = {
@@ -85,4 +86,25 @@ test('macOS CLI falls back when explicit selectors no longer match Cargo --tests
   const next = structuredClone(cliMetadata);
   next.packages.find(pkg => pkg.name === 'plur1bus-tools').targets.push(target('bin', 'plur1bus', false));
   assert.equal(macCliRoute(next), 'full', 'explicit binary names also match across packages');
+});
+
+test('Windows runs every shard once and the engine shard as its two parts', () => {
+  const windows = windowsShardMatrix().include;
+  assert.deepEqual(windows.filter(leg => leg.shard !== 'engine'),
+    rustShardMatrix().include.filter(leg => leg.shard !== 'engine'));
+  const engine = rustShardMatrix().include.find(leg => leg.shard === 'engine');
+  assert.deepEqual(windows.filter(leg => leg.shard === 'engine'),
+    [{ ...engine, part: 'lib' }, { ...engine, part: 'integration' }]);
+});
+
+test('an engine target that neither Windows part selects fails the check', () => {
+  const engine = targets => ({ packages: [{ name: 'plur1bus-engine', targets }] });
+  const covered = [target('lib', 'plur1bus_engine'), target('bin', 'plur1bus-engine'), target('test', 'capture'),
+    target('test', 'a-new-bundle'), target('example', 'measure', false), target('custom-build', 'build', false)];
+  verifyEngineTargets(engine(covered));
+  for (const kind of ['example', 'bench']) {
+    assert.throws(() => verifyEngineTargets(engine([...covered, target(kind, 'extra')])),
+      new RegExp(`no Windows engine part runs: ${kind} extra`));
+  }
+  assert.throws(() => verifyEngineTargets({ packages: [] }), /must name the engine targets/);
 });

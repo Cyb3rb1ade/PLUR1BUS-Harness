@@ -6,6 +6,7 @@ import { classify } from './changes.mjs';
 import { auditCases } from './mac-cli-tests.mjs';
 import { selections, evaluateGate, UNGATED } from './gate.mjs';
 import { listTestFiles, selectShard } from './test-shards.mjs';
+import { windowsEngineParts } from './rust-workspace-shards.mjs';
 import { fileURLToPath } from 'node:url';
 
 // Execute the narrow boolean expression subset used at the actual job boundaries.
@@ -309,8 +310,10 @@ test('Rust shards share a matrix across platforms, with only Ubuntu required', (
   assert.match(advisory, /^      os: \$\{\{ matrix\.os \}\}$/m);
   for (const caller of [ubuntu, advisory]) {
     assert.match(caller, /^    uses: \.\/\.github\/workflows\/rust-workspace-shard\.yml$/m);
-    assert.match(caller, /^      shards: \$\{\{ needs\.changes\.outputs\.rust_shards \}\}$/m);
   }
+  assert.match(ubuntu, /^      shards: \$\{\{ needs\.changes\.outputs\.rust_shards \}\}$/m);
+  assert.match(advisory, /^      shards: \$\{\{ matrix\.os == 'windows-2025' && needs\.changes\.outputs\.rust_shards_windows \|\| needs\.changes\.outputs\.rust_shards \}\}$/m);
+  assert.match(jobs.changes, /^      rust_shards_windows: \$\{\{ steps\.plan\.outputs\.rust_shards_windows \}\}$/m);
   assert.match(aggregate, /^    needs: \[changes, rust-workspace-shard\]$/m);
   assert.match(aggregate, /SHARDS: \$\{\{ needs\.rust-workspace-shard\.result \}\}\n        run: test "\$SHARDS" = success/);
   const output = { proceed: 'true', rust: 'true', macos: 'true' };
@@ -335,6 +338,25 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
     assert.match(find(name), /--message-format=json-render-diagnostics > rust-build-diagnostics\/[^ ]+\.log 2>&1/);
     assert.match(find(name), /tail -n 120 rust-build-diagnostics\/[^ ]+\.log >&2\n            exit "\$status"/);
   }
+  const engine = find('Test the native engine on Windows');
+  assert.match(engine, /^          ENGINE_PART: \$\{\{ matrix\.part \}\}$/m);
+  const arm = part => new RegExp(`\n            ${part}\\)\n([\\s\\S]*?)\n              ;;`).exec(engine)[1]
+    .split('\n').map(line => line.trim());
+  // The isolation tests run alone, one at a time, before the rest of the library tests on the same runner.
+  assert.deepEqual(arm('lib'), [
+    'cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?',
+    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
+  ]);
+  assert.deepEqual(arm('integration'), [
+    'selection=$(node scripts/ci/windows-engine-parts.mjs --select)',
+    'read -r -a targets <<< "$selection"',
+    'cargo test --locked -p plur1bus-engine "${targets[@]}" --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
+  ]);
+  assert.deepEqual([...engine.matchAll(/^            (\w+)\)$/gm)].map(match => match[1]), windowsEngineParts);
+  assert.match(engine, /echo "unknown Windows engine part: '\$ENGINE_PART'" >&2\n              exit 1\n/);
+  const proof = find('Prove the Windows engine parts cover every test exactly once');
+  assert.match(proof, /matrix\.part == 'integration'/);
+  assert.match(proof, /run: node scripts\/ci\/windows-engine-parts\.mjs\n/);
   const packages = find('Run Rust package tests');
   const docs = find('Run Rust workspace doctests');
   const windows = find('Test the native engine on Windows');
@@ -380,7 +402,8 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   assert.match(docs, /matrix\.shard == 'doctests'/);
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine --lib -- "\$\{isolation\[@\]\}" --test-threads=1/);
-  assert.match(windows, /cargo test --locked -p plur1bus-engine --tests --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine "\$\{targets\[@\]\}" --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
   assert.match(windows, /for filter in "\$\{isolation\[@\]\}"; do remainder\+=\(--skip "\$filter"\); done/);
   const redirect = find('Linux media authenticated HTTPS redirect');
   assert.match(redirect, /runner\.os == 'Linux' && matrix\.shard == 'wire'/);

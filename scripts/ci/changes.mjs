@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { changedFiles, plan, pythonMatrix } from './macos-plan.mjs';
-import { rustShardMatrix } from './rust-workspace-shards.mjs';
+import { rustShardMatrix, windowsShardMatrix } from './rust-workspace-shards.mjs';
 
 // Markdown is also executable prompt/template data and a test input. Only known documentary paths qualify.
 // Exception: documents and skill packages that tests read or compare. Each selects the suites that read it. Documents
@@ -98,7 +98,8 @@ function main() {
   const platform = plan({ event, action: e.ACTION ?? '', labelName: e.LABEL_NAME ?? '',
     labels: JSON.parse(e.LABELS || '[]'), files });
   const outputs = { ...flags, ...platform,
-    python_matrix: JSON.stringify(pythonMatrix(platform.macos)), rust_shards: JSON.stringify(rustShardMatrix()) };
+    python_matrix: JSON.stringify(pythonMatrix(platform.macos)), rust_shards: JSON.stringify(rustShardMatrix()),
+    rust_shards_windows: JSON.stringify(windowsShardMatrix()) };
   const text = Object.entries(outputs).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
   if (e.GITHUB_OUTPUT) appendFileSync(e.GITHUB_OUTPUT, text); else process.stdout.write(text);
   console.error(`changes: ${files.length} paths, ${event}, proceed=${platform.proceed}`);
