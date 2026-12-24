@@ -67,11 +67,11 @@ struct Fixture {
 const MESSAGES: usize = 6;
 
 fn fixture() -> Fixture {
-    fixture_with(json!({}))
+    fixture_with(&json!({}))
 }
 
 /// [`fixture`] with more of the `neo` configuration.
-fn fixture_with(neo: Value) -> Fixture {
+fn fixture_with(neo: &Value) -> Fixture {
     let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let mut config =
         json!({"neo":{"enabled":true,"embeddingDrain":{"enabled":true,"impact":"all"}}});
@@ -859,7 +859,7 @@ fn hold(partition: &std::path::Path) -> Holder {
 /// capture's Neo step would wait. The drain has more time than that and publishes after it.
 #[test]
 fn a_drain_waits_with_its_own_time_for_a_long_writer() {
-    let f = fixture_with(json!({"agentEndBudgetMs":1000}));
+    let f = fixture_with(&json!({"agentEndBudgetMs":1000}));
     let all = f.statuses().len();
     let partition = f.file("");
     let writer = Arc::new(Mutex::new(None));
