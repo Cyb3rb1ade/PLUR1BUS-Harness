@@ -2100,7 +2100,10 @@ process answers the degraded error result without data. Two intended
 consequences: when the only hits at the minimum score are masked, refinement
 runs where the pin would not; rows the pin reached only through the forgotten
 card as a graph bridge are absent. Canonical knowledge sections have no memory
-id and are not masked. Internal render and projection failures after admission
+id and are not masked. A REM pattern goes as a whole when one of its
+`memberIds` is blocked by the registry of the pattern's agent: recall does not
+surface it, the REM dream neither continues nor retains it, and a resumed dream
+record does not write it again. Internal render and projection failures after admission
 are store errors and answer the same degraded result, never a typed `invalid`.
 See the SHA-bound marker
 `tests/fixtures/recall/tombstone-recall-native-exceptions.json`.
