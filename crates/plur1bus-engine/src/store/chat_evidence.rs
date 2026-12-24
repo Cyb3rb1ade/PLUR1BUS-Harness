@@ -5,7 +5,7 @@
 use super::{backend_error, Store};
 use crate::{
     contract::{MemoryRow, StoreError},
-    store::row,
+    store::{plugin_columns::OriginColumns, row},
 };
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
@@ -39,15 +39,15 @@ impl Store {
             .run(async move { table.schema().await.map_err(backend_error) })
     }
 
-    /// Whether the table as it is now carries a plugin column.
-    pub(crate) fn plugin_table_now(&self) -> Result<bool, StoreError> {
+    /// Who added the origin columns of the table as it is now.
+    pub(crate) fn origin_columns_now(&self) -> Result<OriginColumns, StoreError> {
         let schema = self.schema_now()?;
-        Ok(super::super::plugin_columns::origin_unverified(&schema))
+        Ok(super::super::plugin_columns::origin_columns(&schema))
     }
 
     /// Every row with one of these ids, in whatever state it is, reduced to id, content, predecessor and
-    /// the columns of the origin check. A native table has no value for the last ones. An id without a
-    /// row is absent, a doubled one comes twice.
+    /// the columns of the origin check. A column the table lacks and a NULL are both absent. An id
+    /// without a row is absent, a doubled one comes twice.
     pub(crate) fn versions(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
         let names = ["id", "text", "summary", "previousVersion"]
             .into_iter()
@@ -132,6 +132,14 @@ pub(crate) fn made_from(version: &Value) -> impl Iterator<Item = &str> {
         .into_iter()
         .filter_map(|name| version[name].as_str())
         .filter(|id| !id.is_empty())
+}
+
+/// Whether a version read from a table of the Harness is older than its origin columns, so that nothing
+/// says where the card comes from (R-RS27-6). What the engine writes holds a text there, an empty one
+/// where the chat is not known, and keeps it through every rewrite.
+pub(crate) fn before_origin(version: &Value) -> bool {
+    let blank = |name: &str| version[name].as_str().is_none_or(str::is_empty);
+    version["sessionKey"].is_null() && blank("sensitivity") && blank("sensitivitySource")
 }
 
 /// Whether a version read by [`Store::versions`] holds the text and summary of `row`.

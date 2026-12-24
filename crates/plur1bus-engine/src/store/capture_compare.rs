@@ -2,7 +2,7 @@
 use super::{backend_error, Store};
 use crate::{
     contract::{MemoryRow, StoreError},
-    store::origin_stamp::OriginStamp,
+    store::{origin_stamp::OriginStamp, plugin_columns::OriginColumns},
 };
 use serde_json::Value;
 
@@ -22,7 +22,10 @@ impl Store {
             // A native capture writes its stamp and defaults into the opaque columns. A
             // later edit to any one of them makes the row ineligible for replay.
             if let Some(default) = super::super::plugin_columns::default_predicate(name) {
+                let own = self.origin_columns() == OriginColumns::Own;
                 terms.push(match stamp.value(name) {
+                    // A row this turn wrote before the table had the column.
+                    Some("") if own => format!("({name} IS NULL OR {default})"),
                     Some(value) => {
                         format!("{name} = {}", super::super::filter::sql_string(value))
                     }

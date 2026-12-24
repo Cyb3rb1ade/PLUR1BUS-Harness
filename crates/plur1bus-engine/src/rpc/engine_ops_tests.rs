@@ -1361,6 +1361,7 @@ mod ue9_gate {
                 .execute()
                 .await
                 .unwrap();
+            crate::store::lance::origin_step::without_own_columns(&table).await;
             for name in names {
                 let value = match *name {
                     "embeddingContextVersion" => "0",

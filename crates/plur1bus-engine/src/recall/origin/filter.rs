@@ -17,9 +17,11 @@
 //!
 //! Two modes, per [`Surface`]. `shadow` (the default) changes no answer and logs what `active` would
 //! have done to it. `active` applies the check as soon as one private or shared table of the request
-//! carries plugin columns, and then to all of them. A card that only tables without these columns hold
-//! has an unknown origin there and stays back. Where all tables are native nothing is applied, because
-//! their rows have no origin yet (O1). There is no `off`.
+//! carries origin columns. A plugin's columns put all tables under it: a card that no table can say
+//! anything about has an unknown origin there and stays back. Where only the Harness's own columns are
+//! there, the check applies to the cards written since they are, and an older card is served as before
+//! ([`OriginFilter::applies_to_silent`], O1). Where no table has such columns nothing is applied. There is
+//! no `off`.
 //!
 //! The read lock of R-Ü9-5 is not touched by either mode: it refuses a table with plugin columns before
 //! anything here runs. Whoever removes it (RS2-11) must keep it for every surface that is not `active`.
@@ -38,7 +40,9 @@ use crate::{
     context::RequestContext,
     contract::{MemoryRow, StoreError},
     recall::{acl, lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask},
-    store::{directory::TrustedDirectory, lance::chat_evidence, Store},
+    store::{
+        directory::TrustedDirectory, lance::chat_evidence, plugin_columns::OriginColumns, Store,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -267,7 +271,7 @@ pub(crate) type RequestTables = Option<Vec<Arc<Store>>>;
 struct Version {
     /// It lies in the table the card was read from.
     own: bool,
-    /// Its table has the columns that say where a card comes from.
+    /// Its table says where cards come from, and the row is not older than these columns.
     speaks: bool,
     row: Value,
 }
@@ -275,14 +279,19 @@ type Versions = HashMap<String, Vec<Version>>;
 
 fn read_versions(
     versions: &mut Versions,
-    tables: &[(&Store, bool)],
+    tables: &[(&Store, OriginColumns)],
     store: &Store,
     ids: &[&str],
 ) -> Result<(), StoreError> {
-    for &(table, speaks) in tables {
+    for &(table, columns) in tables {
         for row in table.versions(ids)? {
             let id = row["id"].as_str().ok_or(StoreError::Corrupt)?.to_owned();
             let own = table.location() == store.location();
+            let speaks = match columns {
+                OriginColumns::Absent => false,
+                OriginColumns::Own => !chat_evidence::before_origin(&row),
+                OriginColumns::Plugin => true,
+            };
             let version = Version { own, speaks, row };
             versions.entry(id).or_default().push(version);
         }
@@ -327,8 +336,8 @@ pub struct OriginFilter {
     imported: OnceLock<Option<ImportedVerdicts>>,
     known: Mutex<HashMap<Key, Verdict>>,
     sources: OnceLock<RequestTables>,
-    /// Which tables carry plugin columns, asked once per request.
-    tables: Mutex<HashMap<PathBuf, bool>>,
+    /// Who added the origin columns of each table, asked once per request.
+    tables: Mutex<HashMap<PathBuf, OriginColumns>>,
 }
 
 impl OriginFilter {
@@ -370,41 +379,53 @@ impl OriginFilter {
         let _ = self.sources.set(sources);
     }
 
-    fn plugin_table(&self, store: &Store) -> Result<bool, StoreError> {
+    fn columns_of(&self, store: &Store) -> Result<OriginColumns, StoreError> {
         let mut tables = self.tables.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(known) = tables.get(store.location()) {
             return Ok(*known);
         }
-        let plugin = store.plugin_table_now()?;
-        tables.insert(store.location().to_owned(), plugin);
-        Ok(plugin)
+        let columns = store.origin_columns_now()?;
+        tables.insert(store.location().to_owned(), columns);
+        Ok(columns)
     }
 
-    /// The other tables of the request, each with whether it carries plugin columns.
-    fn others(&self, store: &Store) -> Result<Vec<(&Store, bool)>, StoreError> {
+    /// The other tables of the request, each with who added its origin columns.
+    fn others(&self, store: &Store) -> Result<Vec<(&Store, OriginColumns)>, StoreError> {
         let sources = match self.sources.get() {
             Some(Some(sources)) => sources.as_slice(),
             Some(None) => return Err(StoreError::Unavailable),
             None => &[],
         };
-        let mut others: Vec<(&Store, bool)> = Vec::new();
+        let mut others: Vec<(&Store, OriginColumns)> = Vec::new();
         for other in sources {
             if other.location() != store.location()
                 && !others
                     .iter()
                     .any(|(known, _)| known.location() == other.location())
             {
-                others.push((other, self.plugin_table(other)?));
+                others.push((other, self.columns_of(other)?));
             }
         }
         Ok(others)
     }
 
-    /// Whether a card of this table can be withheld in this request: one table with plugin columns puts
+    /// Whether a card of this table can be withheld in this request: one table with origin columns puts
     /// all of them under the check.
     fn applies_to(&self, store: &Store) -> Result<bool, StoreError> {
+        let there = |columns: OriginColumns| columns != OriginColumns::Absent;
         Ok(self.mode == Mode::Active
-            && (self.plugin_table(store)? || self.others(store)?.iter().any(|(_, plugin)| *plugin)))
+            && (there(self.columns_of(store)?)
+                || self
+                    .others(store)?
+                    .iter()
+                    .any(|(_, columns)| there(*columns))))
+    }
+
+    /// Whether the check applies to a card no table says anything about: one from before the origin
+    /// columns. The one place that decides it (O1, until the owner has): beside a plugin table it stays
+    /// back as unknown, among the Harness's own tables it is served as before.
+    fn applies_to_silent(&self, beside_plugin: bool) -> bool {
+        self.mode == Mode::Active && beside_plugin
     }
 
     /// Search until `want` hits are left without the withheld ones, or the table, the caller's floor or
@@ -534,17 +555,20 @@ impl OriginFilter {
     /// must not take it out of its chat.
     fn decide_all(&self, store: &Store, rows: &[&MemoryRow]) -> Result<Vec<Verdict>, StoreError> {
         // Asked after the rows were read: columns that came with them are never overlooked.
-        let own_plugin = store.plugin_table_now()?;
+        let own_columns = store.origin_columns_now()?;
         let mut tables = self.others(store)?;
+        tables.push((store, own_columns));
         let enforced = self.mode == Mode::Active;
-        if !own_plugin && !tables.iter().any(|(_, plugin)| *plugin) {
-            // Only native tables: no row has an origin yet, so nothing is applied (O1).
-            return Ok(rows
-                .iter()
-                .map(|row| self.decide(row, &json!({"origin": row.origin}), false))
-                .collect());
+        let has = |wanted| tables.iter().any(|(_, columns)| *columns == wanted);
+        let silent = self.applies_to_silent(has(OriginColumns::Plugin));
+        // What the `origin` of a card from before the columns says is not evidence: group cards were
+        // stored as `dm` (F2).
+        let unknown = |row: &MemoryRow| self.decide(row, &Value::Null, silent);
+        // Counting in shadow is not worth reading the engine's own tables once more for (R-RS27-7).
+        let own_count = has(OriginColumns::Own) && enforced;
+        if !has(OriginColumns::Plugin) && !own_count {
+            return Ok(rows.iter().map(|row| unknown(row)).collect());
         }
-        tables.push((store, own_plugin));
 
         let mut versions = Versions::new();
         let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
@@ -573,7 +597,7 @@ impl OriginFilter {
                 verdict = Some(verdict.map_or(heard, |known| known.stricter(heard)));
             };
             // The row the caller holds is gone or has another content by now: its columns are not known.
-            if own_plugin
+            if own_columns != OriginColumns::Absent
                 && !copies
                     .iter()
                     .any(|copy| copy.own && chat_evidence::same_content(&copy.row, row))
@@ -591,9 +615,8 @@ impl OriginFilter {
                     hear(&columns);
                 }
             }
-            // Only tables without plugin columns know the card: its origin is unknown.
-            let verdict = verdict
-                .unwrap_or_else(|| self.decide(row, &json!({"origin": row.origin}), enforced));
+            // No table says anything about the card.
+            let verdict = verdict.unwrap_or_else(|| unknown(row));
             if verdict.outcome == Outcome::Released {
                 let next = copies
                     .iter()
@@ -610,7 +633,8 @@ impl OriginFilter {
         let originals = chains.iter().flat_map(family).collect::<HashSet<_>>();
         let originals = originals.iter().map(String::as_str).collect::<Vec<_>>();
         let mut shared = Vec::new();
-        for (table, _) in tables.iter().filter(|(_, speaks)| *speaks) {
+        let speaking = |(_, columns): &&(&Store, OriginColumns)| *columns != OriginColumns::Absent;
+        for (table, _) in tables.iter().filter(speaking) {
             shared.extend(table.copies_of(&originals)?);
         }
         if !shared.is_empty() {
