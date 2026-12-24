@@ -4,7 +4,18 @@
 //! is embedded by then is published, so a backlog that does not fit into one drain shrinks
 //! with every one. The second ends the drain itself. The time between them is for the
 //! publication. A cancellation by the caller ends both at once, and nothing is published.
-use super::{embedding_plan, embedding_publication, episode_store::EpisodeStore};
+//!
+//! The workspace lease is held while the entries are chosen and while the result is
+//! published, not while the provider works: the next capture, a correction or a deletion goes
+//! on beside a drain. What such a writer changed meanwhile is neither handed out nor
+//! published. A lease of its own keeps every other drain of the workspace out throughout, so
+//! no text is embedded twice: a drain that finds another one at work ends at once, and its
+//! entries wait for a later one.
+use super::{
+    embedding_plan,
+    embedding_publication::{self, Session},
+    episode_store::EpisodeStore,
+};
 use crate::{
     context::RequestContext,
     contract::{deadline_now, AgentContext, Cancel, EngineError, JobName, Principal, StoreError},
@@ -81,6 +92,7 @@ impl Default for DrainOptions {
 const PUBLICATION_TIME: Duration = Duration::from_secs(10);
 
 /// Counts include only this caller's visible queue. Recovered work is not counted twice.
+/// All zero when another drain works on the workspace and this one left it alone.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct DrainResult {
     /// Newly embedded targets.
@@ -125,7 +137,8 @@ impl EmbeddingDrain {
             space,
         })
     }
-    /// Drain synchronously under both native and interoperable Node workspace writer leases.
+    /// Drain synchronously; whatever is read for the choice or written holds both the native
+    /// and the interoperable Node workspace writer leases.
     /// Embedding ends early enough before `cancel`'s deadline to publish what is done.
     pub fn drain(
         &self,
@@ -190,33 +203,79 @@ impl EmbeddingDrain {
             let left = cancel.remaining().unwrap_or_default();
             deadline_now() + left.saturating_sub(PUBLICATION_TIME.min(left / 4))
         }));
-        self.episodes
-            .embedding_transaction(principal, agent, expected, &cancel, |session| {
-                super::revision_io::guard_pending(session.dir, &cancel)?;
-                embedding_publication::resume(&session, &cancel)?;
-                embedding_publication::guard_other_pending(session.dir, &session.name, &cancel)?;
-                let (plan, result) = embedding_plan::build(
-                    &session,
-                    self.provider.as_deref(),
-                    self.space.as_deref(),
-                    options,
-                    &embedding,
-                    &cancel,
-                )?;
-                if let Some(plan) = plan {
-                    (session.check)()?;
-                    super::episode_io::write(session.dir, &session.name, session.proof, plan)?;
-                    embedding_publication::resume(&session, &cancel)?;
-                }
-                if embedding.is_cancelled() && result.pending > 0 {
-                    log::info!(
-                        "neo: an embedding drain ran out of time; {} entries embedded, {} stay pending",
-                        result.processed,
-                        result.pending
-                    );
-                }
-                Ok(result)
-            })
+        let provider = self.provider.as_deref();
+        let space = self.space.as_deref();
+        let result =
+            self.episodes
+                .as_only_drain(principal, agent, expected, &cancel, |beside| {
+                    // The workspace lease is held for the choice and for the publication only.
+                    let leased = |step: &mut dyn FnMut(&Session<'_>) -> Result<(), EngineError>| {
+                        self.episodes.embedding_transaction(
+                            principal,
+                            agent,
+                            Some(beside.ctx),
+                            &cancel,
+                            |session| {
+                                if session.proof != beside.proof {
+                                    return Err(StoreError::InvalidInput.into());
+                                }
+                                super::revision_io::guard_pending(session.dir, &cancel)?;
+                                embedding_publication::resume(&session, &cancel)?;
+                                embedding_publication::guard_other_pending(
+                                    session.dir,
+                                    &session.name,
+                                    &cancel,
+                                )?;
+                                step(&session)
+                            },
+                        )
+                    };
+                    let (mut chosen, mut pending) = (Vec::new(), 0);
+                    leased(&mut |session| {
+                        (chosen, pending) =
+                            embedding_plan::choose(session, provider, space, options, &cancel)?;
+                        Ok(())
+                    })?;
+                    let mut attempts =
+                        embedding_plan::embed(chosen, beside, provider, &embedding, &cancel)?;
+                    let mut result = DrainResult {
+                        pending,
+                        ..DrainResult::default()
+                    };
+                    if attempts.is_empty() {
+                        return Ok(result);
+                    }
+                    leased(&mut |session| {
+                        let attempts = std::mem::take(&mut attempts);
+                        let (plan, planned) =
+                            embedding_plan::plan(session, attempts, provider, space, &cancel)?;
+                        result = planned;
+                        if let Some(plan) = plan {
+                            (session.check)()?;
+                            super::episode_io::write(
+                                session.dir,
+                                &session.name,
+                                session.proof,
+                                plan,
+                            )?;
+                            embedding_publication::resume(session, &cancel)?;
+                        }
+                        Ok(())
+                    })?;
+                    Ok(result)
+                })?;
+        let Some(result) = result else {
+            crate::capture::drain_lane::left_out(1, "another drain works on the workspace");
+            return Ok(DrainResult::default());
+        };
+        if embedding.is_cancelled() && result.pending > 0 {
+            log::info!(
+                "neo: an embedding drain ran out of time; {} entries embedded, {} stay pending",
+                result.processed,
+                result.pending
+            );
+        }
+        Ok(result)
     }
 }
 

@@ -718,3 +718,149 @@ fn an_unreadable_record_of_deletions_stops_the_drain() {
     assert!(pending(root).is_empty(), "{:?}", queue(root));
     engine.close(None).unwrap();
 }
+
+/// The provider does not come back to a drain. The next capture of the same person stores
+/// its turn with everything Neo keeps of it and answers, long before the time for which it
+/// would wait for the workspace.
+#[test]
+fn a_capture_beside_a_hanging_drain_does_not_wait_for_it() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(drain_host(root));
+    let (go, hangs) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (gate, seen) = (go.clone(), hangs.clone());
+    let _hook = EmbedHook::on("hanging-provider", move |by, cancel| {
+        while by == Handed::Drain && !gate.load(SeqCst) && !cancel.is_cancelled() {
+            seen.store(true, SeqCst);
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let first = capture(&engine, about(root, "agent", "owner-a", "hanging-provider"));
+    assert_eq!(first["stored"], 2);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !hangs.load(SeqCst) {
+        assert!(Instant::now() < end, "no drain runs");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let of_first = pending(root).len();
+    let started = Instant::now();
+    let second = capture(&engine, about(root, "agent", "owner-a", "next-turn"));
+    let waited = started.elapsed();
+    assert_eq!(second["stored"], 2, "{second}");
+    // The Neo budget, for which it waited before, is twenty seconds.
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    assert_eq!(pending_admissions(root), 0);
+    assert!(pending(root).len() > of_first);
+    let journal = find(root, "turn-journal.jsonl").unwrap();
+    assert!(fs::read_to_string(journal).unwrap().contains("next-turn"));
+    go.store(true, SeqCst);
+    drained(root);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    assert!(done_rows(root).values().all(|(count, _)| *count == 1));
+    engine.close(None).unwrap();
+}
+
+/// A card is deleted while its turn's text is with the provider, and the same text is captured
+/// again before the provider is back. Neither turn gets a vector, no card comes back, and the
+/// first entry hears nothing of the drain that had handed it out.
+#[test]
+fn a_text_deleted_and_captured_again_beside_a_drain_stays_deleted() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(drain_host(root));
+    let turn = about(root, "agent", "owner-a", "deleted-and-said-again");
+    let (handed, go) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (seen, gate) = (handed.clone(), go.clone());
+    let _hook = EmbedHook::on(&turn.messages[0].content.clone(), move |by, cancel| {
+        if by == Handed::Drain {
+            seen.fetch_add(1, SeqCst);
+            while !gate.load(SeqCst) && !cancel.is_cancelled() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    });
+    assert_eq!(capture(&engine, turn.clone())["stored"], 2);
+    let end = Instant::now() + Duration::from_secs(20);
+    while handed.load(SeqCst) == 0 {
+        assert!(Instant::now() < end, "no drain runs");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let cards = forget_cards(&engine, root, &turn);
+    let mut again = serde_json::to_value(&turn).unwrap();
+    again["runId"] = json!("run-again");
+    again["sessionKey"] = json!("agent:agent:again");
+    let again = capture(&engine, serde_json::from_value(again).unwrap());
+    assert_eq!(again["stored"], 0, "{again}");
+    go.store(true, SeqCst);
+    drained(root);
+    let after = about(root, "agent", "owner-a", "kept-beside");
+    assert_eq!(capture(&engine, after)["stored"], 2);
+    drained(root);
+    assert_eq!(handed.load(SeqCst), 1);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    let (turns, vectors) = turns_and_vectors(root, &cards);
+    assert!(turns.len() > 2, "{turns:?}");
+    assert!(!vectors.is_empty());
+    assert!(!turns.iter().any(|id| vectors.contains(id)), "{vectors:?}");
+    for card in rows(root, "agent") {
+        let gone = cards.iter().any(|gone| gone.text == card.text);
+        assert!(!gone || card.status == "deleted", "{card:?}");
+    }
+    engine.close(None).unwrap();
+}
+
+/// The child: its provider never comes back, and the process dies in that call.
+#[test]
+fn embedding_abort_child() {
+    let Some(root) = std::env::var_os("PLUR1BUS_RX_EMBEDDING_ABORT_ROOT") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let engine = open(drain_host(&root));
+    let _hook = EmbedHook::on("abort-in-drain", |by, _| {
+        if by == Handed::Drain {
+            std::process::abort();
+        }
+    });
+    capture(&engine, about(&root, "agent", "owner-a", "abort-in-drain"));
+    thread::sleep(Duration::from_secs(30));
+    fs::write(root.join("survived"), b"").unwrap();
+}
+
+/// A process dies with the drain's lease in its hands. The next one gets it at once.
+#[test]
+fn a_drain_lease_ends_with_its_process() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "rpc::engine::capture_tests::drain::embedding_abort_child",
+            "--nocapture",
+        ])
+        .env("PLUR1BUS_RX_EMBEDDING_ABORT_ROOT", root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success());
+    assert!(!root.join("survived").exists());
+    let lost = pending(root);
+    assert!(!lost.is_empty());
+    let engine = open(drain_host(root));
+    let next = capture(&engine, about(root, "agent", "owner-a", "after-abort"));
+    assert_eq!(next["stored"], 2, "{next}");
+    drained(root);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    let done = done_rows(root);
+    for id in &lost {
+        assert_eq!(done.get(id).map(|(count, _)| *count), Some(1), "{id}");
+    }
+    engine.close(None).unwrap();
+}

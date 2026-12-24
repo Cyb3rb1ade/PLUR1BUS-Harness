@@ -110,7 +110,9 @@ impl Fixture {
         Arc::new(EmotionalPool::new(self.host.clone(), json!({})))
     }
     fn episodes(&self) -> Arc<EpisodeStore> {
-        let host: Arc<dyn HostServices> = self.host.clone();
+        self.episodes_on(self.host.clone())
+    }
+    fn episodes_on(&self, host: Arc<dyn HostServices>) -> Arc<EpisodeStore> {
         Arc::new(
             EpisodeStore::open(self.root.path(), host, self.policy.clone(), self.mood()).unwrap(),
         )
@@ -142,11 +144,19 @@ impl Fixture {
         provider: &Arc<Provider>,
         cancel: &Cancel,
     ) -> Result<DrainResult, EngineError> {
+        self.drain_on(self.host.clone(), provider, cancel)
+    }
+    fn drain_on(
+        &self,
+        host: Arc<dyn HostServices>,
+        provider: &Arc<Provider>,
+        cancel: &Cancel,
+    ) -> Result<DrainResult, EngineError> {
         let options = DrainOptions {
             max_items: 1000,
             impact: Impact::All,
         };
-        EmbeddingDrain::bind(self.episodes(), Some(provider.clone()))
+        EmbeddingDrain::bind(self.episodes_on(host), Some(provider.clone()))
             .unwrap()
             .drain(&self.turn.principal, &self.turn.agent, &options, cancel)
     }
@@ -376,5 +386,339 @@ fn a_deleted_text_is_neither_handed_out_nor_published() {
         assert_eq!((result.processed, result.skipped), (0, handed), "{case}");
         assert_eq!(f.count("pending"), 0, "{case}");
         assert_eq!(provider.texts.lock().unwrap().len(), out.len(), "{case}");
+    }
+}
+
+/// The queue entries in their order: ID, and the journal and ID of the target.
+fn entries(f: &Fixture) -> Vec<(String, &'static str, String)> {
+    let mut found: Vec<(String, &str, String)> = Vec::new();
+    for line in std::fs::read_to_string(f.file("embedding-queue.jsonl"))
+        .unwrap()
+        .lines()
+    {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let id = row["id"].as_str().unwrap().to_owned();
+        if found.iter().all(|(known, ..)| *known != id) {
+            let file = match row["targetType"].as_str().unwrap() {
+                "memory" => "memory-candidates.jsonl",
+                "behavior" => "behavior-cards.jsonl",
+                _ => "turn-journal.jsonl",
+            };
+            found.push((id, file, row["targetId"].as_str().unwrap().to_owned()));
+        }
+    }
+    found
+}
+
+/// Another writer: append a later revision of the row with this ID.
+fn revise(path: &std::path::Path, id: &str, change: &[(&str, Value)]) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut row: Value = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .rfind(|row| row["id"] == id)
+        .unwrap();
+    for (key, value) in change {
+        row[*key] = value.clone();
+    }
+    std::fs::write(path, format!("{text}{row}\n")).unwrap();
+}
+const LATER: &str = "2099-01-01T00:00:00.000Z";
+
+fn lease_is_free(partition: &std::path::Path, name: &str) -> bool {
+    let leases = partition.join(".native-capture-leases");
+    let leases = crate::store::directory::TrustedDirectory::open(&leases).unwrap();
+    crate::store::kernel_lease::try_acquire(&leases, name)
+        .unwrap()
+        .is_some()
+}
+
+/// Whoever wants to write to the workspace need not wait for the provider; whoever wants to
+/// embed in it does.
+#[test]
+fn the_workspace_is_free_for_writers_while_a_text_is_embedded() {
+    let f = fixture();
+    let partition = f.file("");
+    let provider = Fixture::provider(move |_, _| {
+        assert!(lease_is_free(&partition, "workspace"));
+        assert!(!partition.join(".neo-write.lock").exists());
+        assert!(!lease_is_free(&partition, "embedding-drain"));
+        Ok(())
+    });
+    let result = f.drain(&provider, 60).unwrap();
+    assert_eq!(result.processed, f.statuses().len());
+    assert!(lease_is_free(&f.file(""), "embedding-drain"));
+}
+
+/// While the first text is embedded, others delete its card and a later one, correct a third
+/// and settle the entry of a fourth. None of the four is published as it was, and only the
+/// first one had gone out. The next drain works on what is there then.
+#[test]
+fn what_others_change_beside_a_drain_is_neither_handed_out_nor_published() {
+    let f = fixture();
+    let all = entries(&f);
+    let turns: Vec<_> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, file, _))| *file == "turn-journal.jsonl")
+        .map(|(at, _)| at)
+        .collect();
+    assert!(turns.len() > 3, "{all:?}");
+    let first = 0;
+    let (deleted, corrected, settled) = (turns[1], turns[2], turns[3]);
+    let (partition, changes) = (f.file(""), all.clone());
+    let provider = Fixture::provider(move |call, _| {
+        if call == 1 {
+            for at in [first, deleted] {
+                let (_, file, id) = &changes[at];
+                let gone = [("status", json!("tombstoned")), ("updatedAt", json!(LATER))];
+                revise(&partition.join(file), id, &gone);
+            }
+            let (_, file, id) = &changes[corrected];
+            let text = "The corrected project has no doors.";
+            let new = [
+                ("content", json!(text)),
+                ("statement", json!(text)),
+                ("updatedAt", json!(LATER)),
+            ];
+            revise(&partition.join(file), id, &new);
+            let done = [("status", json!("done")), ("reason", json!("elsewhere"))];
+            let queue = partition.join("embedding-queue.jsonl");
+            revise(&queue, &changes[settled].0, &done);
+        }
+        Ok(())
+    });
+    let result = f.drain(&provider, 60).unwrap();
+    assert_eq!(result.processed, all.len() - 4);
+    assert_eq!(result.pending, 3);
+    assert_eq!(provider.texts.lock().unwrap().len(), all.len() - 3);
+    let statuses = f.statuses();
+    for at in [first, deleted, corrected] {
+        assert_eq!(statuses[&all[at].0], ["pending"], "{at}");
+    }
+    assert_eq!(statuses[&all[settled].0], ["pending", "done"]);
+    let index = || -> Value {
+        serde_json::from_slice(&std::fs::read(f.file("vector-index.json")).unwrap()).unwrap()
+    };
+    for at in [first, deleted, corrected, settled] {
+        assert!(index()["entries"][&all[at].2].is_null(), "{at}");
+    }
+    let result = f.drain(&provider, 60).unwrap();
+    assert_eq!(
+        (result.processed, result.skipped, result.pending),
+        (1, 2, 0)
+    );
+    let last = provider.texts.lock().unwrap().last().cloned();
+    assert_eq!(last.as_deref(), Some("The corrected project has no doors."));
+    assert!(!index()["entries"][&all[corrected].2].is_null());
+}
+
+/// Every text has gone out and the workspace is free when one of them is deleted. The question
+/// under the lease, before the plan is written, is the only one left to notice.
+#[test]
+fn a_text_deleted_between_its_embedding_and_the_publication_gets_no_vector() {
+    let f = fixture();
+    let all = entries(&f);
+    let (partition, policy) = (f.file(""), f.policy.clone());
+    let first = Arc::new(Mutex::new(String::new()));
+    let (seen, last) = (first.clone(), all.len());
+    let provider = Arc::new(Provider {
+        identity: Fixture::provider(|_, _| Ok(())).identity.clone(),
+        texts: Mutex::default(),
+        act: Box::new(move |call, _| {
+            if call == last {
+                assert!(lease_is_free(&partition, "workspace"));
+                let gone = seen.lock().unwrap().clone();
+                policy.1.lock().unwrap().push(gone);
+            }
+            Ok(())
+        }),
+    });
+    // The first entry's text, as the drain will hand it out.
+    let (_, file, id) = &all[0];
+    let row = std::fs::read_to_string(f.file(file))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .rfind(|row| row["id"] == **id)
+        .unwrap();
+    let text = row["statement"].as_str().or(row["content"].as_str());
+    *first.lock().unwrap() = text.unwrap().to_owned();
+    let result = f.drain(&provider, 60).unwrap();
+    let out = provider.texts.lock().unwrap().clone();
+    assert_eq!(out.len(), all.len());
+    let same = out.iter().filter(|text| **text == *first.lock().unwrap());
+    let same = same.count();
+    assert!(same > 0);
+    assert_eq!((result.processed, result.pending), (all.len() - same, same));
+    assert_eq!(f.statuses()[&all[0].0], ["pending"]);
+    let index: Value =
+        serde_json::from_slice(&std::fs::read(f.file("vector-index.json")).unwrap()).unwrap();
+    assert!(index["entries"][id].is_null());
+}
+
+/// A card that is gone when the drain chooses is there again before it publishes: its entry is
+/// not settled as missing, and the next drain embeds it.
+#[test]
+fn a_card_that_comes_back_beside_a_drain_keeps_its_entry() {
+    let f = fixture();
+    let all = entries(&f);
+    let (_, file, id) = all[0].clone();
+    let path = f.file(file);
+    let gone = [("status", json!("tombstoned")), ("updatedAt", json!(LATER))];
+    revise(&path, &id, &gone);
+    let back = move |call: usize, _: &Cancel| {
+        if call == 1 {
+            let again = [
+                ("status", json!("active")),
+                ("updatedAt", json!("2099-01-02T00:00:00.000Z")),
+            ];
+            revise(&path, &id, &again);
+        }
+        Ok(())
+    };
+    let provider = Fixture::provider(back);
+    let result = f.drain(&provider, 60).unwrap();
+    let counts = (result.processed, result.skipped, result.pending);
+    assert_eq!(counts, (all.len() - 1, 0, 1));
+    assert_eq!(f.statuses()[&all[0].0], ["pending"]);
+    let result = f.drain(&provider, 60).unwrap();
+    assert_eq!((result.processed, result.pending), (1, 0));
+}
+
+/// Two drains of one workspace at the same time, each with a store of its own as the capture
+/// hook and the drain job have: the second one leaves at once, and every text goes out once.
+#[test]
+fn a_second_drain_leaves_the_workspace_to_the_first() {
+    let f = Arc::new(fixture());
+    let all = f.statuses().len();
+    let idle = Fixture::provider(|_, _| Ok(()));
+    let (other, unused) = (f.clone(), idle.clone());
+    let provider = Fixture::provider(move |call, _| {
+        if call == 1 {
+            let (other, unused) = (other.clone(), unused.clone());
+            let second =
+                std::thread::spawn(move || other.drain_with(&unused, &Cancel::never()).unwrap());
+            // It is back while the first one still works.
+            assert_eq!(second.join().unwrap(), DrainResult::default());
+        }
+        Ok(())
+    });
+    let first = f.drain_with(&provider, &Cancel::never()).unwrap();
+    assert_eq!(first.processed, all);
+    assert!(idle.texts.lock().unwrap().is_empty());
+    assert_eq!(provider.texts.lock().unwrap().len(), all);
+    for (id, statuses) in f.statuses() {
+        assert_eq!(statuses, ["pending", "done"], "{id}");
+    }
+}
+
+/// A host that replaces the workspace's directory on one of its answers after the provider
+/// has come back.
+struct Moving {
+    inner: Arc<FakeHost>,
+    directory: PathBuf,
+    /// Answers left until then; none are counted before the provider's last call.
+    left: Mutex<Option<usize>>,
+}
+impl HostServices for Moving {
+    fn workspace_dir(
+        &self,
+        agent: &crate::contract::AgentId,
+    ) -> Result<Option<PathBuf>, crate::contract::HostError> {
+        let mut left = self.left.lock().unwrap();
+        *left = match *left {
+            Some(0) => {
+                let away = self.directory.with_extension("away");
+                std::fs::rename(&self.directory, away).unwrap();
+                std::fs::create_dir(&self.directory).unwrap();
+                None
+            }
+            Some(more) => Some(more - 1),
+            None => None,
+        };
+        self.inner.workspace_dir(agent)
+    }
+    fn state_dir(&self) -> &std::path::Path {
+        self.inner.state_dir()
+    }
+    fn config(&self) -> crate::contract::EngineConfig {
+        self.inner.config()
+    }
+    fn llm(&self) -> Option<&dyn crate::contract::LlmPort> {
+        self.inner.llm()
+    }
+    fn secrets(&self) -> Option<&dyn crate::contract::SecretPort> {
+        self.inner.secrets()
+    }
+    fn egress(&self) -> &dyn crate::contract::EgressGate {
+        self.inner.egress()
+    }
+    fn emit(&self, event: &str, payload: Value) {
+        self.inner.emit(event, payload);
+    }
+    fn now_ms(&self) -> i64 {
+        self.inner.now_ms()
+    }
+    fn platform(&self) -> &crate::contract::PlatformCapabilities {
+        self.inner.platform()
+    }
+    fn journal_backlog(&self) -> Option<crate::contract::JournalBacklog> {
+        self.inner.journal_backlog()
+    }
+}
+
+/// The workspace's directory is replaced by another one of the same name at any moment
+/// between the last embedding and the publication. What was embedded for the old one is not
+/// published for the new one.
+#[test]
+fn a_workspace_replaced_beside_a_drain_gets_none_of_its_vectors() {
+    for after in 0..12 {
+        let f = fixture();
+        let all = f.statuses().len();
+        // The Neo root lies beside the workspace directory here.
+        let directory = f.root.path().join("workspace");
+        std::fs::create_dir(&directory).unwrap();
+        f.host
+            .set_workspace(&"agent".parse().unwrap(), directory.clone());
+        let mut turn = serde_json::to_value(&f.turn).unwrap();
+        turn["principal"]["workspace"] = json!(format!("workspace-dir:v1:{}", directory.display()));
+        let turn: TurnRecord = serde_json::from_value(turn).unwrap();
+        let context = RequestContext::build(&turn.principal, &turn.agent, f.host.as_ref()).unwrap();
+        let episodes = f.episodes();
+        let known = f.file("");
+        episodes.record(&turn, &context, &Cancel::never()).unwrap();
+        let partition = std::fs::read_dir(f.root.path().join("workspaces"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| !known.starts_with(path))
+            .unwrap();
+        let host = Arc::new(Moving {
+            inner: f.host.clone(),
+            directory,
+            left: Mutex::new(None),
+        });
+        let moving = host.clone();
+        let provider = Fixture::provider(move |call, _| {
+            if call == all {
+                *moving.left.lock().unwrap() = Some(after);
+            }
+            Ok(())
+        });
+        let options = DrainOptions {
+            max_items: 1000,
+            impact: Impact::All,
+        };
+        let drained = EmbeddingDrain::bind(f.episodes_on(host.clone()), Some(provider.clone()))
+            .unwrap()
+            .drain(&turn.principal, &turn.agent, &options, &Cancel::never());
+        assert_eq!(provider.texts.lock().unwrap().len(), all);
+        assert!(host.left.lock().unwrap().is_none(), "{after}");
+        let queue = std::fs::read_to_string(partition.join("embedding-queue.jsonl")).unwrap();
+        assert!(drained.is_err(), "{after}: {drained:?}");
+        // Once the plan is prepared for the old directory it stays that one's.
+        if !partition.join("vector-index.json").exists() {
+            assert_eq!(queue.lines().count(), all, "{after}");
+        }
     }
 }

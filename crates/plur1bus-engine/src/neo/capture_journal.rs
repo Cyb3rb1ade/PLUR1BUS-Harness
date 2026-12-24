@@ -4,6 +4,7 @@
 use super::{
     capture_plan,
     derived_fields::{object, text},
+    embedding_plan::Beside,
     journal_io::{self, FILES},
     merged::{optional, Layout},
 };
@@ -551,6 +552,47 @@ impl CaptureJournal {
         text: &str,
     ) -> Result<bool, EngineError> {
         self.policy.forgotten(context, text)
+    }
+    /// Run `action` as the only embedding drain of this caller's workspace, in this process
+    /// or another; `None` when another one works there, without waiting for it. This lease is
+    /// a drain's own: it is taken before the workspace lease and keeps no other writer
+    /// waiting. It is a lock of the operating system, so it ends with its process. The check
+    /// given to `action` covers the lease, the directory, the binding and the policy.
+    pub(in crate::neo) fn with_drain_lease<T>(
+        &self,
+        principal: &Principal,
+        agent: &AgentContext,
+        expected: &RequestContext,
+        cancel: &Cancel,
+        action: impl FnOnce(&Beside<'_>) -> Result<T, EngineError>,
+    ) -> Result<Option<T>, EngineError> {
+        cancel.check()?;
+        let binding = self.bind(principal, agent)?;
+        if &binding.ctx != expected {
+            return Err(StoreError::InvalidInput.into());
+        }
+        let directory = self
+            .directory(&binding, true)?
+            .ok_or(StoreError::Unavailable)?;
+        let locks = directory.create_child(".native-capture-leases")?;
+        let Some(lease) = kernel_lock::try_acquire(&locks, "embedding-drain")? else {
+            return Ok(None);
+        };
+        let check = || -> Result<(), EngineError> {
+            self.check(&binding, principal, agent, cancel)?;
+            directory.assert_unchanged()?;
+            locks.assert_unchanged()?;
+            Ok(lease.check(&locks)?)
+        };
+        check()?;
+        action(&Beside {
+            dir: &directory,
+            ctx: &binding.ctx,
+            proof: &binding.proof,
+            check: &check,
+            forgotten: &|text| self.forgotten(&binding.ctx, text),
+        })
+        .map(Some)
     }
     fn replay(
         &self,
