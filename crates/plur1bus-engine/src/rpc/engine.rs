@@ -1741,6 +1741,10 @@ mod capture_tests;
 mod jobs_tests;
 
 #[cfg(test)]
+#[path = "engine_pattern_forget_tests.rs"]
+mod pattern_forget_tests;
+
+#[cfg(test)]
 #[path = "engine_ops_tests.rs"]
 mod ops_tests;
 
