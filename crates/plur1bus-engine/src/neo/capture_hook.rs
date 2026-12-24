@@ -7,6 +7,7 @@ use super::{
 use crate::embedding::EmbeddingProvider;
 use crate::{
     capture::{
+        drain_lane::left_out,
         emotion_pool::EmotionalPool,
         pipeline::NeoCaptureHook,
         retained::{Bounds, Retained},
@@ -267,6 +268,9 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
             }
         }
     }
+    fn sync_sources(&self, context: &RequestContext) -> Result<(), EngineError> {
+        Ok(self.episodes.sync_sources(context)?)
+    }
     fn has_retained(&self) -> bool {
         self.retained.waiting()
     }
@@ -373,12 +377,11 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         _context: &RequestContext,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
-        if !self.enabled
-            || !self.auto_drain
-            || turn.incognito
-            || cancel.is_cancelled()
-            || turn.cancel.is_cancelled()
-        {
+        if !self.enabled || !self.auto_drain || turn.incognito {
+            return Ok(());
+        }
+        if cancel.is_cancelled() || turn.cancel.is_cancelled() {
+            left_out(1, "it was stopped before it began");
             return Ok(());
         }
         // Node reserves 10 seconds for an in-flight embedding and requires 3 seconds of usable
@@ -386,12 +389,11 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         let Some(remaining) = cancel
             .remaining()
             .and_then(|v| v.checked_sub(Duration::from_secs(10)))
+            .filter(|v| *v >= Duration::from_secs(3))
         else {
+            left_out(1, "the capture time limit leaves it no time");
             return Ok(());
         };
-        if remaining < Duration::from_secs(3) {
-            return Ok(());
-        }
         let drain = self
             .drain
             .as_ref()

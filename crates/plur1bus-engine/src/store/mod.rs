@@ -3,11 +3,14 @@ pub mod atomic_write;
 pub mod checkpoint;
 pub mod directory;
 pub(crate) mod dream_ledger;
+/// RS1b: one full sync per capture instead of one per step (R-CAP-1).
+pub(crate) mod durability;
 #[cfg(test)]
 pub(crate) mod durability_probe;
 pub mod filter;
 /// Bounded LanceDB fragment compaction after capture (RE-D161).
 pub mod fragment_compactor;
+pub(crate) mod grown_columns;
 pub mod identity;
 pub(crate) mod kernel_lease;
 pub mod lance;

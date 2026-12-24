@@ -16,9 +16,13 @@ checked in; every value is invented.
 | fresh | 7.29.3 creates the table from its seed row | 85 in seed order, the 16 newer ones in between | all nullable | `Float64` |
 | migrated | a table with the 69 baseline columns, then opened by 7.29.3 | 69, then the 16 appended in `addColumns` order | appended ones not nullable | `Int64` (SQL literal `0`) |
 
-A third form exists in the field and is not part of this fixture: a table old enough that
-`addColumns` also added some of the 69 baseline columns (for example `chunkGroupId` before
-7.12.70). The Rust engine refuses such a table today.
+## Grown forms
+
+A table older than a baseline column gets it from `addColumns`: required, at the end, typed by
+the SQL literal (`''` text, `0` `Int64`, `0.0` decimal, `false` boolean). `grownForms` in the
+schema file holds the 79 columns 7.29.3 appends, the seed rows of four earlier versions (6, 11,
+68 and 70 columns) and the two columns `lib/db-adapter.js` adds its own way (`confirmed` as
+`Int64`). `build_grown` creates one table per seed; `tests/store_grown_columns.rs` reads them.
 
 ## Content
 

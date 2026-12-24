@@ -90,6 +90,7 @@ pub fn classify(error: &EngineError) -> FailureClass {
                 Terminal("store-refused")
             }
             StoreError::InvalidInput => Terminal("invalid-input"),
+            StoreError::FractionalValue { .. } => Terminal("store-fractional-value"),
             StoreError::UntrustedPath => Terminal("untrusted-path"),
             StoreError::TombstoneBlocked => Terminal("tombstone-blocked"),
         },

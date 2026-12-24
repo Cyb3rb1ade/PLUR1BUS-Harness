@@ -20,6 +20,7 @@ pub(super) struct Lru<V> {
     clock: u64,
     held: usize,
     limit: usize,
+    slots: usize,
 }
 
 impl<V> Lru<V> {
@@ -29,6 +30,17 @@ impl<V> Lru<V> {
             clock: 0,
             held: 0,
             limit,
+            slots: SLOTS,
+        }
+    }
+
+    /// The map one projection shares across the process. The test binary runs hundreds of
+    /// workspaces side by side, where a process has a few: with [`SLOTS`] entries they would
+    /// push each other out in the middle of a test that counts what is parsed again.
+    pub(super) fn shared(limit: usize) -> Self {
+        Self {
+            slots: if cfg!(test) { SLOTS * 64 } else { SLOTS },
+            ..Self::new(limit)
         }
     }
 
@@ -51,7 +63,7 @@ impl<V> Lru<V> {
         let newest = self.clock;
         self.held += weight;
         self.entries.insert(key, (value, weight, newest));
-        while self.held > self.limit || self.entries.len() > SLOTS {
+        while self.held > self.limit || self.entries.len() > self.slots {
             let Some(oldest) = self
                 .entries
                 .iter()
@@ -71,6 +83,20 @@ impl<V> Lru<V> {
     #[cfg(test)]
     pub(super) fn held(&self) -> usize {
         self.held
+    }
+
+    /// Forget every entry below `dir`, as a restarted process has nothing (tests). Only that
+    /// directory: tests run in parallel and share the process-wide memos.
+    #[cfg(test)]
+    pub(super) fn forget_under(&mut self, dir: &std::path::Path) {
+        let held = &mut self.held;
+        self.entries.retain(|key, (_, weight, _)| {
+            let keep = !key.starts_with(dir);
+            if !keep {
+                *held = held.saturating_sub(*weight);
+            }
+            keep
+        });
     }
 
     #[cfg(test)]

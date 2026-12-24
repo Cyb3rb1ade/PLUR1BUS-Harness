@@ -520,3 +520,101 @@ fn actual_sigkill_recovery_keeps_one_archived_merge() {
 }
 #[path = "support/durable_merge_security.rs"]
 mod security;
+
+#[path = "support/grown_ops.rs"]
+mod grown_ops;
+
+/// A grown table, a replacement with a fraction, and the prepared operation on it.
+fn grown_merge() -> (fixture::Fixture, fixture::Reopened, MergeRequest) {
+    let f = fixture::setup();
+    grown_ops::grow(&f.root.path().join("store/alpha"));
+    let p = fixture::reopen(f.root.path());
+    let mut req = request(&p);
+    req.replacement.half_life_days = serde_json::Number::from_f64(40.5).unwrap();
+    (f, p, req)
+}
+
+fn stored_once(f: &fixture::Fixture, p: &fixture::Reopened, req: &MergeRequest) {
+    assert!(p.store.get(&req.source.row.id).unwrap().is_none());
+    let stored = p.store.get(&req.replacement.id).unwrap().unwrap();
+    assert_eq!(stored.half_life_days.as_f64(), Some(41.));
+    let rows = p
+        .store
+        .scan(&plur1bus_engine::store::RowFilter::default(), 10)
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.id == req.replacement.id)
+            .count(),
+        1
+    );
+    let audit = std::fs::read_to_string(
+        f.root
+            .path()
+            .join("workspace/.adaptive-learning/destructive-ops.jsonl"),
+    )
+    .unwrap();
+    assert_eq!(audit.lines().count(), 1);
+}
+
+#[test]
+fn a_merge_on_a_grown_table_runs_through_and_resumes_after_a_reopen() {
+    for cut in [None, Some("prepared"), Some("replacement-write")] {
+        let (f, p, req) = grown_merge();
+        let merge = NativeMerge::new(p.reader, p.journal).with_observer(Arc::new(move |stage| {
+            if Some(stage) == cut {
+                Err(StoreError::Unavailable.into())
+            } else {
+                Ok(())
+            }
+        }));
+        let first = merge.apply(&req, &p.principal, &p.agent, &Cancel::never());
+        assert_eq!(first.is_err(), cut.is_some(), "{cut:?}: {first:?}");
+        drop(merge);
+        let p = fixture::reopen(f.root.path());
+        let opened = NativeMerge::open(p.reader.clone(), p.journal.clone()).unwrap();
+        // The caller retries with the input it prepared, fraction included.
+        assert!(
+            opened
+                .apply(&req, &p.principal, &p.agent, &Cancel::never())
+                .unwrap()
+                .replayed
+        );
+        stored_once(&f, &p, &req);
+        // The planned row in the receipt is the row the table holds.
+        let receipt = grown_ops::read(&grown_ops::receipt(f.root.path(), "native-durable-merge-"));
+        let stored = p.store.get(&req.replacement.id).unwrap().unwrap();
+        assert_eq!(
+            receipt["plan"]["replacement"],
+            serde_json::to_value(stored).unwrap(),
+            "{cut:?}"
+        );
+    }
+}
+
+#[test]
+fn a_merge_prepared_with_the_unrounded_half_life_still_resolves() {
+    let (f, p, req) = grown_merge();
+    let merge = NativeMerge::new(p.reader, p.journal).with_observer(Arc::new(|stage| {
+        if stage == "prepared" {
+            Err(StoreError::Unavailable.into())
+        } else {
+            Ok(())
+        }
+    }));
+    assert!(merge
+        .apply(&req, &p.principal, &p.agent, &Cancel::never())
+        .is_err());
+    drop(merge);
+    let path = grown_ops::receipt(f.root.path(), "native-durable-merge-");
+    grown_ops::unround(&path, "replacement", 40.5);
+    let p = fixture::reopen(f.root.path());
+    NativeMerge::open(p.reader.clone(), p.journal.clone()).unwrap();
+    NativeMerge::open(p.reader.clone(), p.journal.clone()).unwrap();
+    stored_once(&f, &p, &req);
+    assert_eq!(
+        grown_ops::read(&path)["plan"]["replacement"]["halfLifeDays"],
+        40.5
+    );
+}

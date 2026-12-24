@@ -25,6 +25,12 @@ pub enum StoreError {
     InvalidInput,
     /// A store path fails the trusted-directory policy.
     UntrustedPath,
+    /// A fraction for a column that an older plugin version created for whole numbers. The
+    /// row stays as it was.
+    FractionalValue {
+        /// The baseline column, a fixed name.
+        column: &'static str,
+    },
     /// A committed deletion fingerprint blocks a content write.
     TombstoneBlocked,
     /// A filesystem operation failed with this bounded standard-library error kind.
@@ -36,6 +42,9 @@ pub enum StoreError {
 
 impl fmt::Display for StoreError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::FractionalValue { column } = self {
+            return write!(formatter, "column {column} takes whole numbers only");
+        }
         formatter.write_str(match self {
             Self::IdentityMismatch => "vector-space identity mismatch",
             Self::Unavailable => "store unavailable",
@@ -47,6 +56,7 @@ impl fmt::Display for StoreError {
             Self::InvalidInput => "invalid store argument",
             Self::UntrustedPath => "store path is not trusted",
             Self::Io { .. } => "filesystem operation failed",
+            Self::FractionalValue { .. } => "column takes whole numbers only",
         })
     }
 }

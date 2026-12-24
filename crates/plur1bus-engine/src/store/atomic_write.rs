@@ -43,16 +43,20 @@ fn write_before_rename(
     let (temporary, mut file) = create_temporary(path, directory)?;
     let cleanup = Temporary(temporary);
     file.write_all(bytes)?;
-    file.sync_all()?;
-    #[cfg(test)]
-    super::durability_probe::record(path, "atomic-file");
+    // RS1b: inside a capture scope an ordering barrier, so the rename never exposes a
+    // partly written file and the replacement stays behind every earlier write.
+    super::durability::sync_file(&file, path, super::durability::Kind::Replace, "atomic-file")?;
     drop(file);
     before_rename()?;
     rename_with_retry(&cleanup.0, path)?;
+    // Inside a capture scope a lost rename brings back the previous version, which plans,
+    // admission recovery and the derived-file checks handle; no directory sync then.
     #[cfg(unix)]
-    File::open(directory)?.sync_all()?;
-    #[cfg(all(test, unix))]
-    super::durability_probe::record(path, "atomic-directory");
+    if !super::durability::active() {
+        File::open(directory)?.sync_all()?;
+        #[cfg(test)]
+        super::durability_probe::record(path, "atomic-directory");
+    }
     Ok(())
 }
 

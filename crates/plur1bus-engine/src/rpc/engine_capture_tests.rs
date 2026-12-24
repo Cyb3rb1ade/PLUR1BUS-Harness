@@ -88,7 +88,9 @@ fn rows(root: &Path, agent: &str) -> Vec<MemoryRow> {
         .unwrap()
 }
 
-/// Preserve the explicit durability barriers for a warmed, owner-bound capture.
+/// RS1b (R-CAP-1): a warmed, owner-bound capture makes its sources durable with at most
+/// three full syncs; every other write is only ordered. (Before RS1b this test fixed nine
+/// atomic file syncs, nine directory syncs and one trusted-directory sync, all full.)
 #[test]
 fn capture_reports_its_explicit_durability_barriers() {
     let scratch = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -99,17 +101,48 @@ fn capture_reports_its_explicit_durability_barriers() {
     recovery_settled(&engine);
 
     let probe = crate::store::durability_probe::Probe::start(root);
-    let result = capture(&engine, user_turn(root, "owner-a", "sync-probe-measured"));
+    // Another session, so the Neo journal appends this turn's messages.
+    let mut measured =
+        serde_json::to_value(user_turn(root, "owner-a", "sync-probe-measured")).unwrap();
+    measured["sessionKey"] = json!("agent:agent:measured");
+    let result = capture(&engine, serde_json::from_value(measured).unwrap());
     assert!(result["stored"].as_u64().unwrap() > 0, "{result}");
-    #[cfg(unix)]
-    let expected = [
-        ("atomic-file", 9),
-        ("atomic-directory", 9),
-        ("trusted-directory", 1),
-    ];
-    #[cfg(windows)]
-    let expected = [("atomic-file", 9)];
-    assert_eq!(probe.counts(), expected.into_iter().collect());
+    let counts = probe.counts();
+    let full: usize = counts
+        .iter()
+        .filter(|(kind, _)| **kind != "ordered-file")
+        .map(|(_, count)| count)
+        .sum();
+    assert!(full <= 3, "{counts:?}");
+    // The one full sync of the sources; no directory is new in a warmed workspace.
+    assert_eq!(counts.get("full-file"), Some(&1), "{counts:?}");
+    assert_eq!(full, 1, "{counts:?}");
+    assert!(
+        counts.get("ordered-file").is_some_and(|n| *n >= 9),
+        "{counts:?}"
+    );
+}
+
+/// RS1b (R-CAP-1): the first capture of a new owner creates its source journals; their
+/// directory is synced once more, and the total stays at three full syncs or fewer.
+#[test]
+fn a_first_capture_stays_within_three_full_syncs() {
+    let scratch = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = ProcessEngine::new(neo_host(root), Some(Seam::FlatEmbedder)).unwrap();
+    let warm = capture(&engine, turn("agent", "sync-probe-other"));
+    assert!(warm["stored"].as_u64().unwrap() > 0, "{warm}");
+    recovery_settled(&engine);
+    let probe = crate::store::durability_probe::Probe::start(root);
+    let result = capture(&engine, user_turn(root, "owner-a", "sync-probe-first"));
+    assert!(result["stored"].as_u64().unwrap() > 0, "{result}");
+    let counts = probe.counts();
+    let full: usize = counts
+        .iter()
+        .filter(|(kind, _)| **kind != "ordered-file")
+        .map(|(_, count)| count)
+        .sum();
+    assert!(full <= 3, "{counts:?}");
 }
 
 /// Wait until the background recovery pass that follows the composition has finished
@@ -121,6 +154,15 @@ fn recovery_settled(engine: &ProcessEngine) {
 #[path = "engine_publication_recovery_tests.rs"]
 mod publication_recovery;
 
+#[path = "engine_durability_tests.rs"]
+mod durability;
+
+#[path = "engine_drain_tests.rs"]
+mod drain;
+
+#[path = "engine_capture_sync_tests.rs"]
+mod sync;
+
 #[path = "engine_capture_abort_tests.rs"]
 mod abort;
 
@@ -129,6 +171,9 @@ mod isolation;
 
 #[path = "engine_capture_compaction_tests.rs"]
 mod compaction;
+
+#[path = "engine_capture_grown_tests.rs"]
+mod grown;
 
 /// Every file below the admission root: top-level files and the files inside each owner
 /// scope's directory (RE-D162). Lease files are left out.
@@ -941,6 +986,10 @@ fn close_during_a_slow_recovery_stays_within_its_budget() {
 }
 
 fn user_turn(root: &Path, owner: &str, run: &str) -> TurnRecord {
+    serde_json::from_value(user_turn_value(root, owner, run)).unwrap()
+}
+
+fn user_turn_value(root: &Path, owner: &str, run: &str) -> Value {
     let mut value = turn_value(
         "agent",
         run,
@@ -951,7 +1000,7 @@ fn user_turn(root: &Path, owner: &str, run: &str) -> TurnRecord {
     value["principal"]["channel"] = json!("telegram");
     let workspace = fs::canonicalize(root.join("workspace-agent")).unwrap();
     value["principal"]["workspace"] = json!(format!("workspace-dir:v1:{}", workspace.display()));
-    serde_json::from_value(value).unwrap()
+    value
 }
 
 #[test]

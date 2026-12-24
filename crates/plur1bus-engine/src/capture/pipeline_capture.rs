@@ -3,6 +3,7 @@ use super::super::accept::RecoverySteps;
 use super::super::admission::{
     expired, row_digest, scope_of, Admission, Assessment, Begin, Entry, Phase, Record,
 };
+use super::super::drain_lane;
 use super::super::failure::{self, FailureClass, MAX_RECOVERY_ATTEMPTS};
 use super::super::queue::QueueMeta;
 use super::super::replay_guard::{acknowledge, turn_key_of};
@@ -118,6 +119,30 @@ impl CaptureWorker for CapturePipeline {
         }
     }
 
+    fn owes_sync(&self, agent: &str) -> bool {
+        self.unsynced.owed(agent)
+    }
+
+    fn pay_sync(&self, context: &RequestContext, wal: &std::path::Path) -> Result<(), EngineError> {
+        self.unsynced.pay(context.agent_id.as_str(), || {
+            let durability = crate::store::durability::Capture::begin();
+            crate::store::durability::sync_existing(wal).map_err(StoreError::from)?;
+            if let Some(neo) = &self.neo {
+                neo.sync_sources(context)?;
+            }
+            durability.finish().map_err(StoreError::from)?;
+            Ok(())
+        })
+    }
+
+    fn end_retained(&self) {
+        // Captures still in flight hand over their drains; the lane closes after them.
+        self.retained.close();
+        if let Some(neo) = &self.neo {
+            let _ = neo.close_retained(Duration::ZERO);
+        }
+    }
+
     fn close_retained(&self, budget: Duration) -> bool {
         let started = Instant::now();
         self.retained.close();
@@ -125,9 +150,12 @@ impl CaptureWorker for CapturePipeline {
             .neo
             .as_ref()
             .is_none_or(|neo| neo.close_retained(budget));
-        self.retained
-            .drained(budget.saturating_sub(started.elapsed()))
-            && neo
+        let retained = self
+            .retained
+            .drained(budget.saturating_sub(started.elapsed()));
+        // The drains handed over run within what is left. With nothing left they stop now.
+        let drains = self.drains.close(budget.saturating_sub(started.elapsed()));
+        retained && neo && drains
     }
 
     fn capture(
@@ -585,7 +613,33 @@ impl CapturePipeline {
         }
     }
 
+    /// RS1b (R-CAP-1): the attempt's writes on this thread are ordered, not synced one by
+    /// one; the source journals become durable with one full sync before the result is
+    /// returned. A result whose sources could not be made durable is not reported as done.
     fn capture_attempt(
+        &self,
+        input: (&TurnRecord, Option<&[MessageMetadata]>),
+        context: &RequestContext,
+        options: &CaptureOptions,
+        replay: &ReplayRows,
+        cancel: &Cancel,
+        recovery: bool,
+    ) -> Result<CaptureResult, EngineError> {
+        let durability = crate::store::durability::Capture::begin();
+        let result = self.capture_steps(input, context, options, replay, cancel, recovery);
+        let synced = durability.finish();
+        if synced.is_err() {
+            // The turn may be settled in the WAL all the same: nobody hears "duplicate"
+            // before this sync has been made up for.
+            self.unsynced.failed(context.agent_id.as_str());
+        }
+        match (synced, result) {
+            (Ok(()), result) | (Err(_), result @ Err(_)) => result,
+            (Err(error), Ok(_)) => Err(StoreError::from(error).into()),
+        }
+    }
+
+    fn capture_steps(
         &self,
         (turn, metadata): (&TurnRecord, Option<&[MessageMetadata]>),
         context: &RequestContext,
@@ -594,7 +648,6 @@ impl CapturePipeline {
         cancel: &Cancel,
         recovery: bool,
     ) -> Result<CaptureResult, EngineError> {
-        let started = Instant::now();
         let mut neo_started = false;
         match self.policy.decision(context) {
             Ok(PolicyDecision::Allowed) => {}
@@ -711,20 +764,69 @@ impl CapturePipeline {
         }
         if neo_started && !cancel.is_cancelled() && !turn.cancel.is_cancelled() {
             if let Some(hook) = &self.neo {
-                let timeout =
-                    super::super::queue::RuntimeConfig::from_value(&self.config["runtime"])
-                        .capture_timeout_ms;
-                let end = started
-                    .checked_add(Duration::from_millis(timeout))
-                    .unwrap_or(started);
-                let maintenance = cancel.limited_to(end);
-                if let Err(error) = hook.after_capture(turn, context, &maintenance) {
-                    self.warn(&error, CaptureLogStage::NeoCapture, 1);
-                }
+                self.drain_after_answer(hook.clone(), turn, context);
             }
         }
         result
     }
+
+    /// RS1c (R-CAP-8): the Neo embedding drain no longer delays the answer. It counts as
+    /// pending for readers from here on (R-CAP-9), starts once the attempt's sources are
+    /// durable (never if they could not be made so) and runs on the pipeline's drain lane
+    /// with a capture's time limit, counted from its own start. Its writes are ordered and
+    /// made durable with one full sync at its end, as inside the capture before. A drain
+    /// that fails is logged as before; it never changed the capture's result. Without a
+    /// lane thread it runs in place.
+    fn drain_after_answer(
+        &self,
+        hook: Arc<dyn NeoCaptureHook>,
+        turn: &TurnRecord,
+        context: &RequestContext,
+    ) {
+        let owner = drain_lane::Owner {
+            agent: turn.agent_id.to_string(),
+            person: context.owner_user_id.clone(),
+            workspace: context.workspace_key.clone(),
+        };
+        let ticket = drain_lane::Ticket::new(&self.base_db, &owner);
+        let (lane, log) = (self.drains.clone(), self.log.clone());
+        let limit = self.scope_budget();
+        let (mut turn, context) = (turn.clone(), context.clone());
+        // The drain reads the queue; a waiting one must not hold the turn's text.
+        turn.messages = Vec::new();
+        let job: drain_lane::Job = Box::new(move |stop: &Cancel| {
+            let maintenance = stop.limited_to(Instant::now() + limit);
+            // After the answer the caller's cancellation no longer reaches the drain; the
+            // lane's stop signal and its own time limit do.
+            turn.cancel = maintenance.clone();
+            let durability = crate::store::durability::Capture::begin();
+            let drained = hook.after_capture(&turn, &context, &maintenance);
+            let synced = durability.finish();
+            let failed = match (drained, synced) {
+                (Err(error), _) => Some(error),
+                (Ok(()), Err(error)) => Some(StoreError::from(error).into()),
+                (Ok(()), Ok(())) => None,
+            };
+            if let Some(error) = failed {
+                log.record(SafeCaptureLog::from_error(
+                    CaptureLogStage::NeoCapture,
+                    &error,
+                    1,
+                ));
+            }
+        });
+        crate::store::durability::after_finish(Box::new(move |synced| {
+            if !synced {
+                drain_lane::left_out(1, "the capture's full sync failed");
+                return;
+            }
+            if let Err((ticket, job)) = lane.submit(owner, ticket, job) {
+                job(&Cancel::never());
+                drop(ticket);
+            }
+        }));
+    }
+
     /// Before an unfinished turn's record goes, leave no rows behind that only this record
     /// could account for. They name their owner, so they would refuse every redelivery under
     /// another person key until the replay entry expires, and no one could tell a row this

@@ -52,6 +52,10 @@ impl EpisodeStore {
             narrative: None,
         })
     }
+    /// See [`CaptureJournal::sync_sources`].
+    pub(super) fn sync_sources(&self, context: &RequestContext) -> Result<(), StoreError> {
+        self.journal.sync_sources(context)
+    }
     /// Use a composition-authorized provider for synchronous narrative enrichment.
     /// Routing and credentials must already be bound by the host; this builder grants none.
     /// Prepared recovery never calls the provider. The default remains deterministic-only.

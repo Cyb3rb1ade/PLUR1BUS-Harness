@@ -9,6 +9,8 @@ mod admission;
 /// Batch-embedding failure boundary with content-free diagnostics.
 pub mod batch;
 mod cancel_link;
+/// RS1c: the capture's Neo embedding drain after the answer, and the readers' wait for it.
+pub(crate) mod drain_lane;
 /// New-write trust decisions and legacy injected-context filters.
 pub mod epistemic;
 /// Restore-safe epistemic upgrade markers and legacy-window boundaries.
@@ -32,6 +34,7 @@ mod replayed;
 pub mod result;
 /// Retained work by key and the one recovery attempt in flight per key (RE-D162).
 pub(crate) mod retained;
+mod unsynced;
 /// Fail-closed, acknowledged capture WAL for productive row writers.
 pub mod wal;
 

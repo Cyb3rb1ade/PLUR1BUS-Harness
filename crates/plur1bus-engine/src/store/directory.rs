@@ -135,8 +135,14 @@ impl TrustedDirectory {
     }
 
     /// Persist directory-entry changes on Unix; Windows relies on synced private child files.
+    /// RS1b: inside a capture scope (a removed admission record, a cleared lease) the entry
+    /// change is only ordered behind the capture's writes; a lost removal is recovered as
+    /// after a process killed before it.
     pub(crate) fn sync_entries(&self) -> Result<(), StoreError> {
         self.assert_unchanged()?;
+        if super::durability::active() {
+            return Ok(());
+        }
         #[cfg(test)]
         ENTRY_SYNCS.with(|syncs| syncs.set(syncs.get() + 1));
         #[cfg(unix)]
@@ -239,6 +245,44 @@ impl TrustedDirectory {
         Ok(())
     }
 
+    /// R-CAP-5: the check for each read. The pathname must still name the held directory.
+    /// Every open goes through `openat` on this handle without following a leaf link, so a
+    /// swapped path cannot redirect it; the full pathname walk stays in
+    /// [`Self::assert_unchanged`], which the callers run at their lease and step boundaries.
+    /// (The held descriptor alone cannot tell: APFS keeps the link count of a removed
+    /// directory.)
+    pub(crate) fn assert_held(&self) -> Result<(), StoreError> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            match std::fs::symlink_metadata(&self.physical) {
+                Ok(now) if DirectoryId(now.dev(), now.ino()) == self.identity => Ok(()),
+                Ok(_) => Err(StoreError::UntrustedPath),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Err(StoreError::UntrustedPath)
+                }
+                Err(error) => Err(io_error(error)),
+            }
+        }
+        #[cfg(not(unix))]
+        self.assert_unchanged()
+    }
+
+    /// RS1b: [`Self::sync_entries`] after a source publication. Inside a capture scope only
+    /// a directory that received a new file is synced, once, before the capture answers.
+    pub(crate) fn sync_entries_after_append(&self, created: bool) -> Result<(), StoreError> {
+        if !super::durability::active() {
+            return self.sync_entries();
+        }
+        self.assert_unchanged()?;
+        #[cfg(unix)]
+        super::durability::sync_directory(&self.anchor, self.path(), created, "trusted-directory")
+            .map_err(io_error)?;
+        #[cfg(not(unix))]
+        let _ = created;
+        self.assert_unchanged()
+    }
+
     /// Restrict this explicitly selected state directory through its held handle on Unix.
     /// Windows retains the already verified directory DACL; this does not repair ancestors.
     pub(crate) fn restrict_private(&self) -> Result<(), StoreError> {
@@ -337,7 +381,7 @@ impl TrustedDirectory {
     /// a leaf link. The caller retains this directory and checks it after consuming bytes.
     pub(crate) fn open_file(&self, name: &str) -> Result<File, StoreError> {
         valid_child(name)?;
-        self.assert_unchanged()?;
+        self.assert_held()?;
         #[cfg(unix)]
         let file = {
             use std::os::fd::{AsRawFd, FromRawFd};
@@ -362,7 +406,7 @@ impl TrustedDirectory {
         if !file.metadata().map_err(io_error)?.is_file() {
             return Err(StoreError::UntrustedPath);
         }
-        self.assert_unchanged()?;
+        self.assert_held()?;
         Ok(file)
     }
 

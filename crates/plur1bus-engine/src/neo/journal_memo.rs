@@ -52,7 +52,7 @@ impl Entry {
 
 fn memo() -> &'static Mutex<Lru<Entry>> {
     static MEMO: OnceLock<Mutex<Lru<Entry>>> = OnceLock::new();
-    MEMO.get_or_init(|| Mutex::new(Lru::new(JOURNAL_HELD)))
+    MEMO.get_or_init(|| Mutex::new(Lru::shared(JOURNAL_HELD)))
 }
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -243,6 +243,15 @@ fn forget(slot: &Path) {
 #[cfg(test)]
 pub(super) fn held() -> usize {
     memo().lock().unwrap_or_else(PoisonError::into_inner).held()
+}
+
+/// Forget the memos below `dir`, as a restarted process has none (tests).
+#[cfg(test)]
+pub(super) fn forget_under(dir: &Path) {
+    memo()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .forget_under(dir);
 }
 
 #[cfg(test)]

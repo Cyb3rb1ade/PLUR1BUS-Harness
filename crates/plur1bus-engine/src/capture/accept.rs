@@ -21,8 +21,9 @@ use crate::neo::turn_batch::{valid_metadata, MessageMetadata};
 
 use super::cancel_link::CancellationLinks;
 use super::failure;
+use super::logging::{CaptureLogSink, CaptureLogStage, SafeCaptureLog, StandardCaptureLog};
 use super::queue::{CaptureQueue, QueueMeta};
-use super::replay_guard::{turn_key_of, ReplayGuard, ReplayRows};
+use super::replay_guard::{turn_key_of, ReplayGuard, ReplayRows, DUPLICATE_TURN};
 use super::result::counts;
 use super::retained::{Bounds, HostCalls, PLACE_PATIENCE};
 
@@ -93,6 +94,26 @@ pub trait CaptureWorker: Send + Sync {
         _context: &RequestContext,
         _cancel: &Cancel,
     ) {
+    }
+
+    /// Whether a full sync is owed before a turn of this agent may be called a duplicate.
+    fn owes_sync(&self, _agent: &str) -> bool {
+        false
+    }
+
+    /// Pay it: make this caller's earlier captures durable, the agent's replay file `wal`
+    /// among them. An error leaves it owed.
+    fn pay_sync(
+        &self,
+        _context: &RequestContext,
+        _wal: &std::path::Path,
+    ) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    /// Start no further recovery attempt; captures in flight go on. Waits for nothing.
+    fn end_retained(&self) {
+        let _ = self.close_retained(Duration::ZERO);
     }
 
     /// Start no further attempt and wait within `budget` for those in flight.
@@ -506,7 +527,7 @@ impl CaptureRuntime {
         // Recovery ends first: attempts in flight observe the signal, and none starts from
         // here on. Those in flight are waited for below, after the queue they may use.
         self.0.shutdown.cancel();
-        let _ = self.0.worker.close_retained(Duration::ZERO);
+        self.0.worker.end_retained();
         let pass = self.0.pass.stop();
         let mut settled = self.0.queue.close(budget.saturating_sub(started.elapsed()));
         loop {
@@ -706,7 +727,7 @@ fn execute(
     drop(staged);
     let replay_agent = turn.agent_id.to_string();
     let key = turn_key_of(&turn)?;
-    inner.replay.run_with_wait_hook(
+    let result = inner.replay.run_with_wait_hook(
         &replay_agent,
         &key,
         cancel,
@@ -718,7 +739,7 @@ fn execute(
             // stepped aside while it waited for a place comes back with its answer.
             let left =
                 (admission.asked + ADMISSION_PATIENCE).saturating_duration_since(Instant::now());
-            let answered = match known {
+            let answered = match known.take() {
                 Some(result) => Some(result),
                 None => await_lookup(inner, &admission, cancel, left),
             };
@@ -797,7 +818,31 @@ fn execute(
                 ))
             }
         },
-    )
+    )?;
+    // "Duplicate" tells the caller that the turn is kept. Its first delivery may have ended
+    // with a full sync that failed, or in a process that never got that far; the same full
+    // sync is then made up for first. Only then is the caller's identity needed here.
+    if result.reason.as_deref() == Some(DUPLICATE_TURN) && inner.worker.owes_sync(&replay_agent) {
+        let answered = match known.take() {
+            Some(result) => Some(result),
+            None => await_lookup(inner, &admission, cancel, inner.queue.capture_timeout()),
+        };
+        let Some(context) = answered else {
+            return Ok(unanswered(inner, cancel));
+        };
+        if let Err(error) = inner
+            .worker
+            .pay_sync(&context?, &inner.replay.path(&replay_agent))
+        {
+            StandardCaptureLog.record(SafeCaptureLog::from_error(
+                CaptureLogStage::ReplayState,
+                &error,
+                1,
+            ));
+            return Ok(counts(0, 1, Some("not_captured")));
+        }
+    }
+    Ok(result)
 }
 
 fn with_diagnostic(

@@ -245,6 +245,14 @@ pub(super) fn build(
             if JsString::from(content.as_str()) != original {
                 return Err(StoreError::InvalidInput.into());
             }
+            // The last word before the text leaves: the reads above took their time.
+            (session.check)()?;
+            #[cfg(test)]
+            crate::embedding::seam::EmbedHook::run(
+                std::slice::from_ref(&content),
+                crate::embedding::seam::Handed::Drain,
+                cancel,
+            );
             let response = p.embed(&[content], EmbedKind::Passage, cancel);
             cancel.check()?;
             (session.check)()?;
