@@ -120,15 +120,16 @@ pub(super) fn build(
         0,
         cancel,
     )?;
+    let mut context = vec![
+        ("origin", text(ctx.origin_wire())),
+        ("background", Json::Bool(ctx.background())),
+    ];
+    // The card of a message names its run too: whoever forgets it finds this turn.
+    if let Some(run) = turn.run_id.as_deref().filter(|run| !run.is_empty()) {
+        context.push(("runId", text(run)));
+    }
     for row in &mut turns {
-        set(
-            row,
-            "captureContext",
-            object(vec![
-                ("origin", text(ctx.origin_wire())),
-                ("background", Json::Bool(ctx.background())),
-            ]),
-        )?;
+        set(row, "captureContext", object(context.clone()))?;
     }
     let derived = derived::from_turns(&turns, time, cancel)?;
     // RY-B4: the retained history and each live source come with the ownership facts of
