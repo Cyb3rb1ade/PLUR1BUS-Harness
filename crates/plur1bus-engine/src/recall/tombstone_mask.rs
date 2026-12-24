@@ -85,6 +85,11 @@ impl TombstoneMask {
         Self::new(&self.base)
     }
 
+    /// The same check for a card that only its ID names; the registry of `agent` decides.
+    pub(crate) fn masks_card(&self, id: &str, agent: &str) -> Result<bool, StoreError> {
+        self.masks_id(id, agent, "")
+    }
+
     pub(crate) fn base(&self) -> &Path {
         &self.base
     }
