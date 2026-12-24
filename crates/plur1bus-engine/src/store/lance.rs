@@ -547,7 +547,8 @@ impl Store {
         scope: &RowFilter,
         cutoff: i64,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_where(stale_critical_predicate(scope, cutoff), 500)
+        let open = super::grown_columns::confirmed_literal(&self.schema, false);
+        self.scan_where(stale_critical_predicate(scope, cutoff, open), 500)
     }
 
     /// Expire the same row only if its live scope, type and unconfirmed status still match.
@@ -559,9 +560,10 @@ impl Store {
     ) -> Result<usize, StoreError> {
         use super::filter::sql_string;
         self.writable()?;
+        let open = super::grown_columns::confirmed_literal(&self.schema, false);
         let predicate = format!(
             "{} AND id = {} AND type = {} AND agentId = {} AND storedBy = {} AND workspaceKey = {}",
-            stale_critical_predicate(scope, cutoff),
+            stale_critical_predicate(scope, cutoff, open),
             sql_string(&row.id),
             sql_string(&row.type_),
             sql_string(&row.agent_id),
@@ -569,11 +571,12 @@ impl Store {
             sql_string(&row.workspace_key)
         );
         let table = self.table.clone();
+        let confirmed = super::grown_columns::confirmed_literal(&self.schema, true);
         self.executor.run(async move {
             let result = table
                 .update()
                 .only_if(predicate)
-                .column("confirmed", "true")
+                .column("confirmed", confirmed)
                 .column("type", "'note'")
                 .execute()
                 .await
@@ -1279,7 +1282,14 @@ impl Store {
             .as_object()
             .ok_or(StoreError::InvalidInput)?
             .iter()
-            .map(|(column, value)| Ok((column.clone(), update_literal(value)?)))
+            .map(|(column, value)| {
+                let literal =
+                    match super::grown_columns::patch_literal(&self.schema, column, value)? {
+                        Some(literal) => literal,
+                        None => update_literal(value)?,
+                    };
+                Ok((column.clone(), literal))
+            })
             .collect::<Result<Vec<_>, StoreError>>()?;
         if values.is_empty() {
             return Ok(0);
@@ -1511,7 +1521,7 @@ fn unclassified_predicate(scope: &RowFilter) -> String {
     )
 }
 
-fn stale_critical_predicate(scope: &RowFilter, cutoff: i64) -> String {
+fn stale_critical_predicate(scope: &RowFilter, cutoff: i64, unconfirmed: &str) -> String {
     let kinds = crate::capture::critical::TYPES
         .iter()
         .map(|kind| super::filter::sql_string(kind))
@@ -1519,11 +1529,12 @@ fn stale_critical_predicate(scope: &RowFilter, cutoff: i64) -> String {
         .join(", ");
     format!(
         "{} AND createdAt <= {} AND type IN ({}) \
-         AND (confirmed IS NULL OR confirmed = false) \
+         AND (confirmed IS NULL OR confirmed = {}) \
          AND (epistemicStatus IS NULL OR lower(trim(epistemicStatus)) != 'invalidated')",
         scope.to_sql(),
         cutoff,
-        kinds
+        kinds,
+        unconfirmed
     )
 }
 

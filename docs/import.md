@@ -718,6 +718,7 @@ Per agent and shared pool it reports:
 - the state of the table: `ok`, `newer-schema` (unknown columns or a newer `_schema.json`), `schema-mismatch` (known columns in a layout the engine does not accept, listed column by column), `corrupt`, `untrusted-path` or `unreadable`;
 - physical rows and, apart from them, active, archived, superseded, deleted and other rows;
 - the embedding identity and vector dimension;
+- the grown form of a table: baseline columns that an older plugin version appended to it. The engine reads and writes such a table. Where `halfLifeDays` was appended, it holds whole numbers only: writing a fraction fails with `store-fractional-value` and changes nothing. A step that widens the column to decimals does not exist yet;
 - known and unknown columns. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`).
 
 For the tree it reports the deletion records per agent and an inventory of the companion data that the import **does not take over**: tombstones, proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`.

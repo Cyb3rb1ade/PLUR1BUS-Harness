@@ -52,6 +52,21 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
                 columns.unknown.len()
             );
         }
+        if !columns.appended.is_empty() {
+            let _ = writeln!(
+                out,
+                "      grown form: {} baseline columns appended by an older plugin version",
+                columns.appended.len()
+            );
+        }
+        if !columns.whole_numbers_only.is_empty() {
+            let _ = writeln!(
+                out,
+                "      {}: stored as whole numbers, a fraction is refused on write \
+                 (store-fractional-value); widening to decimals is not available yet",
+                columns.whole_numbers_only.join(", ")
+            );
+        }
         if !columns.unknown.is_empty() {
             let _ = writeln!(out, "      unknown columns: {}", columns.unknown.join(", "));
         }

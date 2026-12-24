@@ -206,9 +206,15 @@ fn batch(schema: &Arc<Schema>, rows: &[Map<String, Value>]) -> RecordBatch {
                 DataType::Float64 => Arc::new(Float64Array::from_iter_values(
                     values.map(|v| v.and_then(Value::as_f64).unwrap_or_default()),
                 )),
-                DataType::Int64 => Arc::new(Int64Array::from_iter_values(
-                    values.map(|v| v.and_then(Value::as_i64).unwrap_or_default()),
-                )),
+                // `addColumns` with an integer literal; the plugin's JS numbers go in whole.
+                DataType::Int64 => Arc::new(Int64Array::from_iter_values(values.map(|v| {
+                    v.and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_bool().map(i64::from))
+                            .or_else(|| v.as_f64().filter(|n| n.fract() == 0.).map(|n| n as i64))
+                    })
+                    .unwrap_or_default()
+                }))),
                 DataType::Boolean => Arc::new(BooleanArray::from_iter(
                     values.map(|v| Some(v.and_then(Value::as_bool).unwrap_or_default())),
                 )),
@@ -755,4 +761,107 @@ fn sidecars(memory: &Path, base: &Path, workspace: &Path, setup: &Setup<'_>, poo
             "status":"pending"
         })]),
     );
+}
+
+/// One table an older plugin version created and 7.29.3 then extended to all its columns.
+pub struct Grown {
+    /// `stock`, `v1`, `v7.12.63` or `v7.20.10`: the version whose seed row created it.
+    pub stage: String,
+    pub path: PathBuf,
+    /// Whether `lib/db-adapter.js` added `type` and `confirmed` first, so `confirmed` is `Int64`.
+    pub adapter_first: bool,
+}
+
+/// Rows of every grown table: one written before the upgrade, three after it.
+pub const GROWN_ROWS: usize = 4;
+pub const GROWN_ACTIVE: usize = 3;
+
+/// The grown forms of `schemaFile.grownForms`, one agent table each, under `root/grown`.
+pub fn build_grown(root: &Path, setup: &Setup<'_>) -> Vec<Grown> {
+    let grown = schema_file()["grownForms"].clone();
+    let pairs = |list: &Value| -> Vec<(String, String)> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|c| (text(&c["name"]).to_owned(), text(&c["valueSql"]).to_owned()))
+            .collect()
+    };
+    let all = pairs(&grown["addColumns"]);
+    let adapter = pairs(&grown["dbAdapterFirst"]);
+    let by_name = fields(setup.dimension, false);
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    ["stock", "v1", "v7.12.63", "v7.20.10"]
+        .into_iter()
+        .map(|stage| {
+            // The 11-column plugin table is the one the adapter reached first.
+            let adapter_first = stage == "v1";
+            let seed = grown["seeds"][stage]["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| {
+                    by_name
+                        .iter()
+                        .find(|f| f.name() == text(name))
+                        .unwrap()
+                        .clone()
+                })
+                .collect::<Vec<_>>();
+            let path = root.join("grown").join(stage);
+            runtime.block_on(async {
+                let table = create(&path, seed).await;
+                let a = "agent-grown";
+                append(
+                    &table,
+                    &[card(
+                        51,
+                        a,
+                        "An old fixture note about a lighthouse.",
+                        json!({}),
+                    )],
+                )
+                .await;
+                if adapter_first {
+                    add_columns(&table, &adapter).await;
+                }
+                for (name, sql) in &all {
+                    if table.schema().await.unwrap().field_with_name(name).is_err() {
+                        add_columns(&table, &[(name.clone(), sql.clone())]).await;
+                    }
+                }
+                append(
+                    &table,
+                    &[
+                        card(
+                            52,
+                            a,
+                            "The fixture lighthouse has a red door.",
+                            json!({"confirmed":true, "halfLifeDays":45}),
+                        ),
+                        card(
+                            53,
+                            a,
+                            "An archived lighthouse note.",
+                            json!({"status":"archived"}),
+                        ),
+                        card(
+                            54,
+                            a,
+                            "Paint the fixture door.",
+                            json!({"memoryKind":"reminder", "category":"reminder",
+                                "reminderStatus":"scheduled", "remindAt":T0 + 86_400_000.,
+                                "reminderKey":"fixture-reminder-grown"}),
+                        ),
+                    ],
+                )
+                .await;
+                finish(&path, &table, setup, setup.dimension).await;
+            });
+            Grown {
+                stage: stage.into(),
+                path,
+                adapter_first,
+            }
+        })
+        .collect()
 }

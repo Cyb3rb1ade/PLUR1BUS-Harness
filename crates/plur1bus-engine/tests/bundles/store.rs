@@ -13,6 +13,8 @@ mod store_checkpoint;
 mod store_directory;
 #[path = "../store_fresh_base_marker.rs"]
 mod store_fresh_base_marker;
+#[path = "../store_grown_columns.rs"]
+mod store_grown_columns;
 #[path = "../store_identity.rs"]
 mod store_identity;
 #[path = "../store_ledger_shapes.rs"]

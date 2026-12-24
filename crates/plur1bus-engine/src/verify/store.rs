@@ -3,7 +3,9 @@
 
 use crate::{
     contract::{StoreError, VectorSpaceIdentity},
-    store::{identity::canonical_identity, plugin_columns, row::arrow_schema, shared_row},
+    store::{
+        grown_columns, identity::canonical_identity, plugin_columns, row::arrow_schema, shared_row,
+    },
     store::{OpenMode, Store},
 };
 use arrow_array::{Array, LargeStringArray, RecordBatch, StringArray};
@@ -74,6 +76,12 @@ pub(super) struct Columns {
     pub known: usize,
     /// Of those, the plugin columns (chat origin, confidentiality, speakers).
     pub plugin: Vec<String>,
+    /// Baseline columns that an older plugin version appended to a table it had created
+    /// without them. The engine reads and writes this grown form.
+    pub appended: Vec<String>,
+    /// Of those, the ones that hold whole numbers although fractions are written elsewhere.
+    #[serde(rename = "wholeNumbersOnly")]
+    pub whole_numbers_only: Vec<String>,
     /// Columns this version does not know: the table is newer.
     pub unknown: Vec<String>,
     /// Known columns whose layout the engine does not accept.
@@ -176,6 +184,14 @@ fn columns(schema: &Schema, dimension: u64) -> Columns {
         let name = field.name().as_str();
         if let Ok(expected) = baseline.field_with_name(name) {
             out.known += 1;
+            if grown_columns::appended(field) {
+                out.appended.push(name.to_owned());
+                if name == "halfLifeDays" && field.data_type() == &DataType::Int64 {
+                    out.whole_numbers_only.push(name.to_owned());
+                }
+                // Appended columns have no place in the order of the seed row.
+                continue;
+            }
             found.push(name);
             let same_type = field.data_type() == expected.data_type()
                 || (expected.data_type() == &DataType::Utf8
@@ -201,7 +217,7 @@ fn columns(schema: &Schema, dimension: u64) -> Columns {
     for field in baseline.fields() {
         if found.contains(&field.name().as_str()) {
             present.push(field.name().as_str());
-        } else {
+        } else if !out.appended.contains(field.name()) {
             out.mismatched.push(Mismatch {
                 column: field.name().clone(),
                 problem: "missing",

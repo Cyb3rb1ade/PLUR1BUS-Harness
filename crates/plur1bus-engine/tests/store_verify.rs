@@ -462,13 +462,45 @@ fn a_newer_schema_marker_is_named() {
 }
 
 #[test]
-fn older_columns_appended_by_a_migration_are_named_column_by_column() {
+fn columns_appended_by_a_migration_are_ok_and_the_grown_form_is_named() {
     let installed = installed();
     installed.with_table(FRESH_AGENT, |table| async move {
-        table.drop_columns(&["chunkGroupId"]).await.unwrap();
+        for (name, sql) in [("chunkGroupId", "''"), ("halfLifeDays", "30")] {
+            table.drop_columns(&[name]).await.unwrap();
+            table
+                .add_columns(
+                    NewColumnTransform::SqlExpressions(vec![(name.into(), sql.into())]),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+    });
+    let (exit, envelope, _) = verify(&[&"--root", &installed.target]);
+    assert_eq!(exit, 0, "{envelope}");
+    let found = store(&envelope, ALPHA);
+    assert_eq!(found["status"], "ok", "{found}");
+    assert_eq!(
+        found["columns"]["appended"],
+        json!(["chunkGroupId", "halfLifeDays"])
+    );
+    assert_eq!(
+        found["columns"]["wholeNumbersOnly"],
+        json!(["halfLifeDays"])
+    );
+    let human = envelope["human"].as_str().unwrap();
+    assert!(human.contains("grown form: 2 baseline columns"), "{human}");
+    assert!(human.contains("store-fractional-value"), "{human}");
+}
+
+#[test]
+fn a_column_appended_in_an_unproven_form_is_named() {
+    let installed = installed();
+    installed.with_table(FRESH_AGENT, |table| async move {
+        table.drop_columns(&["memoryStrength"]).await.unwrap();
         table
             .add_columns(
-                NewColumnTransform::SqlExpressions(vec![("chunkGroupId".into(), "''".into())]),
+                NewColumnTransform::SqlExpressions(vec![("memoryStrength".into(), "1".into())]),
                 None,
             )
             .await
@@ -478,8 +510,8 @@ fn older_columns_appended_by_a_migration_are_named_column_by_column() {
     assert_eq!(exit, 1);
     let found = store(&envelope, ALPHA);
     assert_eq!(found["status"], "schema-mismatch", "{found}");
-    let column = find(&found["columns"]["mismatched"], "column", "chunkGroupId");
-    assert_eq!(column["problem"], "nullability");
+    let column = find(&found["columns"]["mismatched"], "column", "memoryStrength");
+    assert_eq!(column["problem"], "type");
 }
 
 #[test]
