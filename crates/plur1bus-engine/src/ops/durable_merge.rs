@@ -286,14 +286,30 @@ impl NativeMerge {
                     crate::store::paths::secure_dir(state_path)?;
                 }
                 let home = TrustedDirectory::open(state_path)?;
-                let retained_origin = if let Some(origin) = normal_origin {
-                    Some(origin.clone())
-                } else if let Some((_, receipt, _)) = &old {
-                    serde_json::from_value::<Saved>(receipt.plan.clone())
-                        .map_err(|_| StoreError::Corrupt)?
-                        .normal_origin
-                } else {
-                    None
+                let retained = old
+                    .as_ref()
+                    .map(|(_, receipt, _)| serde_json::from_value::<Saved>(receipt.plan.clone()))
+                    .transpose()
+                    .map_err(|_| StoreError::Corrupt)?;
+                let (retained_origin, retained_row) = match retained {
+                    Some(was) => (was.normal_origin, Some(was.replacement)),
+                    None => (None, None),
+                };
+                // A receipt may hold the half-life as computed; it stays as it was written, and
+                // the table gets and is compared with the fitted row.
+                let planned_row = match retained_row {
+                    Some(row)
+                        if (Record {
+                            row: crate::store::row::persisted_projection(
+                                &store.fitted(row.clone())?,
+                            )?,
+                            sharing: None,
+                        })
+                        .same(&replacement.record())? =>
+                    {
+                        row
+                    }
+                    _ => replacement.row.clone(),
                 };
                 let saved = Saved {
                     version: 1,
@@ -301,13 +317,13 @@ impl NativeMerge {
                     principal: serde_json::to_value(principal).map_err(|_| StoreError::Corrupt)?,
                     agent: serde_json::to_value(agent).map_err(|_| StoreError::Corrupt)?,
                     source: request.source.clone().into(),
-                    replacement: replacement.row.clone(),
+                    replacement: planned_row,
                     write_key: request.write_key.clone(),
                     now_ms: request.now_ms,
                     identity: request.identity.clone(),
                     store_binding: store.physical_binding()?,
                     state_binding: (home.path().to_owned(), home.identity_parts()),
-                    normal_origin: retained_origin,
+                    normal_origin: normal_origin.cloned().or(retained_origin),
                 };
                 let plan = serde_json::to_value(&saved).map_err(|_| StoreError::Corrupt)?;
                 let fingerprint = format!(

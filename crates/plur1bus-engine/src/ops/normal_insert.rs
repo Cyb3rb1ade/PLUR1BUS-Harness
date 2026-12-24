@@ -140,12 +140,13 @@ impl SavedInsert {
             &self.row.vector,
             cancel,
         )?;
+        // A receipt may hold the half-life as computed; the table holds it fitted.
         if !(Record {
             row: expected,
             sharing: None,
         })
         .same(&MemoryRecord {
-            row: self.row.clone(),
+            row: plan.store.fitted(self.row.clone())?,
             sharing: None,
         })? {
             return Err(StoreError::Corrupt.into());
@@ -305,7 +306,7 @@ impl NativeMerge {
                     )
                 };
                 let row = Record {
-                    row: saved.row.clone(),
+                    row: plan.store.fitted(saved.row.clone())?,
                     sharing: None,
                 };
                 let preflight = |stage: u8| -> Result<(), EngineError> {
