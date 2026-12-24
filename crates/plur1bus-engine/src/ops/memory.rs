@@ -134,6 +134,7 @@ impl MemoryReader {
         self.context.admit_sources(&sources)?;
         sources.sort_by_key(|source| source.kind);
         let filter = self.origin_filter(ctx, Surface::List)?;
+        filter.attach(Some(tables(&sources)));
         let mut candidates = Vec::new();
         let mut seen = HashSet::new();
         for source in sources {
@@ -324,6 +325,9 @@ impl MemoryReader {
         origin: Option<&OriginFilter>,
     ) -> Result<MemoryRecord, EngineError> {
         sources.sort_by_key(|source| source.kind);
+        if let Some(filter) = origin {
+            filter.attach(Some(tables(&sources)));
+        }
         for source in sources {
             if !reachable(source.kind, ctx) {
                 continue;
@@ -424,6 +428,10 @@ impl MemoryReader {
         }
         Ok(true)
     }
+}
+/// The private and shared tables, in which one card may lie more than once.
+fn tables(sources: &[ReadSource]) -> Vec<Arc<Store>> {
+    sources.iter().map(|source| source.store.clone()).collect()
 }
 pub(super) fn reachable(kind: SourceKind, ctx: &RequestContext) -> bool {
     match kind {

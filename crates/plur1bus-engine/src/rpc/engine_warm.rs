@@ -18,10 +18,11 @@ use crate::{
         control::RecallControl,
         lifecycle::is_recall_entry_live,
         neo_prelude::{NeoPrelude, NeoRequest},
-        origin::{OriginFilter, Surface},
+        origin::{Batch, OriginFilter, Refused, Surface},
         render::RenderError,
         score::ScoreScale,
         timing::PhaseTimer,
+        tombstone_mask::TombstoneMask,
         warm::{self, WarmParameters, WarmRecall, WarmRequest},
     },
     store::{tombstone::TombstoneRegistry, RowFilter, Store},
@@ -232,6 +233,10 @@ impl WarmRecall for WarmVectors<'_> {
             .ok_or_else(|| unavailable("store leases unavailable"))?;
         let identity = try_identity_id(self.embedder.identity())
             .map_err(|_| unavailable("vector identity unavailable"))?;
+        // Before pools of another vector space are left out: they are not searched, but can hold a copy.
+        self.origin.attach(Some(
+            sources.iter().map(|source| source.store.clone()).collect(),
+        ));
         sources.retain(|source| !source.optional || compatible(&source.store, &identity));
         if sources.is_empty() {
             return Ok(());
@@ -289,13 +294,32 @@ impl WarmVectors<'_> {
         top_n: usize,
     ) -> Result<(), RenderError> {
         self.timer.start("vector_search");
-        let rows = store.search(
-            vector,
+        let filter = RowFilter {
+            memory_kind: Some("memory".into()),
+            ..RowFilter::default()
+        };
+        // As the served recall: read past what this chat may not see.
+        let mask = TombstoneMask::new(self.base);
+        let refused = Refused {
+            context: Some(self.context),
+            mask: Some(&mask),
+            ..Refused::default()
+        };
+        let rows = self.origin.fetch(
+            store,
             limit,
-            &RowFilter {
-                memory_kind: Some("memory".into()),
-                ..RowFilter::default()
+            &refused,
+            |limit| {
+                let found = store.search(vector, limit, &filter)?;
+                Ok(Batch {
+                    exhausted: found.len() < limit,
+                    beyond: found.last().is_some_and(|last| {
+                        self.score_scale.distance_score(f64::from(last.distance)) < min_score
+                    }),
+                    items: found,
+                })
             },
+            |scored| Some(&scored.row),
         );
         self.timer.end("vector_search");
         let rows = rows.map_err(|_| unavailable("vector search unavailable"))?;
