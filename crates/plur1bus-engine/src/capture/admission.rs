@@ -45,6 +45,10 @@ fn hex(value: &str, len: usize) -> bool {
 fn record_name(name: &str) -> bool {
     name.strip_suffix(".json").is_some_and(|hash| hex(hash, 64))
 }
+/// The file name of a turn's record in its owner scope's directory.
+fn record_file(agent: &str, key: &str) -> Result<String, StoreError> {
+    Ok(format!("{}.json", digest(&(agent, key))?))
+}
 /// A top-level file of one of the two earlier branch formats: `<hash64>.json` (RE-D156) or
 /// `<scope16>-<hash64>.json` (RE-D159).
 fn earlier_format(name: &str) -> bool {
@@ -154,6 +158,10 @@ pub(super) struct Record {
     /// Recovery attempts so far, counted before each attempt (RE-D156); bounded.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub recovery_attempts: u32,
+    /// `rows` holds the last row of a turn none of whose texts failed. Saved with that row's
+    /// digest, before the row is written; from the result on, the result tells.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 #[allow(
     clippy::trivially_copy_pass_by_ref,
@@ -357,7 +365,7 @@ impl Admissions {
     fn place(&self, record: &Record) -> Result<(String, String), StoreError> {
         Ok((
             scope_of(&record.proof.agent, &record.proof.owner)?,
-            format!("{}.json", digest(&(&record.proof.agent, &record.key))?),
+            record_file(&record.proof.agent, &record.key)?,
         ))
     }
     /// The admission root, if it exists.
@@ -476,6 +484,7 @@ impl Admissions {
             reminders: BTreeMap::new(),
             post_skipped: Vec::new(),
             recovery_attempts: 0,
+            whole: false,
         };
         let (scope, name) = self.place(&expected)?;
         let locks = root.create_child(LEASES)?;
@@ -624,6 +633,33 @@ impl Admissions {
             }
         }
         Ok((entries, more))
+    }
+    /// The record that `scope` retains for this very turn (agent and turn key), whoever
+    /// delivers it now.
+    pub fn retained_turn(
+        &self,
+        scope: &str,
+        turn: &TurnRecord,
+        cancel: &Cancel,
+    ) -> Result<Option<Record>, EngineError> {
+        let Some((_root, dir)) = self.scope_dir(scope)? else {
+            return Ok(None);
+        };
+        let name = record_file(turn.agent_id.as_str(), &turn_key_of(turn)?)?;
+        match self.structural(&dir, scope, &name, cancel, &mut MAX_BYTES.clone()) {
+            Ok(record) => Ok(Some(record)),
+            Err(EngineError::Store(StoreError::Io {
+                kind: std::io::ErrorKind::NotFound,
+            })) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    /// Whether `scope` retains no record at all any more.
+    pub fn is_empty(&self, scope: &str) -> Result<bool, EngineError> {
+        Ok(match self.root()? {
+            Some(root) => !retains(&root, scope)?,
+            None => true,
+        })
     }
     /// A well-formed record of this scope under this name; anything else is an error.
     fn structural(
@@ -784,11 +820,15 @@ impl Admissions {
         })
     }
     pub fn pending(&self, record: &Record, cancel: &Cancel) -> Result<bool, EngineError> {
+        Ok(self.current(record, cancel)?.is_some())
+    }
+    /// A retained record as it is on disk now.
+    pub fn current(&self, record: &Record, cancel: &Cancel) -> Result<Option<Record>, EngineError> {
         let (scope, name) = self.place(record)?;
         let Some((_root, dir)) = self.scope_dir(&scope)? else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(read(&dir, &name, cancel)?.is_some())
+        read(&dir, &name, cancel)
     }
 }
 fn optional(

@@ -153,7 +153,8 @@ fn modified_records_never_mutate_lance_and_never_block_the_runtime() {
         let stores = f.stores.clone();
         // RE-D156: one record never fails the runtime. A malformed file is kept untouched;
         // a well-formed record whose caller, configuration, vector space, workspace or row
-        // no longer matches is closed terminally. Lance is never mutated.
+        // no longer matches is closed. No row it left is ever mutated; only a changed row
+        // (the wrong digest) lets the rest of the turn be captured beside it.
         let runtime = open(f).unwrap();
         assert!(runtime.0.close(Duration::from_secs(5)), "{kind}");
         let after = stores
@@ -161,8 +162,14 @@ fn modified_records_never_mutate_lance_and_never_block_the_runtime() {
             .unwrap()
             .scan(&store::RowFilter::default(), 100)
             .unwrap();
-        assert_eq!(after.len(), before.len(), "{kind}");
-        assert_eq!(after[0].id, before[0].id, "{kind}");
+        let captured = usize::from(kind == "row-hash");
+        assert_eq!(after.len(), before.len() + captured, "{kind}");
+        let kept = after.iter().find(|row| row.id == before[0].id).unwrap();
+        assert_eq!(
+            serde_json::to_value(kept).unwrap(),
+            serde_json::to_value(&before[0]).unwrap(),
+            "{kind}"
+        );
         let malformed = matches!(kind, "version" | "row-id" | "options" | "unknown-field");
         if malformed {
             let now = std::fs::read(&path).unwrap();
@@ -175,7 +182,7 @@ fn modified_records_never_mutate_lance_and_never_block_the_runtime() {
     }
 }
 #[test]
-fn an_edited_lance_row_closes_its_entry_without_cleanup_or_reentry() {
+fn an_edited_lance_row_stays_and_the_rest_of_its_turn_is_captured_once() {
     for phase in ["after-first-row", "after-settle"] {
         let root = killed(phase);
         let f = BoundaryFixture::new(root.path(), "");
@@ -199,8 +206,27 @@ fn an_edited_lance_row_closes_its_entry_without_cleanup_or_reentry() {
                 .text,
             row.text
         );
-        // The human edit is kept; the entry is closed terminally, its effects never re-run.
-        assert_eq!(effects.load(Ordering::SeqCst), 0, "{phase}");
+        // The human edit is kept and its message not written again. Cut off before the second
+        // message, that one is captured with its effects; a settled turn runs none again.
+        let rest = usize::from(phase == "after-first-row");
+        assert_eq!(effects.load(Ordering::SeqCst), rest, "{phase}");
+        let mut texts = stores
+            .get("capture-agent")
+            .unwrap()
+            .scan(&store::RowFilter::default(), 100)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.text)
+            .collect::<Vec<_>>();
+        texts.sort();
+        let other = if row.text.starts_with(FIRST_TEXT) {
+            SECOND_TEXT
+        } else {
+            FIRST_TEXT
+        };
+        let mut expected = vec![row.text.clone(), other.to_owned()];
+        expected.sort();
+        assert_eq!(texts, expected, "{phase}");
         assert!(pending(root.path()).is_null(), "{phase}");
     }
 }

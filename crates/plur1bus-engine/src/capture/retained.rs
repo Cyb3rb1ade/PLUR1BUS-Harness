@@ -18,7 +18,8 @@ struct State {
     pending: BTreeSet<String>,
     /// Keys whose attempt is in flight.
     running: BTreeSet<String>,
-    /// Of those, the keys whose attempt only applies the age bound and resumes nothing.
+    /// Of those, the keys whose attempt covers only part of the key's work: the age bound,
+    /// or the one record that another person's delivery repeats.
     sweeping: BTreeSet<String>,
     /// Callers waiting in [`Retained::join`] right now.
     #[cfg(test)]
@@ -94,6 +95,12 @@ impl Retained {
         !state.pending.is_empty() || !state.running.is_empty()
     }
 
+    /// Every key that waits or is in flight.
+    pub(crate) fn concerned(&self) -> Vec<String> {
+        let state = self.lock();
+        state.pending.union(&state.running).cloned().collect()
+    }
+
     /// Whether this key waits or is in flight.
     pub(crate) fn concerns(&self, key: &str) -> bool {
         let state = self.lock();
@@ -163,12 +170,26 @@ impl Retained {
         stop: &Cancel,
         attempt: impl Fn() -> A,
     ) {
-        let first = self.start_as(key, thread_name, false, attempt());
+        self.recover_as(key, thread_name, false, cancel, stop, attempt);
+    }
+
+    /// [`Self::recover_own`]; `part`: the attempt covers one record of the key only, so an
+    /// owner's turn that joins it still starts its own afterwards, as after a sweep.
+    pub(crate) fn recover_as<A: FnOnce() -> bool + Send + 'static>(
+        self: &Arc<Self>,
+        key: &str,
+        thread_name: &str,
+        part: bool,
+        cancel: &Cancel,
+        stop: &Cancel,
+        attempt: impl Fn() -> A,
+    ) {
+        let first = self.start_as(key, thread_name, part, attempt());
         if first == Started::None || !self.join(key, cancel, stop) {
             return;
         }
         if first == (Started::Joined { sweep: true })
-            && self.start_as(key, thread_name, false, attempt()) != Started::None
+            && self.start_as(key, thread_name, part, attempt()) != Started::None
         {
             self.join(key, cancel, stop);
         }
