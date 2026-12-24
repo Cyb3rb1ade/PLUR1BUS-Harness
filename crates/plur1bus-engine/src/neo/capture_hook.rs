@@ -268,8 +268,8 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
             }
         }
     }
-    fn sync_sources(&self, context: &RequestContext) -> Result<(), EngineError> {
-        Ok(self.episodes.sync_sources(context)?)
+    fn sync_sources(&self, workspace: &str) -> Result<(), EngineError> {
+        Ok(self.episodes.sync_sources(workspace)?)
     }
     fn has_retained(&self) -> bool {
         self.retained.waiting()

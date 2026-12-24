@@ -247,9 +247,9 @@ pub trait NeoCaptureHook: Send + Sync {
         Ok(())
     }
 
-    /// Sync what earlier captures wrote for this caller's workspace, inside the caller's
+    /// Sync what earlier captures wrote for the workspace with this key, inside the caller's
     /// durability scope. No host is asked and no lease is taken.
-    fn sync_sources(&self, _context: &RequestContext) -> Result<(), EngineError> {
+    fn sync_sources(&self, _workspace: &str) -> Result<(), EngineError> {
         Ok(())
     }
 
