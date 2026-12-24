@@ -557,6 +557,35 @@ fn a_text_deleted_between_its_embedding_and_the_publication_gets_no_vector() {
     assert!(index["entries"][id].is_null());
 }
 
+/// A row of somebody else under the ID of a chosen card is no change of that card but a
+/// corrupt journal: the drain stops and publishes nothing.
+#[test]
+fn a_foreign_row_under_the_id_of_a_card_stops_the_drain() {
+    for at in [1, usize::MAX] {
+        let f = fixture();
+        let all = entries(&f);
+        let at = at.min(all.len());
+        let (_, file, id) = all[0].clone();
+        let path = f.file(file);
+        let provider = Fixture::provider(move |call, _| {
+            if call == at {
+                let foreign = [
+                    (
+                        "ownerUserId",
+                        json!(harness_user_principal("somebody else")),
+                    ),
+                    ("updatedAt", json!(LATER)),
+                ];
+                revise(&path, &id, &foreign);
+            }
+            Ok(())
+        });
+        f.drain(&provider, 60).unwrap_err();
+        assert_eq!(f.count("pending"), all.len());
+        assert!(!f.file("vector-index.json").exists());
+    }
+}
+
 /// Another writer (the Node plugin does not know the drain's lease) settles an entry whose
 /// text has already come back embedded. Its word stands, and the rest is published.
 #[test]
@@ -697,7 +726,9 @@ impl HostServices for Moving {
 /// published for the new one.
 #[test]
 fn a_workspace_replaced_beside_a_drain_gets_none_of_its_vectors() {
-    for after in 0..12 {
+    // The prepared plans in the partition name the directory too, also once they are settled.
+    // Without them nothing but the drain's own proof is left to tell the two apart.
+    for (after, settled_plans) in (0..12).flat_map(|n| [(n, true), (n, false)]) {
         let f = fixture();
         let all = f.statuses().len();
         // The Neo root lies beside the workspace directory here.
@@ -717,6 +748,15 @@ fn a_workspace_replaced_beside_a_drain_gets_none_of_its_vectors() {
             .map(|entry| entry.unwrap().path())
             .find(|path| !known.starts_with(path))
             .unwrap();
+        if !settled_plans {
+            for entry in std::fs::read_dir(&partition).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if name.starts_with("native-") && name.contains("-pending-") {
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+        }
         let host = Arc::new(Moving {
             inner: f.host.clone(),
             directory,
