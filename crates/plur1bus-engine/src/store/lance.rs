@@ -1190,8 +1190,7 @@ impl Store {
         if self.origin_columns() != OriginColumns::Own {
             return self.upsert_with(row, &columns);
         }
-        // A new card in a table of the Harness: there is no earlier row to read values from, and an
-        // id that is taken after all is left alone.
+        // A new card in a table of the Harness has no earlier row to take values from, so none is read.
         let values = self.values_with(row, &columns)?;
         self.insert_new(row, &values)
     }
@@ -1226,7 +1225,7 @@ impl Store {
     fn insert_new(&self, row: &MemoryRow, values: &[serde_json::Value]) -> Result<(), StoreError> {
         self.note_rounding(row.half_life_days.as_f64());
         let batch = row::values_to_batch(std::slice::from_ref(row), values, self.schema.clone())?;
-        self.merge_batch(batch, false)
+        self.merge_batch(batch)
     }
 
     /// The row as this table will hold it, which is what a later comparison has to expect.
@@ -1317,23 +1316,19 @@ impl Store {
                 ),
             ));
         }
-        self.merge_batch(row::values_to_batch(rows, &values, schema)?, true)
+        self.merge_batch(row::values_to_batch(rows, &values, schema)?)
     }
 
-    fn merge_batch(
-        &self,
-        batch: arrow_array::RecordBatch,
-        replace: bool,
-    ) -> Result<(), StoreError> {
+    fn merge_batch(&self, batch: arrow_array::RecordBatch) -> Result<(), StoreError> {
         let table = self.table.clone();
         let schema = self.schema.clone();
         self.maintain_lexical(self.executor.run(async move {
             let batches = arrow_array::RecordBatchIterator::new(vec![Ok(batch)], schema);
             let mut merge = table.merge_insert(&["id"]);
-            if replace {
-                merge.when_matched_update_all(None);
-            }
-            merge.when_not_matched_insert_all();
+            // Lance plans the two together without reading the whole table. An insert alone does not.
+            merge
+                .when_matched_update_all(None)
+                .when_not_matched_insert_all();
             merge
                 .execute(Box::new(batches))
                 .await

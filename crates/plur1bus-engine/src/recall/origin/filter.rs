@@ -564,7 +564,9 @@ impl OriginFilter {
         // What the `origin` of a card from before the columns says is not evidence: group cards were
         // stored as `dm` (F2).
         let unknown = |row: &MemoryRow| self.decide(row, &Value::Null, silent);
-        if !has(OriginColumns::Plugin) && !has(OriginColumns::Own) {
+        // Counting in shadow is not worth reading the engine's own tables once more for (R-RS27-7).
+        let own_count = has(OriginColumns::Own) && enforced;
+        if !has(OriginColumns::Plugin) && !own_count {
             return Ok(rows.iter().map(|row| unknown(row)).collect());
         }
 
