@@ -45,6 +45,7 @@ pub use ports::{
     CaptureChunkDecider, CaptureClassification, CaptureClassifier, CaptureDynamics,
     CapturePostStore, CaptureSummary, ClassificationRequest, NeoCaptureHook, ReminderEffect,
 };
+pub(crate) use prepare::strip_media_leading;
 pub use routes::HostCaptureSummary;
 
 type EmbeddedCapture = (PreparedCapture<prepare::CaptureItem>, Vec<f32>);
