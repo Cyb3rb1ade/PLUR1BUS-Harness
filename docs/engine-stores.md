@@ -25,7 +25,7 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `workspaces/<canonical>/native-embedding-pending-<binding-sha256>.json` | `neo::embedding_drain` | RE-D66 original caller, exact old/new queue and source revisions, vector manifest and binary prefix SHA256/suffix. Retained until durable publication and index refresh; recovered without provider inference. |
 | `workspaces/<canonical>/native-vector-space.json` | `neo::embedding_drain` | Private physical-workspace/model identity binding for the shared Node Float32 sidecar. Nonempty unbound legacy files require explicit migration; dimension alone does not establish model compatibility. |
 | `workspaces/<canonical>/.native-capture-leases/workspace.lock` | shared native kernel lease | Persistent kernel-held workspace lease plus the actual Node `.neo-write.lock`. Caller cancellation and a 300-second ceiling bound a call; every mutation rechecks both leases, physical identity, current host mapping and capture policy. |
-| `workspaces/<canonical>/.native-capture-leases/embedding-drain.lock` | `neo::embedding_drain` | Persistent kernel-held lease of the one embedding drain that works on the workspace, held while its provider works and always taken before `workspace.lock`. Only drains take it; one that finds it held ends without waiting. The file holds nothing, and the lease ends with its process. |
+| `workspaces/<canonical>/.native-capture-leases/embedding-drain.lock` | `neo::embedding_drain` | Persistent kernel-held lease of the one embedding drain that works on the workspace, held while its provider works and always taken before `workspace.lock`. Only drains take it; a capture's drain that finds it held ends without waiting, the job waits up to the Neo budget (20 s by default). The file holds nothing, and the lease ends with its process. |
 | `workspaces/<canonical>/.native-hook-leases/<state-file>.lock` | shared native kernel lease | Persistent inode; kernel-held exclusive lock, cancellation while waiting, no TTL takeover or unlink on release. Process death releases ownership. |
 | `.neo-write.lock/owner.json` | `store::lock` (private `neo_lock` implementation) | The existing Node directory-lock layout, with its own orphan grace and liveness rules below. |
 | Registry and job `.lock` files | `store::lock`, `plur1bus_rpc::process` | Exclusive creation and the Node nonce/process-incarnation ownership protocol described below. |
@@ -821,7 +821,10 @@ measured from worker start; it never grants a new budget after primary capture. 
 then preserves Node's ten-second margin and requires at least three usable seconds. When the
 usable time ends, no further text goes out; what is embedded by then is published within the
 margin and the rest stays pending, so a backlog shrinks with every drain. Other drains keep a
-quarter of their time for that, at most ten seconds. Missing
+quarter of their time for that, at most ten seconds. A drain embeds and publishes in parts of
+at most 50 entries, and of what it has done after ten seconds. To publish a part it waits for
+the workspace until its own time ends, not only for the Neo budget, so a writer that does not
+let go costs it one part at most; the parts before it are published. Missing
 budget, exhausted time, incognito, disabled configuration or cancellation does not invoke
 inference. Background episodes stay disabled as before; configured background Neo drain
 still processes the authenticated queue. Direct hook calls without a deadline do not invent
@@ -845,7 +848,18 @@ not while the provider works, so a capture, a correction or a deletion does not 
 result counts only if its queue entry and its target are still exactly what was chosen and the
 binding still proves the same workspace; everything else keeps its present state for a later
 drain. A drain of the Node plugin on the same root holds the Node lock and does not know the
-drain lease: both can then embed the same text, and only one result is published.
+drain lease: both can then embed the same text, and only one result is published. If Node is
+the first to embed in a new workspace meanwhile, `native-vector-space.json` is missing beside
+its vectors: the publication ends with `vector-space identity mismatch`, the texts the drain
+handed out were embedded for nothing, and every later Rust drain of that workspace refuses in
+the same way.
+
+Only one drain works in a workspace at a time. A capture's drain that finds another one at work
+leaves at once, so a capture never waits for it; after its last publication the one at work
+looks once more for entries of its own person that came meanwhile, within the same maximum and
+as long as it may still embed. Entries that come during that look, and those of another person,
+wait for that person's next capture or for the job. The `embedding-drain` job waits for the
+other drain up to the Neo budget and is otherwise recorded as `skipped/already_running`.
 
 ### Whole-capture admission recovery (RX6 / RE-D67)
 
