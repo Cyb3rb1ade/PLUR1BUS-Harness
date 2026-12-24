@@ -1,7 +1,10 @@
 //! Private Lance acquisition and the immutable selection-to-merge boundary.
 use super::*;
 use crate::{
-    capture::normal_candidates::{self, Thresholds},
+    capture::{
+        known_text::KnownText,
+        normal_candidates::{self, Thresholds},
+    },
     store::tombstone::{TombstoneContext, TombstoneRegistry},
 };
 /// Only caller-visible outcome identifiers; no raw query diagnostics or foreign row counts.
@@ -254,6 +257,8 @@ impl NativeMerge {
         if plan.forgotten(assessed.text())? {
             return Ok((NormalCandidateKind::Forgotten, None));
         }
+        let sources = Some(self.reader.stores.as_ref());
+        let known = KnownText::new(ctx, host, &self.reader.base, sources);
         let maximum = (64 * 1024 * 1024 / (plan.vector.len() * 4 + 128)).min(50_000);
         let mut limit = 10usize;
         let selected = loop {
@@ -268,7 +273,12 @@ impl NativeMerge {
             let exhausted = found.len() < limit;
             let mut selected = Vec::new();
             let mut selected_bytes = 0usize;
-            for scored in found {
+            let ids = found.iter().map(|hit| hit.id.as_str()).collect::<Vec<_>>();
+            let columns = match ids.is_empty() {
+                true => None,
+                false => plan.store.merge_columns(&ids)?,
+            };
+            for (at, scored) in found.into_iter().enumerate() {
                 check()?;
                 if !scored.distance.is_finite() || scored.distance < 0. {
                     return Err(StoreError::Corrupt.into());
@@ -293,13 +303,19 @@ impl NativeMerge {
                 {
                     continue;
                 }
+                // As at a capture, and only a card of this chat is worth asking the model about (RS2-7c).
+                let card = columns.as_ref().and_then(|cards| cards.get(at));
+                if !known.counts(&plan.store, row, card.map_or("", |card| &card.session_key)) {
+                    continue;
+                }
+                let merges = card.is_none_or(|card| merge_binding::takes_fact(card, ctx));
                 selected_bytes += serde_json::to_vec(&actual.row)
                     .map_err(|_| StoreError::InvalidInput)?
                     .len();
                 if selected_bytes > 64 * 1024 * 1024 {
                     return Err(StoreError::Unavailable.into());
                 }
-                selected.push((actual, scored.distance));
+                selected.push((actual, scored.distance, merges));
                 if selected.len() == 10 {
                     break;
                 }
@@ -313,7 +329,7 @@ impl NativeMerge {
             limit = (limit * 4).min(maximum);
         };
         let mut rows = Vec::new();
-        for (record, distance) in &selected {
+        for (record, distance, _) in &selected {
             let mut value =
                 serde_json::to_value(&record.row).map_err(|_| StoreError::InvalidInput)?;
             value
@@ -327,13 +343,14 @@ impl NativeMerge {
             duplicate: cfg["duplicateThreshold"].as_f64().unwrap_or(0.95),
             merge: cfg["merging"]["threshold"].as_f64().unwrap_or(0.7),
         };
-        let selection = normal_candidates::select(
-            &rows,
-            &JsString::from(assessed.text()),
-            params,
-            thresholds,
-            cancel,
-        )?;
+        let text = JsString::from(assessed.text());
+        let mut selection = normal_candidates::select(&rows, &text, params, thresholds, cancel)?;
+        if selected.iter().any(|(_, _, merges)| !merges) {
+            let mut merges = selected.iter().map(|(_, _, merges)| *merges);
+            rows.retain(|_| merges.next().unwrap_or(false));
+            selection.merge =
+                normal_candidates::select(&rows, &text, params, thresholds, cancel)?.merge;
+        }
         let duplicate = selection.safe_duplicate != Json::Null;
         let chosen = if duplicate {
             selection.safe_duplicate
@@ -357,7 +374,7 @@ impl NativeMerge {
         let score = value["score"].as_f64().ok_or(StoreError::InvalidInput)?;
         let record = selected
             .into_iter()
-            .find(|(r, _)| r.row.id == id)
+            .find(|(r, _, _)| r.row.id == id)
             .ok_or(StoreError::Corrupt)?
             .0;
         check()?;

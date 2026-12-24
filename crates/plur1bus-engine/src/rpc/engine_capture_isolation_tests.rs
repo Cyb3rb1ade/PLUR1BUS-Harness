@@ -6,8 +6,10 @@
 //!
 //! The deadline only has to be shorter than the shortest budget a holder could impose. The
 //! engines under test therefore run with a capture budget of 120 s and a Neo budget of
-//! 60 s. The caller deadline is below both PLACE_PATIENCE and the five-second
-//! recovery wait used in the regression probe. These wall-clock tests run in series.
+//! 60 s. The caller deadline is half of the shorter one: a slow machine has room for the
+//! turn's own work, and a turn that waits for a holder runs out of it all the same. A turn
+//! that finds no place for its host lookup ends unanswered after PLACE_PATIENCE, which is a
+//! missing result whatever the deadline. These wall-clock tests run in series.
 #![allow(
     clippy::unwrap_used,
     clippy::panic,
@@ -27,7 +29,7 @@ fn patient(host: Arc<FakeHost>) -> Arc<FakeHost> {
 }
 
 /// The caller's deadline of a foreign turn.
-const FOREIGN_DEADLINE: Duration = Duration::from_millis(4_500);
+const FOREIGN_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The tests of this module measure against the wall clock; they do not load each other.
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -522,7 +524,7 @@ fn another_owners_pending_work_never_aborts_a_turn_of_the_same_agent() {
     // The first owner's record is busy elsewhere for longer than the next turn's deadline.
     let held = hold_admission(&root);
     let mut next = user_turn(&root, "owner-b", "run-owner-b");
-    next.cancel = Cancel::with_deadline(std::time::Instant::now() + Duration::from_secs(3));
+    next.cancel = Cancel::with_deadline(std::time::Instant::now() + FOREIGN_DEADLINE);
     let result = capture(&engine, next);
     assert_eq!(result["stored"], 2, "{result}");
     assert_eq!(pending_admissions(&root), 1);

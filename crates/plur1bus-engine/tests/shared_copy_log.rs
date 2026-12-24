@@ -142,6 +142,30 @@ fn no_log_line_names_the_chat_a_shared_copy_notes() {
                 let options = from_value(json!({"reranker":"off"})).unwrap();
                 engine.recall(query, options, &never).unwrap();
             }
+            if mode == "active" {
+                // RS2-7d: the log does not tell a card that is held back from one that is missing. Only
+                // the imported verdicts, which cannot be read here, keep this one back.
+                let judged = [("sensitivity", "banal"), ("sensitivitySource", "llm")];
+                for (table, copy) in tables.iter().zip(&copies) {
+                    plugin_binding::set_columns(table, copy, &judged);
+                }
+                fs::create_dir_all(root.join("db/_sensitivity/verdicts.jsonl")).unwrap();
+                let reader = principal(root, "other", "owner", &elsewhere);
+                let ask = |id: &str| {
+                    let logged = || LOG.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    let before = logged().len();
+                    let options = from_value(json!({})).unwrap();
+                    let answer = memory.propose(id, TEXT, options, &reader, &agent);
+                    let lines = logged()[before..].to_vec();
+                    let engine = |line: &String| line.starts_with("plur1bus_engine");
+                    let lines = lines.into_iter().filter(engine).collect::<Vec<_>>();
+                    (format!("{:?}", answer.unwrap_err()), lines)
+                };
+                let missing = ask("00000000-0000-4000-8000-000000000009");
+                for copy in &copies {
+                    assert_eq!(ask(copy), missing);
+                }
+            }
             let owner = principal(root, "agent", "owner", &elsewhere);
             memory
                 .correct(&copies[0], "It is gone.", &owner, &agent)

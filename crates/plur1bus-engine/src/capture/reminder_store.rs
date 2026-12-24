@@ -1,6 +1,7 @@
 //! Host-authorized reminder capture. Dispatch and acknowledgement belong to their later stages.
 use super::pipeline::{CapturePostStore, ReminderEffect};
 use super::{
+    known_text::KnownText,
     output_unicode::external,
     reminders::{self, ReminderPlan},
     row_defaults,
@@ -13,12 +14,16 @@ use crate::{
         StoreError,
     },
     embedding::{batch::validate_vectors, EmbeddingProvider},
+    ops::memory::ReadStores,
     recall::origin::CardOrigin,
-    store::{directory::TrustedDirectory, origin_stamp::OriginStamp, StorePool},
+    store::{directory::TrustedDirectory, origin_stamp::OriginStamp, Store, StorePool},
     text::js::JsString,
 };
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// A skipped extraction or a durable existing/new reminder.
 pub enum ReminderCapture {
@@ -56,6 +61,8 @@ pub struct ReminderStore {
     host: Arc<dyn HostServices>,
     stores: Arc<StorePool>,
     embedder: Arc<dyn EmbeddingProvider>,
+    /// The store base and the tables a request reads. Without them no reminder is checked.
+    reads: Option<(PathBuf, Arc<dyn ReadStores>)>,
 }
 impl ReminderStore {
     /// Compose against the same active store/embedding identity as the capture pipeline.
@@ -68,7 +75,46 @@ impl ReminderStore {
             host,
             stores,
             embedder,
+            reads: None,
         }
+    }
+    /// Name the store base and the tables requests read from.
+    #[must_use]
+    pub fn with_reads(mut self, base: &Path, sources: Arc<dyn ReadStores>) -> Self {
+        self.reads = Some((base.to_owned(), sources));
+        self
+    }
+    /// Leave the reminders that count for this request. In `shadow` that is every one, as before: two
+    /// reminders of one thing would both come up in every chat. In `active` a reminder of another chat
+    /// comes up there only, so it does not stand for one made here (RS2-7d).
+    fn counting(
+        &self,
+        context: &RequestContext,
+        store: &Store,
+        reminders: Vec<MemoryRow>,
+    ) -> Vec<MemoryRow> {
+        let Some((base, sources)) = &self.reads else {
+            return reminders;
+        };
+        let known = KnownText::new(context, self.host.as_ref(), base, Some(sources.as_ref()));
+        if reminders.is_empty() || !known.is_checked() {
+            return reminders;
+        }
+        let ids = reminders
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>();
+        let keys = match store.merge_columns(&ids) {
+            Ok(Some(columns)) => columns.into_iter().map(|card| card.session_key).collect(),
+            Ok(None) => vec![String::new(); ids.len()],
+            Err(_) => return Vec::new(),
+        };
+        reminders
+            .into_iter()
+            .zip(keys)
+            .filter(|(row, key)| known.counts(store, row, key))
+            .map(|(row, _)| row)
+            .collect()
     }
     /// Parse one actual capture item and store only a user reminder with a usable time/topic.
     pub fn capture(
@@ -200,6 +246,7 @@ impl ReminderStore {
                 .unwrap_or(0.)
                 .total_cmp(&b.created_at.as_f64().unwrap_or(0.))
         });
+        let active = self.counting(&context, &store, active);
         if let Some(row) = active.into_iter().next() {
             // A key match never grants access to a shared/foreign ownership tuple.
             if row.scope != "agent-private"

@@ -232,3 +232,68 @@ fn rs2_7c_a_fact_stored_separately_names_its_chat() {
         );
     }
 }
+
+fn selected(f: &Fixture, text: &str) -> plur1bus_engine::ops::durable_merge::NormalCandidatePlan {
+    let params = json!({"text":text,"category":"decision"}).to_string();
+    let params = parse_json(&params).unwrap();
+    let (principal, agent) = (&f.base.principal, &f.base.agent);
+    f.merge
+        .select_normal(&params, principal, agent, &Cancel::never())
+        .unwrap()
+}
+
+/// RS2-7d: a stored card with the same text is a duplicate unless it was certainly made in another chat.
+/// Then the fact becomes a card of its own.
+#[test]
+fn rs2_7d_a_card_of_another_chat_is_no_duplicate() {
+    use plur1bus_engine::ops::durable_merge::NormalCandidateKind;
+    let other = "agent:alpha:telegram:fixture:direct:other";
+    for (table, key, duplicate) in [
+        (Table::Own, Some(HERE), true),
+        (Table::Own, Some(""), true),
+        (Table::Own, None, true),
+        (Table::Own, Some(other), false),
+        (Table::Older, Some(other), false),
+        (
+            Table::Newer,
+            Some("agent:alpha:telegram:group:fixture"),
+            false,
+        ),
+    ] {
+        let set = key.map(|key| ("sessionKey", key));
+        let (f, store, _dir) = on(table, set.as_slice());
+        let plan = selected(&f, "A synthetic decision");
+        let found =
+            matches!(plan.kind(), NormalCandidateKind::Duplicate { id, .. } if id == SOURCE);
+        assert_eq!(found, duplicate, "{table:?} {key:?}: {:?}", plan.kind());
+        if !duplicate {
+            assert_eq!(plan.kind(), &NormalCandidateKind::Separate);
+            let (principal, agent) = (&f.base.principal, &f.base.agent);
+            let id = uuid::Uuid::new_v4();
+            f.merge
+                .store_selected(&plan, id, principal, agent, &Cancel::never())
+                .unwrap();
+            assert!(store.get(SOURCE).unwrap().is_some());
+            assert!(store.get(&id.to_string()).unwrap().is_some());
+        }
+    }
+}
+
+/// RS2-7d: only a card that RS2-7c would let the fact into is proposed for a merge, also where another
+/// one is as near.
+#[test]
+fn rs2_7d_only_a_card_of_this_chat_is_proposed_for_a_merge() {
+    use plur1bus_engine::ops::durable_merge::NormalCandidateKind;
+    for (key, merges) in [(Some(HERE), true), (Some(""), false), (None, false)] {
+        let set = key.map(|key| ("sessionKey", key));
+        let (f, _store, _dir) = on(Table::Own, set.as_slice());
+        // Near enough for a merge, too far for a duplicate.
+        *f.embed.vector.lock().unwrap() = vec![0.8, 0.6, 0., 0.];
+        let plan = selected(&f, "What was decided today");
+        let expected = matches!(plan.kind(), NormalCandidateKind::Merge { id, .. } if id == SOURCE);
+        assert_eq!(expected, merges, "{key:?}: {:?}", plan.kind());
+        if !merges {
+            assert_eq!(plan.kind(), &NormalCandidateKind::Separate, "{key:?}");
+        }
+    }
+}
