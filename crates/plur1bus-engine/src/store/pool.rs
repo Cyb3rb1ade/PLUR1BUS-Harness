@@ -9,6 +9,7 @@ use crate::contract::{StoreError, VectorSpaceIdentity};
 
 use super::directory::TrustedDirectory;
 use super::identity::canonical_identity;
+use super::lance::origin_step::Step;
 use super::paths::assert_trusted_path;
 use super::{OpenMode, Store};
 
@@ -158,8 +159,13 @@ impl StorePool {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(StoreError::Io { kind: error.kind() }),
         };
+        let mut step = Step::Done;
         let mut store = if exists {
-            Store::open(&path, self.mode, expected)?
+            let mut store = Store::open(&path, self.mode, expected)?;
+            if self.mode == OpenMode::ReadWrite {
+                step = store.ensure_origin_columns();
+            }
+            store
         } else if create_missing && self.mode == OpenMode::ReadWrite {
             let identity = expected.ok_or(StoreError::Unavailable)?;
             let dimension = identity
@@ -173,7 +179,7 @@ impl StorePool {
                 super::paths::secure_dir(&self.base)?;
                 cache.base_pin = Some(Arc::new(TrustedDirectory::open(&self.base)?));
             }
-            Store::create(&path, identity, dimension)?
+            Store::create_own(&path, identity, dimension)?
         } else {
             return Err(StoreError::Unavailable);
         };
@@ -184,6 +190,10 @@ impl StorePool {
         store.bind_pool_roots(roots)?;
         store.bind_registry_bases(self.registry_bases.clone());
         let store = Arc::new(store);
+        if step == Step::Later {
+            // Served as it is; the next lease opens the table again and tries once more.
+            return Ok(store);
+        }
         prune_idle(&mut cache, self.capacity - 1);
         cache.entries.insert(
             agent_id.to_owned(),

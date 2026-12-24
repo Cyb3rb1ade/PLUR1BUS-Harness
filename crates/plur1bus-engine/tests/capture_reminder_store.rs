@@ -487,6 +487,11 @@ fn a_prepared_reminder_replays_the_chat_it_was_prepared_with() {
                 .execute()
                 .await
                 .unwrap();
+            // The engine's own columns of these names go first: this is to be a plugin's table.
+            table
+                .drop_columns(&["sessionKey", "sensitivity", "sensitivitySource"])
+                .await
+                .unwrap();
             for name in PLUGIN {
                 let value = if name == "embeddingTextMode" {
                     "'raw'"

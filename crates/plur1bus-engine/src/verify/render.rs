@@ -52,6 +52,13 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
                 columns.unknown.len()
             );
         }
+        if !columns.own.is_empty() {
+            let _ = writeln!(
+                out,
+                "      origin of new cards recorded ({} columns of the Harness)",
+                columns.own.len()
+            );
+        }
         if !columns.appended.is_empty() {
             let _ = writeln!(
                 out,

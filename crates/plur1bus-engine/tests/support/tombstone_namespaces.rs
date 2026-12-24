@@ -76,8 +76,11 @@ fn recovery_uses_only_the_existing_active_writer_and_preserves_all_tables() {
             "legacyReadOnlyNamespaces":["legacy"], "crossNamespaceRecall":true}}))
         .unwrap();
         let stores =
-            Arc::new(NamespaceStores::open(&active, &config, provider.identity(), 8).unwrap());
-        let lookup = NamespaceGenerationLookup::new(stores);
+            || Arc::new(NamespaceStores::open(&active, &config, provider.identity(), 8).unwrap());
+        // The first open for writing gives the active table its origin columns. Recovery is to change
+        // nothing beyond that, so it happens before the comparison starts.
+        let _ = stores().existing_write_store("agent");
+        let lookup = NamespaceGenerationLookup::new(stores());
         let registry = TombstoneRegistry::new(&registry_base, "agent").unwrap();
         for row in case["before"].as_array().unwrap() {
             registry

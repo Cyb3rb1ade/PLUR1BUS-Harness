@@ -3,7 +3,10 @@
 //! Every case runs a real capture on a table a plugin has extended and reads the stored columns back.
 //! The take-back of an unfinished turn compares them, so its cases from `abort` run here on such a table.
 use super::*;
-use crate::store::lance::without_read_lock;
+use crate::store::{
+    lance::{origin_step::refusal, without_read_lock},
+    plugin_columns::OriginColumns,
+};
 
 const PLUGIN: [(&str, &str); 4] = [
     ("sessionKey", "''"),
@@ -76,8 +79,8 @@ impl Chat {
     }
 }
 
-/// An empty agent table with `columns`, as a plugin leaves it after its open.
-fn plugin_table(root: &Path, columns: &[(&str, &str)]) {
+/// An empty agent table with `columns`, as a plugin leaves it after its open. Returns a vector for it.
+fn plugin_table(root: &Path, columns: &[(&str, &str)]) -> Vec<f32> {
     let engine = reopen(root);
     let identity = engine.embedding().identities().remove(0);
     let vector = engine
@@ -112,6 +115,7 @@ fn plugin_table(root: &Path, columns: &[(&str, &str)]) {
                 .unwrap();
         }
     });
+    vector
 }
 fn plugin_scratch() -> tempfile::TempDir {
     let scratch = scratch();
@@ -285,22 +289,214 @@ fn the_level_of_the_rules_is_stored_as_theirs() {
     }
 }
 
-/// A table without the columns gains none and its retained records do not change; only `origin`, which
-/// every table has, follows the kind of chat.
+/// The engine's own table names the chat of its new cards too, and stays its own.
 #[test]
-fn a_native_table_gains_no_column() {
+fn a_table_of_the_harness_names_the_chat() {
     for chat in CHATS {
         let scratch = scratch();
         let root = scratch.path();
         let engine = cut_off(root, &chat.line(root), 1, true);
         assert!(rows(root, "agent").is_empty(), "{chat:?}");
-        assert!(handled(&capture(&engine, chat.line(root))));
+        assert_drained_once("own table", root, &engine, &chat.line(root));
+        assert_stored_in("own table", root, chat);
         let store = Store::open(&root.join("db/current/agent"), OpenMode::ReadOnly, None).unwrap();
-        assert!(!store.plugin_table_now().unwrap());
-        for (_, columns) in stored(root) {
-            let expected = stamp("absent", chat.origin, "absent", "absent");
-            assert_eq!(columns, expected, "{chat:?}");
+        assert_eq!(store.origin_columns_now().unwrap(), OriginColumns::Own);
+        assert!(!store.carries_unverified_origin());
+    }
+}
+
+/// A table that could not take the columns when the turn began and gets them between two of its rows:
+/// no row is lost, neither for the caller nor after a recovery, and the later ones name their chat.
+#[test]
+fn a_turn_keeps_every_row_when_its_table_gets_the_columns_meanwhile() {
+    let whole = scratch_whole();
+    let scratch = scratch();
+    let root = scratch.path();
+    plugin_table(root, &[]);
+    let path = root.join("db/current/agent");
+    refusal::begin(&path);
+    let stepped = Arc::new(AtomicBool::new(false));
+    let seen = stepped.clone();
+    let core = living(host(root), root, move |root| {
+        if rows(root, "agent").len() == 1 && !seen.swap(true, Ordering::SeqCst) {
+            refusal::end(&path);
+            let mut store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+            store.ensure_origin_columns();
+            assert_eq!(store.origin_columns_now().unwrap(), OriginColumns::Own);
         }
+        Fate::Alive
+    });
+    let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
+    let first = capture(&engine, GROUP.long_line(root));
+    assert!(stepped.load(Ordering::SeqCst), "{first}");
+    let pending = pending_admissions(root);
+    engine.close(None).unwrap();
+    drop(engine);
+    let engine = reopen(root);
+    engine.open(&"agent".parse().unwrap()).unwrap();
+    recovery_settled(&engine);
+    assert_eq!(texts(root), texts(whole.path()), "{first}, {pending} left");
+    assert!(handled(&first), "{first}");
+    let again = capture(&engine, GROUP.long_line(root));
+    assert_eq!(again["reason"], "duplicate-turn");
+    let mut chats = stored(root)
+        .into_iter()
+        .map(|(_, [chat, ..])| chat)
+        .collect::<Vec<_>>();
+    chats.sort();
+    // The row from before the step names none.
+    assert_eq!(chats.remove(0), "absent");
+    assert!(!chats.is_empty() && chats.iter().all(|chat| chat == GROUP.key));
+}
+
+/// An engine over `root` that applies the origin check in `mode`.
+fn checking(root: &Path, mode: &str) -> ProcessEngine {
+    let host = host(root);
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["temporalContext"] = json!({"enabled":false});
+    config["recall"] = json!({"dedup":false,"contextWeighting":{"mode":mode}});
+    host.set_config(serde_json::from_value(config).unwrap());
+    ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap()
+}
+/// The texts `chat` reads through list and show, which have to agree, and that recall holds.
+fn readable(root: &Path, engine: &ProcessEngine, chat: Chat) -> Vec<String> {
+    let turn = chat.turn(root, "read", &Value::Null);
+    let (p, a) = (&turn["principal"], &turn["agent"]);
+    let call = |method: &str, request: &Value| {
+        methods::dispatch(engine, method, request, &Cancel::never()).map_err(|error| error.reason)
+    };
+    let listed = json!({"p":p,"a":a,"q":{"since":0,"limit":50}});
+    let listed = call("engine.memory.list", &listed).unwrap().to_string();
+    let asked = json!({"query":{"query":"orchard gate","principal":p,"agent":a},
+        "options":{"reranker":"off"}});
+    let recalled = call("engine.recall", &asked).unwrap().to_string();
+    let mut texts = Vec::new();
+    for row in rows(root, "agent") {
+        if row.status != "active" {
+            continue;
+        }
+        let served = listed.contains(&row.id);
+        assert_eq!(recalled.contains(&row.id), served, "recall: {}", row.text);
+        let shown = call("engine.memory.show", &json!({"p":p,"a":a,"id":row.id}));
+        assert_eq!(shown.is_ok(), served, "show: {}", row.text);
+        if served {
+            texts.push(row.text);
+        }
+    }
+    texts.sort();
+    texts
+}
+
+/// R-RS27-6 and O1 on a table of the engine: a card from before the columns is served as ever, a new one
+/// in its own chat only, and one of an unknown chat nowhere, not even after it was corrected. In shadow
+/// nothing changes. Correcting an old card leaves it an old one.
+#[test]
+fn an_old_card_is_served_as_before_and_a_new_one_in_its_chat() {
+    const OLD: [&str; 2] = [
+        "The orchard gate was once painted blue.",
+        "The orchard gate was once painted white.",
+    ];
+    const UNKNOWN: [&str; 2] = [
+        "The orchard gate was seen open yesterday.",
+        "The orchard gate was seen shut yesterday.",
+    ];
+    let scratch = scratch();
+    let root = scratch.path();
+    let vector = plugin_table(root, &[]);
+    let ids = {
+        // As an engine from before the step left them: one stored as `dm`, one as `group`.
+        let path = root.join("db/current/agent");
+        let store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+        let mut ids = Vec::new();
+        for (text, origin) in OLD.into_iter().zip(["dm", "group"]) {
+            let mut row = crate::capture::row_defaults::schema_defaults(vector.clone());
+            row.id = uuid::Uuid::new_v4().to_string();
+            row.text = text.into();
+            row.origin = origin.into();
+            row.stored_by = "agent".into();
+            row.agent_id = "agent".into();
+            row.created_at = 1_768_305_000_000_i64.into();
+            row.epistemic_status = "observed".into();
+            store.upsert(std::slice::from_ref(&row)).unwrap();
+            ids.push(row.id);
+        }
+        ids
+    };
+    let engine = checking(root, "active");
+    let mut own = Vec::new();
+    for (at, chat) in CHATS.into_iter().enumerate() {
+        let text = format!("The orchard gate number {at} is painted green.");
+        let turn = chat.turn(
+            root,
+            &format!("run-{at}"),
+            &json!([{"role":"user","content":text}]),
+        );
+        assert_eq!(
+            capture(&engine, serde_json::from_value(turn).unwrap())["stored"],
+            1
+        );
+        own.push(text);
+    }
+    for (at, text) in UNKNOWN.into_iter().enumerate() {
+        let said = json!([{"role":"user","content":text}]);
+        let mut turn = DIRECT.turn(root, &format!("unknown-{at}"), &said);
+        turn["principal"]["trust"] = json!("inferred");
+        assert_eq!(
+            capture(&engine, serde_json::from_value(turn).unwrap())["stored"],
+            1
+        );
+    }
+    let expected = |old: &[&str], own: &str| {
+        let mut texts = old
+            .iter()
+            .map(|text| (*text).to_owned())
+            .collect::<Vec<_>>();
+        texts.push(own.to_owned());
+        texts.sort();
+        texts
+    };
+    for (chat, own) in CHATS.into_iter().zip(&own) {
+        assert_eq!(
+            readable(root, &engine, chat),
+            expected(&OLD, own),
+            "{chat:?}"
+        );
+    }
+    // One old and one unknown card get a new version.
+    let unknown = rows(root, "agent")
+        .into_iter()
+        .find(|row| row.text == UNKNOWN[0])
+        .unwrap();
+    let path = root.join("db/current/agent");
+    let store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+    for id in [&ids[0], &unknown.id] {
+        let old = store.get(id).unwrap().unwrap();
+        let mut next = old.clone();
+        next.id = uuid::Uuid::new_v4().to_string();
+        next.previous_version.clone_from(id);
+        next.text.push_str(" Corrected.");
+        store.upsert_successor(&old, &next).unwrap();
+        let replaced = crate::store::RowPatch {
+            status: Some("superseded".into()),
+            ..Default::default()
+        };
+        store.patch(id, &replaced).unwrap();
+    }
+    drop(store);
+    let corrected = format!("{} Corrected.", OLD[0]);
+    let old = [corrected.as_str(), OLD[1]];
+    for (chat, own) in CHATS.into_iter().zip(&own) {
+        assert_eq!(
+            readable(root, &engine, chat),
+            expected(&old, own),
+            "{chat:?}"
+        );
+    }
+    engine.close(None).unwrap();
+    drop(engine);
+    let engine = checking(root, "shadow");
+    for chat in CHATS {
+        assert_eq!(readable(root, &engine, chat).len(), 8, "{chat:?}");
     }
 }
 

@@ -1128,6 +1128,7 @@ fn a_configured_cosine_floor_filters_the_native_recall_pipeline() {
         );
         let mut engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
         let (store, relevant) = seeded(root, &engine);
+        let path = store.location().to_owned();
         let mut weaker = relevant.clone();
         weaker.id = "22222222-2222-4222-8222-222222222222".into();
         weaker.text = "Another archived review, about a different topic.".into();
@@ -1149,6 +1150,8 @@ fn a_configured_cosine_floor_filters_the_native_recall_pipeline() {
         let mut second = relevant.clone();
         second.id = "33333333-3333-4333-8333-333333333333".into();
         second.text = "A separate fixture decision in the synthetic project archive.".into();
+        // The engine has opened the table for writing since and given it its origin columns.
+        let store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
         store.upsert(std::slice::from_ref(&second)).unwrap();
         let seen = record_flat_reranker(&mut engine);
         let mut warm = params("synthetic project archive", "user");
@@ -1514,6 +1517,7 @@ fn append_plugin_values(path: &Path, values: &[(&str, &str)]) {
             .execute()
             .await
             .unwrap();
+        crate::store::lance::origin_step::without_own_columns(&table).await;
         for (name, value) in values {
             table
                 .add_columns(

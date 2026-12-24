@@ -1037,7 +1037,7 @@ impl CapturePipeline {
         if cancel.is_cancelled() {
             return Ok(aborted(0, 0));
         }
-        let store = match early_store.map(Ok).unwrap_or_else(|| self.store(context)) {
+        let mut store = match early_store.map(Ok).unwrap_or_else(|| self.store(context)) {
             Ok(store) => store,
             Err(error) => {
                 self.warn(
@@ -1113,10 +1113,23 @@ impl CapturePipeline {
                     }
                     admission.record.whole = failed == 0 && outstanding == 0;
                     admission.save(cancel)?;
-                    store
-                        .upsert_stamped(&row, &stamp)
-                        .map(|()| row)
-                        .map_err(EngineError::from)
+                    let mut written = store.upsert_stamped(&row, &stamp);
+                    if written == Err(StoreError::Busy) {
+                        // The table may have got its origin columns since this turn leased it. The
+                        // older handle then refuses every write, a new one does not.
+                        let fresh = self.store(context)?;
+                        if !Arc::ptr_eq(&fresh, &store) {
+                            store = fresh;
+                            let stamp = origin.stamp(&store, &row.text);
+                            if !stamp.is_empty() {
+                                let stamps = &mut admission.record.stamps;
+                                stamps.insert(row.id.clone(), stamp.clone());
+                            }
+                            admission.save(cancel)?;
+                            written = store.upsert_stamped(&row, &stamp);
+                        }
+                    }
+                    written.map(|()| row).map_err(EngineError::from)
                 }
                 Err(error) => Err(error),
             };

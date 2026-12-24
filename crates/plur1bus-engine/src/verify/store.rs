@@ -4,7 +4,11 @@
 use crate::{
     contract::{StoreError, VectorSpaceIdentity},
     store::{
-        grown_columns, identity::canonical_identity, plugin_columns, row::arrow_schema, shared_row,
+        grown_columns,
+        identity::canonical_identity,
+        plugin_columns::{self, OriginColumns},
+        row::arrow_schema,
+        shared_row,
     },
     store::{OpenMode, Store},
 };
@@ -76,6 +80,9 @@ pub(super) struct Columns {
     pub known: usize,
     /// Of those, the plugin columns (chat origin, confidentiality, speakers).
     pub plugin: Vec<String>,
+    /// Of those, the origin columns the Harness gave its own table. Recall reads such a table.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<String>,
     /// Baseline columns that an older plugin version appended to a table it had created
     /// without them. The engine reads and writes this grown form.
     pub appended: Vec<String>,
@@ -192,6 +199,7 @@ fn columns(schema: &Schema, dimension: u64) -> Columns {
     else {
         return out;
     };
+    let origin = plugin_columns::origin_columns(schema);
     let mut found = Vec::new();
     for field in schema.fields() {
         let name = field.name().as_str();
@@ -219,7 +227,10 @@ fn columns(schema: &Schema, dimension: u64) -> Columns {
             }
         } else if plugin_columns::contains(name) {
             out.known += 1;
-            out.plugin.push(name.to_owned());
+            match origin {
+                OriginColumns::Own => out.own.push(name.to_owned()),
+                _ => out.plugin.push(name.to_owned()),
+            }
         } else if shared_row::COLUMNS.contains(&name) {
             out.known += 1;
         } else {

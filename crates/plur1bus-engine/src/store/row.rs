@@ -104,6 +104,16 @@ pub fn arrow_schema(dim: usize) -> Result<SchemaRef, StoreError> {
     Ok(Arc::new(Schema::new(fields)))
 }
 
+/// The schema of a table the Harness creates: the columns above, then its own three.
+pub(super) fn own_schema(dim: usize) -> Result<SchemaRef, StoreError> {
+    let base = arrow_schema(dim)?;
+    let own = super::plugin_columns::own_fields()
+        .into_iter()
+        .map(Arc::new);
+    let fields = base.fields().iter().cloned().chain(own);
+    Ok(Arc::new(Schema::new(fields.collect::<Vec<_>>())))
+}
+
 // Node explicitly accepts UTF-8 columns promoted by Lance to 64-bit offsets.
 // Preserve that existing physical type while keeping the recorded bootstrap schema exact.
 pub(super) fn validate_schema(schema: &Schema, dim: usize) -> Result<(), StoreError> {
@@ -131,6 +141,16 @@ pub(super) fn validate_open_schema(
 fn validate_shared_schema(schema: &Schema, dim: usize, partial: bool) -> Result<(), StoreError> {
     let expected = arrow_schema(dim)?;
     let mut names = std::collections::HashSet::new();
+    if !schema
+        .fields()
+        .iter()
+        .all(|field| names.insert(field.name()))
+    {
+        return Err(StoreError::Corrupt);
+    }
+    // The Harness's own columns stand outside the order the plugin's layouts have.
+    let schema = super::plugin_columns::without_own(schema)?;
+    let schema = schema.as_ref();
     // Columns the plugin appended are required and follow every column of the seed row.
     let seed_end = schema
         .fields()
@@ -142,9 +162,6 @@ fn validate_shared_schema(schema: &Schema, dim: usize, partial: bool) -> Result<
     let mut shared = 0;
     for (slot, field) in schema.fields().iter().enumerate() {
         let name = field.name().as_str();
-        if !names.insert(name) {
-            return Err(StoreError::Corrupt);
-        }
         if super::shared_row::COLUMNS.contains(&name) {
             if slot < seed_end
                 || field.is_nullable()

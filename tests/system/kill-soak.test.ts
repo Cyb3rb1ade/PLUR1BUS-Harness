@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { extendAsPlugin, tableCards } from "./plugin-table.ts";
 import { journalDrain, journalFiles, lastReplay, slowCall } from "./soak-diagnostics.ts";
 import {
   ENGINE_IMPL, REAL, cli, coreChild, coreLegacyPid, corePid, daemonStatus, home, homePids, killPid, logWarnings, reapHome, restartSupervisor, sleep, startDaemon, stopDaemon, supervisorPid, waitFor,
@@ -33,6 +34,19 @@ const RECALL_BUDGET_MS = ((raw) => {
   if (!/^\d+$/.test(raw) || Number(raw) < 100) throw new Error(`PLUR1BUS_SOAK_RECALL_BUDGET_MS must be an integer >= 100, got ${JSON.stringify(raw)}`);
   return Number(raw);
 })(process.env.PLUR1BUS_SOAK_RECALL_BUDGET_MS);
+/**
+ * PLUR1BUS_SOAK_PLUGIN_TABLE=1 (Rust engine only): every agent's table is a plugin's before the first turn. Capture then
+ * fills the plugin columns, and what an interrupted turn wrote has to be taken back with them. The engine refuses to
+ * read such a table (`native-recall-origin-unverified`), so recalls answer with that reason and the cards are counted
+ * in the table itself.
+ */
+const PLUGIN_TABLE = ((raw) => {
+  if (raw === undefined || raw === "" || raw === "0") return false;
+  if (raw !== "1") throw new Error(`PLUR1BUS_SOAK_PLUGIN_TABLE must be 0 or 1, got ${JSON.stringify(raw)}`);
+  if (ENGINE_IMPL !== "rust") throw new Error("PLUR1BUS_SOAK_PLUGIN_TABLE=1 needs PLUR1BUS_ENGINE_IMPL=rust");
+  return true;
+})(process.env.PLUR1BUS_SOAK_PLUGIN_TABLE);
+const ORIGIN_LOCK = "native-recall-origin-unverified";
 /** S16: the core is SIGKILLed at random with p = 1/20 per turn. */
 const KILL_P = 1 / 20;
 /**
@@ -113,6 +127,15 @@ function allCards(h: string, agent: string): any[] {
   }
 }
 
+/** A recall over a plugin's table: the refusal the engine owes it, or whatever the core answers while it is away. */
+function lockedRecall(h: string, args: string[]): any {
+  const out = cli(h, args, { allowFail: true });
+  if (typeof out.exit !== "number") return out;
+  const refusal = JSON.parse(out.stdout);
+  assert.equal(refusal.reason, ORIGIN_LOCK, out.stdout);
+  return { degraded: { reason: ORIGIN_LOCK } };
+}
+
 function journalLines(h: string, sample?: (counts: ReturnType<typeof journalFiles>) => void): number {
   const counts = journalFiles(h);
   sample?.(counts);
@@ -137,7 +160,7 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
     const t0 = performance.now();
     const addMs: number[] = [];
     const recallMs: number[] = [];
-    const counts = { adoptions: 0, respawns: 0, stored: 0, journaled: 0, replayedTwice: 0, coreKills: 0, throttledKills: 0, unavailableRecalls: 0, engineDegradedRecalls: 0, engineStartingAdds: 0, engineStartingRecalls: 0 };
+    const counts = { adoptions: 0, respawns: 0, stored: 0, journaled: 0, replayedTwice: 0, coreKills: 0, throttledKills: 0, unavailableRecalls: 0, engineDegradedRecalls: 0, lockedRecalls: 0, engineStartingAdds: 0, engineStartingRecalls: 0 };
     /** Fact index → how its add was answered. */
     const kept = new Map<number, "stored" | "journaled">();
     let outageObserved = false;
@@ -148,6 +171,12 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
       cli(h, ["config", "set", "supervisor.graceMs", "3000", "--yes"]);
       cli(h, ["config", "set", "supervisor.healthIntervalMs", "1000", "--yes"]);
       startDaemon(h, env);
+      if (PLUGIN_TABLE) {
+        for (let a = 0; a < AGENTS; a++) cli(h, ["memory", "add", "--agent", `soak-${a}`, "--session", "soak", "Please remember that this card makes the table."]);
+        stopDaemon(h);
+        for (let a = 0; a < AGENTS; a++) await extendAsPlugin(h, `soak-${a}`);
+        startDaemon(h, env);
+      }
 
       /** The OS service manager's pending restart of a SIGKILLed supervisor (performance.now() deadline). */
       let restartAt: number | null = null;
@@ -217,7 +246,7 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
       };
       const timed = (args: string[], into: number[], budgetMs: number): any => {
         const s = performance.now();
-        const out = cli(h, args);
+        const out = PLUGIN_TABLE && args[1] === "recall" ? lockedRecall(h, args) : cli(h, args);
         const ms = performance.now() - s;
         into.push(ms);
         if (ms >= budgetMs) t.diagnostic(`slow call at turn ${into.length - 1}: ${JSON.stringify(slowCall(phase, out))}`);
@@ -279,6 +308,8 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
         if (recall.degraded?.reason === "core-unavailable") {
           counts.unavailableRecalls++;
           assert.ok(recall.degraded.detail, `a degraded recall names why: ${JSON.stringify(recall.degraded)}`);
+        } else if (PLUGIN_TABLE && recall.degraded?.reason === ORIGIN_LOCK) {
+          counts.lockedRecalls++;
         } else if (recall.degraded !== null) {
           // H3-R19: the core answered, but the engine did not finish inside the recall's hard budget: accepted, counted.
           assert.ok(["aborted", "timeout"].includes(recall.degraded.reason), `turn ${i}: ${JSON.stringify(recall.degraded)}`);
@@ -329,7 +360,11 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
 
       // No journal line is lost and none is replayed twice: every stored or journaled fact is exactly one live card.
       const seen = new Map<string, number>();
-      for (let a = 0; a < AGENTS; a++) for (const c of allCards(h, `soak-${a}`)) seen.set(`${a}:${c.text}`, (seen.get(`${a}:${c.text}`) ?? 0) + 1);
+      if (PLUGIN_TABLE) assert.ok(counts.lockedRecalls > 0, "the engine refuses to read a plugin's table");
+      for (let a = 0; a < AGENTS; a++) for (const c of PLUGIN_TABLE ? await tableCards(h, `soak-${a}`) : allCards(h, `soak-${a}`)) {
+        if (PLUGIN_TABLE) assert.match(c.sessionKey ?? "", /^agent:soak-\d+:cli:.+:direct:/, `a card names its chat: ${JSON.stringify(c)}`);
+        seen.set(`${a}:${c.text}`, (seen.get(`${a}:${c.text}`) ?? 0) + 1);
+      }
       const facts = [...kept.keys()].map((i) => ({ i, how: kept.get(i)!, n: seen.get(`${i % AGENTS}:${factText(i)}`) ?? 0 }));
       const lost = facts.filter((f) => f.n === 0);
       assert.deepEqual(lost, [], `facts lost: ${JSON.stringify(lost)}`);
