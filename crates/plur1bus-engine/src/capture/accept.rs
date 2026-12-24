@@ -20,6 +20,7 @@ use crate::contract::{
 use crate::neo::turn_batch::{valid_metadata, MessageMetadata};
 
 use super::cancel_link::CancellationLinks;
+use super::failure;
 use super::logging::{CaptureLogSink, CaptureLogStage, SafeCaptureLog, StandardCaptureLog};
 use super::queue::{CaptureQueue, QueueMeta};
 use super::replay_guard::{turn_key_of, ReplayGuard, ReplayRows, DUPLICATE_TURN};
@@ -479,6 +480,7 @@ impl CaptureRuntime {
             let handle = thread::Builder::new()
                 .name("capture-admission".into())
                 .spawn(move || {
+                    let caller = cancel.clone();
                     let result = execute(
                         &inner,
                         (turn, metadata),
@@ -488,7 +490,10 @@ impl CaptureRuntime {
                         active_cancel,
                         &ticket,
                     )
-                    .unwrap_or_else(|error| counts(0, 1, Some(&error_description(&error))));
+                    .unwrap_or_else(|error| {
+                        let reason = failed_reason(&error, caller.is_cancelled());
+                        counts(0, 1, Some(&reason))
+                    });
                     let _ = send.send(with_diagnostic(result, &options, inner.scheduled));
                 });
             submissions.reap();
@@ -793,15 +798,14 @@ fn execute(
             if outcome.ok {
                 Ok(outcome.result.unwrap_or_else(|| counts(0, 0, None)))
             } else {
-                Ok(counts(
-                    0,
-                    1,
-                    Some(outcome.reason.as_deref().unwrap_or(if outcome.aborted {
-                        "aborted"
-                    } else {
-                        "not_captured"
-                    })),
-                ))
+                // A turn that its deadline or its caller cut off has to be delivered
+                // again, so it is `aborted`; see [`failed_reason`] for other failures.
+                let reason = outcome.reason.unwrap_or_else(|| match &outcome.error {
+                    _ if outcome.aborted || outcome.timed_out => "aborted".into(),
+                    Some(error) => failed_reason(error, cancel.is_cancelled()),
+                    None => "capture-failed".into(),
+                });
+                Ok(counts(0, 1, Some(&reason)))
             }
         },
     )?;
@@ -834,7 +838,7 @@ fn execute(
                 &error,
                 1,
             ));
-            return Ok(counts(0, 1, Some("not_captured")));
+            return Err(error);
         }
     }
     Ok(result)
@@ -852,6 +856,23 @@ fn with_diagnostic(
         }]);
     }
     result
+}
+
+/// The reason a caller is told for a capture that failed with `error`. `not_captured` is
+/// final for the caller, who drops the text, so only a capture switched off on purpose gets
+/// it. Everything else says that it failed: cut off, maintenance, or the content-free
+/// description of the failure.
+fn failed_reason(error: &EngineError, cancelled: bool) -> String {
+    if failure::interrupted(error, cancelled) {
+        return "aborted".into();
+    }
+    match error {
+        EngineError::NotAvailable { reason } if reason == "workspace-policy-disabled" => {
+            "not_captured".into()
+        }
+        EngineError::NotAvailable { reason } if reason == "workspace-maintenance" => reason.clone(),
+        _ => error_description(error),
+    }
 }
 
 fn error_description(error: &EngineError) -> String {

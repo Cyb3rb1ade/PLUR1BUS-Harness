@@ -346,7 +346,7 @@ fn a_capture_whose_full_sync_failed_hands_over_no_drain() {
     });
     crate::store::durability_probe::fail_full_syncs(root, 1);
     let turn = || about(root, "agent", "owner-a", "unsynced");
-    assert_eq!(capture(&engine, turn())["reason"], "not_captured");
+    sync::sync_failed(&capture(&engine, turn()));
     drained(root);
     assert_eq!(handed.load(SeqCst), 0);
     assert!(!pending(root).is_empty());

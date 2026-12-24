@@ -36,8 +36,8 @@
 //! (Telegram `<chat>:<thread>`, Slack `<channel>:<thread_ts>`, Matrix `<room>:<event>`) in a form the
 //! plugin does not use, and the bot account is the adapter's bot id, not the host's account name. Such a
 //! request is a different chat to this model, never the same one, so a mismatch costs availability and
-//! nothing else. The Harness does not stamp `sessionKey` with a chat: its own captures carry
-//! `session:<id>`, which names no chat.
+//! nothing else. The `session:<id>` a Harness turn carries names no chat and is not stored; what a new
+//! card stores is [`super::CardOrigin`].
 
 use crate::context::RequestContext;
 use crate::text::js::{js_to_lower_case, js_trim};
@@ -75,6 +75,14 @@ impl ChatKind {
             "channel" => Some(Self::Channel),
             _ => None,
         }
+    }
+
+    /// The kind of chat a request proves, also where the chat itself cannot be named.
+    pub(super) fn proved(request: &RequestContext) -> Self {
+        if request.trust() != "proved" {
+            return Self::Unknown;
+        }
+        Self::from_word(request.chat_kind_wire()).unwrap_or_default()
     }
 }
 
@@ -200,12 +208,10 @@ impl RequestChat {
         let unknown = Self {
             chat: ChatKey::unknown(),
         };
-        if request.trust() != "proved" {
+        let kind = ChatKind::proved(request);
+        if kind == ChatKind::Unknown {
             return unknown;
         }
-        let Some(kind) = ChatKind::from_word(request.chat_kind_wire()) else {
-            return unknown;
-        };
         let text = |value: &str| js_to_lower_case(js_trim(value));
         let (provider, account, peer) = (
             text(request.channel()),

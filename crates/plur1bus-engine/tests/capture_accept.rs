@@ -14,8 +14,9 @@ use plur1bus_engine::capture::replay_guard::{ReplayGuard, ReplayRows};
 use plur1bus_engine::capture::result::result_json;
 use plur1bus_engine::context::RequestContext;
 use plur1bus_engine::contract::{
-    AgentId, Cancel, CaptureOptions, CaptureResult, EgressGate, EngineConfig, EngineError,
-    HostError, HostServices, JournalBacklog, LlmPort, PlatformCapabilities, SecretPort, TurnRecord,
+    AgentId, Cancel, CancelReason, Cancelled, CaptureOptions, CaptureResult, EgressGate,
+    EmbedError, EngineConfig, EngineError, HostError, HostServices, JournalBacklog, LlmPort,
+    PlatformCapabilities, SecretPort, StoreError, TurnRecord,
 };
 use serde_json::{json, Value};
 
@@ -461,4 +462,178 @@ fn physical_tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
         .unwrap()
+}
+
+/// Answers every turn with `error`, or blocks for `block` and then stores.
+struct Ending {
+    error: Option<fn() -> EngineError>,
+    block: Duration,
+}
+
+impl CaptureWorker for Ending {
+    fn capture(
+        &self,
+        _turn: &TurnRecord,
+        _context: &RequestContext,
+        _options: &CaptureOptions,
+        replay: ReplayRows,
+        _cancel: &Cancel,
+    ) -> Result<CaptureResult, EngineError> {
+        std::thread::sleep(self.block);
+        if let Some(error) = self.error {
+            return Err(error());
+        }
+        replay.on_rows_settled()?;
+        Ok(serde_json::from_value(json!({"stored":1,"skipped":0})).unwrap())
+    }
+}
+
+fn ending(worker: Ending, config: &Value) -> (CaptureRuntime, Fixture) {
+    // The fixture lends its turn and its directory; its own runtime stays idle.
+    let fixture = fixture(false);
+    let dir = fixture.dir.path();
+    let host = Arc::new(support::TestHost::new(dir.into()));
+    host.set_workspace("capture-agent", dir.join("workspace"));
+    let queue = Arc::new(
+        CaptureQueue::new(
+            RuntimeConfig::from_value(config),
+            Arc::new(PressureSnapshot::disabled),
+        )
+        .unwrap(),
+    );
+    let guard = ReplayGuard::durable(dir.join("_ending-turns"), Arc::new(|| 0)).unwrap();
+    let runtime = CaptureRuntime::new(host, Arc::new(worker), queue, guard, false).unwrap();
+    (runtime, fixture)
+}
+
+/// Builds the error an [`Ending`] worker fails with.
+type Failing = fn() -> EngineError;
+
+fn result_of(runtime: &CaptureRuntime, turn: TurnRecord) -> String {
+    let handle = runtime.accept(turn, CaptureOptions::default()).unwrap();
+    line(&handle.done.recv_timeout(Duration::from_secs(10)).unwrap())
+}
+
+fn cancelled(reason: CancelReason) -> Cancelled {
+    Cancelled { reason }
+}
+
+#[test]
+#[allow(clippy::panic, reason = "a worker that panics is one of the cases")]
+fn only_a_capture_switched_off_on_purpose_answers_not_captured() {
+    let cases: [(Failing, &str); 12] = [
+        (
+            || EngineError::Cancelled(cancelled(CancelReason::Caller)),
+            "aborted",
+        ),
+        (
+            || EngineError::Cancelled(cancelled(CancelReason::Deadline)),
+            "aborted",
+        ),
+        (
+            || EngineError::Host(HostError::Cancelled(cancelled(CancelReason::Deadline))),
+            "aborted",
+        ),
+        (
+            || EngineError::Embedding(EmbedError::Cancelled(cancelled(CancelReason::Caller))),
+            "aborted",
+        ),
+        (
+            || EngineError::NotAvailable {
+                reason: "workspace-maintenance".into(),
+            },
+            "workspace-maintenance",
+        ),
+        (
+            || EngineError::NotAvailable {
+                reason: "workspace-policy-disabled".into(),
+            },
+            "not_captured",
+        ),
+        // Every other failure names itself without saying what it was about.
+        (
+            || {
+                EngineError::Store(StoreError::Io {
+                    kind: std::io::ErrorKind::Other,
+                })
+            },
+            "Error textLen=",
+        ),
+        (
+            || EngineError::Host(HostError::Unavailable),
+            "Error textLen=",
+        ),
+        (
+            || EngineError::Embedding(EmbedError::Unavailable),
+            "Error textLen=",
+        ),
+        (
+            || EngineError::NotAvailable {
+                reason: "something-nobody-knows".into(),
+            },
+            "Error textLen=",
+        ),
+        (
+            || EngineError::Invalid {
+                field: "card".into(),
+                message: "/home/somebody/card-text".into(),
+            },
+            "Error textLen=",
+        ),
+        (|| panic!("card-text"), "Error textLen="),
+    ];
+    for (index, (error, reason)) in cases.into_iter().enumerate() {
+        let worker = Ending {
+            error: Some(error),
+            block: Duration::ZERO,
+        };
+        let (runtime, fixture) = ending(worker, &json!({"pressureGateEnabled":false}));
+        let answer = result_of(&runtime, fixture.turn());
+        let expected = format!(r#"{{"stored":0,"skipped":1,"reason":"{reason}"#);
+        if reason == "Error textLen=" {
+            // The description names the length and a digest of the failure, nothing else.
+            assert!(answer.starts_with(&expected), "case {index}: {answer}");
+            assert!(!answer.contains("card"), "case {index}: {answer}");
+        } else {
+            assert_eq!(answer, format!("{expected}\"}}"), "case {index}");
+        }
+        assert!(runtime.close(Duration::from_secs(3)), "case {index}");
+    }
+}
+
+#[test]
+fn a_capture_past_its_time_limit_is_aborted() {
+    let worker = Ending {
+        error: None,
+        block: Duration::from_secs(2),
+    };
+    let config = json!({"pressureGateEnabled":false,"captureTimeoutMs":500});
+    let (runtime, fixture) = ending(worker, &config);
+    assert_eq!(result_of(&runtime, fixture.turn()), golden("aborted")[0]);
+    assert!(runtime.close(Duration::from_secs(10)));
+}
+
+#[test]
+fn a_turn_cancelled_while_it_waits_for_its_own_replay_is_aborted() {
+    let worker = Ending {
+        error: None,
+        block: Duration::from_secs(2),
+    };
+    let (runtime, fixture) = ending(worker, &json!({"pressureGateEnabled":false}));
+    let first = runtime
+        .accept(fixture.turn(), CaptureOptions::default())
+        .unwrap();
+    let again = fixture.turn();
+    let caller = again.cancel.clone();
+    let second = runtime.accept(again, CaptureOptions::default()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    caller.cancel();
+    assert_eq!(
+        line(&second.done.recv_timeout(Duration::from_secs(10)).unwrap()),
+        golden("aborted")[0]
+    );
+    assert_eq!(
+        line(&first.done.recv_timeout(Duration::from_secs(10)).unwrap()),
+        golden("completed")[0]
+    );
 }

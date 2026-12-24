@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::contract::{EngineError, MessageRole, TurnRecord};
-use crate::text::js::{is_js_whitespace, js_regex, JsString};
+use crate::text::js::{is_js_whitespace, JsString};
 
 use super::super::epistemic::is_injected_context;
 
@@ -111,39 +111,4 @@ pub(in crate::capture) fn select_items(turn: &TurnRecord) -> Result<Vec<CaptureI
         }
     }
     Ok(selected)
-}
-
-pub(in crate::capture) fn capture_origin(
-    turn: &TurnRecord,
-    items: &[CaptureItem],
-) -> Result<&'static str, EngineError> {
-    if turn
-        .session_key
-        .as_deref()
-        .is_some_and(|key| key.contains(":group:") || key.contains(":channel:"))
-    {
-        return Ok("group");
-    }
-    let structured_group = js_regex(
-        r#""is_group_chat"\s*:\s*true|"group_subject"\s*:|"group_channel"\s*:"#,
-        "",
-    )
-    .map_err(|_| EngineError::NotAvailable {
-        reason: "capture-origin-pattern".into(),
-    })?;
-    for item in items {
-        let text = item.text.to_utf8_lossy();
-        let lower = text.to_lowercase();
-        if structured_group
-            .is_match(&text)
-            .map_err(|_| EngineError::NotAvailable {
-                reason: "capture-origin-pattern".into(),
-            })?
-            || lower.contains("guild #")
-            || lower.contains("[discord guild ")
-        {
-            return Ok("group");
-        }
-    }
-    Ok("dm")
 }

@@ -12,7 +12,8 @@ use super::super::shared_scope::PolicyDecision;
 use super::*;
 use crate::contract::MemoryRow;
 use crate::neo::turn_batch::MessageMetadata;
-use crate::store::tombstone::TombstoneRegistry;
+use crate::recall::origin::CardOrigin;
+use crate::store::{origin_stamp::OriginStamp, tombstone::TombstoneRegistry};
 use std::time::{Duration, Instant};
 
 fn maintenance() -> EngineError {
@@ -662,7 +663,12 @@ impl CapturePipeline {
                     reason: "workspace-policy-disabled".into(),
                 })
             }
-            Err(error) if recovery => return Err(error),
+            // An unreadable policy is a failure, not a switch somebody turned off.
+            Err(error) => return Err(error),
+            // Temporary, not switched off: the caller keeps the turn.
+            Ok(PolicyDecision::Maintenance) => {
+                return Ok(counts(0, 1, Some("workspace-maintenance")))
+            }
             _ => return Ok(counts(0, 1, Some("not_captured"))),
         }
         cancel.check()?;
@@ -706,6 +712,23 @@ impl CapturePipeline {
         if !recovery && (cancel.is_cancelled() || turn.cancel.is_cancelled()) {
             close(&admission);
         }
+        // Every row is stored and counted: an abort that hit the bookkeeping after them does
+        // not make the turn `aborted`. Ownerless rows are never acknowledged here (see
+        // [`Self::release_rows`]): their redelivery takes them back and captures anew.
+        let result = match result {
+            Err(error)
+                if !recovery
+                    && !context.owner_user_id.is_empty()
+                    && failure::interrupted(
+                        &error,
+                        cancel.is_cancelled() || turn.cancel.is_cancelled(),
+                    ) =>
+            {
+                let known = admission.record.result.clone();
+                known.filter(|known| known.reason.is_none()).ok_or(error)
+            }
+            other => other,
+        };
         // RE-D156: a terminal failure closes the record; only listed transient ones keep it.
         let result = match result {
             Ok(result) => Ok(result),
@@ -855,7 +878,7 @@ impl CapturePipeline {
             return replay.on_rows_settled();
         }
         for row in &replayed::split(found).0 {
-            take_back(&store, row)?;
+            take_back(&store, row, &record.stamp_of(&row.id))?;
             #[cfg(test)]
             take_back_point();
         }
@@ -929,6 +952,8 @@ impl CapturePipeline {
             admission.complete(cancel)?;
             return Ok(counts(0, 0, None));
         }
+        // Where this turn's cards come from: its proved request, never the turn's own session key.
+        let origin = CardOrigin::of(context);
         let mut early_store = None;
         // Planned rows of an earlier attempt that stay because they, or others of their
         // message, are no longer as it wrote them or not this caller's. The texts they stand
@@ -961,11 +986,17 @@ impl CapturePipeline {
             kept = stay;
             for row in replaced {
                 admission.check(cancel)?;
-                if !take_back(&store, &row)? {
+                // Without a record the row has to be what this same turn would write again.
+                let stamp = match admission.record.rows.contains_key(&row.id) {
+                    true => admission.record.stamp_of(&row.id),
+                    false => origin.stamp(&store, &row.text),
+                };
+                if !take_back(&store, &row, &stamp)? {
                     kept.push(row);
                 }
             }
             admission.record.rows.clear();
+            admission.record.stamps.clear();
             admission.record.whole = false;
             admission.save(cancel)?;
             early_store = Some(store);
@@ -976,7 +1007,6 @@ impl CapturePipeline {
             admission.complete(cancel)?;
             return Ok(counts(0, 0, None));
         }
-        let origin = prepare::capture_origin(turn, &items)?;
         let now = admission.record.at_ms;
         let (preps, mut failed) = self.prepare(items, context, cancel);
         if cancel.is_cancelled() {
@@ -1068,7 +1098,7 @@ impl CapturePipeline {
                 row::RowContext {
                     turn,
                     context,
-                    origin,
+                    origin: origin.word(),
                     now,
                     cancel,
                 },
@@ -1080,10 +1110,15 @@ impl CapturePipeline {
                         .record
                         .rows
                         .insert(row.id.clone(), row_digest(&row)?);
+                    let stamp = origin.stamp(&store, &row.text);
+                    if !stamp.is_empty() {
+                        let stamps = &mut admission.record.stamps;
+                        stamps.insert(row.id.clone(), stamp.clone());
+                    }
                     admission.record.whole = failed == 0 && outstanding == 0;
                     admission.save(cancel)?;
                     store
-                        .upsert(std::slice::from_ref(&row))
+                        .upsert_stamped(&row, &stamp)
                         .map(|()| row)
                         .map_err(EngineError::from)
                 }
@@ -1118,6 +1153,8 @@ impl CapturePipeline {
             .iter()
             .map(|row| Ok((row.id.clone(), row_digest(row)?)))
             .collect::<Result<_, StoreError>>()?;
+        let Record { rows, stamps, .. } = &mut admission.record;
+        stamps.retain(|id, _| rows.contains_key(id));
         admission.save(cancel)?;
         // RE-D161: every stored row is a new fragment of the agent table. As at the pin
         // (`capture-turn.js:768-772`, after the store loop and its abort check, before the
@@ -1248,10 +1285,10 @@ fn take_back_point() {
 }
 
 /// Remove a row of an unfinished turn if it is still exactly as read. The commit compares
-/// every column, also those `MemoryRow` does not show; false when the row stays because one
-/// of them differs.
-fn take_back(store: &Store, row: &MemoryRow) -> Result<bool, StoreError> {
-    match store.delete_capture_admission_row(row) {
+/// every column, also those `MemoryRow` does not show, against `stamp` and the defaults; false
+/// when the row stays because one of them differs.
+fn take_back(store: &Store, row: &MemoryRow, stamp: &OriginStamp) -> Result<bool, StoreError> {
+    match store.delete_capture_admission_row(row, stamp) {
         Ok(()) => Ok(true),
         Err(StoreError::Corrupt) if store.get(&row.id)?.is_some() => Ok(false),
         Err(error) => Err(error),

@@ -36,8 +36,8 @@
 //! }
 //! ```
 //!
-//! The read paths ask through [`super::OriginFilter`]; no write or job path does, and nothing stores a
-//! level. No card text leaves this module, not through `Debug` either. No model is called. The group model verdict
+//! The read paths ask through [`super::OriginFilter`]; no write or job path does. A new card stores the
+//! level of the rules under their own name ([`rule_word`]), which releases nothing. No card text leaves this module, not through `Debug` either. No model is called. The group model verdict
 //! (R6, R12) is a later task; [`Assessment::origins`] says what it will need to know.
 
 mod imported;
@@ -297,6 +297,16 @@ fn rule_level(card: &Card<'_>) -> Level {
         .summary
         .map_or(Level::Banal, |s| rules::classify_by_rules(s).level);
     text.max(summary)
+}
+
+/// The level of the plugin's rules for a card text as the `sensitivity` column holds it.
+pub(super) fn rule_word(text: &str) -> &'static str {
+    match rules::classify_by_rules(text).level {
+        Level::Banal => "banal",
+        Level::Personal => "personal",
+        // The rules leave nothing unclassified; doubt is confidential.
+        Level::Unclassified | Level::Confidential => "confidential",
+    }
 }
 
 /// What a model or a person said about a card: the most restrictive of the stored columns and the

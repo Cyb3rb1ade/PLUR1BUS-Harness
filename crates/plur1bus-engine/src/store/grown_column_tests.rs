@@ -50,7 +50,9 @@ fn comparisons_expect_the_rounded_half_life() {
             table.stage
         );
         let decayed = store.get(&planned.id).unwrap().unwrap();
-        store.delete_capture_admission_row(&decayed).unwrap();
+        store
+            .delete_capture_admission_row(&decayed, &Default::default())
+            .unwrap();
         assert!(store.get(&planned.id).unwrap().is_none());
     }
 }

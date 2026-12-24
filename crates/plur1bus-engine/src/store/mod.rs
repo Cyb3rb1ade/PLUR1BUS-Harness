@@ -19,6 +19,8 @@ pub mod ledger_types;
 pub mod lock;
 pub mod neo_files;
 mod neo_lock;
+/// The chat columns of a new card, outside the MemoryRow contract.
+pub mod origin_stamp;
 pub mod paths;
 pub(crate) mod plugin_columns;
 pub mod pool;

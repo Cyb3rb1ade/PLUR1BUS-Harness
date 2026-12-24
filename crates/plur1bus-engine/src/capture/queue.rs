@@ -4,6 +4,7 @@
 //! the work actually exits. Distinct agents and configured same-agent slots may overlap.
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -545,7 +546,14 @@ fn start_ready(
             let handle = thread::Builder::new()
                 .name("plur1bus-capture-work".into())
                 .spawn(move || {
-                    let result = (job.work)(work_cancel);
+                    // A panic settles the job too: its caller is told that it failed,
+                    // and its slot is free again.
+                    let work = AssertUnwindSafe(|| (job.work)(work_cancel));
+                    let result = catch_unwind(work).unwrap_or_else(|_| {
+                        Err(EngineError::NotAvailable {
+                            reason: "capture-worker-panicked".into(),
+                        })
+                    });
                     let _ = sender.send(Command::Finished(id, result));
                 });
             match handle {

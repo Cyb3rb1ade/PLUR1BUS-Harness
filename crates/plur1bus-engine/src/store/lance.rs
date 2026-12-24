@@ -1140,6 +1140,26 @@ impl Store {
         next: &MemoryRow,
         binding: &ChatBinding,
     ) -> Result<(), StoreError> {
+        self.upsert_with(
+            next,
+            &[
+                ("sessionKey", &binding.session_key),
+                ("addressedToAgent", &binding.addressed_to_agent),
+            ],
+        )
+    }
+
+    /// Insert a new card with the chat it was made in (RS2-7a), as far as the table has columns
+    /// for it. Every other opaque column takes its default.
+    pub(crate) fn upsert_stamped(
+        &self,
+        row: &MemoryRow,
+        stamp: &super::origin_stamp::OriginStamp,
+    ) -> Result<(), StoreError> {
+        self.upsert_with(row, &stamp.columns())
+    }
+
+    fn upsert_with(&self, next: &MemoryRow, columns: &[(&str, &str)]) -> Result<(), StoreError> {
         self.writable()?;
         self.assert_card_write_allowed(next)?;
         self.validate_vector(&next.vector)?;
@@ -1148,12 +1168,9 @@ impl Store {
             .first_mut()
             .and_then(serde_json::Value::as_object_mut)
             .ok_or(StoreError::Corrupt)?;
-        for (name, value) in [
-            ("sessionKey", &binding.session_key),
-            ("addressedToAgent", &binding.addressed_to_agent),
-        ] {
+        for &(name, value) in columns {
             if self.schema.index_of(name).is_ok() {
-                object.insert(name.to_owned(), value.clone().into());
+                object.insert(name.to_owned(), value.into());
             }
         }
         self.merge_rows(std::slice::from_ref(next), values, None)
