@@ -426,3 +426,141 @@ fn an_unreadable_registry_refuses_a_reminder_with_a_store_error() {
         ));
     }
 }
+
+const PLUGIN: [&str; 4] = [
+    "sessionKey",
+    "embeddingTextMode",
+    "sensitivity",
+    "sensitivitySource",
+];
+/// `sessionKey`, `origin`, `sensitivity`, `sensitivitySource` of the only row.
+async fn chat_columns(path: &std::path::Path) -> Vec<String> {
+    use futures::TryStreamExt;
+    use lancedb::query::{ExecutableQuery, QueryBase, Select};
+    let names = ["sessionKey", "origin", "sensitivity", "sensitivitySource"];
+    let batches = lancedb::connect(path.to_str().unwrap())
+        .execute()
+        .await
+        .unwrap()
+        .open_table("memories")
+        .execute()
+        .await
+        .unwrap()
+        .query()
+        .select(Select::columns(&names))
+        .execute()
+        .await
+        .unwrap()
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    let rows = batches
+        .iter()
+        .filter(|batch| batch.num_rows() > 0)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].num_rows(), 1);
+    names
+        .map(|name| {
+            let column = rows[0].column_by_name(name).unwrap();
+            let texts = column.as_any().downcast_ref::<arrow_array::StringArray>();
+            texts.unwrap().value(0).to_owned()
+        })
+        .to_vec()
+}
+
+/// On a table with plugin columns the prepared effect holds the chat columns too: what its replay
+/// writes is what the first attempt would have written, not what could be worked out by then.
+#[test]
+fn a_prepared_reminder_replays_the_chat_it_was_prepared_with() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for interrupted in [false, true] {
+        let mut f = fixture();
+        drop(f.stores.get("alpha").unwrap());
+        let path = f.dir.path().join("stores/alpha");
+        runtime.block_on(async {
+            let table = lancedb::connect(path.to_str().unwrap())
+                .execute()
+                .await
+                .unwrap()
+                .open_table("memories")
+                .execute()
+                .await
+                .unwrap();
+            for name in PLUGIN {
+                let value = if name == "embeddingTextMode" {
+                    "'raw'"
+                } else {
+                    "''"
+                };
+                let added = vec![(name.to_owned(), value.to_owned())];
+                table
+                    .add_columns(
+                        lancedb::table::NewColumnTransform::SqlExpressions(added),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let embedder = Arc::new(capture_pipeline_support::HashEmbedder::new(false));
+        let root = f.dir.path();
+        let host = Arc::new(capture_pipeline_support::Host::new(
+            root.join("state"),
+            root.join("workspace"),
+            serde_json::from_value(json!({})).unwrap(),
+        ));
+        f.stores = Arc::new(
+            StorePool::open(
+                &root.join("stores"),
+                OpenMode::ReadWrite,
+                Some(embedder.identity()),
+                8,
+            )
+            .unwrap(),
+        );
+        f.service = ReminderStore::new(host, f.stores.clone(), embedder);
+        let mut journal = EffectJournal {
+            at: NOW,
+            effects: Default::default(),
+            stop_after_plan: interrupted,
+        };
+        let call = |principal: &Principal, journal: &mut EffectJournal| {
+            f.service.capture_recoverable(
+                plur1bus_engine::capture::reminder_store::ReminderInput {
+                    text: &JsString::from(TEXT),
+                    role: "user",
+                    enabled: true,
+                    principal,
+                    agent: &agent(),
+                },
+                0,
+                journal,
+                &Cancel::never(),
+            )
+        };
+        assert_eq!(call(&f.principal, &mut journal).is_err(), interrupted);
+        if interrupted {
+            journal.stop_after_plan = false;
+            // As the admission record keeps it, and with the chat it could be recomputed to changed.
+            let saved = serde_json::to_string(&journal.effects[&0]).unwrap();
+            journal
+                .effects
+                .insert(0, serde_json::from_str(&saved).unwrap());
+            let mut elsewhere = serde_json::to_value(&f.principal).unwrap();
+            elsewhere["chat"]["id"] = json!("elsewhere");
+            let elsewhere = serde_json::from_value(elsewhere).unwrap();
+            assert!(stored(call(&elsewhere, &mut journal).unwrap()).1);
+        }
+        assert_eq!(
+            runtime.block_on(chat_columns(&path)),
+            [
+                "agent:alpha:telegram:fixture:direct:fixture",
+                "dm",
+                "banal",
+                "rules"
+            ],
+            "{interrupted}"
+        );
+    }
+}

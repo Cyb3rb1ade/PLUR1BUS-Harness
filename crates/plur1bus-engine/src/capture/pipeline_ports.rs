@@ -4,6 +4,7 @@ use crate::capture::retained::Bounds;
 use crate::context::RequestContext;
 use crate::contract::{Cancel, CaptureOptions, EngineError, MemoryRow, TurnRecord};
 use crate::neo::turn_batch::MessageMetadata;
+use crate::store::origin_stamp::OriginStamp;
 use crate::text::js::JsString;
 
 use super::chunking::StorageDecision;
@@ -73,6 +74,9 @@ pub struct ReminderEffect {
     pub row: MemoryRow,
     /// Whether this capture may insert the target if it is still absent.
     pub create: bool,
+    /// The chat columns of the target as its table took them; empty for one that was there already.
+    #[serde(default, skip_serializing_if = "OriginStamp::is_empty")]
+    pub stamp: OriginStamp,
 }
 
 /// Durable, caller-bound effect receipts owned by one capture admission.

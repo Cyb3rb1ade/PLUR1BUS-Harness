@@ -1,12 +1,16 @@
 //! Capture rollback predicates compare every persisted column at the Lance deletion commit.
 use super::{backend_error, Store};
-use crate::contract::{MemoryRow, StoreError};
+use crate::{
+    contract::{MemoryRow, StoreError},
+    store::origin_stamp::OriginStamp,
+};
 use serde_json::Value;
 
 impl Store {
     pub(crate) fn delete_capture_admission_row(
         &self,
         expected: &MemoryRow,
+        stamp: &OriginStamp,
     ) -> Result<(), StoreError> {
         self.writable()?;
         let value = serde_json::to_value(expected).map_err(|_| StoreError::InvalidInput)?;
@@ -15,10 +19,15 @@ impl Store {
         // Schema-owned column names, never caller SQL. Include vector elements as well as metadata.
         for field in self.schema.fields() {
             let name = field.name();
-            // A native capture writes defaults into all opaque columns. A
+            // A native capture writes its stamp and defaults into the opaque columns. A
             // later edit to any one of them makes the row ineligible for replay.
-            if let Some(term) = super::super::plugin_columns::default_predicate(name) {
-                terms.push(term);
+            if let Some(default) = super::super::plugin_columns::default_predicate(name) {
+                terms.push(match stamp.value(name) {
+                    Some(value) => {
+                        format!("{name} = {}", super::super::filter::sql_string(value))
+                    }
+                    None => default,
+                });
                 continue;
             }
             let column = name.to_owned();
@@ -91,6 +100,8 @@ fn scalar(value: &Value) -> Result<String, StoreError> {
 
 #[cfg(test)]
 mod tests {
+    use crate::store::origin_stamp::OriginStamp;
+
     /// A row that is taken back leaves the text index with it, not only at the next write.
     #[test]
     #[allow(clippy::unwrap_used, reason = "integration assertion")]
@@ -121,7 +132,9 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(indexed(), [row.id.as_str()]);
-        store.delete_capture_admission_row(&row).unwrap();
+        store
+            .delete_capture_admission_row(&row, &OriginStamp::default())
+            .unwrap();
         assert!(indexed().is_empty());
     }
 
@@ -153,11 +166,15 @@ mod tests {
                 _ => edited.owner_user_id = "other".into(),
             }
             store.upsert(&[edited.clone()]).unwrap();
-            assert!(store.delete_capture_admission_row(&original).is_err());
+            assert!(store
+                .delete_capture_admission_row(&original, &OriginStamp::default())
+                .is_err());
             assert_eq!(store.get(&original.id).unwrap().unwrap().text, edited.text);
         }
         store.upsert(std::slice::from_ref(&original)).unwrap();
-        store.delete_capture_admission_row(&original).unwrap();
+        store
+            .delete_capture_admission_row(&original, &OriginStamp::default())
+            .unwrap();
         assert!(store.get(&original.id).unwrap().is_none());
     }
 

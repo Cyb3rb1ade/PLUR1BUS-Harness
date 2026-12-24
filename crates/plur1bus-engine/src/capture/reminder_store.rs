@@ -13,7 +13,8 @@ use crate::{
         StoreError,
     },
     embedding::{batch::validate_vectors, EmbeddingProvider},
-    store::{directory::TrustedDirectory, StorePool},
+    recall::origin::CardOrigin,
+    store::{directory::TrustedDirectory, origin_stamp::OriginStamp, StorePool},
     text::js::JsString,
 };
 use sha2::{Digest, Sha256};
@@ -179,7 +180,7 @@ impl ReminderStore {
             lease.check(&locks)?;
             directory.assert_unchanged()?;
             cancel.check()?;
-            store.upsert(std::slice::from_ref(&receipt.row))?;
+            store.upsert_stamped(&receipt.row, &receipt.stamp)?;
             return Ok(ReminderCapture::Stored {
                 row: Box::new(receipt.row),
                 created: true,
@@ -217,6 +218,7 @@ impl ReminderStore {
                     ReminderEffect {
                         row: row.clone(),
                         create: false,
+                        stamp: OriginStamp::default(),
                     },
                     cancel,
                 )?;
@@ -255,12 +257,16 @@ impl ReminderStore {
         row.half_life_days = 30.into();
         // This writer omits an explicit capture trust decision in Node; the last-line store default is untrusted.
         row.epistemic_status = "untrusted".into();
+        let origin = CardOrigin::of(&context);
+        row.origin = origin.word().into();
+        let stamp = origin.stamp(&store, &row.text);
         if let Some(replay) = &mut replay {
             replay.journal.plan_reminder(
                 replay.position,
                 ReminderEffect {
                     row: row.clone(),
                     create: true,
+                    stamp: stamp.clone(),
                 },
                 cancel,
             )?;
@@ -269,7 +275,7 @@ impl ReminderStore {
         lease.check(&locks)?;
         directory.assert_unchanged()?;
         cancel.check()?;
-        store.upsert(std::slice::from_ref(&row))?;
+        store.upsert_stamped(&row, &stamp)?;
         Ok(ReminderCapture::Stored {
             row: Box::new(row),
             created: true,

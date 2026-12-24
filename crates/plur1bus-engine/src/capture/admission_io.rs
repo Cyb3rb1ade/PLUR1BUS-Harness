@@ -134,6 +134,7 @@ pub(super) fn validate(record: &Record) -> Result<(), EngineError> {
         || record.rows.iter().any(|(id, fingerprint)| {
             id.len() != 36 || uuid::Uuid::parse_str(id).is_err() || !hash(fingerprint)
         })
+        || record.stamps.keys().any(|id| !record.rows.contains_key(id))
         || record.reminders.len() > 8
         || record.reminders.keys().any(|p| *p >= 8)
         || (primary

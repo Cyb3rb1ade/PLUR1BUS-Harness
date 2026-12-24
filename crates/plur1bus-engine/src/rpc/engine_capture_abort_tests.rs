@@ -1513,3 +1513,6 @@ fn an_owner_who_joins_a_foreign_recovery_still_recovers_the_rest() {
     assert_eq!(done(&own)["stored"], 2);
     assert_eq!(pending_admissions(root), 0);
 }
+
+#[path = "engine_capture_origin_tests.rs"]
+mod card_origin;
