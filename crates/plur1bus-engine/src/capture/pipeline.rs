@@ -71,6 +71,8 @@ pub struct CapturePipeline {
     /// Top-level entries of the admission root that nobody owns, at the last inventory:
     /// kept, reported, never blocking anyone.
     foreign: std::sync::atomic::AtomicUsize,
+    /// Agents whose earlier captures still owe a full sync (RS1b).
+    unsynced: super::unsynced::Unsynced,
     /// Counts stored rows per agent table and compacts detached from the turn (RE-D161).
     compactor: Option<Arc<FragmentCompactor>>,
     /// RS1c (R-CAP-8): the Neo embedding drains, after the answers, in capture order.
@@ -127,6 +129,7 @@ impl CapturePipeline {
             base_db,
             cutoff_failed,
             retained: Arc::default(),
+            unsynced: Default::default(),
             foreign: std::sync::atomic::AtomicUsize::new(0),
             compactor: None,
             drains: Arc::default(),

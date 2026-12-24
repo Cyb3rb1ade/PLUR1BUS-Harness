@@ -13,6 +13,8 @@ pub(super) fn enrich(
     let Some(port) = input.narrative else {
         return Ok(());
     };
+    // The checks around each provider call ask the binding and the policy again.
+    let _afresh = crate::neo::capture_journal::DecideAfresh::begin();
     let prior = open.map(|v| array(v, "turns")).transpose()?.unwrap_or(&[]);
     for episode in episodes {
         let ids = strings(array(episode, "memoryIds")?)?;

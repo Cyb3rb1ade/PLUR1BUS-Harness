@@ -52,7 +52,7 @@ impl Entry {
 
 fn memo() -> &'static Mutex<Lru<Entry>> {
     static MEMO: OnceLock<Mutex<Lru<Entry>>> = OnceLock::new();
-    MEMO.get_or_init(|| Mutex::new(Lru::new(JOURNAL_HELD)))
+    MEMO.get_or_init(|| Mutex::new(Lru::shared(JOURNAL_HELD)))
 }
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 

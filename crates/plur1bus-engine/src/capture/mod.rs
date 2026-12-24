@@ -34,6 +34,7 @@ mod replayed;
 pub mod result;
 /// Retained work by key and the one recovery attempt in flight per key (RE-D162).
 pub(crate) mod retained;
+mod unsynced;
 /// Fail-closed, acknowledged capture WAL for productive row writers.
 pub mod wal;
 

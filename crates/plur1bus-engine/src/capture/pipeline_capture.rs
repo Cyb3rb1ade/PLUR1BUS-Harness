@@ -118,6 +118,22 @@ impl CaptureWorker for CapturePipeline {
         }
     }
 
+    fn owes_sync(&self, agent: &str) -> bool {
+        self.unsynced.owed(agent)
+    }
+
+    fn pay_sync(&self, context: &RequestContext, wal: &std::path::Path) -> Result<(), EngineError> {
+        self.unsynced.pay(context.agent_id.as_str(), || {
+            let durability = crate::store::durability::Capture::begin();
+            crate::store::durability::sync_existing(wal).map_err(StoreError::from)?;
+            if let Some(neo) = &self.neo {
+                neo.sync_sources(context)?;
+            }
+            durability.finish().map_err(StoreError::from)?;
+            Ok(())
+        })
+    }
+
     fn close_retained(&self, budget: Duration) -> bool {
         let started = Instant::now();
         self.retained.close();
@@ -604,7 +620,13 @@ impl CapturePipeline {
     ) -> Result<CaptureResult, EngineError> {
         let durability = crate::store::durability::Capture::begin();
         let result = self.capture_steps(input, context, options, replay, cancel, recovery);
-        match (durability.finish(), result) {
+        let synced = durability.finish();
+        if synced.is_err() {
+            // The turn may be settled in the WAL all the same: nobody hears "duplicate"
+            // before this sync has been made up for.
+            self.unsynced.failed(context.agent_id.as_str());
+        }
+        match (synced, result) {
             (Ok(()), result) | (Err(_), result @ Err(_)) => result,
             (Err(error), Ok(_)) => Err(StoreError::from(error).into()),
         }

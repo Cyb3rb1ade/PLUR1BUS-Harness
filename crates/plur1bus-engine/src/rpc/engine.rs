@@ -1729,6 +1729,10 @@ mod warm_tests;
 mod recall_tests;
 
 #[cfg(test)]
+#[path = "engine_plugin_7293_tests.rs"]
+mod plugin_7293_tests;
+
+#[cfg(test)]
 #[path = "engine_capture_tests.rs"]
 mod capture_tests;
 

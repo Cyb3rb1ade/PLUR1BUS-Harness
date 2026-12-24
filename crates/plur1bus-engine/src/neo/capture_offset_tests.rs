@@ -5,15 +5,23 @@ use super::*;
 use crate::{contract::testing::FakeHost, store::directory::TrustedDirectory};
 use std::sync::Arc;
 
-struct Allow;
-impl CapturePolicy for Allow {
+/// Allows until it is switched off, and counts how often it was asked.
+#[derive(Default)]
+struct Policy {
+    off: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicUsize,
+}
+impl CapturePolicy for Policy {
     fn allowed(&self, _context: &RequestContext) -> Result<bool, EngineError> {
-        Ok(true)
+        use std::sync::atomic::Ordering::SeqCst;
+        self.asked.fetch_add(1, SeqCst);
+        Ok(!self.off.load(SeqCst))
     }
 }
 
 struct Fixture {
     _root: tempfile::TempDir,
+    policy: Arc<Policy>,
     journal: CaptureJournal,
     principal: Principal,
     agent: AgentContext,
@@ -30,7 +38,8 @@ fn fixture() -> Fixture {
         serde_json::from_value(json!({})).unwrap(),
     ));
     host.set_workspace(&"agent".parse().unwrap(), root.path().to_path_buf());
-    let journal = CaptureJournal::open(root.path(), host, Arc::new(Allow)).unwrap();
+    let policy = Arc::new(Policy::default());
+    let journal = CaptureJournal::open(root.path(), host, policy.clone()).unwrap();
     let principal: Principal = serde_json::from_value(json!({
         "agentId": "agent", "workspace": format!("workspace-dir:v1:{}", root.path().display()),
         "user": harness_user_principal("owner"), "channel": "telegram", "accountId": "fixture",
@@ -43,12 +52,47 @@ fn fixture() -> Fixture {
     let dir = journal.directory(&binding, true).unwrap().unwrap();
     Fixture {
         _root: root,
+        policy,
         journal,
         principal,
         agent,
         binding,
         dir,
     }
+}
+
+/// R-CAP-5: one decision serves the write steps of one capture, never the next capture on
+/// the same thread, and never work that hands text to a provider.
+#[test]
+fn a_decision_is_reused_only_by_the_write_steps_of_its_own_capture() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let f = fixture();
+    let check = || {
+        f.journal
+            .check(&f.binding, &f.principal, &f.agent, &Cancel::never())
+    };
+    let asked = || f.policy.asked.swap(0, SeqCst);
+    asked();
+    let first = crate::store::durability::Capture::begin();
+    check().unwrap();
+    check().unwrap();
+    assert_eq!(asked(), 1);
+    {
+        let _afresh = DecideAfresh::begin();
+        check().unwrap();
+        check().unwrap();
+        assert_eq!(asked(), 2);
+        f.policy.off.store(true, SeqCst);
+        check().unwrap_err();
+        f.policy.off.store(false, SeqCst);
+    }
+    asked();
+    check().unwrap();
+    assert_eq!(asked(), 0);
+    drop(first);
+    f.policy.off.store(true, SeqCst);
+    let _second = crate::store::durability::Capture::begin();
+    check().unwrap_err();
 }
 
 fn row(f: &Fixture, id: &str) -> Json {

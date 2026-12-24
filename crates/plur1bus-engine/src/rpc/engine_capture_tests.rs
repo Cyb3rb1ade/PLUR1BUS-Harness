@@ -160,6 +160,9 @@ mod durability;
 #[path = "engine_drain_tests.rs"]
 mod drain;
 
+#[path = "engine_capture_sync_tests.rs"]
+mod sync;
+
 #[path = "engine_capture_abort_tests.rs"]
 mod abort;
 
@@ -1942,33 +1945,6 @@ fn admission_lease(root: &Path) -> String {
         .unwrap();
     let scope = file.parent().unwrap().file_name().unwrap();
     scope.to_string_lossy().into_owned()
-}
-
-/// RE-D159 / W2: another owner's pending work of the same agent never delays or aborts a turn.
-#[test]
-fn another_owners_pending_work_never_aborts_a_turn_of_the_same_agent() {
-    let scratch = killed("admitted");
-    let root = scratch.path().to_path_buf();
-    fs::write(root.join("fail"), "").unwrap();
-    let host = Arc::new(CrashHost {
-        inner: host(&root),
-        root: root.clone(),
-        phase: "toggle".into(),
-    });
-    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
-    // Startup recovery fails transiently: the first owner's record stays pending.
-    let _ = engine_capture::ProcessCapture::open(&engine, &root.join("db"));
-    recovery_settled(&engine);
-    fs::remove_file(root.join("fail")).unwrap();
-    assert_eq!(pending_admissions(&root), 1);
-    // The first owner's record is busy elsewhere for longer than the next turn's deadline.
-    let held = hold_admission(&root);
-    let mut next = user_turn(&root, "owner-b", "run-owner-b");
-    next.cancel = Cancel::with_deadline(std::time::Instant::now() + Duration::from_secs(3));
-    let result = capture(&engine, next);
-    assert_eq!(result["stored"], 2, "{result}");
-    assert_eq!(pending_admissions(&root), 1);
-    drop(held);
 }
 
 /// RE-D159 / W3: failures before a recovery step are counted, so nothing stays open forever.

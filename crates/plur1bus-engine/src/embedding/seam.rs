@@ -16,6 +16,55 @@ pub(crate) static REFUSES_MARKED: std::sync::atomic::AtomicBool =
 #[cfg(test)]
 pub(crate) const UNEMBEDDABLE: &str = "[unembeddable]";
 
+/// Who hands a text to an embedding provider.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Handed {
+    /// The embedding drain, also when the provider answers from its cache.
+    Drain,
+    /// Anyone, to this seam itself.
+    Seam(EmbedKind),
+}
+/// What a test does when a text reaches the provider.
+#[cfg(test)]
+type OnEmbed = std::sync::Arc<dyn Fn(Handed, &Cancel) + Send + Sync>;
+#[cfg(test)]
+static ON_EMBED: Mutex<Vec<(String, OnEmbed)>> = Mutex::new(Vec::new());
+
+/// While this lives, each call with a text that contains the marker first runs the hook, on
+/// the calling thread. Tests that run at the same time use different markers.
+#[cfg(test)]
+pub(crate) struct EmbedHook(String);
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a failed test lock is a test failure")]
+impl EmbedHook {
+    pub(crate) fn on(marker: &str, hook: impl Fn(Handed, &Cancel) + Send + Sync + 'static) -> Self {
+        let hook: OnEmbed = std::sync::Arc::new(hook);
+        ON_EMBED.lock().unwrap().push((marker.to_owned(), hook));
+        Self(marker.to_owned())
+    }
+    pub(crate) fn run(texts: &[String], by: Handed, cancel: &Cancel) {
+        let hooks: Vec<_> = ON_EMBED
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(marker, _)| texts.iter().any(|text| text.contains(marker.as_str())))
+            .map(|(_, hook)| hook.clone())
+            .collect();
+        for hook in hooks {
+            hook(by, cancel);
+        }
+    }
+}
+#[cfg(test)]
+impl Drop for EmbedHook {
+    fn drop(&mut self) {
+        if let Ok(mut hooks) = ON_EMBED.lock() {
+            hooks.retain(|(marker, _)| *marker != self.0);
+        }
+    }
+}
+
 /// A unit vector in the configured space, with an optional serialized cold start.
 pub struct FlatEmbedder {
     identity: VectorSpaceIdentity,
@@ -116,6 +165,8 @@ impl EmbeddingProvider for FlatEmbedder {
         if kind == EmbedKind::Query {
             self.cold_delay(cancel)?;
         }
+        #[cfg(test)]
+        EmbedHook::run(texts, Handed::Seam(kind), cancel);
         #[cfg(test)]
         if REFUSES_MARKED.load(Ordering::SeqCst)
             && texts.iter().any(|text| text.contains(UNEMBEDDABLE))

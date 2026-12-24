@@ -573,62 +573,117 @@ fn prepare_shared_state(dir: &Path) -> io::Result<()> {
 }
 
 fn create_private_log_dir(dir: &Path) -> io::Result<()> {
-    create_private_dir(dir)?;
+    fs::create_dir_all(dir)?;
+    secure_log_dir(dir)
+}
+
+/// Makes an existing log directory private; never creates one.
+fn secure_log_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
     #[cfg(windows)]
     {
         plur1bus_rpc::win::user_sid().and_then(|sid| {
             plur1bus_rpc::win::set_path_dacl(dir, &plur1bus_rpc::acl::run_dir_sddl(&sid))
         })?;
     }
+    #[cfg(not(any(unix, windows)))]
+    let _ = dir;
     Ok(())
 }
 
+/// The moments in [`tighten_log_tree`] at which an entry may already be gone. Only tests look at them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogStep {
+    /// Listed, nothing asked yet.
+    Listed,
+    /// A file whose mode has been read, about to be opened.
+    Open,
+    /// A directory whose type has been checked, about to be made private.
+    Secure,
+    /// A directory about to be listed.
+    List,
+}
+
+/// Creates `logs/` if it is missing, else makes it and everything in it private. Returns how many entries changed.
+///
+/// A supervisor also starts while a Core from before it is still running and logging. That Core's short-lived files (the
+/// SQLite journal of a log's writer lock, for one) come and go between the listing and the look at each entry, so an
+/// entry that is gone by then is skipped, and never created again. Every other error still refuses the start.
 fn tighten_log_tree(dir: &Path) -> io::Result<usize> {
-    let metadata = match fs::symlink_metadata(dir) {
-        Ok(metadata) if metadata.file_type().is_dir() => metadata,
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "logs path is not a directory",
-            ))
-        }
+    tighten_log_tree_at(dir, &mut |_, _| {})
+}
+
+fn tighten_log_tree_at(dir: &Path, at: &mut dyn FnMut(LogStep, &Path)) -> io::Result<usize> {
+    match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             create_private_log_dir(dir)?;
-            return Ok(0);
+            Ok(0)
         }
-        Err(e) => return Err(e),
-    };
+        _ => tighten_log_dir(dir, at),
+    }
+}
+
+/// `dir` and everything below it. `NotFound` means that `dir` itself is gone.
+fn tighten_log_dir(dir: &Path, at: &mut dyn FnMut(LogStep, &Path)) -> io::Result<usize> {
+    let metadata = fs::symlink_metadata(dir)?;
+    if !metadata.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "logs path is not a directory",
+        ));
+    }
     #[cfg(unix)]
     let mut tightened = usize::from({
         use std::os::unix::fs::PermissionsExt;
         metadata.permissions().mode() & 0o7777 != 0o700
     });
-    #[cfg(not(unix))]
-    let _ = metadata;
     #[cfg(windows)]
     let mut tightened = 1;
     #[cfg(not(any(unix, windows)))]
     let mut tightened = 0;
-    create_private_log_dir(dir)?;
+    at(LogStep::Secure, dir);
+    secure_log_dir(dir)?;
+    at(LogStep::List, dir);
     for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            tightened += tighten_log_tree(&path)?;
-        } else if kind.is_file() {
-            tightened += tighten_log_file(&path)?;
-        } else if kind.is_symlink() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "logs contains a symbolic link",
-            ));
-        }
+        tightened += unless_gone(entry.and_then(|entry| tighten_log_entry(&entry, at)))?;
     }
     Ok(tightened)
 }
 
-fn tighten_log_file(path: &Path) -> io::Result<usize> {
+fn tighten_log_entry(
+    entry: &fs::DirEntry,
+    at: &mut dyn FnMut(LogStep, &Path),
+) -> io::Result<usize> {
+    let path = entry.path();
+    at(LogStep::Listed, &path);
+    let kind = entry.file_type()?;
+    if kind.is_dir() {
+        tighten_log_dir(&path, at)
+    } else if kind.is_file() {
+        tighten_log_file(&path, at)
+    } else if kind.is_symlink() {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "logs contains a symbolic link",
+        ))
+    } else {
+        Ok(0)
+    }
+}
+
+/// An entry that is gone needs nothing done; any other error stays one.
+fn unless_gone(result: io::Result<usize>) -> io::Result<usize> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        other => other,
+    }
+}
+
+fn tighten_log_file(path: &Path, at: &mut dyn FnMut(LogStep, &Path)) -> io::Result<usize> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -636,17 +691,19 @@ fn tighten_log_file(path: &Path) -> io::Result<usize> {
         if metadata.permissions().mode() & 0o7777 == 0o600 {
             return Ok(0);
         }
-        drop(logfile::open_private_append(path)?);
+        at(LogStep::Open, path);
+        logfile::secure_existing_file(path)?;
         Ok(1)
     }
     #[cfg(windows)]
     {
+        at(LogStep::Open, path);
         logfile::secure_existing_file(path)?;
         Ok(1)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = path;
+        let _ = (path, at);
         Ok(0)
     }
 }
@@ -2053,6 +2110,202 @@ mod tests {
             0o755
         );
         assert_eq!(fs::read(&target_file).unwrap(), b"leave this alone\n");
+    }
+
+    /// `logs/` with one entry that disappears at `step`, next to one that stays and is not yet private.
+    fn tighten_while_one_goes(step: LogStep, is_dir: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let (goes, stays) = (logs.join("goes"), logs.join("stays.log"));
+        if is_dir {
+            fs::create_dir(&goes).unwrap();
+            fs::write(goes.join("inner.log"), b"inner\n").unwrap();
+        } else {
+            fs::write(&goes, b"goes\n").unwrap();
+        }
+        fs::write(&stays, b"stays\n").unwrap();
+        #[cfg(unix)]
+        for path in [&goes, &stays] {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let mut gone = false;
+        let result = tighten_log_tree_at(&logs, &mut |now, path| {
+            if now == step && path == goes {
+                if is_dir {
+                    fs::remove_dir_all(&goes).unwrap();
+                } else {
+                    fs::remove_file(&goes).unwrap();
+                }
+                gone = true;
+            }
+        });
+
+        assert!(gone, "{step:?} was never reached");
+        assert!(
+            result.is_ok(),
+            "{step:?}, directory {is_dir}: {:?}",
+            result.err()
+        );
+        assert!(
+            !goes.exists(),
+            "{step:?}, directory {is_dir}: created again"
+        );
+        assert_eq!(fs::read(&stays).unwrap(), b"stays\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&stays).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    fn a_log_file_that_goes_while_logs_is_tightened_is_skipped_and_stays_gone() {
+        tighten_while_one_goes(LogStep::Listed, false);
+        #[cfg(any(unix, windows))]
+        tighten_while_one_goes(LogStep::Open, false);
+    }
+
+    #[test]
+    fn a_log_directory_that_goes_while_logs_is_tightened_is_skipped_and_stays_gone() {
+        tighten_while_one_goes(LogStep::Listed, true);
+        #[cfg(any(unix, windows))]
+        tighten_while_one_goes(LogStep::Secure, true);
+        tighten_while_one_goes(LogStep::List, true);
+    }
+
+    #[test]
+    fn a_missing_logs_directory_is_created_but_one_that_goes_midway_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        assert_eq!(tighten_log_tree(&logs).unwrap(), 0);
+        assert!(logs.is_dir());
+
+        let error = tighten_log_tree_at(&logs, &mut |now, path| {
+            if now == LogStep::List && path == logs {
+                fs::remove_dir(&logs).unwrap();
+            }
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!logs.exists());
+    }
+
+    #[test]
+    fn only_a_missing_entry_is_skipped() {
+        assert_eq!(unless_gone(Ok(3)).unwrap(), 3);
+        assert_eq!(unless_gone(Err(io::ErrorKind::NotFound.into())).unwrap(), 0);
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidInput,
+            io::ErrorKind::NotADirectory,
+            io::ErrorKind::Other,
+        ] {
+            assert_eq!(unless_gone(Err(kind.into())).unwrap_err().kind(), kind);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_file_that_may_not_be_opened_still_refuses_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // SAFETY: geteuid only reads this process's user.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root may open everything
+        }
+        let logs = tempfile::tempdir().unwrap();
+        let path = logs.path().join("core.log");
+        fs::write(&path, b"core\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        let error = tighten_log_tree(logs.path()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_log_file_swapped_for_a_symlink_before_it_is_opened_is_refused() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("outside.log");
+        fs::write(&target, b"leave this alone\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        for step in [LogStep::Listed, LogStep::Open] {
+            let logs = dir.path().join(format!("logs-{step:?}"));
+            fs::create_dir(&logs).unwrap();
+            let path = logs.join("core.log");
+            fs::write(&path, b"core\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            let result = tighten_log_tree_at(&logs, &mut |now, at| {
+                if now == step && at == path {
+                    fs::remove_file(&path).unwrap();
+                    symlink(&target, &path).unwrap();
+                }
+            });
+            assert!(result.is_err(), "{step:?}");
+            assert_eq!(
+                fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"leave this alone\n");
+    }
+
+    /// The running Core's writer-lock journal: there for a moment, gone the next, over and over.
+    #[cfg(unix)]
+    #[test]
+    fn logs_can_be_tightened_while_files_come_and_go() {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        for i in 0..8 {
+            fs::write(logs.join(format!("core.log.{i}")), b"x\n").unwrap();
+        }
+        let (stop, rounds) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let results: Vec<_> = std::thread::scope(|scope| {
+            // One arrives private, as SQLite makes it; the other does not, so it is also opened.
+            for (name, mode) in [("a.writer-lock-journal", 0o600), ("b.journal", 0o644)] {
+                let (path, stop, rounds) = (logs.join(name), &stop, &rounds);
+                scope.spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .truncate(false)
+                            .mode(mode)
+                            .open(&path)
+                            .unwrap();
+                        fs::remove_file(&path).unwrap();
+                        rounds.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+            while rounds.load(Ordering::Relaxed) < 100 {
+                std::thread::yield_now();
+            }
+            let results = (0..2000).map(|_| tighten_log_tree(&logs)).collect();
+            stop.store(true, Ordering::Relaxed);
+            results
+        });
+        let failed: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert!(
+            failed.is_empty(),
+            "{} of {} refused: {}",
+            failed.len(),
+            results.len(),
+            failed[0]
+        );
+        assert!(!logs.join("a.writer-lock-journal").exists());
+        assert!(!logs.join("b.journal").exists());
     }
 
     #[cfg(windows)]

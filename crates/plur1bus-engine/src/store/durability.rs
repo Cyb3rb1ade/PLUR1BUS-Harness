@@ -9,7 +9,9 @@
 //! plans and derived-file checks already handle. Before the attempt returns, [`Capture::finish`]
 //! makes the source journals durable with one full sync of the last one written (the drive
 //! cache flush covers every barrier before it) and one full sync of each directory in which
-//! a source file was created. Files written on other threads keep their full syncs.
+//! a source file was created. An attempt that wrote no source (Neo switched off) ends with
+//! one full sync of the last file it did write. Files written on other threads keep their
+//! full syncs; Lance rows are not synced here, inside a scope or outside.
 use std::{
     cell::RefCell,
     fs::File,
@@ -30,6 +32,8 @@ pub(crate) enum Kind {
 struct Scope {
     id: u64,
     last_source: Option<(PathBuf, File)>,
+    /// The last file of any kind, for an attempt without a source.
+    last_file: Option<(PathBuf, File)>,
     directories: Vec<(PathBuf, File)>,
     /// Work that starts only once the scope's sources are durable (RS1c, R-CAP-8).
     after: Vec<Box<dyn FnOnce()>>,
@@ -81,9 +85,11 @@ pub(crate) fn sync_file(
             return Ok(false);
         };
         ordered(file)?;
-        if kind == Kind::Source {
-            scope.last_source = Some((path.to_path_buf(), file.try_clone()?));
-        }
+        let last = match kind {
+            Kind::Source => &mut scope.last_source,
+            Kind::Replace => &mut scope.last_file,
+        };
+        *last = Some((path.to_path_buf(), file.try_clone()?));
         #[cfg(test)]
         abort_point();
         Ok(true)
@@ -96,6 +102,14 @@ pub(crate) fn sync_file(
     #[cfg(not(test))]
     let _ = probe;
     Ok(())
+}
+
+/// Sync a file that an earlier capture replaced, as [`sync_file`] syncs a new one.
+pub(crate) fn sync_existing(path: &Path) -> io::Result<()> {
+    super::paths::assert_trusted_path(path).map_err(|_| io::ErrorKind::InvalidInput)?;
+    // Windows flushes through a handle with write access only.
+    let file = File::options().read(true).write(cfg!(windows)).open(path)?;
+    sync_file(&file, path, Kind::Replace, "atomic-file")
 }
 
 /// Sync a directory's entries: a full sync outside a capture scope. Inside, only a
@@ -152,8 +166,9 @@ impl Capture {
         Self { owner }
     }
 
-    /// Make the attempt's source journals durable: one full sync of the last source file
-    /// and one of each directory that received a new source file. Ends the scope.
+    /// Make the attempt durable: one full sync of the last source file (of the last file
+    /// written if there was no source) and one of each directory that received a new source
+    /// file. Nothing written, nothing synced. Ends the scope.
     pub(crate) fn finish(mut self) -> io::Result<()> {
         if !self.owner {
             return Ok(());
@@ -170,7 +185,9 @@ impl Capture {
     }
 
     fn sync(scope: &Scope) -> io::Result<()> {
-        if let Some((path, file)) = &scope.last_source {
+        if let Some((path, file)) = scope.last_source.as_ref().or(scope.last_file.as_ref()) {
+            #[cfg(test)]
+            super::durability_probe::full_sync_fails(path)?;
             file.sync_all()?;
             #[cfg(test)]
             abort_point();
@@ -238,10 +255,29 @@ fn abort_point() {
 fn ordered(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: the descriptor is owned by `file` and stays open for the call.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } == -1 {
-        return Err(io::Error::last_os_error());
+    let barrier = match unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    };
+    or_full_sync(barrier, || file.sync_all())
+}
+
+/// A file system without the barrier gets the full sync instead; every other error stays.
+/// `EINVAL` counts as "without": the command is a constant and the descriptor is open, so
+/// nothing else about the call can be invalid, and the full sync still reports a real fault.
+#[cfg(target_vendor = "apple")]
+fn or_full_sync(barrier: io::Result<()>, full: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    match barrier {
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOTTY | libc::EINVAL)
+            ) =>
+        {
+            full()
+        }
+        other => other,
     }
-    Ok(())
 }
 #[cfg(all(unix, not(target_vendor = "apple")))]
 fn ordered(file: &File) -> io::Result<()> {

@@ -245,21 +245,24 @@ impl TrustedDirectory {
         Ok(())
     }
 
-    /// R-CAP-5: the check for each open, relative to the held descriptor. The handle must
-    /// still be the verified directory and still be linked. Every open goes through
-    /// `openat` on this handle without following a leaf link, so a swapped path cannot
-    /// redirect it; the full pathname walk stays in [`Self::assert_unchanged`], which the
-    /// callers run at their lease and step boundaries.
+    /// R-CAP-5: the check for each read. The pathname must still name the held directory.
+    /// Every open goes through `openat` on this handle without following a leaf link, so a
+    /// swapped path cannot redirect it; the full pathname walk stays in
+    /// [`Self::assert_unchanged`], which the callers run at their lease and step boundaries.
+    /// (The held descriptor alone cannot tell: APFS keeps the link count of a removed
+    /// directory.)
     pub(crate) fn assert_held(&self) -> Result<(), StoreError> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if file_identity(&self.anchor)? != self.identity
-                || self.anchor.metadata().map_err(io_error)?.nlink() == 0
-            {
-                return Err(StoreError::UntrustedPath);
+            match std::fs::symlink_metadata(&self.physical) {
+                Ok(now) if DirectoryId(now.dev(), now.ino()) == self.identity => Ok(()),
+                Ok(_) => Err(StoreError::UntrustedPath),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Err(StoreError::UntrustedPath)
+                }
+                Err(error) => Err(io_error(error)),
             }
-            Ok(())
         }
         #[cfg(not(unix))]
         self.assert_unchanged()
