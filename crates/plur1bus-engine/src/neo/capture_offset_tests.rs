@@ -21,6 +21,7 @@ impl CapturePolicy for Policy {
 
 struct Fixture {
     _root: tempfile::TempDir,
+    host: Arc<FakeHost>,
     policy: Arc<Policy>,
     journal: CaptureJournal,
     principal: Principal,
@@ -39,7 +40,7 @@ fn fixture() -> Fixture {
     ));
     host.set_workspace(&"agent".parse().unwrap(), root.path().to_path_buf());
     let policy = Arc::new(Policy::default());
-    let journal = CaptureJournal::open(root.path(), host, policy.clone()).unwrap();
+    let journal = CaptureJournal::open(root.path(), host.clone(), policy.clone()).unwrap();
     let principal: Principal = serde_json::from_value(json!({
         "agentId": "agent", "workspace": format!("workspace-dir:v1:{}", root.path().display()),
         "user": harness_user_principal("owner"), "channel": "telegram", "accountId": "fixture",
@@ -52,6 +53,7 @@ fn fixture() -> Fixture {
     let dir = journal.directory(&binding, true).unwrap().unwrap();
     Fixture {
         _root: root,
+        host,
         policy,
         journal,
         principal,
@@ -93,6 +95,68 @@ fn a_decision_is_reused_only_by_the_write_steps_of_its_own_capture() {
     f.policy.off.store(true, SeqCst);
     let _second = crate::store::durability::Capture::begin();
     check().unwrap_err();
+}
+
+/// Tells a story about every episode; the owner may switch capture off meanwhile.
+struct Narrator {
+    revokes: Option<Arc<Policy>>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+impl crate::contract::LlmPort for Narrator {
+    fn complete(
+        &self,
+        _params: crate::contract::LlmParams,
+        _cancel: &Cancel,
+    ) -> Result<crate::contract::LlmResult, crate::contract::HostError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.calls.fetch_add(1, SeqCst);
+        if let Some(policy) = &self.revokes {
+            policy.off.store(true, SeqCst);
+        }
+        Ok(crate::contract::LlmResult {
+            text: serde_json::json!({"title":"A told title","summary":"A told summary",
+                "narrativeArc":"decision","topics":[],"people":[],"emotion":"joy"})
+            .to_string(),
+            usage: None,
+            model: None,
+        })
+    }
+}
+
+/// The enrichment of an episode hands text to a provider too. A revocation while that works
+/// counts at once, also inside a capture: what comes back is not published.
+#[test]
+fn a_revocation_during_the_enrichment_of_an_episode_publishes_nothing() {
+    use crate::{capture::emotion_pool::EmotionalPool, neo::episode_store::EpisodeStore};
+    use serde_json::json;
+    for revoked in [false, true] {
+        let f = fixture();
+        let narrator = Arc::new(Narrator {
+            revokes: revoked.then(|| f.policy.clone()),
+            calls: Default::default(),
+        });
+        let mood = Arc::new(EmotionalPool::new(f.host.clone(), json!({})));
+        let episodes = EpisodeStore::open(f._root.path(), f.host.clone(), f.policy.clone(), mood)
+            .unwrap()
+            .with_narrative(narrator.clone());
+        let turn: TurnRecord = serde_json::from_value(json!({
+            "agentId":"agent","principal":f.principal,"agent":f.agent,"runId":"run",
+            "sessionKey":"session","incognito":false,"messages":[
+                {"role":"user","content":"The release planning meeting takes place every Thursday morning."},
+                {"role":"assistant","content":"The team records technical decisions in the project documentation."},
+                {"role":"user","content":"Every new service requires a documented recovery procedure."}
+            ]}))
+        .unwrap();
+        let capture = crate::store::durability::Capture::begin();
+        let result = episodes.process(&turn, &f.binding.ctx, &Cancel::never());
+        drop(capture);
+        assert_eq!(result.is_err(), revoked, "{result:?}");
+        assert_eq!(narrator.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let published = std::fs::read_to_string(f.dir.path().join("episodes.jsonl"))
+            .unwrap_or_default()
+            .contains("A told title");
+        assert_eq!(published, !revoked);
+    }
 }
 
 fn row(f: &Fixture, id: &str) -> Json {
