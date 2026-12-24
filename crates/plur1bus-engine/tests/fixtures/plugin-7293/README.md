@@ -1,0 +1,40 @@
+# Fixture: PLUR1BUS plugin 7.29.3 installation
+
+`schema.json` describes the `memories` table of the PLUR1BUS memory plugin at tag `v7.29.3`
+(commit `242261c17b886685960251de58427f4a99c2107d`): column names, types and order, the
+`addColumns` list with its SQL defaults, the share and media columns, and the scalar indices.
+`sources` in that file names every plugin file (with git blob id and lines) the format was read
+from. No plugin code is part of this repository, and the plugin was not run.
+
+`tests/support/plugin_7293.rs` builds an installation from it at test time. Nothing binary is
+checked in; every value is invented.
+
+## Two layout forms
+
+| Form | How it arises | Columns | Nullability | Numbers in the plugin columns |
+| --- | --- | --- | --- | --- |
+| fresh | 7.29.3 creates the table from its seed row | 85 in seed order, the 16 newer ones in between | all nullable | `Float64` |
+| migrated | a table with the 69 baseline columns, then opened by 7.29.3 | 69, then the 16 appended in `addColumns` order | appended ones not nullable | `Int64` (SQL literal `0`) |
+
+A third form exists in the field and is not part of this fixture: a table old enough that
+`addColumns` also added some of the 69 baseline columns (for example `chunkGroupId` before
+7.12.70). The Rust engine refuses such a table today.
+
+## Content
+
+| Store | Form | Rows (physical / active / archived / superseded / deleted) |
+| --- | --- | --- |
+| `agent-alpha` (reminder, chunk group with `sourceMessageId`) | fresh | 8 / 5 / 1 / 1 / 1 |
+| `agent-beta` | migrated | 5 / 2 / 1 / 1 / 1 |
+| shared workspace pool | fresh | 2 / 1 / 0 / 0 / 1 |
+| shared user pool | migrated | 2 / 2 / 0 / 0 / 0 |
+
+Beside the stores: `_schema.json`, `_tombstones/` and `_proposals/` (siblings of the base path),
+`_neo/`, `_media/agent-alpha/`, `_semantic-lens/`, and one workspace with `memory/episodes/` and
+`.adaptive-learning/merge-proposals.jsonl`.
+
+## When the plugin moves on
+
+`schema.json` is a transcription, so a new plugin column goes unnoticed until someone compares.
+For a new plugin version, compare the seed row and the `addColumns` list of
+`engine/store/memory-db.js` with `columns` and `migrationAppend`, and update the pinned blob ids.
