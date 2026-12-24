@@ -589,3 +589,28 @@ fn unusable_inputs_are_refused_by_reason() {
     assert_eq!(exit, 1);
     assert_eq!(envelope["value"]["problems"][0]["status"], "no-store-found");
 }
+
+/// The origin columns the engine gave its own table are no plugin columns: recall reads the table.
+#[test]
+fn the_engines_own_origin_columns_are_told_from_a_plugins() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap().join("db");
+    let identity = serde_json::from_value(json!({
+        "provider":"local-transformers", "model":"fixture-space", "revision":"1",
+        "dimension":4, "normalization":"l2", "prefixScheme":"[]", "instruction":"",
+        "dtype":"float32", "tokenCap":null, "pooling":"mean", "artifacts":[]
+    }))
+    .unwrap();
+    drop(plur1bus_engine::store::Store::create_own(&base.join("agent"), &identity, 4).unwrap());
+    let (exit, envelope, stdout) = verify(&[&"--root", &base]);
+    assert_eq!(exit, 0, "{stdout}");
+    let found = store(&envelope, "agent:agent");
+    assert_eq!(found["status"], "ok", "{found}");
+    assert_eq!(found["columns"]["known"], 72);
+    assert_eq!(found["columns"]["plugin"], json!([]));
+    let own = json!(["sessionKey", "sensitivity", "sensitivitySource"]);
+    assert_eq!(found["columns"]["own"], own);
+    let human = envelope["human"].as_str().unwrap();
+    assert!(!human.contains("native recall refuses"), "{human}");
+    assert!(human.contains("origin of new cards recorded"), "{human}");
+}
