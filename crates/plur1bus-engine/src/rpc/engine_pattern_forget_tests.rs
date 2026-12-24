@@ -11,7 +11,7 @@ use crate::{
     neo::merged::Layout,
     ops::write::MutationStores,
     rpc::methods,
-    store::tombstone::TombstoneRegistry,
+    store::tombstone::{content_fingerprint, TombstoneRegistry},
     text::json::parse_json,
 };
 use std::{fs, path::PathBuf};
@@ -237,12 +237,16 @@ fn recall_judges_a_pattern_by_the_registry_of_its_agent() {
     assert!(f.recall().contains("SharedPattern"));
     let row = json!({"schemaVersion":1,"tombstoneId":uuid::Uuid::new_v4(),"memoryId":id(3),
         "canonicalOriginId":id(3),"agentId":"beta","scope":"agent-private",
-        "status":"committed","deletedAt":"2026-01-01T00:00:00.000Z"});
+        "status":"committed","deletedAt":"2026-01-01T00:00:00.000Z",
+        "contentFingerprint":content_fingerprint(card(3))});
     let registry = TombstoneRegistry::new(&f.base, "beta").unwrap();
     let path = registry
         .append(&parse_json(&row.to_string()).unwrap())
         .unwrap();
-    assert!(!f.recall().contains("SharedPattern"));
+    // The registry is sound: the cards still come, only the pattern of `beta` goes.
+    let after = f.recall();
+    assert!(after.contains(card(1)), "{after}");
+    assert!(!after.contains("SharedPattern"), "{after}");
     fs::write(path, "not a registry line\n").unwrap();
     let damaged = f.recall_result();
     assert_eq!(damaged["degraded"]["reason"], "error", "{damaged}");
