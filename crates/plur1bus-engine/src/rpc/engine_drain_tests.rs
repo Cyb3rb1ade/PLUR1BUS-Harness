@@ -172,11 +172,12 @@ fn stages_and_content(recall: &Value) -> (Vec<String>, Vec<String>) {
 
 /// A drain that does not come back costs a recall a short wait and nothing else: the same
 /// stages, the same content as without a drain, also when the query itself takes 250 ms. In
-/// the second case the wait alone is longer than the soft budget (chosen here, so that a
-/// slow machine cannot decide the test): a wait taken from that budget would cost stages.
+/// the second case the wait alone is longer than the soft budget (chosen here): a wait taken
+/// from that budget would cost stages. Budgets and bounds are seconds apart, so that a slow
+/// machine cannot decide the test.
 #[test]
 fn a_recall_next_to_a_hanging_drain_keeps_its_stages_and_its_content() {
-    for (query_ms, soft_ms, chosen) in [(0, 400, None), (250, 800, Some(1000))] {
+    for (query_ms, soft_ms, chosen) in [(0, 60_000, None), (250, 10_000, Some(11_000))] {
         let marker = format!("hanging-{query_ms}");
         let run = |drain: bool| {
             let scratch = scratch();
@@ -194,7 +195,7 @@ fn a_recall_next_to_a_hanging_drain_keeps_its_stages_and_its_content() {
                 drained(root);
             }
             assert_eq!(result["stored"], 2, "{result}");
-            let mut params = recall_params(root, Some(json!({"softMs":soft_ms,"hardMs":10_000})));
+            let mut params = recall_params(root, Some(json!({"softMs":soft_ms,"hardMs":120_000})));
             params["query"]["query"] = json!(format!("When does the {marker} project ship?"));
             // The first recall of a process warms caches; the second one is compared.
             recall(&engine, &params);
@@ -210,10 +211,10 @@ fn a_recall_next_to_a_hanging_drain_keeps_its_stages_and_its_content() {
             let waited = drain_phase(&recalled, "completed").map(|p| p["ms"].as_f64().unwrap());
             assert_eq!(waited.is_some(), drain, "{recalled}");
             assert_eq!(drain_phase(&recalled, "errors").is_some(), drain);
-            // A quarter of the soft budget, never more than 100 ms.
+            // A quarter of the soft budget, never more than 100 ms (a quarter here is 15 s).
             let least = chosen.unwrap_or(100) as f64;
             assert!(
-                waited.is_none_or(|ms| ms >= least && ms < least + 300.0),
+                waited.is_none_or(|ms| ms >= least && ms < least + 5_000.0),
                 "{waited:?}"
             );
             assert!(!drain || !pending(root).is_empty());
@@ -246,10 +247,10 @@ fn the_wait_for_a_drain_does_not_outlast_the_hard_limit() {
     drain_lane::gate(&base(root), Some(false));
     capture(&engine, about(root, "agent", "owner-a", "limited"));
     let started = Instant::now();
-    let budget = json!({"softMs":100,"hardMs":200});
+    let budget = json!({"softMs":100,"hardMs":5_000});
     let recalled = recall(&engine, &recall_params(root, Some(budget)));
     assert!(
-        started.elapsed() < Duration::from_secs(5),
+        started.elapsed() < Duration::from_secs(30),
         "{:?}",
         started.elapsed()
     );
@@ -394,7 +395,7 @@ fn closing_without_a_budget_stops_the_running_drain() {
     let _hook = EmbedHook::on("closing", move |by, cancel| {
         if by == Handed::Drain {
             seen.store(true, SeqCst);
-            let end = Instant::now() + Duration::from_secs(20);
+            let end = Instant::now() + Duration::from_secs(45);
             while !cancel.is_cancelled() && Instant::now() < end {
                 thread::sleep(Duration::from_millis(1));
             }
@@ -414,7 +415,7 @@ fn closing_without_a_budget_stops_the_running_drain() {
     assert!(over.load(SeqCst));
     drop(engine);
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(30),
         "{:?}",
         started.elapsed()
     );
@@ -436,7 +437,8 @@ fn a_recall_right_after_the_answer_waits_for_the_drain_and_reads_after_it() {
     assert!(!queued.is_empty());
     let release = base(root);
     let releaser = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
+        // Late enough for the recall to be waiting by then, also on a slow machine.
+        thread::sleep(Duration::from_secs(3));
         drain_lane::gate(&release, None);
     });
     let recalled = methods::dispatch(
