@@ -708,6 +708,43 @@ fn an_id_shared_by_two_owners_is_not_used_again() {
     assert_ne!(added["id"], foreign["id"]);
 }
 
+/// Rows without an owner, as the Node plugin writes them, belong to nobody here. They are not
+/// adopted and not changed, and the message is stored all the same, for each person.
+#[test]
+fn rows_without_an_owner_are_neither_adopted_nor_in_the_way() {
+    let f = setup();
+    f.journal
+        .record(&f.turn, &f.context, &Cancel::never())
+        .unwrap();
+    for name in SOURCES {
+        let old: String = rows(&f.directory, name)
+            .into_iter()
+            .map(|mut row| {
+                for key in ["ownerUserId", "workspaceIdentity", "scope"] {
+                    for part in ["visibility", "origin"] {
+                        row[part].as_object_mut().unwrap().remove(key);
+                    }
+                    row.as_object_mut().unwrap().remove(key);
+                }
+                format!("{row}\n")
+            })
+            .collect();
+        assert!(!old.contains("ownerUserId"), "{name}");
+        fs::write(f.directory.join(name), old).unwrap();
+    }
+    let (other, context) = second(&f);
+    for (turn, context) in [(&other, &context), (&f.turn, &f.context)] {
+        let before = journals(&f.directory);
+        let result = f.journal.record(turn, context, &Cancel::never()).unwrap();
+        assert_eq!(counts(&result), (5, 5, 2, 2, 12));
+        assert_own_rows(&f, &before, context);
+        let after = journals(&f.directory);
+        let again = f.journal.record(turn, context, &Cancel::never()).unwrap();
+        assert_eq!(counts(&again), (0, 0, 0, 0, 0));
+        assert_eq!(journals(&f.directory), after);
+    }
+}
+
 /// The first person's rows can go away between two attempts of the second one. The second
 /// attempt still finds the rows of the first attempt.
 #[test]

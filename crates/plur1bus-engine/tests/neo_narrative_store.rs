@@ -211,12 +211,14 @@ fn continuation_uses_saved_prefixes_and_handles_only_the_proven_split_pair() {
     assert_eq!(episodes[1]["revision"], 1);
 }
 
-/// The first turn row belongs to somebody else from now on, with a text of theirs.
-fn first_row_becomes_foreign(f: &Fixture) -> Value {
+/// The first turn row belongs to somebody else from now on.
+fn first_row_becomes_foreign(f: &Fixture, text: Option<&str>) -> Value {
     let source = f.directory.join("turn-journal.jsonl");
     let mut entries = rows(&f.directory, "turn-journal.jsonl");
     entries[0]["ownerUserId"] = json!("foreign-owner");
-    entries[0]["content"] = json!("Foreign synthetic secret");
+    if let Some(text) = text {
+        entries[0]["content"] = json!(text);
+    }
     let text: String = entries.iter().map(|v| v.to_string() + "\n").collect();
     fs::write(source, text).unwrap();
     entries.remove(0)
@@ -237,7 +239,8 @@ fn a_foreign_actual_source_is_refused_before_provider_disclosure() {
         model.calls.lock().unwrap().len(),
         rows(&f.directory, "episodes.jsonl"),
     );
-    first_row_becomes_foreign(&f);
+    // Only the owner differs, so nothing but the owner can be the reason.
+    first_row_becomes_foreign(&f, None);
     f.turn.messages = all;
     assert!(f
         .journal
@@ -257,7 +260,7 @@ fn a_foreign_row_under_the_same_id_is_never_shown_to_the_provider() {
     f.journal
         .record(&f.turn, &f.context, &Cancel::never())
         .unwrap();
-    let foreign = first_row_becomes_foreign(&f);
+    let foreign = first_row_becomes_foreign(&f, Some("Foreign synthetic secret"));
     f.journal
         .process(&f.turn, &f.context, &Cancel::never())
         .unwrap();
