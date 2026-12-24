@@ -514,6 +514,15 @@ OpenClaw adapter, offers no engine model tools and passes no engine commands thr
 | `recall.eventLoopLagSnapshot` | A diagnostic of the Node event loop. |
 | `reactionNudge` | The default `"auto"` needs a host capability that the harness does not provide; an explicit `true` is not ported. |
 
+## The voice file in the agent's workspace
+
+Recall renders the managed block of `persona-voice.md` in the agent's workspace as the pinned plugin does, under the
+same `personaVoice.enabled`, `maxDirectiveChars` and `maxBullets` settings, and puts it before the learned profile of
+the private chat. A block describes how the agent speaks, so every chat gets its seed lines. The lines after the seed
+marker (without a marker: after the third bullet) are learned from replies and are rendered only in a proved private
+chat. A file that is missing, a link, larger than 128 KiB or otherwise unreadable is left out; recall goes on. The Rust
+engine never writes or seeds this file.
+
 ## Recall rendering and maintenance (RE-04/T5)
 
 T5 receives already selected rows through `SelectedRecallPipeline`; it does not depend on the

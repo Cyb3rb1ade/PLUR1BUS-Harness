@@ -696,8 +696,7 @@ fn retrieve(
     render.timezone = host_timezone();
     render.has_workspace = workspace.is_some();
     render.additions.persona =
-        crate::jobs::persona_evolve::read_voice(base, context, raw, &control.cancel)
-            .unwrap_or_default();
+        crate::jobs::persona_evolve::persona(base, workspace, context, raw, &control.cancel);
     if let Some(reminders) = &reminders {
         match crate::jobs::reminder_dispatch::recall_rows(
             reminders,
