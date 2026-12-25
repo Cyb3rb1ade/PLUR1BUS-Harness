@@ -1307,8 +1307,8 @@ pub enum BackupCmd {
     /// [experimental] Create a consistent, checksummed archive of this installation (needs a running core)
     ///
     /// The core stages the memory store through the engine's snapshot and every SQLite database through the SQLite
-    /// backup API; config, agents, skills, modules, extensions, catalog, the capture journal and the system-job ledger are
-    /// copied. The archive is private to the user. The secret store is never read: API keys stay in the OS keyring and
+    /// backup API; config, agents, skills, modules, extensions, catalog, the capture journal, the system-job ledger, the
+    /// private dream diaries and the record of what was forgotten are copied. The archive is private to the user. The secret store is never read: API keys stay in the OS keyring and
     /// `run/` (tokens) is never archived, and a webhook secret kept in `config.json` is replaced by a placeholder. The API
     /// account database (`state/api/accounts.db`) is excluded unless `--include-api-accounts` is supplied; including it
     /// archives password hashes, TOTP seeds and token hashes. Checksums detect corruption;
@@ -1328,7 +1328,7 @@ pub enum BackupCmd {
     /// [experimental] Check an archive: manifest, every entry against its SHA-256, nothing extra, nothing missing
     ///
     /// Exits 2 (`E_INVALID_PARAMS`) with a `reason` (archive-corrupt, truncated, manifest-invalid, unsupported-format, unexpected-entry,
-    /// checksum-mismatch, missing-entry) for an archive a restore would refuse.
+    /// checksum-mismatch, missing-entry, tombstones-damaged) for an archive a restore would refuse.
     Verify {
         /// the archive
         file: PathBuf,
@@ -1336,7 +1336,9 @@ pub enum BackupCmd {
     /// [experimental] Restore an archive into this home (stop the daemon or `core run` first)
     ///
     /// Verifies first, extracts into a staging directory, then swaps each unit in by rename. Whatever is replaced is kept in
-    /// `<home>/backups/pre-restore-<id>/`; a failure puts the old state back. Defaults to a read-only plan.
+    /// `<home>/backups/pre-restore-<id>/`; a failure puts the old state back. The record of what was forgotten is never
+    /// replaced: what the archive has on record is added to it, so nothing forgotten comes back. An archive of an earlier
+    /// version has no such record, and the command warns if this home has none either. Defaults to a read-only plan.
     /// Applying requires `--confirm` (`--yes` is an alias). `--force` never confirms a restore or breaks writer locks.
     /// Stop the daemon (`plur1bus daemon stop`) or the `core run` process first and start no core until the restore
     /// has finished: it refuses while a supervisor or a core answers or a legacy core still holds

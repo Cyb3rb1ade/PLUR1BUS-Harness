@@ -58,6 +58,48 @@ const TERMINAL: Chat = Chat {
 };
 const CHATS: [Chat; 4] = [DIRECT, GROUP, CHANNEL, TERMINAL];
 
+/// A Telegram group and two of its topics, as the adapter names them. They are one chat.
+const FORUM: Chat = Chat {
+    id: "-100777",
+    key: "agent:agent:telegram:group:-100777",
+    ..GROUP
+};
+const TOPIC: Chat = Chat {
+    id: "-100777:4",
+    key: "agent:agent:telegram:group:-100777:4",
+    ..GROUP
+};
+const OTHER_TOPIC: Chat = Chat {
+    id: "-100777:5",
+    key: "agent:agent:telegram:group:-100777:5",
+    ..GROUP
+};
+/// A topic with the same number in another group.
+const OTHER_FORUM: Chat = Chat {
+    id: "-100778:4",
+    key: "agent:agent:telegram:group:-100778:4",
+    ..GROUP
+};
+/// The direct chat with a Matrix bot, a thread in it, and the same room with another bot.
+const MATRIX: Chat = Chat {
+    channel: "matrix",
+    account: "@Bot:example.org:8448",
+    id: "!Room:example.org:8448",
+    kind: "direct",
+    key: "agent:agent:matrix:@bot%3aexample.org%3a8448:direct:!room:example.org:8448",
+    origin: "dm",
+};
+const MATRIX_THREAD: Chat = Chat {
+    id: "!Room:example.org:8448:$Event",
+    key: "agent:agent:matrix:@bot%3aexample.org%3a8448:direct:!room:example.org:8448:$event",
+    ..MATRIX
+};
+const OTHER_MATRIX_BOT: Chat = Chat {
+    account: "@Bot:example.org:844",
+    key: "agent:agent:matrix:@bot%3aexample.org%3a844:direct:!room:example.org:8448",
+    ..MATRIX
+};
+
 impl Chat {
     /// The same person says `messages` in this chat.
     fn turn(self, root: &Path, run: &str, messages: &Value) -> Value {
@@ -832,11 +874,17 @@ fn a_reminder_names_its_chat() {
 
 #[path = "engine_change_tests.rs"]
 mod changes;
+#[path = "engine_channel_tests.rs"]
+mod channels;
 #[path = "engine_duplicate_tests.rs"]
 mod duplicates;
+#[path = "engine_forecast_tests.rs"]
+mod forecasts;
 #[path = "engine_handover_tests.rs"]
 mod handover;
 #[path = "engine_learned_tests.rs"]
 mod learned;
 #[path = "engine_reminder_tests.rs"]
 mod reminders;
+#[path = "engine_system_tests.rs"]
+mod system;

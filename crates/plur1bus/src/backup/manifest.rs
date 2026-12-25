@@ -7,8 +7,9 @@ use super::BackupError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-pub const SCHEMA: &str = "plur1bus.backup/1";
-pub const FORMAT_MAJOR: u64 = 1;
+pub const SCHEMA: &str = "plur1bus.backup/2";
+/// The newest format. Format 1 is still read; it has neither of the units that [`is_new_in_2`] names.
+pub const FORMAT_MAJOR: u64 = 2;
 pub const MANIFEST_NAME: &str = "manifest.json";
 pub const DATA_PREFIX: &str = "data/";
 /// A manifest larger than this is refused unread: it is never legitimately big.
@@ -30,11 +31,17 @@ pub const FIXED_FILES: &[&str] = &[
     "state/memory/run-state.json",
     "state/memory/merge-proposals.jsonl",
 ];
-/// The engine's tombstone registry directory (`<dirname of the store>/_tombstones`, i.e. `state/_tombstones`). It is not
-/// part of any archive and no unit may be, or lie in, a directory of this name: the registry is the record of what was
-/// forgotten, and neither an old backup nor a crafted manifest may replace it (a store target of `state/_tombstones`
-/// would swap the registry for the archive's files and bring every forgotten memory back).
-pub const TOMBSTONE_DIR: &str = "_tombstones";
+/// The private dream diaries (`state/dream-diaries/<agent>/<person>/DREAMS.md`). An archive without them says nothing
+/// about them, so they are never `absent`: what a home has stays there.
+pub const DIARIES: &str = "state/dream-diaries";
+/// The engine's tombstone registry directory (`<dirname of the store>/_tombstones`, i.e. `state/_tombstones`): the record
+/// of what was forgotten. Every archive of format 2 has the one of its store ([`registry_target`]), and a restore only
+/// adds to the one that is there (`tombstones.rs`). No other unit may be, or lie in, a directory of this name: neither an
+/// old backup nor a crafted manifest may replace the record (a store target of `state/_tombstones` would swap it for the
+/// archive's files and bring every forgotten memory back).
+pub const TOMBSTONE_DIR: &str = super::forgotten::DIR;
+/// Its archive prefix.
+pub const REGISTRY: &str = "tombstones";
 /// First path segments never part of an archive (tokens and sockets, logs, the runtime, the models, the backups).
 const EXCLUDED_ROOTS: &[&str] = &["run", "logs", "runtime", "models", "backups"];
 /// Engine-staged units (their archive prefix is `memory/…`, `store`) the core produces; the rest the CLI copies.
@@ -266,7 +273,29 @@ pub fn store_target_allowed(store_target: &str) -> bool {
         && !FIXED_DIRS
             .iter()
             .chain(FIXED_FILES)
+            .chain(&[DIARIES])
             .any(|t| within(store_target, t) || within(t, store_target))
+}
+
+/// Where the tombstone registry of a store lies.
+pub fn registry_target(store_target: &str) -> String {
+    match store_target.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{TOMBSTONE_DIR}"),
+        None => TOMBSTONE_DIR.into(),
+    }
+}
+
+/// A unit that no archive of format 1 has.
+fn is_new_in_2(target: &str, store_target: &str) -> bool {
+    target == DIARIES || target == registry_target(store_target)
+}
+
+/// The agent whose tombstone registry this archive path is: that of the store, or one that an earlier configuration of
+/// the same tables left inside the store. `None` for every other file.
+pub fn registry_of(path: &str) -> Option<&str> {
+    let (dir, name) = path.rsplit_once('/')?;
+    let inside = dir.starts_with("store/") && dir.rsplit('/').next() == Some(TOMBSTONE_DIR);
+    super::forgotten::agent_of(name).filter(|_| inside || dir == REGISTRY)
 }
 
 /// The archive prefix a unit `target` maps to (a fixed, reversible mapping: a manifest's `archive` must equal it).
@@ -277,7 +306,11 @@ pub fn archive_prefix(target: &str, store_target: &str) -> String {
     if let Some(rest) = target.strip_prefix("state/memory/") {
         return format!("memory/{rest}");
     }
+    if target == registry_target(store_target) {
+        return REGISTRY.into();
+    }
     match target {
+        DIARIES => return "dream-diaries".into(),
         "state/journal" => return "journal".into(),
         "state/system-jobs" => return "system-jobs".into(),
         _ => {}
@@ -292,13 +325,16 @@ pub fn archive_prefix(target: &str, store_target: &str) -> String {
 
 /// The unit kind a `target` must have, or `None` when the allow-list does not contain it.
 pub fn target_kind(target: &str, store_target: &str) -> Option<Kind> {
+    if safe_rel(target) && target == registry_target(store_target) {
+        return Some(Kind::Dir);
+    }
     if !safe_rel(target) || excluded(target) {
         return None;
     }
     if target == store_target {
         return Some(Kind::Dir);
     }
-    if FIXED_DIRS.contains(&target) {
+    if FIXED_DIRS.contains(&target) || target == DIARIES {
         return Some(Kind::Dir);
     }
     if FIXED_FILES.contains(&target) {
@@ -308,6 +344,7 @@ pub fn target_kind(target: &str, store_target: &str) -> Option<Kind> {
     let inside_other = FIXED_DIRS
         .iter()
         .chain(FIXED_FILES)
+        .chain(&[DIARIES])
         .any(|t| within(target, t))
         || within(target, store_target);
     (is_sqlite_name(rest) && !inside_other).then_some(Kind::File)
@@ -326,6 +363,11 @@ fn is_plain_decimal(m: &str) -> bool {
 }
 
 impl Manifest {
+    /// Whether the archive says what was forgotten. One of format 1 does not.
+    pub fn has_registry(&self) -> bool {
+        self.units.iter().any(|u| u.archive == REGISTRY)
+    }
+
     /// Structural validation; every restore and verify runs it before touching a byte of data.
     pub fn validate(&self) -> Result<(), BackupError> {
         let bad = |d: String| Err(BackupError::new("manifest-invalid", d));
@@ -340,11 +382,16 @@ impl Manifest {
                 self.schema
             ));
         };
-        if major != FORMAT_MAJOR {
+        if !(1..=FORMAT_MAJOR).contains(&major) {
+            let newer = if major > FORMAT_MAJOR {
+                "; a newer plur1bus wrote it: update this one first"
+            } else {
+                ""
+            };
             return Err(BackupError::new(
                 "unsupported-format",
                 format!(
-                    "archive format {major} is not supported (this binary reads {FORMAT_MAJOR})"
+                    "archive format {major} is not supported (this binary reads 1 to {FORMAT_MAJOR}){newer}"
                 ),
             ));
         }
@@ -364,6 +411,9 @@ impl Manifest {
             if target_kind(&u.target, &self.store_target) != Some(u.kind) {
                 return bad(format!("unit target {:?} is not allowed", u.target));
             }
+            if major < 2 && is_new_in_2(&u.target, &self.store_target) {
+                return bad(format!("unit target {:?} is not in format 1", u.target));
+            }
             if u.archive != archive_prefix(&u.target, &self.store_target) {
                 return bad(format!(
                     "unit {:?} has an unexpected archive path",
@@ -374,6 +424,9 @@ impl Manifest {
                 return bad(format!("unit {:?} is listed twice", u.target));
             }
             prefixes.insert(u.archive.as_str(), u.kind);
+        }
+        if major >= 2 && !self.has_registry() {
+            return bad("the record of what was forgotten is missing".into());
         }
         for a in &self.absent {
             let known = FIXED_DIRS.contains(&a.as_str())
@@ -405,6 +458,9 @@ impl Manifest {
             });
             if !owned {
                 return bad(format!("file {:?} belongs to no unit", f.path));
+            }
+            if within(&f.path, REGISTRY) && registry_of(&f.path).is_none() {
+                return bad(format!("file {:?} is no tombstone registry", f.path));
             }
             if !seen.insert(f.path.as_str()) {
                 return bad(format!("file {:?} is listed twice", f.path));
@@ -445,6 +501,11 @@ mod tests {
                     target: "config.json".into(),
                     kind: Kind::File,
                 },
+                Unit {
+                    archive: "tombstones".into(),
+                    target: "state/_tombstones".into(),
+                    kind: Kind::Dir,
+                },
             ],
             absent: vec![],
             dirs: vec![],
@@ -470,9 +531,49 @@ mod tests {
         }
     }
 
+    /// The same of format 1, which knew neither a registry nor a diary.
+    fn format_1() -> Manifest {
+        let mut manifest = base();
+        manifest.schema = "plur1bus.backup/1".into();
+        manifest.units.pop();
+        manifest
+    }
+
     #[test]
     fn a_well_formed_manifest_validates() {
         base().validate().unwrap();
+        assert!(base().has_registry());
+        format_1().validate().unwrap();
+        assert!(!format_1().has_registry());
+    }
+
+    /// Without the registry a restore would bring back what was forgotten, and nobody would hear of it. And an archive
+    /// that has one is of the format that an earlier binary refuses as a whole.
+    #[test]
+    fn a_registry_and_format_2_go_together() {
+        let mut without = format_1();
+        without.schema = SCHEMA.into();
+        let refused = without.validate().unwrap_err();
+        assert!(refused.detail.contains("forgotten"), "{refused}");
+        let mut with = base();
+        with.schema = "plur1bus.backup/1".into();
+        assert!(with.validate().is_err());
+        let mut diaries = format_1();
+        diaries.units.push(Unit {
+            archive: "dream-diaries".into(),
+            target: DIARIES.into(),
+            kind: Kind::Dir,
+        });
+        assert!(diaries.validate().is_err());
+        diaries.schema = SCHEMA.into();
+        diaries.units.push(base().units.pop().unwrap());
+        diaries.validate().unwrap();
+        // An earlier binary knows neither as `absent`, and it would mean to move them aside.
+        for target in [DIARIES, "state/_tombstones"] {
+            let mut absent = format_1();
+            absent.absent.push(target.into());
+            assert!(absent.validate().is_err(), "{target}");
+        }
     }
 
     #[test]
@@ -511,7 +612,7 @@ mod tests {
 
     #[test]
     fn legacy_account_units_and_overlapping_store_manifests_remain_readable() {
-        let mut account = base();
+        let mut account = format_1();
         account.secrets.note = "legacy account-inclusive archive".into();
         account.units.push(Unit {
             archive: "sqlite/api/accounts.db".into(),
@@ -527,7 +628,7 @@ mod tests {
         account.validate().unwrap();
 
         // SH8 refuses this configuration only when creating; old archives keep their reader contract.
-        let mut overlapping = base();
+        let mut overlapping = format_1();
         overlapping.store_target = "state/api".into();
         overlapping.units[0].target = overlapping.store_target.clone();
         overlapping.validate().unwrap();
@@ -547,7 +648,7 @@ mod tests {
             manifest.secrets.note = format!("{SECRETS_NOTE}\n{suffix}");
             assert_eq!(manifest.validate().unwrap_err().reason, "manifest-invalid");
         }
-        let mut legacy = base();
+        let mut legacy = format_1();
         legacy.secrets.note = "the older archive has no redaction metadata".into();
         legacy.validate().expect("older manifests remain readable");
     }
@@ -598,8 +699,11 @@ mod tests {
             "backups/old",
             "state/core.lock",
             "state/backup-staging/x",
-            "state/_tombstones",
             "state/_tombstones/x.sqlite",
+            "data/_tombstones",
+            "_tombstones",
+            "state/dream-diaries/a",
+            "state/dream-diaries/x.sqlite",
             "state/lancedb/_tombstones",
             "elsewhere",
             "state/other.txt",
@@ -610,6 +714,15 @@ mod tests {
         }
         assert_eq!(target_kind("config.json", store), Some(Kind::File));
         assert_eq!(target_kind("agents", store), Some(Kind::Dir));
+        assert_eq!(target_kind("state/dream-diaries", store), Some(Kind::Dir));
+        // The registry of this store, wherever that is, and of no other.
+        assert_eq!(target_kind("state/_tombstones", store), Some(Kind::Dir));
+        assert_eq!(target_kind("state/_tombstones", "data/x/db"), None);
+        assert_eq!(
+            target_kind("data/x/_tombstones", "data/x/db"),
+            Some(Kind::Dir)
+        );
+        assert!(!store_target_allowed("state/dream-diaries/store"));
         assert_eq!(target_kind("state/app.sqlite", store), Some(Kind::File));
         assert_eq!(
             target_kind("state/journal/x.db", store),
@@ -640,6 +753,8 @@ mod tests {
         assert_eq!(archive_prefix("state/journal", s), "journal");
         assert_eq!(archive_prefix("state/a/b.sqlite", s), "sqlite/a/b.sqlite");
         assert_eq!(archive_prefix("agents", s), "agents");
+        assert_eq!(archive_prefix("state/_tombstones", s), "tombstones");
+        assert_eq!(archive_prefix("state/dream-diaries", s), "dream-diaries");
     }
 
     #[test]
@@ -648,8 +763,10 @@ mod tests {
         m.secrets.included = true;
         assert_eq!(m.validate().unwrap_err().reason, "manifest-invalid");
         let mut m = base();
-        m.schema = "plur1bus.backup/2".into();
-        assert_eq!(m.validate().unwrap_err().reason, "unsupported-format");
+        m.schema = "plur1bus.backup/3".into();
+        let refused = m.validate().unwrap_err();
+        assert_eq!(refused.reason, "unsupported-format");
+        assert!(refused.detail.contains("update this one first"));
         let mut m = base();
         m.units[1].target = "run/core.token".into();
         assert_eq!(m.validate().unwrap_err().reason, "manifest-invalid");

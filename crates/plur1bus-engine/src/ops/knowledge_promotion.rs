@@ -13,8 +13,9 @@ use crate::jobs::authority::JobAuthority;
 use crate::{
     context::RequestContext,
     contract::{
-        AgentContext, Cancel, EngineError, MemoryOpErrorCode, MemoryPromotionResult, Principal,
-        StoreError,
+        AgentContext, Cancel, EngineError, MemoryOpErrorCode, MemoryPromotionReason,
+        MemoryPromotionResult, MemoryPromotionResultItemsItem,
+        MemoryPromotionResultItemsItemOutcome, Principal, StoreError,
     },
     neo::capture_journal::CaptureJournal,
     recall::acl::AclSubject,
@@ -71,6 +72,18 @@ impl NativePromotion {
     ) -> Result<MemoryPromotionResult, EngineError> {
         self.run_checked(ids, (principal, agent), cancel, &|| Ok(()), None, None)
     }
+    /// Publish the cards the system chose into the file of the person the host proved, where the
+    /// scheduled run writes too: same file, same markers, same locks and same daily budget (RS2-7g). A card
+    /// that is not certainly this person's stays out and is reported.
+    pub(crate) fn run_for_person(
+        &self,
+        ids: &[String],
+        person: &JobAuthority,
+        cancel: &Cancel,
+    ) -> Result<MemoryPromotionResult, EngineError> {
+        let check = || person.check(cancel);
+        self.run_checked(ids, person.caller(), cancel, &check, None, Some(person))
+    }
     fn run_checked(
         &self,
         ids: &[String],
@@ -113,6 +126,16 @@ impl NativePromotion {
             |_| Err(StoreError::Corrupt.into()),
             || Ok(()),
         )?;
+        if scheduled.is_none() && for_a_person(ctx.origin_wire(), &raw) {
+            // Nobody proved whose cards these are.
+            let mut result = preflight.result;
+            for item in &mut result.items {
+                if item.reason != MemoryPromotionReason::Disabled {
+                    unproved(item);
+                }
+            }
+            return Ok(result);
+        }
         let path = self
             .reader
             .context
@@ -256,6 +279,16 @@ impl NativePromotion {
                             .is_none_or(|(key, budget)| budget.allow(key, digest))
                     },
                 )?;
+                if scheduled.is_some() {
+                    for (item, snapshot) in planned.result.items.iter_mut().zip(&snapshots) {
+                        let theirs = |record: &Record| exact_private(&record.row, ctx);
+                        if snapshot.visible
+                            && !snapshot.raw.as_ref().is_some_and(|(_, r)| theirs(r))
+                        {
+                            unproved(item);
+                        }
+                    }
+                }
                 if let Some(queue) = &planned.queue {
                     check_promotion_cleanup(queue_text, queue, ctx.agent_id.as_str(), ids, cancel)?;
                     // A not-found result hides ACL denials as well as absent sources. Neither
@@ -420,6 +453,21 @@ impl NativePromotion {
             visible: false,
         })
     }
+}
+
+/// Whether a promotion asked for by `origin` goes to the file of a person instead of the workspace.
+///
+/// The one in the workspace can be opened with the file tools in every chat, past the check of recall. Of
+/// the switches of the origin check the one of recall counts: recall is what reads the promoted copy.
+pub(crate) fn for_a_person(origin: &str, config: &serde_json::Value) -> bool {
+    origin == "system" && crate::recall::origin::recall_is_active(config)
+}
+
+/// Leave a card out of which it is not proved that it is the person's, and say so.
+fn unproved(item: &mut MemoryPromotionResultItemsItem) {
+    item.outcome = MemoryPromotionResultItemsItemOutcome::Skipped;
+    item.reason = MemoryPromotionReason::ScopeNotPublishable;
+    crate::rpc::diagnostics::degraded("knowledge", "card-without-proved-person");
 }
 
 fn check_authority(

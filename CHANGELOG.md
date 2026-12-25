@@ -192,6 +192,11 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **What was forgotten stays forgotten on a new computer.** `backup create` now archives the record of what was forgotten
+  and the private dream diaries. `backup restore` never replaces that record, it adds what is missing. The archive format
+  is `plur1bus.backup/2`; older archives can still be restored, with a warning if neither they nor the home know what was
+  forgotten. An older `plur1bus` refuses new archives (`unsupported-format`): update it first. A damaged record refuses
+  `create`, `verify` and `restore` with the new reason `tombstones-damaged` (`docs/ops/backup-restore.md`).
 - `daemon stop` no longer answers "not running" for a supervisor that does not answer. It asks again until the stop
   budget is over, then fails with `E_LOCKED` (exit 3, `supervisor-unresponsive`). `uninstall` removes nothing,
   `service uninstall` and `update` change nothing in that case; an update rollback waits until the daemon has stopped.

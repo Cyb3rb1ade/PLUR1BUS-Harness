@@ -148,7 +148,7 @@ fn add_account_unit(f: &mut Fixture, bytes: &[u8]) -> usize {
 }
 
 const TOMBSTONE_LINE: &str =
-    "{\"schemaVersion\":1,\"status\":\"committed\",\"memoryId\":\"forgotten-after-backup\"}\n";
+    "{\"schemaVersion\":1,\"status\":\"committed\",\"agentId\":\"bernd\",\"scope\":\"agent-private\",\"memoryId\":\"f0f0f0f0-0000-4000-8000-00000000000a\",\"contentFingerprint\":\"0000000000000000000000000000000000000000000000000000000000000000\"}\n";
 
 /// The live installation the restore replaces; `run/` and `logs/` must never be touched.
 fn old_home(home: &Path) {
@@ -161,7 +161,7 @@ fn old_home(home: &Path) {
     w("state/lancedb/table.lance", "old-store");
     w("state/lancedb/extra-new-table", "post-backup data");
     w("state/memory/run-state.json", "old run-state");
-    // The engine's registry of what was forgotten (`<dirname of the store>/_tombstones`): not part of any backup.
+    // The engine's registry of what was forgotten (`<dirname of the store>/_tombstones`): a restore only adds to it.
     w("state/_tombstones/bernd.jsonl", TOMBSTONE_LINE);
     w("agents/bernd/persona.md", "old persona");
     w("agents/anna/persona.md", "created after the backup");
@@ -355,7 +355,7 @@ fn refused() -> Vec<Refusal> {
             "a newer archive format",
             Box::new(|a: &Path| {
                 let mut f = fixture();
-                f.manifest["schema"] = json!("plur1bus.backup/2");
+                f.manifest["schema"] = json!("plur1bus.backup/3");
                 build(a, &f);
             }),
         ),
@@ -760,6 +760,88 @@ fn a_restore_keeps_the_tombstone_registry_and_leaves_a_marker_for_the_next_core_
     assert!(
         !pre.join("state/.restore-reapply-tombstones").exists(),
         "the marker belongs to the restored state, not to the displaced one"
+    );
+}
+
+/// An archive of an earlier version does not say what was forgotten. That is told, unless the home itself knows.
+#[test]
+fn an_old_archive_warns_where_nothing_is_on_record() {
+    let (_d, home, a) = setup();
+    build(&a, &fixture());
+    let warning = "does not say what was forgotten";
+    for confirm in ["--dry-run", "--yes"] {
+        let out = cli(&home)
+            .args(["backup", "restore", confirm])
+            .arg(&a)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains(warning) && said.contains("can come back"));
+    }
+    old_home(&home);
+    let out = restore_with(&home, &a, &[]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(warning));
+}
+
+/// The archive of [`fixture`] with a record of what was forgotten.
+fn with_record(target: &str, name: &str, text: &str) -> Fixture {
+    let mut f = fixture();
+    let path = format!("tombstones/{name}");
+    let unit = json!({ "archive": "tombstones", "target": target, "kind": "dir" });
+    f.manifest["schema"] = json!("plur1bus.backup/2");
+    f.manifest["units"].as_array_mut().unwrap().push(unit);
+    let file = json!({ "path": path, "bytes": text.len(), "sha256": sha(text.as_bytes()) });
+    f.manifest["files"].as_array_mut().unwrap().push(file);
+    f.files.push((path, text.as_bytes().to_vec()));
+    f
+}
+
+/// The record in an archive is added to that of the home. An archive that claims to have one and does not, or that
+/// brings one in the wrong place, is refused.
+#[test]
+fn a_record_of_what_was_forgotten_is_added_and_never_replaced() {
+    let (_d, home, a) = setup();
+    old_home(&home);
+    let theirs = TOMBSTONE_LINE.replace("f0f0f0f0", "a0a0a0a0");
+    let with = with_record;
+    let before = tree(&home);
+    let mut in_1 = with("state/_tombstones", "bernd.jsonl", &theirs);
+    in_1.manifest["schema"] = json!("plur1bus.backup/1");
+    for (f, reason) in [
+        (
+            with("state/x/_tombstones", "bernd.jsonl", &theirs),
+            "manifest-invalid",
+        ),
+        (
+            with("state/_tombstones", "bernd.txt", &theirs),
+            "manifest-invalid",
+        ),
+        (
+            with("state/_tombstones", "x/bernd.jsonl", &theirs),
+            "manifest-invalid",
+        ),
+        (in_1, "manifest-invalid"),
+        (
+            with("state/_tombstones", "bernd.jsonl", "{}\n"),
+            "tombstones-damaged",
+        ),
+    ] {
+        build(&a, &f);
+        for args in [&["backup", "verify"][..], &["backup", "restore", "--yes"]] {
+            let out = cli(&home).args(args).arg(&a).output().unwrap();
+            assert_eq!(doc(&out)["reason"], reason, "{out:?}");
+        }
+        assert_eq!(tree(&home), before);
+    }
+    build(&a, &with("state/_tombstones", "bernd.jsonl", &theirs));
+    let out = restore_with(&home, &a, &[]);
+    let units = doc(&out)["units"].as_array().unwrap().clone();
+    let unit = json!({ "target": "state/_tombstones", "kind": "dir", "action": "merge" });
+    assert!(units.contains(&unit), "{units:?}");
+    assert_eq!(
+        fs::read_to_string(home.join("state/_tombstones/bernd.jsonl")).unwrap(),
+        format!("{TOMBSTONE_LINE}{theirs}")
     );
 }
 
@@ -1932,6 +2014,38 @@ mod crash {
             }
             let latest = fresh_after_repeat(&home, pre.as_deref());
             assert!(latest.is_dir(), "{at}");
+        }
+    }
+
+    /// Before the first unit of the archive is there, so is its record of what was forgotten: at no moment does the
+    /// home have the one without the other. The repeat adds nothing twice.
+    #[test]
+    fn a_sigkill_never_leaves_the_data_without_the_record() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("b.tar.gz");
+        let theirs = TOMBSTONE_LINE.replace("f0f0f0f0", "a0a0a0a0");
+        let both = format!("{TOMBSTONE_LINE}{theirs}");
+        build(
+            &archive,
+            &with_record("state/_tombstones", "bernd.jsonl", &theirs),
+        );
+        for (at, record) in [
+            ("marker", TOMBSTONE_LINE),
+            ("forgotten", &both),
+            ("swap:0", &both),
+            ("done", &both),
+        ] {
+            let home = root.path().join(at.replace(':', "-"));
+            fs::create_dir_all(&home).unwrap();
+            old_home(&home);
+            let checkpoint = root.path().join("checkpoint");
+            let _ = fs::remove_file(&checkpoint);
+            kill(hold(&home, &archive, &checkpoint, at), at);
+            let now = || fs::read_to_string(home.join("state/_tombstones/bernd.jsonl")).unwrap();
+            assert_eq!(now(), record, "{at}");
+            assert!(home.join(MARKER).exists(), "{at}");
+            restore_with(&home, &archive, &[]);
+            assert_eq!(now(), both, "{at}");
         }
     }
 

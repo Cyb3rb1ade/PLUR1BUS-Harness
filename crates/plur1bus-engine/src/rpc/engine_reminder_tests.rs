@@ -285,6 +285,54 @@ fn only_an_unchanged_reminder_is_noted_as_shown() {
     assert_eq!(reminders(root).remove(0).reminder_status, "acknowledged");
 }
 
+/// The same for one made in a thread of a direct chat: it comes up in the whole chat and in no other,
+/// also not in one whose id only begins alike.
+#[test]
+fn a_reminder_without_a_person_from_a_thread_comes_up_in_its_chat() {
+    let telegram = |id: &'static str| Chat {
+        account: "4711",
+        id,
+        ..DIRECT
+    };
+    let room = |id: &'static str| Chat { id, ..MATRIX };
+    for (made, same, others) in [
+        (
+            telegram("99:7"),
+            [telegram("99"), telegram("99:8")],
+            vec![telegram("990"), telegram("99:garden"), telegram("9")],
+        ),
+        (
+            telegram("99"),
+            [telegram("99"), telegram("99:8")],
+            vec![telegram("990:8"), telegram("99:8:8")],
+        ),
+        // The key of this chat begins with the key of the room without a server.
+        (
+            MATRIX_THREAD,
+            [MATRIX, room("!Room:example.org:8448:$Other")],
+            vec![room("!Room"), room("!Room:example.org"), OTHER_MATRIX_BOT],
+        ),
+    ] {
+        for own in same {
+            let scratch = scratch();
+            let root = scratch.path();
+            let (host, engine) = setup(root, "active");
+            say(&engine, root, Me, made, "run");
+            drop(engine);
+            unname(root, true);
+            let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+            wait_until_due(&host);
+            for other in &others {
+                assert!(
+                    !reminded(&engine, root, Me, *other),
+                    "{made:?} in {other:?}"
+                );
+            }
+            assert!(reminded(&engine, root, Me, own), "{made:?} in {own:?}");
+        }
+    }
+}
+
 /// A reminder of an earlier version names no person. If it says in which direct chat it was made, it comes
 /// up there, as only one person has that chat. If not, it is shown to nobody, stays and is counted.
 #[test]

@@ -428,11 +428,12 @@ impl NativeSlot {
         request: &MemoryPromoteRequest,
         principal: &Principal,
         agent: &AgentContext,
+        person: Option<&crate::jobs::authority::JobAuthority>,
     ) -> Result<MemoryPromotionResult, EngineError> {
         let budget = self.budget();
         match self.facade(principal, agent, Admits::UserOrSystem)? {
             Facade::Journaled(native) | Facade::Refused(native) => {
-                native.promote_with_cancel(request, principal, agent, &budget)
+                native.promote_for(request, principal, agent, person, &budget)
             }
             Facade::NeoOff(native) => native.promote_neo_off(request, principal, agent, &budget),
         }

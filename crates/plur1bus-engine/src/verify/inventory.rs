@@ -214,6 +214,15 @@ pub(crate) fn agent_tables(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The directory of every table shared with a workspace or a person below `root`.
+pub(crate) fn shared_tables(root: &Path) -> Vec<PathBuf> {
+    let found = partitions(root).into_iter();
+    found
+        .filter(|table| table.kind != "agent")
+        .map(|table| table.path)
+        .collect()
+}
+
 #[derive(Default)]
 struct Size {
     files: u64,

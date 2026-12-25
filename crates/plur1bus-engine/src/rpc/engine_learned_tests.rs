@@ -8,7 +8,7 @@ use crate::{
     contract::{AgentContext, LlmResult, Principal},
     jobs::{authority::JobAuthority, llm::CompleteFor},
     neo::merged::Layout,
-    recall::knowledge::private_key,
+    recall::{knowledge::private_key, origin::RowOrigin},
     rpc::diagnostics::reported,
 };
 use std::{path::PathBuf, time::Instant};
@@ -317,6 +317,30 @@ fn a_neo_turn_names_its_chat() {
                 json!({"origin":"user","background":false,"runId":"run","chatKind":chat.kind,"chatKey":chat.key}),
                 "{chat:?}"
             );
+        }
+    }
+}
+
+/// A Neo turn from a topic keeps what the adapter wrote, and whoever reads it finds the chat of the group.
+#[test]
+fn a_neo_turn_from_a_topic_names_the_group() {
+    let read = |key: &str| RowOrigin::new(key, "");
+    for (made, same, other) in [
+        (TOPIC, [FORUM, OTHER_TOPIC], OTHER_FORUM),
+        (MATRIX_THREAD, [MATRIX, MATRIX_THREAD], OTHER_MATRIX_BOT),
+    ] {
+        let f = Fixture::new("shadow", &json!({}));
+        let turn = made.turn(f.root(), "run", &Value::Null);
+        capture(&f.engine, serde_json::from_value(turn).unwrap());
+        let turns = f.turns();
+        assert_eq!(turns.len(), 2, "{made:?}");
+        for row in turns {
+            let key = row["captureContext"]["chatKey"].as_str().unwrap();
+            assert_eq!(key, made.key);
+            for chat in same {
+                assert!(read(key).same_chat(&read(chat.key)), "{chat:?}");
+            }
+            assert!(!read(key).same_chat(&read(other.key)), "{other:?}");
         }
     }
 }

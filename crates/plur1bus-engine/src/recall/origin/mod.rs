@@ -12,8 +12,10 @@
 //! column, not a transport's text, grants a right or proves an owner. No model is called.
 //! Confidentiality levels live in `sensitivity` (RS2-2).
 
+mod channels;
 mod chat;
 mod filter;
+pub(crate) mod forecast;
 mod relation;
 pub mod sensitivity;
 mod stamp;
@@ -25,6 +27,7 @@ pub use filter::OriginFilter;
 pub(crate) use filter::{
     is_foreign, places, recall_is_active, Batch, Ranked, Refused, RequestTables, Surface,
 };
+pub use forecast::forecast;
 pub(crate) use relation::elsewhere;
 pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
 pub use stamp::CardOrigin;
@@ -39,3 +42,7 @@ mod tests;
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "a broken fixture stops the test")]
 mod stamp_tests;
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a key of the wrong form stops the test")]
+mod channel_tests;

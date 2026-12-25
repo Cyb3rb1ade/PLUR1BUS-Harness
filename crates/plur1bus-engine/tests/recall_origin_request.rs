@@ -82,6 +82,7 @@ fn a_proved_group_request_ignores_the_bot_account() {
 
 #[test]
 fn the_raw_chat_kind_keeps_a_channel_apart_from_a_group() {
+    // `c-77` is no id Discord gives, so nothing says that it names one chat only (RS2-12a).
     let channel = proved("discord", "bot", "c-77", "channel");
     assert_eq!(channel.kind(), ChatKind::Channel);
     assert_eq!(channel.as_str(), "discord:channel:c-77");
@@ -141,21 +142,28 @@ fn an_unproved_or_unusable_request_names_no_chat() {
 
 /// V3: what the Core sends as `chat.id` is the adapter's `chatId`. These are the forms of
 /// `packages/channels-*/src/channel.ts`. Equality with a plugin peer holds only where the
-/// text is the same; a thread suffix of the adapter stays part of the id and never matches the
-/// chat it belongs to. That errs towards foreign, never towards the same chat.
+/// text is the same, apart from the thread suffix of the adapter: since RS2-12a it is read as the
+/// chat it belongs to, where it has exactly the form the adapter writes. Any other suffix stays part
+/// of the id and errs towards foreign.
 #[test]
-fn an_adapter_thread_suffix_in_the_chat_id_does_not_match_its_parent_chat() {
+fn an_adapter_thread_suffix_in_the_chat_id_matches_its_parent_chat_only() {
     // Telegram forum topic: `<chat>:<message_thread_id>`.
     let topic = proved("telegram", "default", "-1001234567:77", "group");
-    assert_eq!(rel(PLUGIN_GROUP, "group", &topic), Relation::OtherGroup);
+    assert_eq!(rel(PLUGIN_GROUP, "group", &topic), Relation::SameChat);
     let plain = proved("telegram", "default", "-1001234567", "group");
     assert_eq!(rel(PLUGIN_GROUP, "group", &plain), Relation::SameChat);
+    for other in ["-1001234568:77", "-1001234567:x", "-1001234567:77:1"] {
+        let other = proved("telegram", "default", other, "group");
+        assert_eq!(rel(PLUGIN_GROUP, "group", &other), Relation::OtherGroup);
+    }
     // Slack thread: `<channel>:<thread_ts>`.
+    let slack = "agent:main:slack:bot:group:c0123abcd";
     let thread = proved("slack", "bot", "C0123ABCD:1700000000.000100", "group");
-    assert_eq!(
-        rel("agent:main:slack:bot:group:c0123abcd", "group", &thread),
-        Relation::OtherGroup
-    );
+    assert_eq!(rel(slack, "group", &thread), Relation::SameChat);
+    for other in ["C0123ABCE:1700000000.000100", "C0123ABCD:1700000000"] {
+        let other = proved("slack", "bot", other, "group");
+        assert_eq!(rel(slack, "group", &other), Relation::OtherGroup);
+    }
     // Discord direct chats are a DM channel id in the Harness; a plugin peer is another text.
     let dm = proved("discord", "123456789", "998877", "direct");
     assert_eq!(

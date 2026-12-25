@@ -310,6 +310,27 @@ fn two_agents_in_one_group_settle_a_proposal() {
     }
 }
 
+/// What was suggested in one topic of a group is decided in any other: whoever is in the group reads
+/// both. In another group nobody knows of it.
+#[test]
+fn a_proposal_from_a_topic_is_settled_in_the_whole_group() {
+    for chat in [OTHER_TOPIC, FORUM] {
+        let (scratch, engine) = setup(&json!({"mode":"active"}));
+        let root = scratch.path();
+        let card = say(root, &engine, TOPIC, SAID);
+        let copy = share(root, &engine, chat, &card, "user");
+        let id = propose(&engine, root, TOPIC, &copy).unwrap();
+        let file = fs::read_to_string(proposal_file(root, &id)).unwrap();
+        assert!(file.contains("telegram:group:-100777:4\""), "{file}");
+        assert_eq!(listed(&engine, root, OTHER_FORUM), Vec::<Value>::new());
+        let missing = resolve(&engine, root, OTHER_FORUM, "accept", MISSING);
+        assert_eq!(resolve(&engine, root, OTHER_FORUM, "accept", &id), missing);
+        assert_eq!(listed(&engine, root, chat).len(), 1, "{chat:?}");
+        let done = resolve(&engine, root, chat, "accept", &id);
+        assert!(done.is_ok(), "{chat:?}: {done:?}");
+    }
+}
+
 /// As it is until the owner decides whether the direct chats of one person are one (`one_chat`): in
 /// `active` an agent cannot suggest anything from its own direct chat with the person, and what was
 /// suggested in one chat cannot be decided in another.

@@ -323,6 +323,7 @@ export const SYSTEM_SUITES = [
   ["modules.test.ts", "P4-10", "named in the P4-10 PR"], ["oauth.test.ts", "P4-80b", ""], ["portable-backup.test.ts", "P4-51", ""],
   ["reconnect.test.ts", "P4-10", "named in the P4-10 PR"], ["redaction-everywhere.test.ts", "P4-20", "named in the P4-10 PR"], ["reembed.test.ts", "P4-51", ""],
   ["rust-job-ownership.test.ts", "P4-51", "RY-B exercises the native engine store and host authority"],
+  ["rust-dream-promotion.test.ts", "P4-51", "RS2-7g: where a dream promotes to, over the real processes"],
   ["move-node-to-rust.test.ts", "P4-51", "one installation started on the Node engine and then on the native one"],
   ["secrets.test.ts", "P4-20", ""], ["install-scripts.test.ts", "—", "installer scripts; starts no core"], ["setup.test.ts", "—", "CLI setup; runs against whichever core `core run` starts"], ["sessions.test.ts", "P4-40", ""], ["turn-pipeline.test.ts", "P4-43", ""], ["two-session-recall.test.ts", "P4-40", ""],
 ];

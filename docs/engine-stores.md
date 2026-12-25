@@ -2169,7 +2169,7 @@ entry again. The narrative is still in `dream-diary.jsonl`, like the messages in
   stays. An entry that somebody changed stays as it is (`changed-entries-kept`).
 - **When.** `forget` does it after its `committed` line, for one second at most, and stands whatever
   comes of it. The recovery pass looks after each agent whose registry or diary changed since it last
-  did, so also after a restore, which keeps `_tombstones` and brings the workspace back.
+  did, so also after a restore, which only adds to `_tombstones` and brings the diaries back.
 - **While a dream is made.** The entry of a light dream is written before its card. If a message is
   forgotten in between, the job takes the entry back.
 - The file is replaced as a whole, under the lease of the diary, and never through a link.
@@ -3926,7 +3926,7 @@ A configured host completion route can review up to 20 unresolved, explicitly ow
 
 Capture and reminders take the origin of a new card from the proved request alone (`recall::origin::CardOrigin`). The session key a caller sends with a turn is free text and is not read. `origin` follows the kind of chat: `dm` for a direct chat, `group` for a group or a channel, whatever the text of the turn looks like. The pinned Node capture looks for `:group:` in the session key and for group markers in the text; the Core sends `session:<id>`, so group cards were stored as `dm`. An inferred request leaves the origin empty.
 
-A table with plugin columns also gets, as far as it has them, `sessionKey` in the form `agent:<agent>:<provider>:<account>:direct:<peer>` or `agent:<agent>:<provider>:<group|channel>:<peer>`, and in `sensitivity` with source `rules` the level of the plugin's rules for the card text. The key is written only if the read check finds the same chat in it; a peer with `:thread:` in it or an account named like a chat kind, for example, leaves it empty. A level of the rules never lets a card leave its chat. A plugin's table gains no column.
+A table with plugin columns also gets, as far as it has them, `sessionKey` in the form `agent:<agent>:<provider>:<account>:direct:<peer>` or `agent:<agent>:<provider>:<group|channel>:<peer>`, and in `sensitivity` with source `rules` the level of the plugin's rules for the card text. The key is written only if the read check finds the same chat in it; a peer with `:thread:` in it or an account named like a chat kind, for example, leaves it empty. How the account of a Matrix bot is written stands under RS2-12a. A level of the rules never lets a card leave its chat. A plugin's table gains no column.
 
 The engine's own tables have three of these columns, `sessionKey`, `sensitivity` and `sensitivitySource` (RS2-7b). A new table has them from its first commit; an existing one gets them when a pool opens it for writing, private or shared, in every namespace that is written. Read-only opens and read-only namespaces change nothing. The step is one commit that changes the schema and no data file, so a large table costs what a small one does and a crash leaves all three columns or none. Of two writers one adds them and the other finds them. A table in Lance's first file format cannot take columns without data; it stays as it is, its new cards have no chat, and the log says so once per process.
 
@@ -3998,6 +3998,52 @@ Other ways out for the text of a card:
 - The Core exports an agent from `memory.list`, as the account `admin-export`, which is no chat. In `active` cards of chats are missing from that list, so it is marked `truncated`, and the Core refuses the export. `engine.status.degraded` says `memory:export-incomplete`. A list read by break-glass, as the account `breakglass`, is marked in the same way and says `memory:break-glass-incomplete`. The accounts grant nothing.
 - `memory.state` counts all cards of the person, also those that are held back. A number is no text.
 - `memory.curation.list` shows statements from the Neo turns of all chats of the person. It is not checked: the Core asks for it as the account `curation`, which is no chat either, so in `active` the list would always be empty.
+
+### Which keys are one chat (RS2-12a)
+
+A key keeps what the channel adapter or the host of the plugin wrote. Whether two keys name one chat is decided when they are read, by fixed rules for each channel (`recall::origin::channels`). So the rules hold for cards from before them, and no row is rewritten. The origin check, duplicates, proposals, merges, the chat of a Neo turn, reminders without a person and `origin-forecast` all use them. An id that does not match its pattern exactly is a chat of its own.
+
+| Channel | The chat is the id without | `channel` and `group` with one id |
+|---|---|---|
+| Telegram | `:<message_thread_id>`, digits only, behind a numeric id. Replies in a group without topics have one too | two chats |
+| Slack | `:<ts>`, as `1700000000.123456`, behind the id of a conversation | two chats: Slack does not document that its ids are unique |
+| Matrix | `:$<event>` behind a room id. The port of the server stays | one chat: the id names the server that gave it |
+| Discord | nothing. A thread has an id of its own and may be private, so it stays a chat of its own | one chat: Discord guarantees unique ids |
+| Signal | the `uuid:` in front of a peer without a number | two chats |
+| E-mail, Buzz and all others | nothing | two chats |
+
+Whoever is in a group can read all its topics, so a card from one topic comes up in the others.
+
+The account of a Matrix bot is a whole user id with colons in it, `@bot:example.org:8448`. In the key of a direct chat they are written as `%3a`, and a `%` as `%25`: `matrix:@bot%3aexample.org%3a8448:direct:<room>`. Before that such an account was refused, and cards from direct chats with a Matrix bot were stored without a chat. That cannot be made up for. An account with a colon on any other channel is still refused. The keys of all other channels are written as before.
+
+### What the system may read, and where a dream promotes to (RS2-7g)
+
+The Core asks as origin `system` where no person asks: dreams choose cards, an import looks for a card that is there already, learning compares the card a finding is about. It asks from an account in which nobody ever said anything, so with the origin check it would find nothing. **`memory.list`, `memory.show` and `memory.stats` therefore do not apply the check to `system`**; the rights of the agent stay as they are. Recall still answers `system` with nothing, and it can neither forget, correct, share nor propose. Only the Core sets the origin, a client cannot name it. Such an answer holds cards of all chats, so none of its text may get into a chat, into a file a chat can open or into a new card. `packages/core/test/engine/system-origin.test.ts` lists every place of the Core that names `system` and fails for a new one until somebody has checked that.
+
+**Dreams** keep a hash, the ID and counters of the cards they list, and hand the chosen IDs to `memory.promote`. That copies their text into `memory/KNOWLEDGE.md` of the workspace. Recall checks every copy there, but the workspace is also open to the file tools of every chat. So where the check applies, `memory.promote` for `system` writes to the file of the person instead, `_knowledge/<person>/KNOWLEDGE.md` below the store base, which the file tools are denied:
+
+- It is the file, the format, the locks and the daily limit (`schicht15.maxPromotionsPerRun`) of the scheduled `knowledge-update`. Both add to it, and neither writes a card twice.
+- Recall reads it in direct chats of that person only and leaves out every copy whose card is forgotten, dead or held back in the asking chat, and every dream that told of something forgotten. Such a dream is not promoted either. What a dream promotes no longer comes up in a group.
+- The Core names a terminal here, not a person. So the engine asks the host who the agent's owner is, as for `knowledge-update`, and only with the same consent. A card without a person, a card of somebody else and every card where the host names nobody is not promoted: it is answered with `scope-not-publishable`, which the dream counts as skipped and tries again the next time, and `knowledge:card-without-proved-person` is on record.
+- `recall.contextWeighting.recall`, or else `mode`, decides, because recall is what reads the copy. In `shadow` everything goes to the workspace as before. A promotion asked for as `user` always does.
+
+What was promoted into the workspace before stays there and stays open to the file tools. The file belongs to the user as well, so nothing moves or removes it.
+
+**Before the switch to `active`**, `plur1bus-engine origin-forecast --root <store base>` says what would be left. It reads only, prints numbers only and asks the check itself:
+
+| Field | Counts |
+|---|---|
+| `cards.total` | live cards of all agents, each once |
+| `cards.madeIn` | the kind of chat they name, `unknownChat`, and `beforeOriginColumns` for older ones |
+| `cards.readIn` | where they could be read: `everyChat`, `everyDirectChat` (a model judged them banal), `ownChatOnly`, `noChat` |
+| `cardsWithoutPerson` | cards that name no person |
+| `cardsUnderAccountName` | cards from a direct chat whose key has a name for the bot account where the Harness has the id of the bot, as the plugin's host writes it. No chat of the Harness is that one, also where `readIn` says `ownChatOnly`. Counted for Telegram, Discord, Slack, Signal and Matrix, whose ids have a form of their own |
+| `sharedCopies` | the same for the copies in shared tables, as an agent without the original sees them |
+| `chats` | different chats in which a card would be kept |
+| `promotedInWorkspace` | `KNOWLEDGE.md` files found, copies of cards in them, and those recall would not show in every chat (`notInEveryChat`) |
+| `proposalsWithoutChat`, `remindersWithoutPerson` | as the commands of that name count them |
+
+A card is judged as its own person would be answered. It takes all tables below the store base, also those of namespaces and generations the configuration does not read. Of the cards from `everyDirectChat` at most five come up in one answer. The workspace of a card is the directory its key names. If the workspace has moved since, its `KNOWLEDGE.md` is not found there and not counted, which `promotedInWorkspace.files` shows.
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 

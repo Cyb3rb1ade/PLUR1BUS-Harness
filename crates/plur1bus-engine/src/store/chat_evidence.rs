@@ -270,6 +270,52 @@ impl Store {
     }
 }
 
+/// What a forecast reads of a card beside the columns of the origin check: whether it is alive and whose
+/// it is.
+const CARD: [&str; 12] = [
+    "id",
+    "text",
+    "summary",
+    "previousVersion",
+    "status",
+    "epistemicStatus",
+    "expiresAt",
+    "agentId",
+    "storedBy",
+    "ownerUserId",
+    "workspaceId",
+    "workspaceKey",
+];
+
+impl Store {
+    /// Every row of the table as [`Self::versions`], with the columns that say whose card it is, whether
+    /// it is alive and its scope. No vector, so a large table takes little.
+    pub(crate) fn all_versions(&self) -> Result<Vec<Value>, StoreError> {
+        let schema = self.schema_now()?;
+        let columns = CARD
+            .into_iter()
+            .chain(["scope", "memoryClass"])
+            .chain(COLUMNS)
+            .filter(|name| schema.index_of(name).is_ok())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let table = self.table.clone();
+        self.executor.run(async move {
+            let mut batches = table
+                .query()
+                .select(Select::columns(&columns))
+                .execute()
+                .await
+                .map_err(backend_error)?;
+            let mut rows = Vec::new();
+            while let Some(batch) = batches.try_next().await.map_err(backend_error)? {
+                rows.extend(row::json_rows(&batch)?);
+            }
+            Ok(rows)
+        })
+    }
+}
+
 /// The ids a version read by [`Store::versions`] was made from.
 pub(crate) fn made_from(version: &Value) -> impl Iterator<Item = &str> {
     ["previousVersion", "sourceMemoryId"]
