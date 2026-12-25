@@ -14,7 +14,7 @@ use crate::{
         StoreError,
     },
     neo::{capture_journal::CaptureJournal, job_turns},
-    recall::{knowledge::private_key, locale::LocaleMessage, origin::recall_is_active},
+    recall::{knowledge::private_key, locale::LocaleMessage},
     store::{directory::TrustedDirectory, kernel_lease},
     text::js::{is_js_whitespace, js_trim, utf16_len, utf16_slice, JsString},
 };
@@ -402,6 +402,7 @@ pub(crate) fn read_voice(
     base: &Path,
     request: &RequestContext,
     raw: &Value,
+    checked: bool,
     cancel: &Cancel,
 ) -> Result<JsString, EngineError> {
     if request.background()
@@ -428,7 +429,7 @@ pub(crate) fn read_voice(
     };
     let mut voice = read(FILE)?;
     // Where the check is applied, a line that may come from a group is not spoken.
-    if !recall_is_active(raw) {
+    if !checked {
         voice = with_earlier(
             voice,
             read(EARLIER_FILE)?,
@@ -455,16 +456,18 @@ pub(crate) fn read_voice(
 }
 
 /// What recall says about the agent's voice: the workspace file first, as Node renders it, then
-/// the learned profile of this private chat.
+/// the learned profile of this private chat. `checked` says that the origin check is applied to the
+/// recall that asks.
 pub(crate) fn persona(
     base: &Path,
     workspace: Option<&Path>,
     request: &RequestContext,
     raw: &Value,
+    checked: bool,
     cancel: &Cancel,
 ) -> JsString {
-    let mut units = read_directive(workspace, request, raw).into_utf16_units();
-    let profile = read_voice(base, request, raw, cancel).unwrap_or_default();
+    let mut units = read_directive(workspace, request, raw, checked).into_utf16_units();
+    let profile = read_voice(base, request, raw, checked, cancel).unwrap_or_default();
     if !units.is_empty() && !profile.is_empty() {
         units.extend("\n\n".encode_utf16());
     }
@@ -487,7 +490,12 @@ const DIRECTIVE: &str = "Deine Grundstimme (befolge sie, ohne sie zu benennen): 
 /// learned them from, so where the origin check is applied they are not spoken at all (RS2-7e): it has
 /// no rule yet that shows the owner what came without a chat. A file that is missing, linked,
 /// too large or otherwise unreadable gives no directive and never fails the recall.
-fn read_directive(workspace: Option<&Path>, request: &RequestContext, raw: &Value) -> JsString {
+fn read_directive(
+    workspace: Option<&Path>,
+    request: &RequestContext,
+    raw: &Value,
+    checked: bool,
+) -> JsString {
     let config = &raw["personaVoice"];
     if request.background() || config["enabled"] == false {
         return JsString::default();
@@ -497,7 +505,7 @@ fn read_directive(workspace: Option<&Path>, request: &RequestContext, raw: &Valu
     };
     directive(
         &content,
-        request.chat_kind() == "private" && !recall_is_active(raw),
+        request.chat_kind() == "private" && !checked,
         directive_limit(config),
     )
     .unwrap_or_default()

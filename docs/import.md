@@ -162,7 +162,7 @@ The store import copies the tables unchanged (§2.3). It does not read, link, tr
 | reminder | storing agent, bare directory path, `user:v1:` or nothing | yes as a card; it never falls due as a reminder | no |
 | dream narrative | by the dream's partition | no, for none of the three partitions | no |
 
-"Allows" is the access rule alone. The Rust engine today refuses recall, listing and show on every table with plugin columns from 7.21.2 on (`native-recall-origin-unverified`), before that rule is asked; once that lock is lifted, the chat-origin and confidentiality check applies on top. What the Node engine serves from an imported 7.29.3 table has not been measured. Measured in `crates/plur1bus-engine/src/rpc/engine_moved_workspace_tests.rs` on synthetic data; the job column with the decay of `consolidate-daily`. A shared pool lies in a folder named by the hash of its key, so after the move the old workspace pool is not opened at all.
+"Allows" is the access rule alone. The Rust engine today refuses recall, listing and show on every table with plugin columns from 7.21.2 on (`native-recall-origin-unverified`), before that rule is asked. `recall.contextWeighting.recall: "imported"` opens recall alone, in a proved direct chat and for the cards of that chat, once the deletion records were taken over (`docs/engine-stores.md`, "Recall from tables a plugin wrote"). What the Node engine serves from an imported 7.29.3 table has not been measured. Measured in `crates/plur1bus-engine/src/rpc/engine_moved_workspace_tests.rs` on synthetic data; the job column with the decay of `consolidate-daily`. A shared pool lies in a folder named by the hash of its key, so after the move the old workspace pool is not opened at all.
 
 **Capture switched off.** The switch is filed under the workspace key, and a missing entry means enabled. After an import it is therefore on again. A later change of the workspace directory does not turn it on: the Rust engine has written the key down by then.
 
@@ -185,7 +185,7 @@ If the Core has run already, stop it and do the same. Unfinished captures of the
 
 If the key file is lost or damaged later, the engine refuses these agents. `plur1bus memory workspace-key repair` rebuilds it from the notes beside it; `plur1bus 1staid check` says when that is needed.
 
-What it does not change: while the read lock on plugin tables stands (`native-recall-origin-unverified`), these agents are refused recall before and after. The Node engine does not know the file. Capture that was switched off in the plugin is not taken over and has to be switched off again.
+What it does not change: while the read lock on plugin tables stands (`native-recall-origin-unverified`), these agents are refused recall before and after, except in direct chats with `imported` (2.4). The Node engine does not know the file. Capture that was switched off in the plugin is not taken over and has to be switched off again.
 
 ### 2.5 `agentId` preservation
 
@@ -748,7 +748,7 @@ Per agent and shared pool it reports:
 - physical rows and, apart from them, active, archived, superseded, deleted and other rows;
 - the embedding identity and vector dimension;
 - the grown form of a table: baseline columns that an older plugin version appended to it. The engine reads and writes such a table. Where `halfLifeDays` was appended, it holds whole days only: a fraction is rounded to the nearest day, at least 1, and the engine logs that once per table and process. A fraction for any other such column fails with `store-fractional-value` and changes nothing. A table that lacks columns the current plugin appends is refused; `import verify` then says to open the store once for writing with that plugin;
-- known and unknown columns. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`).
+- known and unknown columns. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`), unless `imported` opens it for direct chats.
 
 For the tree it reports the deletion records per agent and an inventory of the companion data that the import **does not take over**: tombstones, proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`.
 

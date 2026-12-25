@@ -571,6 +571,18 @@ impl TombstoneRegistry {
             .collect())
     }
 
+    /// How many deletions were taken over from a plugin's registry (RS2-11c): the different ids of the
+    /// rows that carry `"adopted":1`.
+    pub(crate) fn adopted(&self) -> Result<usize, StoreError> {
+        let rows = self.read(false)?.tombstones;
+        let adopted = |row: &&TolerantJsonValue| matches!(property(row, "adopted"), Some(TolerantJsonValue::Number(number)) if number == "1");
+        let ids = rows.iter().filter(adopted);
+        Ok(ids
+            .filter_map(|row| string(row, "tombstoneId"))
+            .collect::<BTreeSet<_>>()
+            .len())
+    }
+
     /// When the file was last written and how long it is; `None` without a file.
     pub(crate) fn stamp(&self) -> Result<Option<(SystemTime, u64)>, StoreError> {
         assert_trusted_path(&self.file)?;

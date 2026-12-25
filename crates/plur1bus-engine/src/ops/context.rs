@@ -35,6 +35,14 @@ pub(crate) fn origin_refusal() -> EngineError {
     }
 }
 
+/// The refusal of a table that may be read as far as its chats go, while nobody has said that the
+/// plugin's deletion records were taken over with it (RS2-11a).
+pub(crate) fn deletions_refusal() -> EngineError {
+    EngineError::NotAvailable {
+        reason: crate::store::imported_deletions::UNVERIFIED.into(),
+    }
+}
+
 /// R-Ü9-5d: refuse unless every source a read path is about to read was looked at
 /// and is clean. A source whose table schema cannot be read refuses as well.
 pub(crate) fn refuse_unverified_sources(
