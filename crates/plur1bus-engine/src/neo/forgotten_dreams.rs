@@ -19,8 +19,8 @@ use super::{
 };
 use crate::{
     contract::{Cancel, EngineError, MemoryRow, StoreError},
-    jobs::dream_memory,
-    store::Store,
+    jobs::{dream_diary::Told, dream_memory},
+    store::{directory::TrustedDirectory, Store},
     text::json::{parse_json, TolerantJsonValue as Json},
 };
 use serde::Deserialize;
@@ -61,46 +61,33 @@ impl Dreams {
             return Ok(dreams);
         }
         let there: HashSet<_> = turns.ids().collect();
-        // What follows the last line break is an append that was cut off.
-        let end = bytes.iter().rposition(|byte| *byte == b'\n').unwrap_or(0);
-        for line in bytes[..end].split(|byte| *byte == b'\n') {
+        for line in lines(&bytes) {
             cancel.check()?;
-            if !line.trim_ascii().is_empty() {
-                dreams.add(line, &there)?;
-            }
+            dreams.add(line, &there)?;
         }
         Ok(dreams)
     }
 
     fn add(&mut self, line: &[u8], there: &HashSet<&str>) -> Result<(), StoreError> {
-        // `forget` waits for this: the narratives, which are most of the file, are passed over.
-        // What is not plain JSON goes the long way round, as every reader of a journal does.
-        let plain;
-        let record: Record<'_> = if let Ok(record) = serde_json::from_slice(line) {
-            record
-        } else {
-            let line = std::str::from_utf8(line).map_err(|_| StoreError::Corrupt)?;
-            let row = parse_json(line).map_err(|_| StoreError::Corrupt)?;
-            plain = plain_record(&row);
-            serde_json::from_str(&plain).map_err(|_| StoreError::Corrupt)?
+        let mut plain = String::new();
+        let record = Record::read(line, &mut plain)?;
+        let Some(mode) = record.mode() else {
+            return Ok(());
         };
+        let card = record.card(mode)?;
         let Record {
             id: key,
-            kind,
             agent_id,
             owner_user_id,
-            workspace_key,
             at_ms,
             source_turn_ids,
             patterns,
+            ..
         } = record;
-        // The Node plugin gives its records and cards IDs of their own.
-        let (mode, sources) = match &*kind {
-            "light_dream" if key.starts_with("light-") => {
-                ("light", source_turn_ids.unwrap_or_default())
-            }
-            "rem_dream" if key.starts_with("rem-") => ("rem", members(&key, patterns)),
-            _ => return Ok(()),
+        let sources = if mode == "light" {
+            source_turn_ids.unwrap_or_default()
+        } else {
+            members(&key, patterns)
         };
         let at = self.all.len();
         if mode == "light"
@@ -108,11 +95,10 @@ impl Dreams {
         {
             self.loose.push(at);
         }
-        let (agent, owner) = (&*agent_id, &*owner_user_id);
         self.all.push(Dream {
-            card: dream_memory::card_id(mode, &key, agent, owner, &workspace_key)?,
-            agent: agent.to_owned(),
-            owner: owner.to_owned(),
+            card,
+            agent: agent_id.0.into_owned(),
+            owner: owner_user_id.0.into_owned(),
             at: at_ms.unwrap_or(f64::NEG_INFINITY),
             names: !sources.is_empty(),
         });
@@ -129,6 +115,48 @@ impl Dreams {
     pub(super) const fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
+}
+
+/// The whole lines. What follows the last line break is an append that was cut off.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let end = bytes.iter().rposition(|byte| *byte == b'\n').unwrap_or(0);
+    let lines = bytes[..end].split(|byte| *byte == b'\n');
+    lines.filter(|line| !line.trim_ascii().is_empty())
+}
+
+/// What the dreams with these cards told, as their records keep it.
+pub(super) fn told(
+    dir: &TrustedDirectory,
+    cards: &HashSet<String>,
+    cancel: &Cancel,
+) -> Result<Vec<Told>, EngineError> {
+    let bytes = journal_io::bytes(dir, DREAMS, cancel)?.unwrap_or_default();
+    let mut told = Vec::new();
+    for line in lines(&bytes) {
+        cancel.check()?;
+        let mut plain = String::new();
+        let record = Record::read(line, &mut plain)?;
+        let Some(mode) = record.mode() else {
+            continue;
+        };
+        if !cards.contains(&record.card(mode)?) {
+            continue;
+        }
+        let line = std::str::from_utf8(line).map_err(|_| StoreError::Corrupt)?;
+        let row = parse_json(line).map_err(|_| StoreError::Corrupt)?;
+        // A REM dream without a narrative wrote nothing.
+        if let Some(Json::String(narrative)) = field(&row, "narrative") {
+            told.push(Told {
+                light: mode == "light",
+                run_key: record.id.0.into_owned(),
+                narrative: narrative.to_utf8_lossy(),
+                at_ms: record.at_ms.unwrap_or_default() as i64,
+                agent: record.agent_id.0.into_owned(),
+                owner: record.owner_user_id.0.into_owned(),
+            });
+        }
+    }
+    Ok(told)
 }
 
 /// Borrowed from the line, unless something in it is escaped: a path on Windows is.
@@ -168,6 +196,33 @@ struct Pattern<'a> {
     id: Text<'a>,
     #[serde(borrow)]
     member_ids: Vec<Text<'a>>,
+}
+
+impl<'a> Record<'a> {
+    /// `forget` waits for this: the narratives, which are most of the file, are passed over.
+    /// What is not plain JSON goes the long way round, as every reader of a journal does.
+    fn read(line: &'a [u8], plain: &'a mut String) -> Result<Self, StoreError> {
+        if let Ok(record) = serde_json::from_slice(line) {
+            return Ok(record);
+        }
+        let line = std::str::from_utf8(line).map_err(|_| StoreError::Corrupt)?;
+        let row = parse_json(line).map_err(|_| StoreError::Corrupt)?;
+        *plain = plain_record(&row);
+        serde_json::from_str(plain).map_err(|_| StoreError::Corrupt)
+    }
+    /// `None` for a record of the Node plugin, which gives its records and cards IDs of their
+    /// own.
+    fn mode(&self) -> Option<&'static str> {
+        match &*self.kind {
+            "light_dream" if self.id.starts_with("light-") => Some("light"),
+            "rem_dream" if self.id.starts_with("rem-") => Some("rem"),
+            _ => None,
+        }
+    }
+    fn card(&self, mode: &str) -> Result<String, StoreError> {
+        let (agent, owner) = (&self.agent_id, &self.owner_user_id);
+        dream_memory::card_id(mode, &self.id, agent, owner, &self.workspace_key)
+    }
 }
 
 /// The cards of the patterns that this dream found. The record also holds patterns of earlier

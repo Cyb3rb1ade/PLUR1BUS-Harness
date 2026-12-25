@@ -97,11 +97,20 @@ fn answer(prompt: &str, marker: Marker) -> String {
         r#"{"send":true,"text":"The shelves could use labels as well."}"#
     } else if prompt.contains("JSON-Liste") {
         r#"["The person keeps an archive with many shelves in it."]"#
+    } else if marker == LISTENS.0 {
+        LISTENS.1
     } else {
         "Im stillen Garten fällt der Regen auf einen Weg aus blauem Glas."
     };
     answer.into()
 }
+
+/// The test that waits until its dream is embedded, by its marker, and what it dreams: all
+/// others dream the same, and it would hear them too.
+const LISTENS: (Marker, &str) = (
+    "Speierlingspeicher",
+    "Im stillen Garten liegt Schnee auf einem Weg aus grünem Glas.",
+);
 
 const RUNS: [&str; 2] = ["run-a", "run-b"];
 
