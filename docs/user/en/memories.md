@@ -113,7 +113,7 @@ This stays:
 
 - the text of the card, in the database and in an archive on your computer,
 - your chat history and the log that the memory keeps of your conversations,
-- backups, including this text,
+- backups, including this text. If you restore one, what was forgotten stays forgotten, on a new computer too. If it was not forgotten yet when the backup was made, or the backup is from an older version, it comes back on a new computer,
 - shared copies of the card,
 - what was made from it before: dreams and the diary (the new engine no longer shows them but keeps their text), lines the agent learned about its tone, and notes on recurring topics.
 

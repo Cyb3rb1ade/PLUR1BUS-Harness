@@ -7,6 +7,9 @@ const PRIVATE: &str = "Die Diagnose kommt am Montag per Post.";
 
 /// A core whose two agents share one workspace, so that both read its shared cards.
 pub(super) fn core(root: &Path, mode: &str) -> Arc<FakeHost> {
+    // As the Core registers it.
+    let vocabulary = crate::context::RouteVocabulary::shared();
+    vocabulary.register("matrix").unwrap();
     let host = host(root);
     let mut config = serde_json::to_value(host.config()).unwrap();
     config["temporalContext"] = json!({"enabled":false});

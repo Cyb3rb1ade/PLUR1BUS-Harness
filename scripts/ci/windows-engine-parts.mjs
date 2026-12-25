@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Proves on the runner that the three Windows engine jobs (rust-workspace-shard.yml) run every test of
+// Proves on the runner that the four Windows engine jobs (rust-workspace-shard.yml) run every test of
 // `cargo test -p plur1bus-engine --tests` exactly once: Cargo lists the tests of each selection, per executable.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -7,13 +7,26 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 
-// The library tests are too long for one job. `lib-a` runs those these filters name, `lib-b` skips exactly them,
-// so a new test lands in one of the two by itself. Chosen for equal duration (docs/ci.md).
-export const libFilters = [
-  'rpc::engine::capture_tests::abort::',
-  'rpc::engine::capture_tests::drain::',
-  'rpc::engine::recall_tests::',
-];
+// The library tests are too long for one job. `lib-a` and `lib-c` run those their filters name, `lib-b` skips exactly
+// these, so a new test lands in one of the three by itself. Chosen for equal duration (docs/ci.md).
+export const libFilters = {
+  'lib-a': [
+    'rpc::engine::capture_tests::abort::',
+    'rpc::engine::capture_tests::drain::',
+    'rpc::engine::capture_tests::record::',
+  ],
+  'lib-c': [
+    'rpc::engine::capture_tests::forget_',
+    'rpc::engine::recall_tests::',
+  ],
+};
+
+// What `part` runs, or for `lib-b` what it skips: everything the other two name.
+export function filtersOf(part) {
+  if (part === 'lib-b') return Object.values(libFilters).flat();
+  if (!Object.hasOwn(libFilters, part)) throw new Error(`no library part: ${part}`);
+  return libFilters[part];
+}
 
 // The one source of what each job runs: the workflow takes the library filters from `--lib-filters` and the
 // integration targets from `--select`, the proof lists the same selections. Targets are named one by one, because `--test '*'` aborts on a target whose
@@ -42,8 +55,9 @@ export function engineSelectors(metadata) {
   if (!integration.length) throw new Error('no engine integration target is selected');
   const selectors = {
     all: ['--tests'],
-    'lib-a': ['--lib', '--', ...libFilters],
-    'lib-b': ['--lib', '--', ...libFilters.flatMap(filter => ['--skip', filter])],
+    'lib-a': ['--lib', '--', ...filtersOf('lib-a')],
+    'lib-b': ['--lib', '--', ...filtersOf('lib-b').flatMap(filter => ['--skip', filter])],
+    'lib-c': ['--lib', '--', ...filtersOf('lib-c')],
     integration,
   };
   return { selectors, skipped };
@@ -97,7 +111,7 @@ function list(cwd, directory, name, selector) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--lib-filters') {
-    console.log(libFilters.join(' '));
+    console.log(filtersOf(process.argv[3]).join(' '));
   } else {
     const cwd = fileURLToPath(new URL('../../', import.meta.url));
     const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', '--no-deps'],
@@ -112,7 +126,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
       const counts = compareParts(Object.fromEntries(
         Object.entries(selectors).map(([name, selector]) => [name, list(cwd, directory, name, selector)])));
       console.log(`Windows engine parts: lib-a ${counts['lib-a']} + lib-b ${counts['lib-b']} `
-        + `+ integration ${counts.integration} = ${counts.all} tests, none missing and none twice`);
+        + `+ lib-c ${counts['lib-c']} + integration ${counts.integration} = ${counts.all} tests, none missing and none twice`);
     }
   }
 }

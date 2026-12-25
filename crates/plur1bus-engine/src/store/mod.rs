@@ -40,6 +40,7 @@ pub mod sqlite;
 pub mod state_file;
 pub mod tombstone;
 pub use filter::RowFilter;
+pub(crate) use lance::FiledRow;
 pub use lance::{IdentityStatus, OpenMode, Store};
 pub use schema_version::StoreSchemaVersion;
 

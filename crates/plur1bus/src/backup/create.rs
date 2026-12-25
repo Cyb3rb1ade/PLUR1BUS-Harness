@@ -116,6 +116,7 @@ pub fn plain_targets() -> Vec<(&'static str, Kind)> {
             "catalog",
             "state/journal",
             "state/system-jobs",
+            DIARIES,
         ]
         .map(|t| (t, Kind::Dir)),
     );
@@ -170,11 +171,18 @@ fn copy_file_stable(src: &Path, dst: &Path, shown: &str) -> Result<(), BackupErr
     ))
 }
 
+/// The engine keeps a lock and unfinished files beside a diary, which can be gone the next moment.
+fn is_beside_a_diary(target: &str, file: &str) -> bool {
+    target == DIARIES && file != "DREAMS.md"
+}
+
+/// Copies what `wanted` does not refuse by the name of the file.
 fn copy_tree(
     src: &Path,
     dst: &Path,
     shown: &str,
     skipped: &mut Vec<String>,
+    wanted: &dyn Fn(&str) -> bool,
 ) -> Result<(), BackupError> {
     fs::create_dir_all(dst)?;
     let mut names: Vec<_> = fs::read_dir(src)?.collect::<Result<_, _>>()?;
@@ -184,7 +192,9 @@ fn copy_tree(
         let (s, d, shown) = (e.path(), dst.join(&name), format!("{shown}/{name}"));
         let ft = e.file_type()?;
         if ft.is_dir() {
-            copy_tree(&s, &d, &shown, skipped)?;
+            copy_tree(&s, &d, &shown, skipped, wanted)?;
+        } else if !wanted(&name) {
+            continue;
         } else if ft.is_file() {
             copy_file_stable(&s, &d, &shown)?;
         } else {
@@ -192,6 +202,16 @@ fn copy_tree(
         }
     }
     Ok(())
+}
+
+fn has_file(dir: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || has_file(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 struct Walked {
@@ -333,7 +353,13 @@ pub fn create_with_opts(
         match fs::symlink_metadata(&live) {
             Ok(m) if m.file_type().is_symlink() => skipped.push(target.to_string()),
             Ok(m) if kind == Kind::Dir && m.is_dir() => {
-                copy_tree(&live, &join_rel(&stage, &archive), target, &mut skipped)?;
+                let staged = join_rel(&stage, &archive);
+                let wanted = |file: &str| !is_beside_a_diary(target, file);
+                copy_tree(&live, &staged, target, &mut skipped, &wanted)?;
+                if target == DIARIES && !has_file(&staged)? {
+                    // Nothing to say about them. A unit would move the diaries of the other home aside.
+                    continue;
+                }
                 units.push(Unit {
                     archive,
                     target: target.into(),
@@ -358,6 +384,15 @@ pub fn create_with_opts(
             Err(e) => return Err(e.into()),
         }
     }
+    // Last, after everything it speaks of: what is forgotten meanwhile is on record, and the engine applies that to the
+    // older copies when it starts after the restore.
+    let registry = registry_target(store);
+    super::tombstones::stage(&join_rel(&layout.home, &registry), &stage.join(REGISTRY))?;
+    units.push(Unit {
+        archive: REGISTRY.into(),
+        target: registry,
+        kind: Kind::Dir,
+    });
     for u in &units {
         if target_kind(&u.target, store) != Some(u.kind) {
             return Err(BackupError::new(

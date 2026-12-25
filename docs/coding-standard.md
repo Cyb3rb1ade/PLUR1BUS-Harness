@@ -283,7 +283,7 @@ ids, scores and reasons; texts only up to the configured cap. `audit.log` record
   checked; a `.ts` file runs under `--experimental-strip-types` without a transform.
 - Rust mirrors the same semantics: `Option<T>` with `skip_serializing_if = "Option::is_none"` for optional properties,
   `deny_unknown_fields` for closed params, generated types (`typify`) for anything a schema defines.
-- Versioned formats: a file or table that persists carries a version (`STORE_SCHEMA_VERSION`, `plur1bus.backup/1`,
+- Versioned formats: a file or table that persists carries a version (`STORE_SCHEMA_VERSION`, `plur1bus.backup/2`,
   catalogue versions); a reader accepts what the writer of the previous version produced; a writer never changes a
   format without a version bump and a migration path.
 

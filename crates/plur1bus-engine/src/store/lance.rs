@@ -57,6 +57,10 @@ mod origin_step_tests;
 #[path = "shared_store.rs"]
 mod shared_store;
 
+#[path = "filed_rows.rs"]
+mod filed_rows;
+pub(crate) use filed_rows::FiledRow;
+
 /// Whether an opened handle permits mutations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenMode {
@@ -467,6 +471,27 @@ impl Store {
             }
         })
     }
+    /// Under which workspace and by whom each live card is filed. Reads no memory content.
+    pub(crate) fn filed_rows(&self) -> Result<Vec<FiledRow>, StoreError> {
+        self.trusted()?;
+        let table = self.table.clone();
+        let columns: Vec<_> = FiledRow::COLUMNS
+            .into_iter()
+            .filter(|name| self.schema.field_with_name(name).is_ok())
+            .collect();
+        self.executor.run(async move {
+            let batches = table
+                .query()
+                .select(lancedb::query::Select::columns(&columns))
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)?;
+            Ok(batches.iter().flat_map(FiledRow::live).collect())
+        })
+    }
     /// Inspect missing owner keys without reading any memory content or assigning ownership.
     pub fn count_ownerless_rows(&self) -> Result<usize, StoreError> {
         self.trusted()?;
@@ -540,8 +565,9 @@ impl Store {
         self.search_where(vector, limit, rem_candidate_predicate(scope, week))
     }
 
-    /// What is due of the reminders `scope` names and of those made in the chat with the key `chat`
-    /// before reminders named their person.
+    /// What is due of the reminders `scope` names and of those made before reminders named their person,
+    /// under the key `chat` or one that goes on behind it. Whether that is a thread of the chat, the
+    /// caller has to ask.
     pub(crate) fn reminders_for_recall(
         &self,
         scope: &RowFilter,
@@ -551,7 +577,8 @@ impl Store {
         let mut whose = format!("({})", scope.to_sql());
         if let Some(chat) = chat.filter(|_| self.schema.index_of("sessionKey").is_ok()) {
             let chat = super::filter::sql_string(chat);
-            whose = format!("({whose} OR ({UNNAMED_REMINDER} AND sessionKey = {chat}))");
+            let within = format!("sessionKey = {chat} OR starts_with(sessionKey, {chat} || ':')");
+            whose = format!("({whose} OR ({UNNAMED_REMINDER} AND ({within})))");
         }
         self.scan_where(
             format!(

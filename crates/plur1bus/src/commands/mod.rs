@@ -39,6 +39,7 @@ pub mod memory;
 pub mod memory_ops;
 pub mod memory_reembed;
 pub(crate) mod memory_text;
+mod memory_workspace_key;
 pub mod model;
 pub mod module;
 pub mod plugin;

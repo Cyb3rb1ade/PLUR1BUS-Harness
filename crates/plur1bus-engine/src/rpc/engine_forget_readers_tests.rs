@@ -19,6 +19,18 @@ use std::{collections::BTreeMap, sync::Mutex};
 /// Each test has a word of its own in the message: what goes to a provider is heard by all
 /// that run at the same time.
 type Marker = &'static str;
+
+/// Fails the test that comes second if another one has the same word ([`Marker`]).
+fn own(marker: Marker) {
+    static TAKEN: Mutex<BTreeMap<Marker, String>> = Mutex::new(BTreeMap::new());
+    let test = std::thread::current().name().unwrap_or_default().to_owned();
+    let mut taken = TAKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let first = taken.entry(marker).or_insert_with(|| test.clone()).clone();
+    drop(taken);
+    assert_eq!(first, test, "both use the word {marker}");
+}
 const HOUR: i64 = 3_600_000;
 
 /// Long enough to be stored in pieces. The word stands at the beginning.
@@ -153,6 +165,7 @@ fn turn_of(root: &Path, run: &str, said: &[(&str, String)]) -> TurnRecord {
 
 /// The conversation is captured, and with `forgotten` its marked message is gone.
 fn world(marker: Marker, forgotten: bool) -> World {
+    own(marker);
     let scratch = scratch();
     let root = scratch.path();
     let host = neo_host(root);
@@ -799,7 +812,7 @@ fn an_episode_without_a_message_left_is_withdrawn() {
 /// it is told anew: when its run comes again, the episodes stay as they are with the state.
 #[test]
 fn a_hidden_episode_still_says_what_was_told_when_the_session_state_is_lost() {
-    let marker = "Quittenspeicher";
+    let marker = "Kirschpflaumenspeicher";
     for (lost, rebuilt) in [(false, false), (true, false), (false, true), (true, true)] {
         let case = format!("lost={lost} rebuilt={rebuilt}");
         let world = world(marker, false);
@@ -885,7 +898,7 @@ fn an_open_episode_goes_on_without_the_message() {
 /// only an episode from the time of the forgotten message is told anew.
 #[test]
 fn an_episode_with_unknown_turns_is_found_by_its_time() {
-    let marker = "Feigenspeicher";
+    let marker = "Vogelkirschspeicher";
     let world = world(marker, false);
     world.run_when_due(JobName::PostTurnRefine);
     let path = journal(world.root(), "episodes.jsonl");

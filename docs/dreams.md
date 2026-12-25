@@ -104,7 +104,7 @@ fields before writing. It records the accepted narrative in the owned Neo
 journal before publishing the Markdown diary. The diary writer verifies the
 owner, agent and workspace, and deduplicates retries by logical run and content
 hash. With Rust, `dreams.diary` serves the private copy under
-`state/dream-diaries/<agent>/<owner-hash>/DREAMS.md` to the stored owner.
+`state/dream-diaries/<agent>/<owner-hash>/DREAMS.md` to the stored owner. A backup carries it.
 An existing Node-era diary remains in the agent workspace. If a source of a dream is
 forgotten, its entry is replaced by "Eintrag entfernt" (`docs/engine-stores.md`).
 
@@ -283,6 +283,8 @@ The producer retains the Engine's currently visible agent-private memory id; a l
 Statistics and promotion requests use batches of at most 500 source ids, respecting both Engine admission limits. After the jobs complete, the scheduler submits eligible source ids to the Engine's explicit promotion operation. Every batch receipt must validate before any ledger row advances; cancellation or a later failed batch leaves the ledger open for reconciliation. The ledger advances to `promoted` only for a matching same-agent `promoted/integrated` receipt. `skipped/already-promoted` is also positive confirmation: A1 found its durable source marker, allowing reconciliation after a crash between the Engine write and the ledger write. Other skips, missing receipts, errors and cancellation leave the candidate shortlisted; the Engine result/reason is kept with its gate decision. Receipts are validated before a single ledger transaction records them.
 
 The host operation uses the existing proved agent/workspace principal and `AgentContext { origin: "system", background: false }`, matching A1's explicit host transaction contract. Here `background: false` describes that authorized transaction; the enclosing sweep may originate from cron. Model calls never receive this context. Engine ACL, lifecycle, source scope and promotion caps remain authoritative.
+
+With the Rust engine and `recall.contextWeighting` at `active`, promoted cards go to the knowledge file of the agent's owner instead of `memory/KNOWLEDGE.md` of the workspace. Cards of other persons and cards without a person are answered `skipped/scope-not-publishable` and stay shortlisted. See `docs/engine-stores.md`, "What the system may read, and where a dream promotes to".
 
 ## Diary path and web reader (A5, 2026-10-20)
 

@@ -2169,7 +2169,7 @@ entry again. The narrative is still in `dream-diary.jsonl`, like the messages in
   stays. An entry that somebody changed stays as it is (`changed-entries-kept`).
 - **When.** `forget` does it after its `committed` line, for one second at most, and stands whatever
   comes of it. The recovery pass looks after each agent whose registry or diary changed since it last
-  did, so also after a restore, which keeps `_tombstones` and brings the workspace back.
+  did, so also after a restore, which only adds to `_tombstones` and brings the diaries back.
 - **While a dream is made.** The entry of a light dream is written before its card. If a message is
   forgotten in between, the job takes the entry back.
 - The file is replaced as a whole, under the lease of the diary, and never through a link.
@@ -3926,7 +3926,7 @@ A configured host completion route can review up to 20 unresolved, explicitly ow
 
 Capture and reminders take the origin of a new card from the proved request alone (`recall::origin::CardOrigin`). The session key a caller sends with a turn is free text and is not read. `origin` follows the kind of chat: `dm` for a direct chat, `group` for a group or a channel, whatever the text of the turn looks like. The pinned Node capture looks for `:group:` in the session key and for group markers in the text; the Core sends `session:<id>`, so group cards were stored as `dm`. An inferred request leaves the origin empty.
 
-A table with plugin columns also gets, as far as it has them, `sessionKey` in the form `agent:<agent>:<provider>:<account>:direct:<peer>` or `agent:<agent>:<provider>:<group|channel>:<peer>`, and in `sensitivity` with source `rules` the level of the plugin's rules for the card text. The key is written only if the read check finds the same chat in it; a peer with `:thread:` in it or an account named like a chat kind, for example, leaves it empty. A level of the rules never lets a card leave its chat. A plugin's table gains no column.
+A table with plugin columns also gets, as far as it has them, `sessionKey` in the form `agent:<agent>:<provider>:<account>:direct:<peer>` or `agent:<agent>:<provider>:<group|channel>:<peer>`, and in `sensitivity` with source `rules` the level of the plugin's rules for the card text. The key is written only if the read check finds the same chat in it; a peer with `:thread:` in it or an account named like a chat kind, for example, leaves it empty. How the account of a Matrix bot is written stands under RS2-12a. A level of the rules never lets a card leave its chat. A plugin's table gains no column.
 
 The engine's own tables have three of these columns, `sessionKey`, `sensitivity` and `sensitivitySource` (RS2-7b). A new table has them from its first commit; an existing one gets them when a pool opens it for writing, private or shared, in every namespace that is written. Read-only opens and read-only namespaces change nothing. The step is one commit that changes the schema and no data file, so a large table costs what a small one does and a crash leaves all three columns or none. Of two writers one adds them and the other finds them. A table in Lance's first file format cannot take columns without data; it stays as it is, its new cards have no chat, and the log says so once per process.
 
@@ -3999,6 +3999,71 @@ Other ways out for the text of a card:
 - `memory.state` counts all cards of the person, also those that are held back. A number is no text.
 - `memory.curation.list` shows statements from the Neo turns of all chats of the person. It is not checked: the Core asks for it as the account `curation`, which is no chat either, so in `active` the list would always be empty.
 
+### Which keys are one chat (RS2-12a)
+
+A key keeps what the channel adapter or the host of the plugin wrote. Whether two keys name one chat is decided when they are read, by fixed rules for each channel (`recall::origin::channels`). So the rules hold for cards from before them, and no row is rewritten. The origin check, duplicates, proposals, merges, the chat of a Neo turn, reminders without a person and `origin-forecast` all use them. An id that does not match its pattern exactly is a chat of its own.
+
+| Channel | The chat is the id without | `channel` and `group` with one id |
+|---|---|---|
+| Telegram | `:<message_thread_id>`, digits only, behind a numeric id. Replies in a group without topics have one too | two chats |
+| Slack | `:<ts>`, as `1700000000.123456`, behind the id of a conversation | two chats: Slack does not document that its ids are unique |
+| Matrix | `:$<event>` behind a room id. The port of the server stays | one chat: the id names the server that gave it |
+| Discord | nothing. A thread has an id of its own and may be private, so it stays a chat of its own | one chat: Discord guarantees unique ids |
+| Signal | the `uuid:` in front of a peer without a number | two chats |
+| E-mail, Buzz and all others | nothing | two chats |
+
+Whoever is in a group can read all its topics, so a card from one topic comes up in the others.
+
+The account of a Matrix bot is a whole user id with colons in it, `@bot:example.org:8448`. In the key of a direct chat they are written as `%3a`, and a `%` as `%25`: `matrix:@bot%3aexample.org%3a8448:direct:<room>`. Before that such an account was refused, and cards from direct chats with a Matrix bot were stored without a chat. That cannot be made up for. An account with a colon on any other channel is still refused. The keys of all other channels are written as before.
+
+### What the system may read, and where a dream promotes to (RS2-7g)
+
+The Core asks as origin `system` where no person asks: dreams choose cards, an import looks for a card that is there already, learning compares the card a finding is about. It asks from an account in which nobody ever said anything, so with the origin check it would find nothing. **`memory.list`, `memory.show` and `memory.stats` therefore do not apply the check to `system`**; the rights of the agent stay as they are. Recall still answers `system` with nothing, and it can neither forget, correct, share nor propose. Only the Core sets the origin, a client cannot name it. Such an answer holds cards of all chats, so none of its text may get into a chat, into a file a chat can open or into a new card. `packages/core/test/engine/system-origin.test.ts` lists every place of the Core that names `system` and fails for a new one until somebody has checked that.
+
+**Dreams** keep a hash, the ID and counters of the cards they list, and hand the chosen IDs to `memory.promote`. That copies their text into `memory/KNOWLEDGE.md` of the workspace. Recall checks every copy there, but the workspace is also open to the file tools of every chat. So where the check applies, `memory.promote` for `system` writes to the file of the person instead, `_knowledge/<person>/KNOWLEDGE.md` below the store base, which the file tools are denied:
+
+- It is the file, the format, the locks and the daily limit (`schicht15.maxPromotionsPerRun`) of the scheduled `knowledge-update`. Both add to it, and neither writes a card twice.
+- Recall reads it in direct chats of that person only and leaves out every copy whose card is forgotten, dead or held back in the asking chat, and every dream that told of something forgotten. Such a dream is not promoted either. What a dream promotes no longer comes up in a group.
+- The Core names a terminal here, not a person. So the engine asks the host who the agent's owner is, as for `knowledge-update`, and only with the same consent. A card without a person, a card of somebody else and every card where the host names nobody is not promoted: it is answered with `scope-not-publishable`, which the dream counts as skipped and tries again the next time, and `knowledge:card-without-proved-person` is on record.
+- `recall.contextWeighting.recall`, or else `mode`, decides, because recall is what reads the copy. In `shadow` everything goes to the workspace as before. A promotion asked for as `user` always does.
+
+What was promoted into the workspace before stays there and stays open to the file tools. The file belongs to the user as well, so nothing moves or removes it by itself.
+
+**`plur1bus-engine knowledge-to-person --root <store base>`** moves these copies to the file of their person. Without `--apply` it reads only and prints what it would do, as numbers. It is meant for after the switch to `active`: in `shadow` the workspace is still where dreams write and recall reads. Stop the Harness before `--apply`. The command takes the locks of a promotion, but the file tools of a running agent do not know them.
+
+A copy moves if it still is exactly what the promotion wrote below its marker, its card is alive and certainly the private card of one agent, one person and this workspace, and the forecast does not show the card in every chat. Everything else stays, and `stay` counts why:
+
+| Field | Counts |
+|---|---|
+| `files`, `changedFiles` | `KNOWLEDGE.md` files found in the workspaces the cards name, and those that change |
+| `copies` | sections that name a card |
+| `moved`, `alreadyInPersonFile` | copies that go to the file of their person, and those it holds already. Both leave the workspace |
+| `notesKept` | moved copies with something written by hand below. That stays, under a heading with the date alone |
+| `stay.readInEveryChat` | recall shows the card in every chat, so its copy may lie there |
+| `stay.withoutProvedPerson` | the card names nobody the Harness knows, or its rows disagree |
+| `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not |
+| `stay.changedByHand`, `stay.withoutMarker` | the text is not the one that was promoted, or the marker is missing |
+| `stay.personFileFull` | the file of the person would grow beyond 2 MiB, more than recall reads |
+| `busyFiles` | files somebody else was writing to. Run it again |
+
+The old files are kept first in `_knowledge-backup/<time>/` below the store base, one directory for each workspace with the place it came from in `place.json`. Then the file of the person is written, and last the one of the workspace. If the command is cut off, a copy can lie in both, and the next run finishes. The backup holds the text of the copies. Nothing removes it, also not a later forget, so delete it when all is well.
+
+**Before the switch to `active`**, `plur1bus-engine origin-forecast --root <store base>` says what would be left. It reads only, prints numbers only and asks the check itself:
+
+| Field | Counts |
+|---|---|
+| `cards.total` | live cards of all agents, each once |
+| `cards.madeIn` | the kind of chat they name, `unknownChat`, and `beforeOriginColumns` for older ones |
+| `cards.readIn` | where they could be read: `everyChat`, `everyDirectChat` (a model judged them banal), `ownChatOnly`, `noChat` |
+| `cardsWithoutPerson` | cards that name no person |
+| `cardsUnderAccountName` | cards from a direct chat whose key has a name for the bot account where the Harness has the id of the bot, as the plugin's host writes it. No chat of the Harness is that one, also where `readIn` says `ownChatOnly`. Counted for Telegram, Discord, Slack, Signal and Matrix, whose ids have a form of their own |
+| `sharedCopies` | the same for the copies in shared tables, as an agent without the original sees them |
+| `chats` | different chats in which a card would be kept |
+| `promotedInWorkspace` | `KNOWLEDGE.md` files found, copies of cards in them, and those recall would not show in every chat (`notInEveryChat`) |
+| `proposalsWithoutChat`, `remindersWithoutPerson` | as the commands of that name count them |
+
+A card is judged as its own person would be answered. It takes all tables below the store base, also those of namespaces and generations the configuration does not read. Of the cards from `everyDirectChat` at most five come up in one answer. The workspace of a card is the directory its key names. If the workspace has moved since, its `KNOWLEDGE.md` is not found there and not counted, which `promotedInWorkspace.files` shows.
+
 ### Origin and confidentiality of recalled cards (RS2-3)
 
 Recall, recall comparison, warm-up, `memory.list` and `memory.show` share one check, `recall::origin::OriginFilter`. It runs after lifecycle, row authorization and committed tombstones and can only take cards away. A card from the asking chat stays as it is. A card from another chat stays only if a model or a person judged it banal and neither the current rules nor an imported plugin verdict object. Such cards are ranked down (group card in a direct chat 0.85, another group 0.5, another direct chat or unknown origin 0.35) and at most five of them remain in one answer. In a group or channel, and where the asking chat is not known, a stored plugin judgment does not count, so only cards from that chat remain. In `active` a withheld card is treated as absent: recall, comparison and warm-up search on past it, in at most four rounds and up to 2000 rows (behind more withheld cards than that, cards of the asking chat can be missing), the time window of an "after the …" question opens at the nearest card the chat may read, and the decision trace does not count it. A card gets the strictest answer over all rows with its ID, live or not, in the private and shared tables of the request, and a shared copy that was judged `personal` or `confidential` holds back its original and the other copies of the same text in other chats. An imported verdict holds for every later version and shared copy of the card it names, along the predecessors and originals of all these rows; a chain that cannot be followed to its start, or is longer than 63 versions, keeps the card back while there are imported verdicts. `memory.show` answers a withheld card like an unknown ID, and `memory.stats` leaves it out. A judgment belongs to the text and summary it was made for: a correction, a patch or a write over the row clears `sensitivity` and `sensitivitySource`. A `personal` or `confidential` level that neither the rules nor a model set stays.
@@ -4007,9 +4072,9 @@ Recall, recall comparison, warm-up, `memory.list` and `memory.show` share one ch
 
 The read lock on tables with plugin columns (`native-recall-origin-unverified`) is separate and does not depend on this setting. While it stands, these tables are refused before the check runs, so neither mode reads them. When the lock is removed, it has to stay for every path that is not `active`. A card on such a table that this engine corrected before a correction cleared the judgment can still carry `banal`/`llm` for a text nobody judged. Taking the table over (RS2-11) has to clear `banal` once on every row with a `previousVersion`.
 
-### Fixed workspace keys (Z1, Z2)
+### Fixed workspace keys (Z1 to Z3)
 
-An agent's workspace key is the real path of its directory. `<store base>/control/workspace-keys.json` fixes it, and the agent then keeps it in whatever directory it works. This is how cards, folders and settings filed under an old directory stay reachable after a move. The engine writes the key of each agent down by itself, before a move. A key from a store that was taken over is written by a command that is a later step.
+An agent's workspace key is the real path of its directory. `<store base>/control/workspace-keys.json` fixes it, and the agent then keeps it in whatever directory it works. This is how cards, folders and settings filed under an old directory stay reachable after a move. The engine writes the key of each agent down by itself, before a move. A key from a store that was taken over is written by an operator with `plur1bus memory workspace-key` (below).
 
 ```json
 {"schemaVersion":1,"agents":[
@@ -4034,9 +4099,21 @@ An agent's workspace key is the real path of its directory. `<store base>/contro
 
 The process log gets one `engine.status.degraded` record per category and minute, component `workspace-keys`, without a path or an agent.
 
-**How a lost file is noticed.** For each entry it writes, the engine leaves a note with the key in `<store base>/_workspace-keys/<agent>.json`. The file is written first. An entry without a note gets one; a note without the file or its entry, or with another key, refuses. This also holds after a restart and after a restore from a backup without the file. A backup from before both counts as a first start, and the search finds out if it was restored elsewhere. Whoever edits the file by hand has to change the notes as well.
+**How a lost file is noticed.** For each entry it writes, the engine leaves a note with the key in `<store base>/_workspace-keys/<agent>.json`. The file is written first. An entry without a note gets one; a note without the file or its entry, or with another key, refuses. This also holds after a restart and after a restore from a backup without the file. A backup from before both counts as a first start, and the search finds out if it was restored elsewhere. Whoever edits the file by hand has to change the notes as well; `workspace-key` does both.
 
 To find a conflict the engine asks the Core for the directories of the other agents it knows, which are those the file names and those with a folder in the store or in one of its namespaces. It does so once per agent and version of the file and keeps only the good answer; if the Core does not answer, the request fails as for any other missing host answer. An agent that comes into the directory later is judged on its own request.
+
+**The operator's command (`workspace_key/`).** `plur1bus memory workspace-key show|set|clear` works on the store without a Core. The CLI takes the locks of a restore and asks; `plur1bus-engine workspace-key`, a hidden subcommand, reads and writes. The steps from an import to the first start are in [`import.md`](import.md) 2.4.1.
+
+- `show` lists for each agent the fixed key, the key of its directory and every other key the store has something of it under: private cards, reminders, shared cards, Neo journal lines, capture switched off. Archived, superseded and deleted cards do not count, and a card that is in several generations counts once. It only reads and needs no lock.
+- `set` takes only a key that `show` finds for the agent or for one of those named with `--share-with`. All of them get an entry with source `import` in one replacement of the file. Whoever has the key already must be named, and nobody who has another key is moved along.
+- `clear` removes entry and note. Who shared the key keeps it, and its entry no longer names the agent. Then the directory decides again, and the next start searches as on a first one.
+- A change is refused if an agent would then be refused that is served today, or if one that is served today would lose recall to a shared table that a plugin wrote. An agent whose own table is refused already gets the key all the same.
+- An agent that gets another key must have no unfinished capture (`_capture-admissions/`, prepared Neo plans), because that work is bound to the old one.
+- Capture that is off for an agent stays off: if it is not off under the new key, the command switches it off there before it writes the key.
+- Before writing, the key file, the notes and `workspace-policy.json` are copied to `backups/workspace-keys-<time>-<id>/`. The file is replaced first, then the notes. After an interruption in between the engine refuses the agent until the same command has run again; `clear` and the key in the note work as well.
+
+A key contains a path and often the name of a person. Messages, the JSON document and the audit log name keys by an id, `wk-` and the first 12 hex digits of the SHA-256 of the key. The readable text adds the path only on a terminal.
 
 **Capture while the file cannot be used.** Retained captures and prepared Neo plans wait as they do during maintenance: no attempt is counted, and after the repair the owner's next turn or the next start finishes them. The seven-day limit on retained text still applies. A new turn is not taken; the answer is `stored: 0` with the reason. `memory add` then keeps the text in the CLI's journal, which is replayed at the next Core start. A turn from a chat is only logged by the Core and does not become a memory later. No restart is needed after the repair.
 

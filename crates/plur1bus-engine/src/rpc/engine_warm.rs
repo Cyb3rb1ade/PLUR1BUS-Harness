@@ -156,7 +156,7 @@ pub(super) fn automatic_allowed(base: &Path, context: &RequestContext) -> bool {
 }
 
 /// The configured Neo state root, or the pin's default below the store base.
-pub(super) fn neo_root(neo: &Value, base: &Path) -> PathBuf {
+pub(crate) fn neo_root(neo: &Value, base: &Path) -> PathBuf {
     neo["statePath"]
         .as_str()
         .filter(|path| !path.is_empty())

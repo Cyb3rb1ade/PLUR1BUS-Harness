@@ -1,6 +1,6 @@
 //! M8 backup and restore (`plur1bus backup create|verify|restore`, docs/superpowers/plans/2026-10-06-m8-backup-restore.md).
 //!
-//! The archive is a `tar.gz` whose first entry is `manifest.json` (schema `plur1bus.backup/1`, a SHA-256 per file) and
+//! The archive is a `tar.gz` whose first entry is `manifest.json` (schema `plur1bus.backup/2`, a SHA-256 per file) and
 //! whose other entries are `data/<archive path>`. The engine- and SQLite-owned parts are staged by the core
 //! (`admin.backup.snapshot`, RULING R1/R6); everything else is a point-in-time copy of an allow-listed unit. Nothing
 //! here reads a secret store (R4). The module is reached only from `commands::backup`, never from `supervisor/`.
@@ -8,11 +8,13 @@ pub mod archive;
 mod config_json;
 mod config_policy;
 pub mod create;
+mod forgotten;
 pub mod manifest;
 pub mod redact;
 pub mod restore;
 mod retention;
 mod store_guard;
+mod tombstones;
 mod writer_guard;
 
 #[cfg(test)]
@@ -65,6 +67,34 @@ impl From<std::io::Error> for BackupError {
     fn from(e: std::io::Error) -> Self {
         BackupError::new("io", e.to_string())
     }
+}
+
+/// Keeps every writer of the home out for as long as it lives (see [`fence`]).
+pub(crate) struct Fence {
+    _writers: writer_guard::WriterGuard,
+    _legacy: Option<plur1bus_audit::lock::CoreLock>,
+}
+
+/// The locks of a restore, for another offline change of the home: nothing answers for it, and no core, supervisor,
+/// import or engine can start until the fence is dropped.
+pub(crate) fn fence(layout: &crate::paths::Layout) -> Result<Fence, BackupError> {
+    let locked = || {
+        restore::ensure_quiescent(layout)?;
+        let writers = writer_guard::WriterGuard::acquire(layout)?;
+        restore::ensure_quiescent(layout)?;
+        Ok(Fence {
+            _writers: writers,
+            _legacy: restore::hold_legacy_lock(layout)?,
+        })
+    };
+    // The texts of these checks speak of a restore.
+    locked().map_err(|error: BackupError| match error.reason {
+        "core-running" => BackupError::new(
+            "core-running",
+            "a core, supervisor, import or engine uses this home; stop it first (plur1bus daemon stop) and start none until this command has finished",
+        ),
+        _ => error,
+    })
 }
 
 /// Milliseconds since the Unix epoch.

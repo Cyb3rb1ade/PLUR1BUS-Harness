@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::text::js::utf16_slice;
 use crate::{
     context::RequestContext,
+    contract::StoreError,
     embedding::{Cancel, EmbedKind, EmbeddingProvider},
     store::{directory::TrustedDirectory, Store},
 };
@@ -22,7 +23,7 @@ use std::io::Read;
 
 use super::hash_embed::cosine_similarity;
 
-const CACHE_NAME: &str = "knowledge-cache.json";
+pub(crate) const CACHE_NAME: &str = "knowledge-cache.json";
 const LEGACY_IDENTITY: &str = "legacy";
 pub(crate) const PRIVATE_ROOT: &str = "_knowledge";
 pub(crate) const PRIVATE_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -34,12 +35,16 @@ pub(crate) fn private_key(context: &RequestContext) -> Option<String> {
     {
         return None;
     }
-    let binding = serde_json::to_vec(&[
+    private_key_of(
         context.agent_id.as_str(),
         &context.owner_user_id,
         &context.workspace_key,
-    ])
-    .ok()?;
+    )
+}
+
+/// The directory of a person's file, for the agent and the workspace it belongs to.
+pub(crate) fn private_key_of(agent: &str, person: &str, workspace: &str) -> Option<String> {
+    let binding = serde_json::to_vec(&[agent, person, workspace]).ok()?;
     Some(format!("{:x}", Sha256::digest(binding)))
 }
 
@@ -161,8 +166,34 @@ pub(crate) fn search_canonical_with_cancel(
         .collect()
 }
 
+/// The cards of which the `KNOWLEDGE.md` of this workspace holds a copy, by ID. `None` where there is no
+/// such file, or the workspace is not a directory of this machine.
+pub(crate) fn promoted_cards(workspace: &str) -> Result<Option<Vec<String>>, StoreError> {
+    let Some(path) = workspace.strip_prefix("workspace-dir:v1:") else {
+        return Ok(None);
+    };
+    let open = || {
+        TrustedDirectory::open(Path::new(path))?
+            .open_child("memory")?
+            .open_file("KNOWLEDGE.md")
+    };
+    let mut text = String::new();
+    match open() {
+        Ok(mut file) => file.read_to_string(&mut text)?,
+        Err(StoreError::Io {
+            kind: std::io::ErrorKind::NotFound,
+        }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let sections = parse_knowledge_md(&text);
+    let cards = sections
+        .iter()
+        .filter_map(|section| card_of(&section.heading));
+    Ok(Some(cards.map(str::to_owned).collect()))
+}
+
 /// The card a promoted section is a copy of.
-fn card_of(heading: &str) -> Option<&str> {
+pub(crate) fn card_of(heading: &str) -> Option<&str> {
     heading
         .split_once(" · ")
         .and_then(|(_, rest)| rest.split_whitespace().next())
@@ -445,7 +476,7 @@ fn mtime_ms(path: &Path) -> Option<i64> {
     i64::try_from(millis).ok()
 }
 
-fn heading_of(line: &str) -> Option<String> {
+pub(crate) fn heading_of(line: &str) -> Option<String> {
     let hashes = line
         .chars()
         .take_while(|character| *character == '#')

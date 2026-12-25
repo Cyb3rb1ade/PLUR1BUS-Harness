@@ -1,10 +1,12 @@
-//! Reading and writing the `plur1bus.backup/1` archive: a `tar.gz` with `manifest.json` first and `data/<path>` after.
+//! Reading and writing the `plur1bus.backup/2` archive (format 1 is still read): a `tar.gz` with `manifest.json` first and `data/<path>` after.
 //!
 //! RULING R3: the SHA-256 per file detects corruption and truncation, it does not authenticate the archive (it is not
 //! signed). [`visit`] is the one reader: `backup verify`, the post-create check and `restore` all go through it, so a
 //! file is only ever handed to a consumer after its entry was matched against the manifest, and is checked against its
 //! digest and size before [`visit`] returns.
-use super::manifest::{FileEntry, Manifest, DATA_PREFIX, MANIFEST_NAME, MAX_MANIFEST_BYTES};
+use super::manifest::{
+    registry_of, FileEntry, Manifest, DATA_PREFIX, MANIFEST_NAME, MAX_MANIFEST_BYTES,
+};
 use super::BackupError;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -277,9 +279,23 @@ pub fn visit(
     Ok(manifest)
 }
 
-/// `backup verify`: [`visit`] with nothing consumed.
+/// `backup verify`: [`visit`], and every record of what was forgotten can be read (`tombstones-damaged`). Without that a
+/// restore would bring back what the unreadable part names.
 pub fn verify(path: &Path) -> Result<Manifest, BackupError> {
-    visit(path, &mut |_, _| Ok(()))
+    let mut records = Vec::new();
+    let manifest = visit(path, &mut |f, r| {
+        if let Some(agent) = registry_of(&f.path) {
+            let mut bytes = Vec::new();
+            r.read_to_end(&mut bytes).map_err(classify)?;
+            records.push((f.path.clone(), agent.to_owned(), bytes));
+        }
+        Ok(())
+    })?;
+    // Only now is it known that these are the bytes the manifest lists.
+    for (path, agent, bytes) in &records {
+        super::tombstones::read(bytes, agent, &format!("{path} in the archive"))?;
+    }
+    Ok(manifest)
 }
 
 #[cfg(test)]
@@ -327,6 +343,11 @@ mod tests {
                     archive: "config.json".into(),
                     target: "config.json".into(),
                     kind: Kind::File,
+                },
+                Unit {
+                    archive: "tombstones".into(),
+                    target: "state/_tombstones".into(),
+                    kind: Kind::Dir,
                 },
             ],
             absent: vec![],

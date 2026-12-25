@@ -6,7 +6,7 @@
 use plur1bus_wire_fixtures::client::{http, Ws};
 use plur1bus_wire_fixtures::{fixture, FakeServer};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -218,5 +218,11 @@ fn dropping_the_server_closes_idle_clients() {
     idle.write_all(b"GET /v1/models HTTP/1.1\r\n").unwrap();
     assert_eq!(http(server.addr, "GET", "/v1/models", None).0, 200);
     drop(server);
-    assert_eq!(idle.read(&mut [0]).unwrap(), 0);
+    // Closed is the end of the stream, or a reset: Windows sends one when the server closes with bytes it
+    // has not read. Data and a timeout are neither.
+    match idle.read(&mut [0]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == ErrorKind::ConnectionReset => {}
+        other => panic!("the idle client is not closed: {other:?}"),
+    }
 }

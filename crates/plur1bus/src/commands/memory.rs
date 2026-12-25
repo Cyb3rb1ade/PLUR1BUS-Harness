@@ -172,6 +172,9 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
             }
         }
         MemoryCmd::Reembed(args) => super::memory_reembed::run(out, layout, args),
+        MemoryCmd::WorkspaceKey { sub } => {
+            super::memory_workspace_key::run(out, layout, &config, &sub);
+        }
         other => super::memory_ops::run(out, layout, other),
     }
 }
