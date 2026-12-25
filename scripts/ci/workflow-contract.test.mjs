@@ -269,7 +269,11 @@ test('unit-os preserves unit steps outside the separately scheduled Core and Rus
     "        if: matrix.os == 'macos-15'\n" +
     '        with: { python-version: "3.13" }\n';
   assert.ok(stepsOf(jobs.unit).includes(rustToolchain));
-  const expected = stepsOf(jobs.unit).replace(rustToolchain, rustToolchain + macToolchains);
+  // The one other difference: unit (Ubuntu) publishes its Rust cache from main, unit-os only restores (cache budget).
+  const publish = "          save-if: ${{ github.ref == 'refs/heads/main' }}\n";
+  assert.equal(stepsOf(jobs.unit).split(publish).length, 2);
+  const expected = stepsOf(jobs.unit).replace(rustToolchain, rustToolchain + macToolchains)
+    .replace(publish, () => '          save-if: false\n');
   assert.equal(stepsOf(jobs['unit-os']), expected);
   const windowsEngine = jobs['engine-tests-windows'];
   assert.doesNotMatch(/^    needs: \[.*\]$/m.exec(jobs["ci-gate"])[0], /\bengine-tests-windows\b/);
@@ -478,7 +482,7 @@ test('the Windows Core shards run the Ubuntu partition under the full-platform p
   for (const job of ['core-unit-shard-windows', 'core-unit-windows']) assert.ok(UNGATED.includes(job), job);
 });
 
-test('Windows Service restores the cache written by successful main release smoke', () => {
+test('Windows Service and release smoke share one Rust cache key, which neither publishes', () => {
   const service = jobBlocks(workflow()).service;
   const smokeWorkflow = readFileSync(new URL('../../.github/workflows/release-smoke.yml', import.meta.url), 'utf8');
   const smoke = jobBlocks(smokeWorkflow).smoke;
@@ -489,8 +493,8 @@ test('Windows Service restores the cache written by successful main release smok
   const key = "          shared-key: ${{ matrix.os == 'windows-2025' && 'windows-release-service' || '' }}";
   assert.ok(serviceCache.includes(key));
   assert.ok(smokeCache.includes(key));
-  assert.match(serviceCache, /save-if: \$\{\{ matrix\.os != 'windows-2025' \}\}/);
-  assert.match(smokeCache, /save-if: \$\{\{ matrix\.os != 'windows-2025' \|\| github\.ref == 'refs\/heads\/main' \}\}/);
+  assert.match(serviceCache, /save-if: false/);
+  assert.match(smokeCache, /save-if: false/);
   for (const [job, cache] of [[service, serviceCache], [smoke, smokeCache]]) {
     assert.match(cache, /cache-on-failure: false/);
     assert.ok(job.indexOf(cache) < job.indexOf('run: cargo build --release -p plur1bus -p plur1bus-tools'));
@@ -656,10 +660,8 @@ test("Core shards prepare the pinned Rust toolchain and protected cache before n
       `${job}: pinned cache after toolchain and before build`,
     );
     assert.match(block.slice(toolchain, cache), /toolchain: "1\.96\.1"/);
-    assert.match(
-      block.slice(cache, build),
-      /save-if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/,
-    );
+    // No Core shard publishes: a hit saves 3 to 4 minutes on jobs that are not the longest (cache budget).
+    assert.match(block.slice(cache, build), /save-if: false/);
     assert.match(block.slice(cache, build), /cache-on-failure: false/);
   }
 });

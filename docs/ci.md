@@ -313,7 +313,7 @@ so on) would stay pending on a PR that skips it; migrate to the aggregate `ci-ga
 | `unit` | Gated (ubuntu-24.04). Toolchain, fixture drift, lint, offline TypeScript tests outside Core, Rust fmt/clippy/tests |
 | `core-unit-shard`, `core-unit` | Gated. Three measured Ubuntu Core shards plus the exact-partition check; missing manifests, failure and cancellation block |
 | `unit-os` | Not gated; only under the full-platform policy. The same steps as `unit` on `macos-15` and `windows-2025`, check names `unit (macos-15)` and `unit (windows-2025)`: offline TypeScript tests for every package except the separately sharded Core on both platforms. The Windows Rust workspace leg delegates the engine crate to its separate native job. The macOS leg keeps the Rust build checks and delegates workspace execution. |
-| `rust-workspace-tests-macos` | Advisory. Runs the full `cargo test --workspace --no-fail-fast --timings` on hosted macOS with a separate Rust cache, a 65-minute job ceiling and a 30-minute test step. |
+| `rust-workspace-tests-macos` | Advisory. Runs the full `cargo test --workspace --no-fail-fast --timings` on hosted macOS with a separate Rust cache key (no longer published, see the cache budget), a 65-minute job ceiling and a 30-minute test step. |
 | `front-door-windows` | Gated when selected (output `front-door`; every full run). On `windows-2025`: the Rust tests of `plur1bus-core` (the whole `front_door` scenario binary), `plur1bus-audit`, `plur1bus-tools` and `plur1bus-rpc` (also `--features server`), the supervisor's core-slot spec, the `core` command and 1staid's legacy-core kill in `plur1bus`, and the TypeScript seam (`module-api` `front-door-link`, `core` `core-front-door` and `bin-entry`). Linux and macOS run the same tests in `unit`. The Flip 1.1 egress and policy shadow test runs here on Windows and in `system` on Linux and macOS |
 | `core-unit-shard-macos`, `core-unit-macos` | Advisory under the full-platform policy. Three timed macOS Core shards and an independent exact-partition check. |
 | `core-unit-shard-windows`, `core-unit-windows` | Not gated; only under the full-platform policy. Core on `windows-2025` in the three measured Ubuntu shards (`core unit shard i/3 (windows-2025)`) plus their exact-partition check |
@@ -370,7 +370,8 @@ ceiling (90 on Windows, unchanged). Its `cargo test --workspace --no-fail-fast` 
 budget on that cold run against 7 min 54 s on `main` (`cargo clippy` 7 min 39 s against 1 min 24 s), too thin a margin
 for a closure that only grows, so the test execution step has 30 minutes in `unit` and the Windows leg of `unit-os`; their separate test-build step now has 25 minutes (see below). The PR's second run (40086339873,
 after a lockfile change) measured the same, job 35 min 17 s, `cargo test` 16 min 06 s, `cargo clippy` 7 min 25 s:
-`rust-cache` did not shorten the Rust steps, so these figures are the working assumption, not a cold-cache outlier.
+`rust-cache` did not shorten the Rust steps, so these figures are the working assumption, not a cold-cache outlier. (Later
+measurements show that a full cache hit does shorten them; see [Rust cache budget](#rust-cache-budget).)
 RE-R6 of the Rust-engine plan tracks the cost; the next measurement after RE-02, the first code that links Lance, decides whether the engine tests get
 their own job.
 
@@ -512,24 +513,33 @@ The existing `Swatinem/rust-cache` key includes Cargo lockfiles/manifests, toolc
 architecture; its default failure-cache option is off. Keep these actions instead of adding overlapping caches.
 The pinned implementations and reviewed paths are recorded in the [GP5 P4 handoff](handoffs/2026-10-21-gp5-p4-ci-caches.md).
 
-For `unit` and `unit-os`, Rust cache writes are limited to successful `refs/heads/main` runs. PRs can restore a compatible
-default-branch cache. The separate `rust-workspace-tests-macos` job uses `cache-on-failure: true` so completed job post-steps
-can preserve dependency artifacts after a failed test. It writes on `main` and on same-repository PR runs. GitHub stores those
-PR writes under that PR's merge ref, which can be used by a later run of the same PR.
-The cache-policy test limits failure saves to this job and enforces the existing key and path constraints.
-The reviewed pinned implementation includes the job, OS/architecture, toolchain and manifests in its key, with a
-lockfile-independent restore prefix; a different job's successful cache is therefore not evidence of a reusable unit
-cache. Job and reference scopes bound the producers without removing key dimensions or caching additional paths.
+### Rust cache budget
 
-On `windows-2025`, the `service` job restores the `windows-release-service` Rust cache. The release-smoke job
-builds the same release binaries and exercises both service test targets on that runner. Successful release-smoke
-runs on `main` publish the shared cache. Windows Service runs skip the post-job save and keep their 20-minute
-overall limit. The Ubuntu and macOS legs retain their own cache keys and save policy.
+The repository has 10 GB for all Actions caches and GitHub evicts the least recently used entry beyond that. One Rust
+cache is 0.3 to 1.4 GB. On 2026-12-25 the repository held 12 GB, and of 925 job starts with a Rust cache in the 32 hours
+before, 874 found none: nearly every job paid for its cache and lost it again before the next run.
 
-The Actions cache inventory request on 2026-10-27 returned HTTP 403, so current cache bytes, hit age and repository
-quota usage could not be measured. Eviction at the 10-GB quota is a hypothesis, not a diagnosis; no cache was deleted
-and no quota/repository setting was changed. Confirm inventory and first successful main save/next restore before
-claiming a cache hit or speedup. The macOS Rust job also needs evidence of the post-step save and subsequent restore.
+Rust caches are therefore published only by successful `main` runs of three jobs, chosen by the time a hit saves on the
+checks a pull request waits for:
+
+| Publisher | Size | Measured with a hit instead of a miss |
+|---|---|---|
+| `unit` (Ubuntu) | not measured, about 1.2 GB | no hit on record; Windows and macOS `unit` built 8 to 13 minutes faster |
+| `rust-workspace-shard`, Ubuntu `engine` | 1.4 GB | one hit on record (run cancelled later): library test build 2 instead of 8 to 12 minutes |
+| `front-door-windows` | 1.1 GB | no hit on record; its test build takes about 19 minutes without one |
+
+Every other `rust-cache` step keeps its key and can restore, and sets `save-if: false`. The other workspace shards
+cached downloads only (`cache-targets` off), which made no measurable difference. Pull requests publish no Rust cache:
+they restore `main`'s. A pull request that changes `Cargo.lock` starts from the newest `main` entry of the same job.
+`node --test scripts/ci/cache-policy.test.mjs` holds the list; adding a publisher means finding its bytes in the budget.
+
+The `core-unit-shard` jobs would gain 3 to 4 minutes per shard for about 1.1 GB, but they finish before the longest
+jobs, so they publish nothing. With the pnpm stores, the model caches, Playwright, Gradle and the tokenizers, `main`
+should hold about 7.6 GB. Check with
+`gh cache list --sort size_in_bytes` after the first green `main` run, and correct the sizes above.
+
+The `service` job and release smoke still name the shared `windows-release-service` key on `windows-2025`; nobody
+publishes it (about 0.8 GB for about 3 minutes). The `service` job keeps its 20-minute limit.
 
 The Playwright cache key includes OS, architecture and the lockfile hash. Chromium installation still runs to
 install Linux libraries and download missing browser files. The combined cache action saves only on success.

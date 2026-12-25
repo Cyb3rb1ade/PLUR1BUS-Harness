@@ -260,7 +260,7 @@ jobs:
         with: { python-version: "3.13" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
           cache-on-failure: false
       # The lockfile records the engine's git repo as git@github.com:..., and runners have no SSH key:
       # fetch it over HTTPS instead, with the read token when the engine repo is private. Runs in every
@@ -452,7 +452,7 @@ jobs:
         with: { python-version: "3.13" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
           cache-on-failure: false
       - name: frozen dependencies (engine credential scoped to this step)
         shell: bash
@@ -559,7 +559,7 @@ jobs:
         with: { python-version: "3.13" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
           cache-on-failure: false
       - name: frozen dependencies (engine credential scoped to this step)
         shell: bash
@@ -663,7 +663,7 @@ jobs:
         with: { python-version: "3.13" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
           cache-on-failure: false
       - name: frozen dependencies (engine credential scoped to this step)
         shell: bash
@@ -752,7 +752,7 @@ jobs:
         with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
           cache-on-failure: false
       - name: Prepare the pinned Node oracle and built Core
         shell: bash
@@ -845,7 +845,7 @@ jobs:
         with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
           cache-on-failure: false
       - name: Install pinned workspace dependencies
         env:
@@ -903,7 +903,7 @@ jobs:
         with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
           cache-on-failure: false
       - name: Measure native engine IPC round trips
         shell: bash
@@ -1027,6 +1027,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
         with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          save-if: false
       # The lockfile records the engine's git repo as git@github.com:..., and runners have no SSH key:
       # fetch it over HTTPS instead, with the read token when the engine repo is private. Runs in every
       # job that installs; never echoes the rewritten URL.
@@ -1110,6 +1112,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
         with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          save-if: false
       - name: build Core and CLI for served-stack browser acceptance
         run: pnpm gen && pnpm build && pnpm typecheck && cargo build -p plur1bus -p plur1bus-tools
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1294,7 +1298,7 @@ jobs:
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           shared-key: ${{ matrix.os == 'windows-2025' && 'windows-release-service' || '' }}
-          save-if: ${{ matrix.os != 'windows-2025' }}
+          save-if: false
           cache-on-failure: false
       - run: cargo build --release -p plur1bus -p plur1bus-tools
       - name: compile service tests
@@ -1375,6 +1379,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
         with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          save-if: false
       # The engine read token exists in this step only; the git@github.com: -> HTTPS rewrite is step-scoped
       # (GIT_CONFIG_*), never the global gitconfig, so the test steps after it never see the token.
       - name: build plur1bus and the core
@@ -1589,6 +1595,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with: { toolchain: "1.96.1" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          save-if: false
       - run: cargo build -p plur1bus --bin plur1bus-sandbox-limits
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
@@ -1753,6 +1761,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with: { toolchain: '1.96.1' }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c
+        with:
+          save-if: false
       - name: install pinned dependencies
         shell: bash
         env:
@@ -1827,6 +1837,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d
         with: { toolchain: '1.96.1' }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c
+        with:
+          save-if: false
       - name: install pinned dependencies
         shell: bash
         env:
@@ -1952,6 +1964,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
         with: { toolchain: "1.96.1", components: "clippy, rustfmt" }
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          save-if: false
       # The lockfile records the engine's git repo as git@github.com:..., and runners have no SSH key:
       # fetch it over HTTPS instead, with the read token when the engine repo is private. Runs in every
       # job that installs; never echoes the rewritten URL.
