@@ -49,7 +49,7 @@ fn tuple(ctx: &RequestContext) -> Result<Value, EngineError> {
     if ctx.workspace_key.is_empty() {
         return Err(error(MemoryOpErrorCode::Denied));
     }
-    let tuple = json!({"agentId":ctx.agent_id,"workspaceIdentity":ctx.workspace_key});
+    let tuple = ctx.policy_identity();
     if !visible(&tuple, ctx) {
         return Err(error(MemoryOpErrorCode::Denied));
     }
@@ -79,7 +79,7 @@ impl WorkspacePolicyOps for CallerPolicy {
     fn get(&self, p: &Principal, a: &AgentContext) -> Result<Value, EngineError> {
         let op = self.context.enter(p, a)?;
         let identity = tuple(&op.context)?;
-        self.store.get(&identity).map_err(|e| failure(&e))
+        self.store.get_effective(&identity).map_err(|e| failure(&e))
     }
     fn list(&self, p: &Principal, a: &AgentContext) -> Result<Value, EngineError> {
         let op = self.context.enter(p, a)?;
@@ -89,14 +89,25 @@ impl WorkspacePolicyOps for CallerPolicy {
             return Ok(json!([]));
         }
         let rows = self.store.list().map_err(|e| failure(&e))?;
-        Ok(Value::Array(
-            rows.as_array()
-                .ok_or_else(|| error(MemoryOpErrorCode::Storage))?
-                .iter()
-                .filter(|r| visible(r, ctx))
-                .cloned()
-                .collect(),
-        ))
+        let mut rows: Vec<_> = rows
+            .as_array()
+            .ok_or_else(|| error(MemoryOpErrorCode::Storage))?
+            .iter()
+            .filter(|r| visible(r, ctx))
+            .cloned()
+            .collect();
+        // Switched off under the directory only: the caller's own row says so.
+        let own = self
+            .store
+            .get_effective(&ctx.policy_identity())
+            .map_err(|e| failure(&e))?;
+        if own["enabled"] == false {
+            match rows.iter_mut().find(|row| row["agentId"] == own["agentId"]) {
+                Some(row) => *row = own,
+                None => rows.push(own),
+            }
+        }
+        Ok(Value::Array(rows))
     }
     fn set(&self, mut patch: Value, p: &Principal, a: &AgentContext) -> Result<Value, EngineError> {
         let op = self.context.enter(p, a)?;
@@ -131,6 +142,9 @@ impl WorkspacePolicyOps for CallerPolicy {
                 return Err(error(MemoryOpErrorCode::Denied));
             }
             fields.insert(key.into(), identity[key].clone());
+        }
+        if let Some(directory) = identity.get("directoryIdentity") {
+            fields.insert("directoryIdentity".into(), directory.clone());
         }
         if fields
             .get("actorId")

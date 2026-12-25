@@ -136,8 +136,8 @@ impl EpisodeStore {
                 move || -> Result<_, EngineError> {
                     let workspace = host.workspace_dir(&asked)?;
                     // The view below answers for this agent only (Z1).
-                    if workspace.is_some() {
-                        RequestContext::settle_workspace_key(host.as_ref(), &asked)?;
+                    if let Some(directory) = &workspace {
+                        RequestContext::settle_workspace_key(host.as_ref(), &asked, directory)?;
                     }
                     Ok(workspace)
                 },

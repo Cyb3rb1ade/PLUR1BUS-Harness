@@ -4,7 +4,6 @@ use crate::context::RequestContext;
 use crate::contract::{EngineError, StoreError};
 use crate::neo::sources::Forgotten;
 use crate::ops::workspace_policy::PolicyStore;
-use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -71,12 +70,7 @@ impl CapturePolicy for WorkspaceCapturePolicy {
             return Ok(PolicyDecision::Maintenance);
         }
         let policy = PolicyStore::new(&self.base_db).map_err(|_| StoreError::Unavailable)?;
-        let decision = policy.automatic(
-            &json!({
-                "agentId": context.agent_id.as_str(), "workspaceIdentity": context.workspace_key
-            }),
-            false,
-        );
+        let decision = policy.automatic(&context.policy_identity(), false);
         match decision["reason"].as_str() {
             _ if decision["allowed"] == true => Ok(PolicyDecision::Allowed),
             Some("workspace_disabled") => Ok(PolicyDecision::Revoked),
@@ -104,6 +98,7 @@ impl CapturePolicy for WorkspaceCapturePolicy {
 mod tests {
     use super::*;
     use crate::contract::{testing::FakeHost, AgentContext, Principal};
+    use serde_json::json;
 
     fn context(root: &std::path::Path, agent: &str) -> RequestContext {
         let host = FakeHost::new(

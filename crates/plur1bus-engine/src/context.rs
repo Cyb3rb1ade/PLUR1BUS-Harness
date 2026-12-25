@@ -184,7 +184,8 @@ pub struct RequestContext {
     chat_kind_wire: String,
     aliases: WorkspaceAliases,
     trust: String,
-    workspace_fixed: bool,
+    /// The key of the directory, when a fixed key stands in its place and differs.
+    directory_key: Option<String>,
 }
 
 impl RequestContext {
@@ -285,19 +286,28 @@ impl RequestContext {
             finish(base, origin, background, &BuiltIdentity::inferred())?
         };
         if let (Some(keys), None) = (&keys, fixed) {
-            keys.require_unclaimed(&agent_id, &context.workspace_key)?;
+            let at_home = directory.is_some_and(|dir| !dir.is_empty());
+            keys.require_unclaimed(host, &agent_id, &context.workspace_key, at_home)?;
         }
         Ok((context, path))
     }
 
-    /// Settle what the key file of `host` needs from the host for `agent`, so that a context
-    /// built later, where the host must not be asked about other agents, finds it settled.
+    /// Settle what the key file of `host` needs from the host for `agent` in `directory`, so that
+    /// a context built later, where the host must not be asked about other agents, finds it
+    /// settled.
     pub(crate) fn settle_workspace_key(
         host: &dyn HostServices,
         agent: &AgentId,
+        directory: &Path,
     ) -> Result<(), EngineError> {
-        if let Some(keys) = workspace_keys::load(host)? {
-            keys.fixed(host, agent)?;
+        let Some(keys) = workspace_keys::load(host)? else {
+            return Ok(());
+        };
+        if keys.fixed(host, agent)?.is_none() {
+            if let Ok(real) = node_realpath(&directory.to_string_lossy()) {
+                let key = format!("{WORKSPACE_DIR_PREFIX}{real}");
+                keys.require_unclaimed(host, agent, &key, true)?;
+            }
         }
         Ok(())
     }
@@ -306,8 +316,21 @@ impl RequestContext {
     /// writer files by the bare path. `None` when the key is the agent's directory.
     pub(crate) fn fixed_workspace_path(&self) -> Option<&str> {
         let key = self.workspace_key.as_str();
-        self.workspace_fixed
+        self.directory_key
+            .is_some()
             .then(|| key.strip_prefix(WORKSPACE_DIR_PREFIX).unwrap_or(key))
+    }
+
+    /// What the workspace policy is asked with. An agent that keeps its key in another directory
+    /// names both: the Node engine files the switch under the directory.
+    pub(crate) fn policy_identity(&self) -> serde_json::Value {
+        let mut identity = serde_json::json!({
+            "agentId": self.agent_id.as_str(), "workspaceIdentity": self.workspace_key
+        });
+        if let Some(directory) = &self.directory_key {
+            identity["directoryIdentity"] = directory.as_str().into();
+        }
+        identity
     }
 
     /// Lower-cased channel. Empty when trust was inferred.
@@ -613,7 +636,7 @@ impl BuiltIdentity {
 struct BaseContext {
     agent_id: String,
     workspace_identity: String,
-    workspace_fixed: bool,
+    directory_key: Option<String>,
     aliases: WorkspaceAliases,
 }
 
@@ -697,7 +720,7 @@ fn finish(
         chat_kind_wire: identity.chat_kind_wire.clone(),
         aliases: base.aliases,
         trust: identity.trust.to_owned(),
-        workspace_fixed: base.workspace_fixed,
+        directory_key: base.directory_key,
     })
 }
 
@@ -788,7 +811,10 @@ fn resolve_with(
     };
     Ok(BaseContext {
         agent_id,
-        workspace_fixed: fixed.is_some() && !workspace_identity.is_empty(),
+        directory_key: fixed
+            .and(canonical_dir)
+            .map(|real| format!("{WORKSPACE_DIR_PREFIX}{real}"))
+            .filter(|directory| *directory != workspace_identity),
         workspace_identity,
         aliases,
     })
