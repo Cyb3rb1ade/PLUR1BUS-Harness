@@ -49,12 +49,12 @@ impl CardOrigin {
         origin_word(self.kind)
     }
 
-    /// The key of the chat as its cards store it; empty where the chat is not known.
     /// The kind of chat for a row that is no card. `None` when the host proved none.
     pub(crate) fn chat_kind(&self) -> Option<&'static str> {
         (self.kind != ChatKind::Unknown).then(|| self.kind.as_str())
     }
 
+    /// The key of the chat as its cards store it; empty where the chat is not known.
     pub(crate) fn session_key(&self) -> &str {
         &self.session_key
     }

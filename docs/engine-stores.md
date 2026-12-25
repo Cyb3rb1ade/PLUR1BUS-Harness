@@ -3835,7 +3835,7 @@ Neither engine runs `reminder-dispatch` on a schedule. Without it a reminder com
 
 ### Patterns and the voice, learned from several chats (RS2-7e)
 
-A REM pattern is made of several cards. Where recall applies the origin check (`active`), it surfaces a pattern only if the check would keep every card in `memberIds`. A card that no table of the request has, or that the request may not read, counts as withheld. A withheld pattern is as good as absent: the next one takes its place, and neither the answer nor the trace shows it. `rem-dream` still makes patterns across chats.
+A REM pattern is made of several cards. Where recall applies the origin check (`active`), it surfaces a pattern only if the check would keep every card in `memberIds`. A card that no table of the request has, or that the request may not read, counts as withheld. A withheld pattern is as good as absent: the next one takes its place, and neither the answer nor the trace shows it. If the cards of a pattern cannot be judged, that recall shows no pattern and serves its cards. `rem-dream` still makes patterns across chats.
 
 A new Neo turn names its chat in `captureContext`: `chatKind` (`direct`, `group`, `channel`) and `chatKey`, the chat as a card stores it. Both come from the request the host proved, never from the session key of the caller. A chat that is not proved leaves no field, and no field means unknown. Older turns stay readable. Node has neither field.
 

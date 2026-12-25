@@ -1,6 +1,6 @@
 //! RS2-7e: what the engine made of several cards or turns, a REM pattern and the voice profile, follows
 //! the chats these came from. Through the methods of the process, over real captures.
-use super::handover::{call, core, id_of};
+use super::handover::{call, core, id_of, share};
 use super::*;
 use crate::{
     capture::drain_lane,
@@ -9,6 +9,7 @@ use crate::{
     jobs::{authority::JobAuthority, llm::CompleteFor},
     neo::merged::Layout,
     recall::knowledge::private_key,
+    rpc::diagnostics::reported,
 };
 use std::{path::PathBuf, time::Instant};
 
@@ -172,17 +173,21 @@ impl Fixture {
         fs::write(self.neo("pattern-analysis.jsonl"), text).unwrap();
     }
     fn sql(&self, id: &str, columns: &[(&str, &str)]) {
-        let path = self.root().join("db/current/agent");
-        tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let database = lancedb::connect(path.to_str().unwrap()).execute().await;
-            let table = database.unwrap().open_table("memories").execute().await;
-            let mut update = table.unwrap().update().only_if(format!("id = '{id}'"));
-            for (column, value) in columns {
-                update = update.column(*column, format!("'{value}'"));
-            }
-            update.execute().await.unwrap();
-        });
+        sql_in(&self.root().join("db/current/agent"), id, columns);
     }
+}
+
+/// Set columns of one row, as a writer outside the engine would.
+fn sql_in(table: &Path, id: &str, columns: &[(&str, &str)]) {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let database = lancedb::connect(table.to_str().unwrap()).execute().await;
+        let table = database.unwrap().open_table("memories").execute().await;
+        let mut update = table.unwrap().update().only_if(format!("id = '{id}'"));
+        for (column, value) in columns {
+            update = update.column(*column, format!("'{value}'"));
+        }
+        update.execute().await.unwrap();
+    });
 }
 
 /// A pattern is shown where every card it rests on may be read, and nowhere else.
@@ -260,6 +265,41 @@ fn a_released_card_keeps_no_pattern_back() {
     );
     let shown = f.recall(DIRECT);
     assert!(shown.contains("MixedPattern"), "{shown}");
+}
+
+/// A pattern whose cards cannot be judged is left out with all others. The cards are served.
+#[test]
+fn a_pattern_that_cannot_be_judged_costs_no_card() {
+    use crate::store::lance::chat_evidence::faults;
+    let (f, ids) = garden("active", &json!({}));
+    // A shared copy whose original is gone, judged banal. Recall does not read the shared pool, only the
+    // pattern asks about the copy, and what the copy was made from cannot be read.
+    let copy = share(f.root(), &f.engine, GROUP, &ids[GROUP_CARD], "user");
+    let agent = f.root().join("db/current/agent");
+    let mut pools = fs::read_dir(f.root().join("db/.plur1bus-shared/users")).unwrap();
+    let pool = pools.next().unwrap().unwrap().path();
+    Store::open(&agent, OpenMode::ReadWrite, None)
+        .unwrap()
+        .delete(&[ids[GROUP_CARD].as_str()])
+        .unwrap();
+    let judged = [("sensitivity", "banal"), ("sensitivitySource", "llm")];
+    sql_in(&pool, &copy, &judged);
+    let verdicts = f.root().join("db/_sensitivity");
+    fs::create_dir(&verdicts).unwrap();
+    let line = json!({"id":uuid::Uuid::from_u128(900),"sensitivity":"confidential","at":1});
+    fs::write(verdicts.join("verdicts.jsonl"), line.to_string()).unwrap();
+    let mixed = [ids[0].as_str(), ids[1].as_str(), ids[2].as_str(), &copy];
+    let mixed = f.pattern("MixedPattern", 1., &mixed);
+    let own = [ids[0].as_str(), ids[1].as_str()];
+    f.write_patterns(&[mixed, f.pattern("CleanPattern", 0.75, &own)]);
+    faults::break_chains(pool);
+    reported::take();
+    let result = f.result(DIRECT);
+    assert_eq!(result["degraded"], Value::Null, "{result}");
+    let shown = result["blocks"].to_string();
+    assert!(shown.contains(CARDS[0].1), "{shown}");
+    assert!(!shown.contains("Pattern"), "{shown}");
+    assert_eq!(reported::take(), [("recall", "patterns-not-checked")]);
 }
 
 /// Each Neo turn names the chat the host proved, whatever session key the caller sends.
