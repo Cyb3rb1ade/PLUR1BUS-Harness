@@ -296,8 +296,13 @@ fn a_source_that_cannot_be_synced_keeps_the_answer_back() {
     assert_eq!(capture(&engine, turn())["reason"], "duplicate-turn");
 }
 
-/// The host names another directory for the agent. What the agent owes in the old workspace
-/// is not settled by a payment in the new one.
+/// Keep the agent's key from being written down, so that a new directory is a new workspace.
+fn unrecorded(engine: &ProcessEngine) {
+    engine.keys.as_ref().unwrap().hold(true);
+}
+
+/// The host names another directory for the agent, whose key is not written down. What the agent
+/// owes in the old workspace is not settled by a payment in the new one.
 #[test]
 fn a_payment_in_a_new_workspace_does_not_hide_what_the_old_one_owes() {
     let agent = || "agent".parse().unwrap();
@@ -309,6 +314,7 @@ fn a_payment_in_a_new_workspace_does_not_hide_what_the_old_one_owes() {
         let root = scratch.path();
         let host = neo_host(root);
         let engine = open(host.clone());
+        unrecorded(&engine);
         fail_full_syncs(root, 1);
         let first = capture(&engine, in_workspace(root, "workspace-agent", "run-1"));
         assert!(refused(&first), "{first}");
@@ -327,12 +333,14 @@ fn a_payment_in_a_new_workspace_does_not_hide_what_the_old_one_owes() {
     let host = neo_host(root);
     {
         let engine = open(host.clone());
+        unrecorded(&engine);
         let first = capture(&engine, in_workspace(root, "workspace-agent", "run-1"));
         assert_eq!(first["stored"], 2);
         engine.close(None).unwrap();
     }
     let old = partition(root, &[]);
     let engine = open(host.clone());
+    unrecorded(&engine);
     fs::create_dir_all(root.join("workspace-new")).unwrap();
     host.set_workspace(&agent(), root.join("workspace-new"));
     // Nothing is known of the agent yet, and this caller names a workspace it has left.
@@ -416,6 +424,8 @@ fn a_duplicate_that_waits_for_its_identity_holds_up_no_other_turn() {
         phase: "hang-first".into(),
     });
     let engine = Arc::new(ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap());
+    // The first lookup is to be the turn's and not that of the key recorder.
+    engine.keys.as_ref().unwrap().hold(true);
     let repeated = engine.capture(turn("run-1"), options()).unwrap();
     let end = std::time::Instant::now() + Duration::from_secs(20);
     while !root.join("hang-entered").exists() {

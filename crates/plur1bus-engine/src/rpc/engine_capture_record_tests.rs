@@ -225,6 +225,29 @@ fn closing_does_not_wait_and_nothing_is_written_after_it() {
     assert_eq!(note(root, "agent"), None);
 }
 
+/// The engine closes after the search and before the write: the write does not happen.
+#[test]
+fn a_close_before_the_write_keeps_it_from_happening() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = engine(neo_host(root));
+    let (reached, at_write) = mpsc::channel();
+    let (go_on, closed) = mpsc::channel::<()>();
+    let gate = Mutex::new((reached, closed));
+    recorder(&engine).set_before_write(Box::new(move || {
+        let gate = gate.lock().unwrap();
+        gate.0.send(()).unwrap();
+        gate.1.recv().unwrap();
+    }));
+    engine.open(&"agent".parse().unwrap()).unwrap();
+    at_write.recv_timeout(Duration::from_secs(60)).unwrap();
+    engine.close(Some(Duration::from_secs(5))).unwrap();
+    go_on.send(()).unwrap();
+    keys_settled(&engine);
+    assert!(entries(root).is_empty());
+    assert_eq!(note(root, "agent"), None);
+}
+
 /// Two agents in one directory, which is allowed without a file. Neither is refused at any point,
 /// one write names both, and a third that comes to them is taken in the same way.
 #[test]
