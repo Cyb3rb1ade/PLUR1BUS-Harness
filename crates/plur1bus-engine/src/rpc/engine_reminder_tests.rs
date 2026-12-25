@@ -412,13 +412,40 @@ fn a_reminder_without_a_person_counts_once_for_all_generations() {
     assert_eq!(stranded_reminders(&base).unwrap(), 1);
 }
 
-/// A person who is shown the reminder while its delivery is on the way has seen it: the job neither calls
-/// that a failure nor sends it again.
-#[test]
-fn a_reminder_shown_during_its_delivery_is_settled() {
-    use std::io::{Read, Write};
-    let scratch = scratch();
-    let root = scratch.path();
+/// The next request to `listener`, read to its end: a socket that is closed with something unread
+/// can take the answer back.
+fn delivery(listener: &std::net::TcpListener) -> std::net::TcpStream {
+    use std::io::{BufRead, BufReader, Read};
+    // A job that sends nothing fails the test instead of leaving it here.
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let socket = loop {
+        if let Ok((socket, _)) = listener.accept() {
+            break socket;
+        }
+        assert!(std::time::Instant::now() < deadline, "nothing was sent");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    socket.set_nonblocking(false).unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap();
+            }
+        }
+    }
+    reader.read_exact(&mut vec![0; length]).unwrap();
+    reader.into_inner()
+}
+/// A reminder that is due and goes to a webhook.
+fn with_webhook(root: &Path) -> (Arc<FakeHost>, ProcessEngine, std::net::TcpListener) {
     let (host, engine) = setup(root, "shadow");
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut config = serde_json::to_value(host.config()).unwrap();
@@ -433,34 +460,64 @@ fn a_reminder_shown_during_its_delivery_is_settled() {
     });
     say(&engine, root, Me, DIRECT, "run");
     wait_until_due(&host);
-    let run = std::thread::scope(|scope| {
-        let shown = scope.spawn(|| {
-            // A job that sends nothing fails the test instead of leaving it here.
-            listener.set_nonblocking(true).unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(20);
-            let mut socket = loop {
-                if let Ok((socket, _)) = listener.accept() {
-                    break socket;
+    (host, engine, listener)
+}
+
+/// A person who is shown the reminder while its delivery is on the way has seen it: the job neither calls
+/// that a failure nor sends it again, whether the webhook refuses it or never answers.
+#[test]
+fn a_reminder_shown_during_its_delivery_is_settled() {
+    use std::io::Write;
+    for answers in [true, false] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let (host, engine, listener) = with_webhook(root);
+        let run = std::thread::scope(|scope| {
+            let shown = scope.spawn(|| {
+                let mut socket = delivery(&listener);
+                let shown = reminded(&engine, root, Me, DIRECT);
+                if answers {
+                    write!(
+                        socket,
+                        "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .unwrap();
                 }
-                assert!(std::time::Instant::now() < deadline, "nothing was sent");
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            socket.set_nonblocking(false).unwrap();
-            let mut part = [0; 4096];
-            assert!(socket.read(&mut part).unwrap() > 0);
-            let shown = reminded(&engine, root, Me, DIRECT);
-            write!(
-                socket,
-                "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"
-            )
-            .unwrap();
-            shown
+                shown
+            });
+            let run = dispatch(&engine, &host, root);
+            assert!(shown.join().unwrap());
+            run
         });
+        assert_eq!(run["outcome"], "completed", "{run}");
+        assert_eq!(run["counts"]["unsettled"], 0, "{run}");
+        assert_eq!(run["counts"]["failed"], usize::from(answers), "{run}");
+        assert_eq!(reminders(root).remove(0).reminder_status, "presented");
+        assert_eq!(dispatch(&engine, &host, root)["counts"]["dispatched"], 0);
+    }
+}
+
+/// A webhook that takes the reminder and never answers may have delivered it. The job says so and does
+/// not send it again. It is not lost: it comes up in the person's next direct chat, once.
+#[test]
+fn a_reminder_without_an_answer_from_its_webhook_comes_up_once_in_the_chat() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let (host, engine, listener) = with_webhook(root);
+    let run = std::thread::scope(|scope| {
+        let taken = scope.spawn(|| drop(delivery(&listener)));
         let run = dispatch(&engine, &host, root);
-        assert!(shown.join().unwrap());
+        taken.join().unwrap();
         run
     });
-    assert_eq!(run["outcome"], "completed", "{run}");
-    assert_eq!(run["counts"]["unsettled"], 0, "{run}");
+    assert_eq!(run["outcome"], "incomplete", "{run}");
+    assert_eq!(run["counts"]["unsettled"], 1, "{run}");
+    assert_eq!(reminders(root).remove(0).reminder_status, "pending");
+    host.set_now_ms(host.now_ms() + 24 * 3_600_000);
+    let next = dispatch(&engine, &host, root);
+    assert_eq!(next["outcome"], "completed", "{next}");
+    assert_eq!(next["counts"]["dispatched"], 0, "{next}");
+    assert!(reminded(&engine, root, Me, DIRECT));
+    assert!(!reminded(&engine, root, Me, DIRECT));
     assert_eq!(reminders(root).remove(0).reminder_status, "presented");
 }
