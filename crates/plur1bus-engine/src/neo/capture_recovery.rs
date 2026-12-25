@@ -3,6 +3,7 @@ use super::*;
 use crate::neo::{
     caller::{self, Caller},
     derived_fields::{field, validate_object},
+    revision_io,
 };
 use crate::text::json::parse_json;
 use std::{
@@ -173,6 +174,18 @@ pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64
                 Ok(None) => {}
                 Err(_) => unreadable += 1,
             }
+        }
+        // A decision that was cut off is bound to the key, too.
+        match revision_io::unfinished(&directory, &cancel) {
+            Ok(Some(state)) => match field(&state, "caller").and_then(caller::decode) {
+                Ok(caller) => {
+                    let agent = caller.principal.agent_id.to_string();
+                    *pending.entry(agent).or_default() += 1;
+                }
+                Err(_) => unreadable += 1,
+            },
+            Ok(None) => {}
+            Err(_) => unreadable += 1,
         }
         // Plans from before the root had an ID that wait for their place ([`root_adoption`]).
         let Some(waiting) = optional(directory.open_child(root_adoption::WAITING))? else {
@@ -523,10 +536,15 @@ impl CaptureJournal {
         cancel: &Cancel,
         action: impl FnOnce(&TrustedDirectory) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        let directory = self
-            .root
-            .open_child("workspaces")?
-            .open_child(&plans.canonical)?;
+        self.with_directory_leases(&plans.canonical, cancel, action)
+    }
+    pub(super) fn with_directory_leases<T>(
+        &self,
+        canonical: &str,
+        cancel: &Cancel,
+        action: impl FnOnce(&TrustedDirectory) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let directory = self.root.open_child("workspaces")?.open_child(canonical)?;
         let locks = directory.create_child(".native-capture-leases")?;
         let _kernel = kernel_lock::acquire(&locks, "workspace", cancel, &mut || {})?;
         let _neo = loop {

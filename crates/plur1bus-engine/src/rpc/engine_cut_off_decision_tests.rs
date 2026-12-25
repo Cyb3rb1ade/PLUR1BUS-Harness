@@ -42,12 +42,13 @@ fn open_decision(root: &Path) -> bool {
         state["complete"] == false
     })
 }
-/// The rows of this entry in both journals of entries.
+/// The rows of this entry in both journals of entries, without those that only say that its text
+/// is embedded.
 fn revisions(root: &Path, id: &str) -> Vec<Value> {
     ["memory-candidates.jsonl", "behavior-cards.jsonl"]
         .iter()
         .flat_map(|file| lines(&journal(root, file)))
-        .filter(|row| row["id"] == id)
+        .filter(|row| row["id"] == id && row["embeddingStatus"] != "fresh")
         .collect()
 }
 /// What the audit says about this entry: `None` for the decision, or its outcome.
@@ -90,11 +91,28 @@ fn a_decision_that_was_cut_off_is_carried_out_once_and_stops_nobody() {
     }
 }
 
+/// The decision is bound to the workspace key: `workspace-key` counts it as unfinished work.
+#[test]
+fn a_decision_that_was_cut_off_holds_back_another_workspace_key() {
+    let mut world = world("Waldmeisterspeicher", false);
+    cut_off(&world, "audit", "");
+    world.stop();
+    let neo = world.root().join("db/_neo");
+    let waiting = || crate::neo::capture_journal::pending_by_agent(&neo).unwrap();
+    assert_eq!(waiting(), (BTreeMap::from([("agent".into(), 1)]), 0));
+    world.restart_only();
+    world.stop();
+    assert_eq!(waiting(), (BTreeMap::new(), 0));
+}
+
 /// A step failed and the engine runs on. The next turn finishes the decision, or the next one.
 #[test]
 fn a_decision_that_failed_half_way_is_finished_without_a_restart() {
     for by_turn in [true, false] {
         let world = world("Ginsterspeicher", false);
+        // Once capture is open nobody looks for a decision by himself.
+        world.hears("run-0");
+        recovery_settled(&world.engine);
         let id = cut_off(&world, "audit", "");
         if by_turn {
             world.hears("run-1");
@@ -109,6 +127,31 @@ fn a_decision_that_failed_half_way_is_finished_without_a_restart() {
     }
 }
 
+/// Whoever finds the decision, it stays the one of the person who made it.
+#[test]
+fn a_decision_is_finished_for_its_own_person_by_the_turn_of_another() {
+    let world = world("Brombeerspeicher", false);
+    // Once capture is open nobody looks for a decision by himself.
+    world.hears("run-0");
+    recovery_settled(&world.engine);
+    let id = cut_off(&world, "audit", "");
+    let owner = revisions(world.root(), &id)[0]["ownerUserId"].clone();
+    let theirs = "The other person keeps a spare key in the red box.";
+    let turn = say(world.root(), "owner-b", "run-b", &[("user", theirs)]);
+    capture(&world.engine, turn);
+    assert_eq!(said(world.root(), theirs), 1);
+    assert!(!open_decision(world.root()));
+    let rows = revisions(world.root(), &id);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter().all(|row| row["ownerUserId"] == owner),
+        "{rows:?}"
+    );
+    assert_eq!(audit(world.root(), &id), [Value::Null]);
+    assert!(listed(&world, &id).is_none());
+    world.stop();
+}
+
 /// The entry says something else by now. What the list shows is what the journal has, and the
 /// audit does not claim a decision that was never carried out.
 #[test]
@@ -119,7 +162,8 @@ fn a_decision_that_fits_no_longer_is_given_up_and_the_audit_says_so() {
         world.stop();
         let mut newer = revisions(world.root(), &id).remove(0);
         newer["statement"] = json!("Something else entirely");
-        newer["updatedAt"] = json!("2199-01-01T00:00:00.000Z");
+        let now = chrono::DateTime::from_timestamp_millis(world.host.now_ms()).unwrap();
+        newer["updatedAt"] = json!(now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         let file = ["memory-candidates.jsonl", "behavior-cards.jsonl"]
             .map(|file| journal(world.root(), file))
             .into_iter()
@@ -203,11 +247,11 @@ fn a_decision_waits_while_the_key_file_cannot_be_used() {
         let id = cut_off(&world, "audit", "");
         world.stop();
         let keys = world.root().join("db/control/workspace-keys.json");
-        let saved = fs::read(&keys).unwrap();
+        // Put back as it was, also with its mode: a file others can read is refused.
+        let saved = world.root().join("workspace-keys.saved");
         let state = fs::read(state_file(world.root())).unwrap();
-        if gone {
-            fs::remove_file(&keys).unwrap();
-        } else {
+        fs::rename(&keys, &saved).unwrap();
+        if !gone {
             fs::write(&keys, b"{\"schemaVersion\":1,").unwrap();
         }
         for _ in 0..7 {
@@ -216,7 +260,7 @@ fn a_decision_waits_while_the_key_file_cannot_be_used() {
             assert_eq!(fs::read(state_file(world.root())).unwrap(), state);
         }
         assert_eq!(audit(world.root(), &id), [Value::Null]);
-        fs::write(&keys, saved).unwrap();
+        fs::rename(&saved, &keys).unwrap();
         world.restart_only();
         world.hears("run-1");
         assert!(listed(&world, &id).is_none(), "gone={gone}");
@@ -224,6 +268,34 @@ fn a_decision_waits_while_the_key_file_cannot_be_used() {
         assert_eq!(audit(world.root(), &id), [Value::Null], "gone={gone}");
         world.stop();
     }
+}
+
+/// Nor is a configuration that cannot be read: the host then does not say where the agent works,
+/// which is not the same as an agent without a workspace.
+#[test]
+fn a_decision_waits_while_the_host_cannot_name_the_workspace() {
+    let mut world = world("Zaubernussspeicher", false);
+    let id = cut_off(&world, "audit", "");
+    world.stop();
+    let state = fs::read(state_file(world.root())).unwrap();
+    fs::write(world.root().join("fail"), "").unwrap();
+    let host = Arc::new(CrashHost {
+        inner: world.host.clone(),
+        root: world.root().to_owned(),
+        phase: "recovery-fails".into(),
+    });
+    let engine =
+        ProcessEngine::with_job_completion(host, Some(Seam::FlatEmbedder), &world.completion)
+            .unwrap();
+    engine_capture::ProcessCapture::open(&engine, &world.root().join("db")).unwrap();
+    recovery_settled(&engine);
+    engine.close(None).unwrap();
+    assert_eq!(fs::read(state_file(world.root())).unwrap(), state);
+    assert_eq!(audit(world.root(), &id), [Value::Null]);
+    world.restart_only();
+    assert!(!open_decision(world.root()));
+    assert_eq!(audit(world.root(), &id), [Value::Null]);
+    world.stop();
 }
 
 /// So does a policy file that cannot be read: it does not say that capture is off.

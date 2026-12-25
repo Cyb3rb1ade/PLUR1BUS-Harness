@@ -1,5 +1,6 @@
 //! Actual Neo stages at the existing CapturePipeline hook boundaries.
 use super::{
+    capture_journal::REVISION,
     embedding_drain::{DrainOptions, EmbeddingDrain, Impact},
     episode_store::EpisodeStore,
     turn_batch::MessageMetadata,
@@ -176,8 +177,22 @@ impl NativeNeoCaptureHook {
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         if self.enabled {
-            self.episodes
-                .record_with_metadata(turn, context, at_ms, metadata, cancel)?;
+            let record = || {
+                self.episodes
+                    .record_with_metadata(turn, context, at_ms, metadata, cancel)
+            };
+            match record() {
+                // A decision that was cut off may be what is in the way. Only then is there
+                // more than one look, and only then is it tried again.
+                Err(EngineError::Store(StoreError::Busy))
+                    if self
+                        .episodes
+                        .finish_revision_of(&context.workspace_key, cancel)? =>
+                {
+                    record()?;
+                }
+                recorded => drop(recorded?),
+            }
             if !turn.incognito {
                 self.settle(turn, cancel);
             }
@@ -347,10 +362,15 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         let Some(Ok(Some(key))) = key else {
             return;
         };
-        if self.retained.concerns(&key) {
-            self.start(&key, bounds);
-            let wait = cancel.limited_to(Instant::now() + budget);
-            self.retained.join(&key, &wait, &bounds.shutdown);
+        let revision = key
+            .split_once('/')
+            .map(|(canonical, _)| format!("{canonical}/{REVISION}"));
+        for key in revision.into_iter().chain([key]) {
+            if self.retained.concerns(&key) {
+                self.start(&key, bounds);
+                let wait = cancel.limited_to(Instant::now() + budget);
+                self.retained.join(&key, &wait, &bounds.shutdown);
+            }
         }
     }
     fn close_retained(&self, budget: Duration) -> bool {

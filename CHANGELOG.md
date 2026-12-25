@@ -213,6 +213,10 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   was dropped. The store is now recognised by a random ID that is copied with it. Files from before are taken over at
   the first start, also in a store that stands still since an earlier restore. Messages that were not recorded meanwhile
   are not added later. An engine from before this version does not see the new files.
+- **A decision that was cut off no longer stops Neo (Rust engine).** If the engine ended while a decision under
+  Memory > Curation was being written, nothing was recorded in the Neo journals of that workspace any more. The decision
+  is now finished at the next start or with the next message. If that is not possible any more, for instance because the
+  message was forgotten, it is given up and the audit says so.
 - `backup create` no longer fails now and then with `unsafe-path` while the Core is at work. The write lock of a Neo
   workspace is left out of backups, and out of the restore of older ones.
 - `daemon stop` no longer answers "not running" for a supervisor that does not answer. It asks again until the stop
