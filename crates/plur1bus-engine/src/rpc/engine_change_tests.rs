@@ -1,6 +1,6 @@
 //! RS2-7f: a card can be changed where it can be seen. Forget, correct, share and the proposals, and the
 //! other ways the text of a card leaves the engine, through the methods of the process.
-use super::handover::{asks, call, core, files_under, id_of, share};
+use super::handover::{asks, call, core, files_under, id_of, share, user_pool};
 use super::*;
 use crate::{
     ops::proposals_without_chat, rpc::diagnostics::reported, store::lance::chat_evidence::faults,
@@ -185,8 +185,7 @@ fn a_report_does_not_tell_a_withheld_card_from_a_missing_one() {
     let root = scratch.path();
     let card = say(root, &engine, DIRECT, SAID);
     let copy = share(root, &engine, DIRECT, &card, "user");
-    let mut pools = fs::read_dir(root.join("db/.plur1bus-shared/users")).unwrap();
-    let pool = pools.next().unwrap().unwrap().path();
+    let pool = user_pool(root);
     for (table, id) in [(root.join("db/current/agent"), &card), (pool, &copy)] {
         let judged = [("sensitivity", "banal"), ("sensitivitySource", "llm")];
         learned::sql_in(&table, id, &judged);
@@ -287,8 +286,7 @@ fn a_proposal_for_a_released_card_stays_in_its_own_chat() {
     let root = scratch.path();
     let card = say(root, &engine, DIRECT, SAID);
     let copy = share(root, &engine, DIRECT, &card, "user");
-    let mut pools = fs::read_dir(root.join("db/.plur1bus-shared/users")).unwrap();
-    let pool = pools.next().unwrap().unwrap().path();
+    let pool = user_pool(root);
     for (table, id) in [(root.join("db/current/agent"), &card), (pool, &copy)] {
         let judged = [("sensitivity", "banal"), ("sensitivitySource", "llm")];
         learned::sql_in(&table, id, &judged);
