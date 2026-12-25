@@ -4125,7 +4125,7 @@ Capture follows: beside such a table only a text this chat can find makes a new 
 
 **The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import does not take over. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So whoever takes them over says so in `<store base>/control/imported-deletions.json` (RS2-11c; format and checks in `store/imported_deletions.rs`). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
 
-**Back:** set `recall` to `shadow` or remove it. Nothing in the tables was changed.
+**Back:** set `recall` to `shadow` or remove it. Recall changes no card; reminders it has shown stay marked as shown.
 
 ### Fixed workspace keys (Z1 to Z3)
 
