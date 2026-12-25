@@ -1,6 +1,6 @@
 //! RS2-7e: what the engine made of several cards or turns, a REM pattern and the voice profile, follows
 //! the chats these came from. Through the methods of the process, over real captures.
-use super::handover::{call, core, id_of, share};
+use super::handover::{call, core, id_of, share, user_pool};
 use super::*;
 use crate::{
     capture::drain_lane,
@@ -276,8 +276,7 @@ fn a_pattern_that_cannot_be_judged_costs_no_card() {
     // pattern asks about the copy, and what the copy was made from cannot be read.
     let copy = share(f.root(), &f.engine, GROUP, &ids[GROUP_CARD], "user");
     let agent = f.root().join("db/current/agent");
-    let mut pools = fs::read_dir(f.root().join("db/.plur1bus-shared/users")).unwrap();
-    let pool = pools.next().unwrap().unwrap().path();
+    let pool = user_pool(f.root());
     Store::open(&agent, OpenMode::ReadWrite, None)
         .unwrap()
         .delete(&[ids[GROUP_CARD].as_str()])
