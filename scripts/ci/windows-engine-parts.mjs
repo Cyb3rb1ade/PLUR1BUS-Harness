@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Proves on the runner that the two Windows engine jobs (rust-workspace-shard.yml) run every test of
+// Proves on the runner that the three Windows engine jobs (rust-workspace-shard.yml) run every test of
 // `cargo test -p plur1bus-engine --tests` exactly once: Cargo lists the tests of each selection, per executable.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -7,8 +7,16 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 
-// The one source of what each job runs: the workflow takes the integration targets from `--select`, the proof
-// lists the same selection. Targets are named one by one, because `--test '*'` aborts on a target whose
+// The library tests are too long for one job. `lib-a` runs those these filters name, `lib-b` skips exactly them,
+// so a new test lands in one of the two by itself. Chosen for equal duration (docs/ci.md).
+export const libFilters = [
+  'rpc::engine::capture_tests::abort::',
+  'rpc::engine::capture_tests::drain::',
+  'rpc::engine::recall_tests::',
+];
+
+// The one source of what each job runs: the workflow takes the library filters from `--lib-filters` and the
+// integration targets from `--select`, the proof lists the same selections. Targets are named one by one, because `--test '*'` aborts on a target whose
 // `required-features` this run does not have, where `--tests` leaves it out. New targets join by themselves.
 export function engineSelectors(metadata) {
   const engine = metadata.packages.find(pkg => pkg.name === 'plur1bus-engine');
@@ -32,7 +40,13 @@ export function engineSelectors(metadata) {
   }
   // Without a selector Cargo would run everything, the library tests a second time.
   if (!integration.length) throw new Error('no engine integration target is selected');
-  return { selectors: { all: ['--tests'], lib: ['--lib'], integration }, skipped };
+  const selectors = {
+    all: ['--tests'],
+    'lib-a': ['--lib', '--', ...libFilters],
+    'lib-b': ['--lib', '--', ...libFilters.flatMap(filter => ['--skip', filter])],
+    integration,
+  };
+  return { selectors, skipped };
 }
 
 // Cargo names each executable before the executable lists its tests; both go to one stream.
@@ -51,23 +65,27 @@ export function listedTests(output) {
   return tests;
 }
 
-export function compareParts({ all, lib, integration }) {
-  if (!all.length || !lib.length || !integration.length) throw new Error('a selection lists no test');
+export function compareParts({ all, ...selected }) {
+  const names = Object.keys(selected);
+  if (!names.length || [all, ...Object.values(selected)].some(tests => !tests.length)) {
+    throw new Error('a selection lists no test');
+  }
   const count = tests => tests.reduce((map, name) => map.set(name, (map.get(name) ?? 0) + 1), new Map());
   const whole = count(all);
-  const parts = count([...lib, ...integration]);
+  const parts = count(Object.values(selected).flat());
   const wrong = [...new Set([...whole.keys(), ...parts.keys()])]
     .filter(name => whole.get(name) !== parts.get(name))
     .map(name => `${name}: ${whole.get(name) ?? 0} in the suite, ${parts.get(name) ?? 0} in the parts`);
   if (wrong.length) throw new Error(wrong.join('\n'));
-  return { all: all.length, lib: lib.length, integration: integration.length };
+  return Object.fromEntries(Object.entries({ all, ...selected }).map(([name, tests]) => [name, tests.length]));
 }
 
 function list(cwd, directory, name, selector) {
   const file = join(directory, `engine-tests-${name}.log`);
   const fd = openSync(file, 'w');
   const run = spawnSync('cargo',
-    ['test', '--color', 'never', '--locked', '-p', 'plur1bus-engine', ...selector, '--', '--list'],
+    ['test', '--color', 'never', '--locked', '-p', 'plur1bus-engine', ...selector,
+      ...(selector.includes('--') ? [] : ['--']), '--list'],
     { cwd, stdio: ['ignore', fd, fd], env: { ...process.env, CARGO_TERM_COLOR: 'never' } });
   closeSync(fd);
   const output = readFileSync(file, 'utf8');
@@ -78,19 +96,23 @@ function list(cwd, directory, name, selector) {
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const cwd = fileURLToPath(new URL('../../', import.meta.url));
-  const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', '--no-deps'],
-    { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
-  const { selectors, skipped } = engineSelectors(metadata);
-  for (const target of skipped) console.error(`not run without its features: ${target}`);
-  if (process.argv[2] === '--select') {
-    console.log(selectors.integration.join(' '));
+  if (process.argv[2] === '--lib-filters') {
+    console.log(libFilters.join(' '));
   } else {
-    const directory = join(cwd, 'rust-build-diagnostics');
-    mkdirSync(directory, { recursive: true });
-    const counts = compareParts(Object.fromEntries(
-      Object.entries(selectors).map(([name, selector]) => [name, list(cwd, directory, name, selector)])));
-    console.log(`Windows engine parts: lib ${counts.lib} + integration ${counts.integration} = ${counts.all} tests, `
-      + 'none missing and none twice');
+    const cwd = fileURLToPath(new URL('../../', import.meta.url));
+    const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1', '--no-deps'],
+      { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+    const { selectors, skipped } = engineSelectors(metadata);
+    for (const target of skipped) console.error(`not run without its features: ${target}`);
+    if (process.argv[2] === '--select') {
+      console.log(selectors.integration.join(' '));
+    } else {
+      const directory = join(cwd, 'rust-build-diagnostics');
+      mkdirSync(directory, { recursive: true });
+      const counts = compareParts(Object.fromEntries(
+        Object.entries(selectors).map(([name, selector]) => [name, list(cwd, directory, name, selector)])));
+      console.log(`Windows engine parts: lib-a ${counts['lib-a']} + lib-b ${counts['lib-b']} `
+        + `+ integration ${counts.integration} = ${counts.all} tests, none missing and none twice`);
+    }
   }
 }

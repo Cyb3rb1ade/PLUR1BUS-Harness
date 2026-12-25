@@ -225,9 +225,13 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `store-compaction`: a table is not being compacted.
   - `jobs`: `root-not-bound`, `session-start-incomplete`, `classify-completion-failed`.
   - `recall`: `imported-verdicts-unreadable` (imported cards stay in their chat),
-    `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`.
-  - `reminders`: `status-write-failed`. `deferred-dynamics`: deferred work after a turn did not run.
-    `correction-neo`: a correction's Neo edges or event are missing.
+    `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`,
+    `patterns-not-checked` (the cards of a pattern could not be judged; that recall shows no pattern).
+  - `reminders`: `status-write-failed`; `no-person` (the request proves no person, so no reminder was
+    made; what was said is kept as a card); `not-noted-as-shown` (a reminder that was shown can come up
+    again).
+  - `deferred-dynamics`: deferred work after a turn did not run. `correction-neo`: a correction's Neo
+    edges or event are missing.
   - `engine` or `dependency` with `panic`: a part of the process panicked, in the engine's own code or
     in a library. The panic's text and location are not written.
 

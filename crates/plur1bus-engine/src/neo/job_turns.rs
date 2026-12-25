@@ -1,4 +1,9 @@
 //! Bounded, versioned user turns for native jobs with explicit owner authority.
+//!
+//! The turns are those of one person from all their chats. Only the voice profile, which recall
+//! speaks, is limited to direct chats. What `proactive-check`, `feedback-report` and `meta-reflect`
+//! make of them mixes chats, and it lies in files that no chat reads. Whoever delivers it to a chat
+//! needs the origin check first (RS2-7e): `captureContext` names the chat of each turn.
 use super::{
     capture_journal::CaptureJournal,
     derived_fields::text,
@@ -63,6 +68,10 @@ pub(crate) fn with_conversation_turns<T>(
             if (capture.is_some() || !user_only) && !foreground(capture) {
                 continue;
             }
+            // What the voice learns is spoken in every direct chat of the person.
+            if authority.job() == JobName::PersonaEvolve && !direct(capture) {
+                continue;
+            }
             if field(&row, "quality").and_then(|v| field(v, "promptInjectionSuspected"))
                 == Some(&Json::Bool(true))
                 || field(&row, "visibility").and_then(|v| field(v, "recallable"))
@@ -118,6 +127,11 @@ fn foreground(context: Option<&Json>) -> bool {
         field(context, "origin") == Some(&text("user"))
             && field(context, "background") == Some(&Json::Bool(false))
     })
+}
+
+/// Said in a direct chat. A row that names no chat, as all from before RS2-7e, may come from a group.
+fn direct(context: Option<&Json>) -> bool {
+    context.is_some_and(|context| field(context, "chatKind") == Some(&text("direct")))
 }
 
 pub(crate) fn private_candidates(sources: &Sources<'_>) -> Result<Vec<Json>, EngineError> {

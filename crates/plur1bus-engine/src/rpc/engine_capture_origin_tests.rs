@@ -320,7 +320,7 @@ fn a_turn_keeps_every_row_when_its_table_gets_the_columns_meanwhile() {
     let stepped = Arc::new(AtomicBool::new(false));
     let seen = stepped.clone();
     let core = living(host(root), root, move |root| {
-        if rows(root, "agent").len() == 1 && !seen.swap(true, Ordering::SeqCst) {
+        if row_count(root) == 1 && !seen.swap(true, Ordering::SeqCst) {
             refusal::end(&path);
             let mut store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
             store.ensure_origin_columns();
@@ -368,7 +368,7 @@ fn a_turn_whose_table_got_the_columns_still_owes_its_failed_sync() {
         let inner = if neo { neo_host(root) } else { host(root) };
         let core = living(inner, root, move |root| {
             // After the two rows of the turn before and the first one of this turn.
-            if rows(root, "agent").len() == 3 && !seen.swap(true, Ordering::SeqCst) {
+            if row_count(root) == 3 && !seen.swap(true, Ordering::SeqCst) {
                 refusal::end(&path);
                 let mut store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
                 store.ensure_origin_columns();
@@ -834,3 +834,7 @@ fn a_reminder_names_its_chat() {
 mod duplicates;
 #[path = "engine_handover_tests.rs"]
 mod handover;
+#[path = "engine_learned_tests.rs"]
+mod learned;
+#[path = "engine_reminder_tests.rs"]
+mod reminders;

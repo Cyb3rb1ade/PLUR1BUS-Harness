@@ -5,7 +5,6 @@ use super::*;
 use crate::store::lance::chat_evidence::faults;
 
 const SAID: &str = "The orchard gate is painted in dark green.";
-const REMINDER: &str = "Bitte Testbericht in 2 Minuten prüfen.";
 const MODES: [&str; 2] = ["shadow", "active"];
 
 /// An engine that tells texts apart, with the threshold of a normal configuration.
@@ -244,29 +243,6 @@ fn in_active_a_check_that_fails_loses_nothing() {
         assert_eq!(say(root, &engine, GROUP, "run"), stored_once());
         faults::make_unreadable(&root.join("db/current/agent"));
         assert_eq!(say(root, &engine, GROUP, "again"), expected, "{mode}");
-    }
-}
-
-/// One reminder in `shadow`, whichever chat it was made in, as before: nobody is reminded twice. So one
-/// from a direct chat stands for the same one from a group. In `active` the other chat would never see
-/// it, so each chat has its own.
-#[test]
-fn a_reminder_is_made_once_per_chat_in_active_only() {
-    for (mode, expected) in [("shadow", 1), ("active", 2)] {
-        let scratch = scratch();
-        let root = scratch.path();
-        let engine = telling(&core(root, mode));
-        for (at, chat) in [GROUP, DIRECT, GROUP, DIRECT].into_iter().enumerate() {
-            hear(
-                &engine,
-                said_by(root, chat, &format!("run-{at}"), "user", REMINDER),
-            );
-        }
-        let reminders = rows(root, "agent")
-            .iter()
-            .filter(|row| row.memory_kind == "reminder")
-            .count();
-        assert_eq!(reminders, expected, "{mode}");
     }
 }
 

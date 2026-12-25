@@ -4,7 +4,7 @@
 //! counts. It writes nothing, opens no network connection and reports no card content.
 
 mod compare;
-mod inventory;
+pub(crate) mod inventory;
 mod render;
 mod store;
 

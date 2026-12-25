@@ -521,7 +521,8 @@ Recall renders the managed block of `persona-voice.md` in the agent's workspace 
 same `personaVoice.enabled`, `maxDirectiveChars` and `maxBullets` settings, and puts it before the learned profile of
 the private chat. A block describes how the agent speaks, so every chat gets its seed lines. The lines after the seed
 marker (without a marker: after the third bullet) are learned from replies and are rendered only in a proved private
-chat. A file that is missing, a link, larger than 128 KiB or otherwise unreadable is left out; recall goes on. The Rust
+chat, and not at all where recall applies the origin check (`active`), because nobody knows which chats the plugin
+learned them from. A file that is missing, a link, larger than 128 KiB or otherwise unreadable is left out; recall goes on. The Rust
 engine never writes or seeds this file.
 
 ## Recall rendering and maintenance (RE-04/T5)
@@ -3738,7 +3739,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `episodes-rebuild` | Owned episodes and bounded Neo turns | Episode revisions and rebuild checkpoint |
 | `post-turn-refine` | Bound owner queue, original Capture principal and authenticated turn metadata | Episode/checkpoint and queue acknowledgement. Current Core Capture uses the inline path |
 | `afterthought` | Latest completed owned foreground session revision | Private prepared reflection. Delivery pending |
-| `feedback-report`, `persona-evolve` | Owned foreground Neo turns and same-session user replies | Private aggregate report and validated persona voice |
+| `feedback-report`, `persona-evolve` | Owned foreground Neo turns and same-session user replies | Private aggregate report and validated persona voice, the voice from direct chats only |
 | `meta-reflect` | Latest owned foreground session and bounded owned Neo candidates | Private coverage report. Recall-dependent metrics require recall evidence |
 | `proactive-check` | Owned recent foreground turns and owner-local cooldown state | Private patterns and bounded nudge intents |
 | `auto-accept-stale`, `classify-recent` | Active, bound Lance cards and current visibility policy | Conditional critical expiry or type update. The configured direct classifier may cache validated labels by exact owner and route |
@@ -3747,7 +3748,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates | TTL, decay, retained journal archives, graph prune and workspace-budgeted private promotion |
 | `knowledge-update` | Owned Neo candidates, exact private source cards, tombstones and workspace promotion timestamps | Existing knowledge publication transaction, workspace-wide 24-hour reservations and pending-queue state |
 | `discover-semantic-links` | Live owned Lance source vectors and tombstones | Private `_semantic/<binding>/link-index.json` |
-| `reminder-dispatch` | Live owned reminders and scoped delivery receipts | Idempotency-keyed egress and durable acknowledgement/retry state |
+| `reminder-dispatch` | Live owned reminders and scoped delivery receipts; the number of open reminders without a person | Idempotency-keyed egress and durable acknowledgement/retry state |
 | `skill-miner`, `skill-benefit-backfill` | Owned live Lance evidence and scoped proposal history | Private `_skills/<binding>` proposal history and terminal decision memo. Benefit backfill changes the benefit field |
 | `light-dream`, `rem-dream` | Owned foreground Neo turns, episodes, REM patterns and scoped live recall neighbors | Private Neo narrative/pattern records, the agent Markdown diary and optional low-weight private Lance dream memory |
 
@@ -3910,9 +3911,33 @@ One scan of the table finds the cards that are near enough, the nearest 640 at m
 
 In `active` a card also counts only if the speaker's request could read it: alive, not forgotten, allowed by the ACL and kept by the origin check. What was just said can therefore always be found, and `skipped` does not tell of a card the speaker may not know. If the check cannot answer, the text is stored. **When a store is switched from `shadow` to `active`**, a text that `shadow` skipped because of a card without a chat cannot be found until it is said again.
 
-A reminder has a key of agent, workspace, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. In `shadow` a reminder with the same key counts from any chat, as before. In `active` the rule for cards applies to it.
+A reminder is not asked about its chat, see the next section.
 
 The normal store path finds duplicates by the same rule and proposes only cards for a merge that a fact of this request may be folded into. In `active` recall keeps the card of the asking chat of two that say nearly the same, wherever it ranked. `memory.propose` answers for a card that is held back as for one that does not exist, whatever text is proposed, and leaves no file, event or log line that a missing card would not leave.
+
+### Reminders and whose they are
+
+A reminder belongs to the person who made it. Capture stores agent, person and workspace with it, as with a card. Node stores no person, only the bare directory, and shows a due reminder to whoever asks first, in any chat. A request that proves no person makes no reminder; what was said is kept as a card.
+
+A due reminder comes up in the `reminder` block of a recall by its person in a direct chat: never for somebody else, never in a group, never for a speaker nobody can name. The chat it was made in does not matter, also in `active`, because only the person who made it can see it there. This exemption is the block's alone. The card with the same text follows the origin check like any other.
+
+A reminder comes up once. Recall marks it `presented` with `remindedAt`, as Node does, provided it is still as it was read. Recall does not wait for another change of the store: if the mark cannot be set at once, the reminder comes up again. A reminder shown while its webhook delivery is on the way counts as settled.
+
+The key of a reminder is made of agent, directory, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. It names no person, so capture also compares the person: the same reminder of two people is two.
+
+**Reminders without a person** come from Node and from earlier versions of this engine. One that says in which direct chat it was made comes up in that chat, which only one person has. Any other is shown to nobody. It is not deleted either: `reminder-dispatch` reports the number as `withoutPerson`, and `plur1bus 1staid check` warns in the row `engine.reminders`. Assigning them to a person is not part of this. Node does not find reminders made by this engine after a change back, because it looks for the bare directory.
+
+Neither engine runs `reminder-dispatch` on a schedule. Without it a reminder comes up the next time its person writes.
+
+### Patterns and the voice, learned from several chats (RS2-7e)
+
+A REM pattern is made of several cards. Where recall applies the origin check (`active`), it surfaces a pattern only if the check would keep every card in `memberIds`. A card that no table of the request has, or that the request may not read, counts as withheld. A withheld pattern is as good as absent: the next one takes its place, and neither the answer nor the trace shows it. If the cards of a pattern cannot be judged, that recall shows no pattern and serves its cards. `rem-dream` still makes patterns across chats.
+
+A new Neo turn names its chat in `captureContext`: `chatKind` (`direct`, `group`, `channel`) and `chatKey`, the chat as a card stores it. Both come from the request the host proved, never from the session key of the caller. A chat that is not proved leaves no field, and no field means unknown. Older turns stay readable. Node has neither field.
+
+`persona-evolve` learns from direct chats only, in both modes. A turn without `chatKind` does not count. The profile is `_reflection/<binding>/persona-voice-direct.json`. The one from before, `persona-voice.json`, was learned from all chats of the person. It is no longer written, the model does not see it, and in `active` recall does not speak it. In `shadow` both count as one profile: newer lines first, a line that is in both once, and together no more than `personaVoice.maxBullets`, for which the oldest earlier lines go first. Until something new is learned, the text is what it was. The new profile has a file of its own because an earlier build refuses a profile with a field it does not know.
+
+`proactive-check`, `feedback-report` and `meta-reflect` read the turns of a person from all chats, and `rem-dream` writes one diary about the cards of all chats. Recall reads none of these files. Whoever delivers one of them to a chat needs the origin check first.
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 

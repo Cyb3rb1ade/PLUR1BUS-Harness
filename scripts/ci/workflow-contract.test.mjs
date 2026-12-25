@@ -7,6 +7,7 @@ import { auditCases } from './mac-cli-tests.mjs';
 import { selections, evaluateGate, UNGATED } from './gate.mjs';
 import { listTestFiles, selectShard } from './test-shards.mjs';
 import { windowsEngineParts } from './rust-workspace-shards.mjs';
+import { libFilters } from './windows-engine-parts.mjs';
 import { fileURLToPath } from 'node:url';
 
 // Execute the narrow boolean expression subset used at the actual job boundaries.
@@ -269,7 +270,11 @@ test('unit-os preserves unit steps outside the separately scheduled Core and Rus
     "        if: matrix.os == 'macos-15'\n" +
     '        with: { python-version: "3.13" }\n';
   assert.ok(stepsOf(jobs.unit).includes(rustToolchain));
-  const expected = stepsOf(jobs.unit).replace(rustToolchain, rustToolchain + macToolchains);
+  // The one other difference: unit (Ubuntu) publishes its Rust cache from main, unit-os only restores (cache budget).
+  const publish = "          save-if: ${{ github.ref == 'refs/heads/main' }}\n";
+  assert.equal(stepsOf(jobs.unit).split(publish).length, 2);
+  const expected = stepsOf(jobs.unit).replace(rustToolchain, rustToolchain + macToolchains)
+    .replace(publish, () => '          save-if: false\n');
   assert.equal(stepsOf(jobs['unit-os']), expected);
   const windowsEngine = jobs['engine-tests-windows'];
   assert.doesNotMatch(/^    needs: \[.*\]$/m.exec(jobs["ci-gate"])[0], /\bengine-tests-windows\b/);
@@ -343,16 +348,30 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   const arm = part => new RegExp(`\n            ${part}\\)\n([\\s\\S]*?)\n              ;;`).exec(engine)[1]
     .split('\n').map(line => line.trim());
   // The isolation tests run alone, one at a time, before the rest of the library tests on the same runner.
-  assert.deepEqual(arm('lib'), [
-    'cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?',
-    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
+  assert.deepEqual(arm('lib-a'), [
+    'selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)',
+    'read -r -a half <<< "$selection"',
+    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${half[@]}" "${remainder[@]}" || status=$?',
   ]);
+  // The second half skips exactly what the first one names, and runs the isolation filters, which the first
+  // one must not name.
+  assert.deepEqual(arm('lib-b'), [
+    'selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)',
+    'read -r -a half <<< "$selection"',
+    'skips=()',
+    'for filter in "${half[@]}"; do skips+=(--skip "$filter"); done',
+    'cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?',
+    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${skips[@]}" "${remainder[@]}" || status=$?',
+  ]);
+  const isolation = [.../isolation=\(\n([\s\S]*?)\n +\)/.exec(engine)[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
+  assert.equal(isolation.length, 2);
+  assert.ok(isolation.every(name => libFilters.every(filter => !name.includes(filter))));
   assert.deepEqual(arm('integration'), [
     'selection=$(node scripts/ci/windows-engine-parts.mjs --select)',
     'read -r -a targets <<< "$selection"',
     'cargo test --locked -p plur1bus-engine "${targets[@]}" --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
   ]);
-  assert.deepEqual([...engine.matchAll(/^            (\w+)\)$/gm)].map(match => match[1]), windowsEngineParts);
+  assert.deepEqual([...engine.matchAll(/^            ([\w-]+)\)$/gm)].map(match => match[1]), windowsEngineParts);
   assert.match(engine, /echo "unknown Windows engine part: '\$ENGINE_PART'" >&2\n              exit 1\n/);
   const proof = find('Prove the Windows engine parts cover every test exactly once');
   assert.match(proof, /matrix\.part == 'integration'/);
@@ -402,7 +421,8 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   assert.match(docs, /matrix\.shard == 'doctests'/);
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine --lib -- "\$\{isolation\[@\]\}" --test-threads=1/);
-  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{half\[@\]\}" "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{skips\[@\]\}" "\$\{remainder\[@\]\}"/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine "\$\{targets\[@\]\}" --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
   assert.match(windows, /for filter in "\$\{isolation\[@\]\}"; do remainder\+=\(--skip "\$filter"\); done/);
   const redirect = find('Linux media authenticated HTTPS redirect');
@@ -478,7 +498,7 @@ test('the Windows Core shards run the Ubuntu partition under the full-platform p
   for (const job of ['core-unit-shard-windows', 'core-unit-windows']) assert.ok(UNGATED.includes(job), job);
 });
 
-test('Windows Service restores the cache written by successful main release smoke', () => {
+test('Windows Service and release smoke share one Rust cache key, which neither publishes', () => {
   const service = jobBlocks(workflow()).service;
   const smokeWorkflow = readFileSync(new URL('../../.github/workflows/release-smoke.yml', import.meta.url), 'utf8');
   const smoke = jobBlocks(smokeWorkflow).smoke;
@@ -489,8 +509,8 @@ test('Windows Service restores the cache written by successful main release smok
   const key = "          shared-key: ${{ matrix.os == 'windows-2025' && 'windows-release-service' || '' }}";
   assert.ok(serviceCache.includes(key));
   assert.ok(smokeCache.includes(key));
-  assert.match(serviceCache, /save-if: \$\{\{ matrix\.os != 'windows-2025' \}\}/);
-  assert.match(smokeCache, /save-if: \$\{\{ matrix\.os != 'windows-2025' \|\| github\.ref == 'refs\/heads\/main' \}\}/);
+  assert.match(serviceCache, /save-if: false/);
+  assert.match(smokeCache, /save-if: false/);
   for (const [job, cache] of [[service, serviceCache], [smoke, smokeCache]]) {
     assert.match(cache, /cache-on-failure: false/);
     assert.ok(job.indexOf(cache) < job.indexOf('run: cargo build --release -p plur1bus -p plur1bus-tools'));
@@ -656,10 +676,8 @@ test("Core shards prepare the pinned Rust toolchain and protected cache before n
       `${job}: pinned cache after toolchain and before build`,
     );
     assert.match(block.slice(toolchain, cache), /toolchain: "1\.96\.1"/);
-    assert.match(
-      block.slice(cache, build),
-      /save-if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}/,
-    );
+    // No Core shard publishes: a hit saves 3 to 4 minutes on jobs that are not the longest (cache budget).
+    assert.match(block.slice(cache, build), /save-if: false/);
     assert.match(block.slice(cache, build), /cache-on-failure: false/);
   }
 });

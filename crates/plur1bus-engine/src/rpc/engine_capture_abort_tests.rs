@@ -9,6 +9,7 @@
 //! Neo is off except where a test needs it: its projection memos are shared by the whole
 //! test process and hold 64 workspaces, and other tests count on finding theirs again.
 use super::*;
+use crate::capture::pipeline::{at_post_points, PostPoint};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// What the Core answers to one host call of the engine.
@@ -101,10 +102,43 @@ impl DyingCore {
     }
 }
 
+/// How many rows the agent's table holds, for plans that look at every host call. A long
+/// turn makes hundreds of them: reading the table each time cost more than the capture that
+/// was watched, and counted against the capture's deadline. So the table is read again only
+/// after a commit, which adds or rewrites a version manifest.
+fn row_count(root: &Path) -> usize {
+    type Versions = Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>;
+    static SEEN: Mutex<BTreeMap<PathBuf, (Versions, usize)>> = Mutex::new(BTreeMap::new());
+    let table = root.join("db/current/agent/memories.lance/_versions");
+    // Listed before the rows are read: a commit in between is read by the next look.
+    let mut versions: Versions = fs::read_dir(table)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let file = entry.metadata().ok();
+            let length = file.as_ref().map_or(0, fs::Metadata::len);
+            let written = file.and_then(|file| file.modified().ok());
+            (entry.file_name(), length, written)
+        })
+        .collect();
+    versions.sort();
+    if let Some((seen, count)) = SEEN.lock().unwrap().get(root) {
+        if *seen == versions && !versions.is_empty() {
+            return *count;
+        }
+    }
+    let count = rows(root, "agent").len();
+    SEEN.lock()
+        .unwrap()
+        .insert(root.to_path_buf(), (versions, count));
+    count
+}
+
 /// The Core goes away once `after` rows are committed.
 fn after_rows(after: usize) -> Plan {
     Box::new(move |root| {
-        if rows(root, "agent").len() < after {
+        if row_count(root) < after {
             Fate::Alive
         } else {
             Fate::Gone
@@ -116,7 +150,7 @@ fn after_rows(after: usize) -> Plan {
 fn second_row_fails(gone: impl Fn(&Path) -> bool + Send + Sync + 'static) -> Plan {
     let failed = AtomicBool::new(false);
     Box::new(move |root| {
-        if rows(root, "agent").is_empty() {
+        if row_count(root) == 0 {
             Fate::Alive
         } else if !failed.swap(true, Ordering::SeqCst) {
             Fate::Fails(HostError::Unavailable)
@@ -303,7 +337,7 @@ fn a_turn_cancelled_after_its_last_row_reports_what_it_stored() {
     let (cancel, hit) = (turn.cancel.clone(), Arc::new(AtomicBool::new(false)));
     let seen = hit.clone();
     let core = living(host(root), root, move |root| {
-        if rows(root, "agent").len() == 2 {
+        if row_count(root) == 2 {
             seen.store(true, Ordering::SeqCst);
             cancel.cancel();
         }
@@ -430,12 +464,61 @@ fn a_complete_ownerless_turn_is_captured_anew() {
     assert_eq!(texts(root), [ASSISTANT, USER]);
 }
 
-/// The caller of a turn without an owner gives up at every host call after its last row. Up to
-/// the acknowledgement the redelivery replaces the rows. From then on the turn is stored: the
+/// The caller gives up, and the capture has seen it when this returns.
+fn give_up(caller: &Cancel, attempt: &Cancel) {
+    caller.cancel();
+    // The engine passes the caller's cancellation on to the attempt on its own threads.
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !attempt.is_cancelled() {
+        assert!(std::time::Instant::now() < end, "never passed on");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The caller of a turn without an owner gives up after its last row. Up to the
+/// acknowledgement the redelivery replaces the rows. From then on the turn is stored: the
 /// rows stay and the redelivery is a duplicate, also where the caller still heard `aborted`.
 #[test]
 fn an_ownerless_turn_is_stored_once_its_rows_are_acknowledged() {
-    let (mut anew, mut unheard, mut heard) = (0, 0, 0);
+    let aborted = json!({"stored":0,"skipped":1,"reason":"aborted"});
+    let stored = json!({"stored":2,"skipped":0});
+    for (point, heard, acknowledged) in [
+        (PostPoint::Unacknowledged, &aborted, false),
+        (PostPoint::Acknowledged, &aborted, true),
+        (PostPoint::Answering, &stored, true),
+    ] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let turn = ownerless(root);
+        let (cancel, hit) = (turn.cancel.clone(), Arc::new(AtomicBool::new(false)));
+        let seen = hit.clone();
+        at_post_points(root.join("state"), move |at, attempt| {
+            if at == point && !seen.swap(true, Ordering::SeqCst) {
+                give_up(&cancel, attempt);
+            }
+        });
+        let engine = reopen(root);
+        let first = capture(&engine, turn);
+        assert!(hit.load(Ordering::SeqCst), "{point:?}: {first}");
+        assert_eq!(&first, heard, "{point:?}");
+        assert_eq!(pending_admissions(root), 0, "{point:?}");
+        let committed = snapshot(root);
+        let again = capture(&engine, ownerless(root));
+        assert_eq!(texts(root), [ASSISTANT, USER], "{point:?}");
+        if acknowledged {
+            assert_eq!(again["reason"], "duplicate-turn", "{point:?}");
+            assert_eq!(snapshot(root), committed, "{point:?}");
+        } else {
+            assert_eq!(again, stored, "{point:?}");
+        }
+    }
+}
+
+/// The same at every host call after the last row. How fast the cancellation arrives is the
+/// machine's business; whether the redelivery is a duplicate depends only on whether the
+/// capture got to its acknowledgement.
+#[test]
+fn an_ownerless_turn_is_stored_once_wherever_its_caller_gives_up() {
     for at in 1.. {
         let scratch = scratch();
         let root = scratch.path();
@@ -443,36 +526,40 @@ fn an_ownerless_turn_is_stored_once_its_rows_are_acknowledged() {
         let (cancel, calls) = (turn.cancel.clone(), Arc::new(AtomicUsize::new(0)));
         let seen = calls.clone();
         let core = living(host(root), root, move |root| {
-            if rows(root, "agent").len() == 2 && seen.fetch_add(1, Ordering::SeqCst) + 1 == at {
+            if row_count(root) == 2 && seen.fetch_add(1, Ordering::SeqCst) + 1 == at {
                 cancel.cancel();
             }
             Fate::Alive
         });
+        let acknowledged = Arc::new(AtomicBool::new(false));
+        let reached = acknowledged.clone();
+        at_post_points(root.join("state"), move |point, _| {
+            if point == PostPoint::Acknowledged {
+                reached.store(true, Ordering::SeqCst);
+            }
+        });
         let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
         let first = capture(&engine, turn);
         if calls.load(Ordering::SeqCst) < at {
+            assert!(at > 1, "no host call after the last row");
             break;
         }
+        let acknowledged = acknowledged.load(Ordering::SeqCst);
         assert_eq!(pending_admissions(root), 0, "call {at}");
         let committed = snapshot(root);
         let again = capture(&engine, ownerless(root));
         assert_eq!(texts(root), [ASSISTANT, USER], "call {at}");
         let told = first == json!({"stored":2,"skipped":0});
         assert!(told || first == json!({"stored":0,"skipped":1,"reason":"aborted"}));
-        if again["reason"] == "duplicate-turn" {
+        // Nobody hears `stored` for a turn that the redelivery replaces.
+        assert!(acknowledged || !told, "call {at}: {first}");
+        if acknowledged {
+            assert_eq!(again["reason"], "duplicate-turn", "call {at}: {again}");
             assert_eq!(snapshot(root), committed, "call {at}");
-            unheard += usize::from(!told);
-            heard += usize::from(told);
         } else {
             assert_eq!(again, json!({"stored":2,"skipped":0}), "call {at}");
-            assert!(!told && unheard + heard == 0, "call {at}: {first}");
-            anew += 1;
         }
     }
-    assert!(
-        anew > 0 && unheard > 0 && heard > 0,
-        "{anew} {unheard} {heard}"
-    );
 }
 
 /// How somebody else changes the first row of a retained turn.
@@ -1136,7 +1223,7 @@ fn a_policy_revoked_between_two_rows_leaves_the_first() {
     let root = scratch.path();
     let revoked = AtomicBool::new(false);
     let core = living(host(root), root, move |root| {
-        if !rows(root, "agent").is_empty() && !revoked.swap(true, Ordering::SeqCst) {
+        if row_count(root) != 0 && !revoked.swap(true, Ordering::SeqCst) {
             revoke_for(root, &live(root));
         }
         Fate::Alive
@@ -1159,7 +1246,7 @@ fn a_policy_revoked_while_rows_are_replaced_stops_the_replacement() {
     let written = snapshot(root);
     let revoked = AtomicBool::new(false);
     core.answer(move |root| {
-        if rows(root, "agent").len() == 1 && !revoked.swap(true, Ordering::SeqCst) {
+        if row_count(root) == 1 && !revoked.swap(true, Ordering::SeqCst) {
             revoke_for(root, &live(root));
         }
         Fate::Alive
@@ -1225,7 +1312,7 @@ fn a_whole_turn_whose_replacement_fails_for_good_is_captured_anew() {
         let failed = Arc::new(AtomicBool::new(false));
         let fired = failed.clone();
         core.answer(move |root| {
-            if rows(root, "agent").is_empty()
+            if row_count(root) == 0
                 && admission_files(root)
                     .iter()
                     .any(|file| fs::read_to_string(file).is_ok_and(|r| r.contains("\"rows\":{}")))

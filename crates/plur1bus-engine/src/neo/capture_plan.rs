@@ -12,6 +12,7 @@ use super::{
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, StoreError, TurnRecord},
+    recall::origin::CardOrigin,
     store::directory::TrustedDirectory,
     text::{js::JsString, json::TolerantJsonValue as Json},
 };
@@ -236,6 +237,15 @@ fn plan(
         ("origin", text(ctx.origin_wire())),
         ("background", Json::Bool(ctx.background())),
     ];
+    // RS2-7e: the chat as the host proved it. A session key a caller sends is free text, so a
+    // chat that is not proved leaves no field, and no field means unknown.
+    let chat = CardOrigin::of(ctx);
+    if let Some(kind) = chat.chat_kind() {
+        context.push(("chatKind", text(kind)));
+    }
+    if !chat.session_key().is_empty() {
+        context.push(("chatKey", text(chat.session_key())));
+    }
     // The card of a message names its run too: whoever forgets it finds this turn.
     if let Some(run) = turn.run_id.as_deref().filter(|run| !run.is_empty()) {
         context.push(("runId", text(run)));

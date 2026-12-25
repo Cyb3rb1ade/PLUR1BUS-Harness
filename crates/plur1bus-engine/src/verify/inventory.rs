@@ -183,6 +183,15 @@ fn partitions(root: &Path) -> Vec<Found> {
     out
 }
 
+/// The directory of every agent's table below `root`, in every layout and generation.
+pub(crate) fn agent_tables(root: &Path) -> Vec<PathBuf> {
+    let found = partitions(root).into_iter();
+    found
+        .filter(|table| table.kind == "agent")
+        .map(|table| table.path)
+        .collect()
+}
+
 #[derive(Default)]
 struct Size {
     files: u64,
