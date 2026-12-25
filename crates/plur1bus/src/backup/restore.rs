@@ -87,6 +87,9 @@ pub struct RestoreReport {
     /// `--keep` notes for CLI stderr only (retention skipped, or a copy that could not be removed); never in the JSON.
     #[serde(skip)]
     pub retention_warnings: Vec<String>,
+    /// What this archive does not have or what will not last (`media::notices`), for CLI stderr only, as above.
+    #[serde(skip)]
+    pub notices: Vec<String>,
     /// The `--keep` of this run, for the human text only.
     #[serde(skip)]
     pub keep: Option<usize>,
@@ -446,6 +449,7 @@ pub fn restore(
         redacted_config_keys: redacted_config_keys(&manifest.secrets.note)?,
         nothing_on_record: !on_record && !manifest.has_registry(),
         retention_warnings: Vec::new(),
+        notices: super::media::notices(&manifest, now_ms()),
         keep: opts.keep,
     };
     if opts.dry_run {
@@ -462,6 +466,14 @@ pub fn restore(
     }
     // Held until the restore returns: no legacy core that outlived its front door writes the units being swapped.
     let _legacy = hold_legacy_lock(layout)?;
+
+    // Everything is unpacked beside the live state before anything is swapped, and what is replaced only changes its name.
+    let need = manifest
+        .files
+        .iter()
+        .filter(|f| !is_left_out(&f.path))
+        .fold(0_u64, |sum, f| sum.saturating_add(f.bytes));
+    super::space::require(home, need, "Make room and repeat the restore")?;
 
     let id = format!("{}-{}", utc_stamp(now_ms()), short_id());
     let staging = home.join(format!(".restore-{id}"));
@@ -660,6 +672,7 @@ mod tests {
                 root.path(),
                 CreateOpts {
                     include_api_accounts,
+                    ..CreateOpts::default()
                 },
                 None,
             );
@@ -698,6 +711,7 @@ mod tests {
             root.path(),
             CreateOpts {
                 include_api_accounts: true,
+                ..CreateOpts::default()
             },
             Some(&incoming),
         );
@@ -730,6 +744,7 @@ mod tests {
             root.path(),
             CreateOpts {
                 include_api_accounts: true,
+                ..CreateOpts::default()
             },
             Some(incoming.as_bytes()),
         );

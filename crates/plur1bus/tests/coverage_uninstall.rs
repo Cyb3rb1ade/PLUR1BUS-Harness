@@ -102,6 +102,7 @@ fn help_documents_every_flag_and_the_default_that_keeps_the_data() {
         "--dry-run",
         "--purge",
         "--no-backup",
+        "--no-media",
         "--backup-out",
     ] {
         assert!(help.contains(flag), "{flag} missing from help");
@@ -123,12 +124,72 @@ fn the_purge_companion_flags_need_purge_and_do_not_mix() {
             outside.to_str().unwrap(),
             "--dry-run",
         ],
+        vec!["--no-media", "--dry-run"],
+        vec!["--purge", "--no-backup", "--no-media", "--dry-run"],
         vec!["--dry-run", "--bogus-flag"],
     ] {
         let o = cli(&e, &e.home, &args).output().unwrap();
         assert_eq!(o.status.code(), Some(2), "{args:?}: {}", text(&o));
     }
     assert!(e.home.join("config.json").is_file(), "nothing was touched");
+}
+
+/// `--purge` says what it deletes without a copy before it deletes it: in the plan, in the question a script gets back,
+/// and on stderr if nobody is asked. Without a core there is no backup, and nothing goes.
+#[test]
+fn a_purge_says_what_goes_without_a_copy() {
+    let e = env();
+    let medium = e.home.join("media/outputs/pic-7");
+    std::fs::create_dir_all(&medium).unwrap();
+    std::fs::write(medium.join("0.png"), "png").unwrap();
+    std::fs::write(
+        medium.join("manifest.json"),
+        r#"{"files":[{"path":"0.png","bytes":3}]}"#,
+    )
+    .unwrap();
+    for dir in ["data/ext/notes", "mcp/crm"] {
+        std::fs::create_dir_all(e.home.join(dir)).unwrap();
+        std::fs::write(e.home.join(dir).join("own"), "x").unwrap();
+    }
+    let (code, v) = json_run(&e, &["--purge", "--dry-run"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["plan"]["noCopy"], serde_json::json!(["data/ext", "mcp"]));
+    assert_eq!(v["plan"]["backup"]["withoutMedia"], false);
+
+    let o = cli(&e, &e.home, &["--purge", "--no-media", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        text(&o).contains("in no backup: media (1 image"),
+        "{}",
+        text(&o)
+    );
+    // Not a terminal: refused, and the question names it.
+    let o = cli(&e, &e.home, &["--purge", "--no-media"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    let asked = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        asked.contains("deletes for good") && asked.contains("data/ext, mcp"),
+        "{asked}"
+    );
+    // No core, no backup.
+    let o = cli(&e, &e.home, &["--purge", "--yes"]).output().unwrap();
+    assert_ne!(o.status.code(), Some(0));
+    assert!(medium.join("0.png").is_file() && e.bin.is_file());
+
+    let o = cli(&e, &e.home, &["--purge", "--no-backup", "--yes"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let warned = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        warned.contains("WARNING") && warned.contains("media (1 image") && warned.contains("mcp"),
+        "{warned}"
+    );
+    assert!(!text(&o).contains("pic-7"));
+    assert!(!e.home.exists());
 }
 
 #[test]

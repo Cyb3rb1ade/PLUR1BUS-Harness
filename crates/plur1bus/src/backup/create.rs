@@ -6,6 +6,7 @@
 //! (R2). Nothing is read from a secret store and nothing outside the allow-list is touched (R4).
 use super::archive::{hash_file, verify, write_archive};
 use super::manifest::*;
+use super::media::{self, Media, State};
 use super::{now_ms, short_id, BackupError};
 use crate::paths::Layout;
 use serde::Deserialize;
@@ -61,6 +62,10 @@ pub struct CreateReport {
     pub engine: Engine,
     /// The manifest's names-only disclosure note, reused by the CLI without adding result fields.
     pub secrets_note: String,
+    /// What there was of media, and whether it is in the archive.
+    pub media: Media,
+    /// Places no archive has that hold something here ([`NOT_ARCHIVED`]).
+    pub not_archived: Vec<&'static str>,
 }
 
 /// Creation-only selection. Ordinary archives exclude API credential material unless explicitly requested (SH8).
@@ -68,6 +73,8 @@ pub struct CreateReport {
 pub struct CreateOpts {
     /// Include the staged API account database; the archive remains unencrypted. Defaults to false.
     pub include_api_accounts: bool,
+    /// Leave images, videos and attachments out. The archive and the report say so.
+    pub no_media: bool,
 }
 
 fn selected_snapshot_path(path: &str, opts: CreateOpts) -> bool {
@@ -274,6 +281,7 @@ pub fn check_staging_dir(layout: &Layout, snap: &Snapshot) -> Result<PathBuf, Ba
 }
 
 /// Builds an ordinary archive excluding API accounts; staged directories are removed on every path.
+#[cfg(test)]
 pub fn create(layout: &Layout, out: &Path, snap: &Snapshot) -> Result<CreateReport, BackupError> {
     create_with_opts(layout, out, snap, CreateOpts::default())
 }
@@ -302,6 +310,8 @@ pub fn create_with_opts(
     let store = snap.store_target.as_str();
 
     let mut skipped = Vec::new();
+    // Said in the archive as well, for whoever reads only that.
+    let mut left_out = Vec::new();
     let mut redacted_config_keys = Vec::new();
     let mut units: Vec<Unit> = vec![Unit {
         archive: "store".into(),
@@ -384,6 +394,28 @@ pub fn create_with_opts(
             Err(e) => return Err(e.into()),
         }
     }
+    let live_media = join_rel(&layout.home, MEDIA);
+    let media = if opts.no_media {
+        let mut media = media::survey(&live_media);
+        if media.state == State::Included {
+            media.state = State::LeftOut;
+        }
+        media
+    } else {
+        let link = |from: &Path, to: &Path| fs::hard_link(from, to);
+        media::stage(&live_media, &stage.join(MEDIA), &link)?
+    };
+    match media.state {
+        State::Included => units.push(Unit {
+            archive: MEDIA.into(),
+            target: MEDIA.into(),
+            kind: Kind::Dir,
+        }),
+        State::LeftOut | State::Link => left_out.push(MEDIA.to_owned()),
+        State::None => {}
+    }
+    let not_archived = media::not_archived(&layout.home);
+    left_out.extend(not_archived.iter().map(|place| place.to_string()));
     // Last, after everything it speaks of: what is forgotten meanwhile is on record, and the engine applies that to the
     // older copies when it starts after the restore.
     let registry = registry_target(store);
@@ -475,7 +507,11 @@ pub fn create_with_opts(
         .map(|t| t.to_string())
         .collect();
     let manifest = Manifest {
-        schema: SCHEMA.into(),
+        schema: match media.state {
+            State::Included => SCHEMA_WITH_MEDIA,
+            _ => SCHEMA,
+        }
+        .into(),
         created_at_ms: ms,
         harness: Harness {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -493,7 +529,7 @@ pub fn create_with_opts(
         absent,
         dirs: dirs.into_iter().collect(),
         files,
-        skipped,
+        skipped: skipped.iter().cloned().chain(left_out).collect(),
         secrets: Secrets {
             included: false,
             note: if opts.include_api_accounts {
@@ -504,6 +540,7 @@ pub fn create_with_opts(
         },
     };
     manifest.validate()?;
+    media::require_room(out, &media)?;
     write_archive(out, &manifest, &sources)?;
     // The archive just written must be one a restore would accept.
     let check = verify(out).inspect_err(|_| {
@@ -516,10 +553,12 @@ pub fn create_with_opts(
         files: manifest.files.len(),
         units: manifest.units.iter().map(|u| u.target.clone()).collect(),
         absent: manifest.absent.clone(),
-        skipped: manifest.skipped.clone(),
+        skipped,
         created_at_ms: ms,
         engine: manifest.engine.clone(),
         secrets_note: manifest.secrets.note.clone(),
+        media,
+        not_archived,
     })
 }
 
@@ -631,6 +670,7 @@ mod tests {
                 &snap,
                 CreateOpts {
                     include_api_accounts,
+                    ..CreateOpts::default()
                 },
             )
             .unwrap();
@@ -752,6 +792,7 @@ mod tests {
                     &snap,
                     CreateOpts {
                         include_api_accounts,
+                        ..CreateOpts::default()
                     },
                 )
                 .unwrap();
@@ -848,6 +889,7 @@ mod tests {
                 let out = d.path().join("selected-mismatch.tar.gz");
                 let opts = CreateOpts {
                     include_api_accounts,
+                    ..CreateOpts::default()
                 };
                 if include_api_accounts {
                     assert_refused_and_cleaned(&layout, &snap, &out, opts, "snapshot-mismatch");
@@ -873,6 +915,7 @@ mod tests {
                 &snap,
                 CreateOpts {
                     include_api_accounts,
+                    ..CreateOpts::default()
                 },
             )
             .unwrap();
@@ -907,6 +950,7 @@ mod tests {
                     &d.path().join("overlap.tar.gz"),
                     CreateOpts {
                         include_api_accounts,
+                        ..CreateOpts::default()
                     },
                     "manifest-invalid",
                 );
@@ -933,6 +977,7 @@ mod tests {
                     &snap,
                     CreateOpts {
                         include_api_accounts,
+                        ..CreateOpts::default()
                     },
                 )
                 .unwrap();
@@ -998,6 +1043,7 @@ mod tests {
                     &d.path().join("alias.tar.gz"),
                     CreateOpts {
                         include_api_accounts,
+                        ..CreateOpts::default()
                     },
                     "manifest-invalid",
                 );
@@ -1023,6 +1069,7 @@ mod tests {
                 &d.path().join("dangling.tar.gz"),
                 CreateOpts {
                     include_api_accounts,
+                    ..CreateOpts::default()
                 },
                 "io",
             );

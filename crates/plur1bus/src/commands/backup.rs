@@ -6,6 +6,7 @@ use crate::audit;
 use crate::backup::archive::verify;
 use crate::backup::create::{self, CreateOpts, Snapshot};
 use crate::backup::manifest::{redacted_config_keys, secrets_policy_note, Manifest};
+use crate::backup::media::{self, Media, State};
 use crate::backup::redact::PLACEHOLDER;
 use crate::backup::restore::{self, RestoreOpts, RestoreReport};
 use crate::backup::{now_ms, BackupError};
@@ -90,6 +91,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: BackupCmd) {
             out: dest,
             dry_run,
             include_api_accounts,
+            no_media,
         } => create_cmd(
             out,
             layout,
@@ -97,6 +99,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: BackupCmd) {
             dry_run,
             CreateOpts {
                 include_api_accounts,
+                no_media,
             },
         ),
         BackupCmd::Verify { file } => {
@@ -105,7 +108,9 @@ pub fn run(out: &Out, layout: &Layout, cmd: BackupCmd) {
                 "ok": true, "archive": file.display().to_string(), "createdAtMs": m.created_at_ms,
                 "files": m.files.len(), "units": m.units.iter().map(|u| &u.target).collect::<Vec<_>>(),
                 "harnessVersion": m.harness.version, "engine": m.engine, "secrets": m.secrets,
+                "media": media::said(&m), "notArchived": m.not_archived(),
             });
+            say_notices(&media::notices(&m, now_ms()));
             out.ok("backup.verify/1", &doc, || {
                 format!(
                     "ok: {} files in {} units ({}), written by harness {}",
@@ -133,6 +138,47 @@ pub fn run(out: &Out, layout: &Layout, cmd: BackupCmd) {
     }
 }
 
+fn say_notices(notices: &[String]) {
+    for notice in notices {
+        crate::output::say_err(&format!("plur1bus: {notice}"));
+    }
+}
+
+/// The lines of `create` about media and about what is in no archive.
+fn media_lines(media: &Media, not_archived: &[&str]) -> String {
+    let mut text = match media.state {
+        State::Included => format!(
+            "\n  media: {}; the core removes them 30 days after they were made, restored ones as well",
+            media.amount()
+        ),
+        State::LeftOut => format!(
+            "\n  media: NOT in the archive (--no-media): {}",
+            media.amount()
+        ),
+        State::Link => "\n  media: NOT in the archive: <home>/media is a link".to_owned(),
+        State::None => "\n  media: there are none".to_owned(),
+    };
+    if media.gone > 0 {
+        text.push_str(&format!(
+            "\n  media: {} removed by the core meanwhile, so not in the archive",
+            media.gone
+        ));
+    }
+    if !not_archived.is_empty() {
+        text.push_str(&format!("\n  {}", media::not_archived_notice(not_archived)));
+    }
+    text
+}
+
+fn warn_unreadable(media: &Media) {
+    if media.unreadable > 0 {
+        crate::output::say_err(&format!(
+            "plur1bus: WARNING: {} media or records about them could not be read and are NOT in the archive (<home>/media)",
+            media.unreadable
+        ));
+    }
+}
+
 fn create_cmd(out: &Out, layout: &Layout, dest: Option<PathBuf>, dry_run: bool, opts: CreateOpts) {
     let path = dest.unwrap_or_else(|| create::default_out(layout, now_ms()));
     if path.exists() {
@@ -155,15 +201,22 @@ fn create_cmd(out: &Out, layout: &Layout, dest: Option<PathBuf>, dry_run: bool, 
             .chain(["state/_tombstones"])
             .filter(|t| layout.home.join(t).exists())
             .collect();
+        let mut found = media::survey(&layout.home.join("media"));
+        if opts.no_media && found.state == State::Included {
+            found.state = State::LeftOut;
+        }
+        let missing = media::not_archived(&layout.home);
+        warn_unreadable(&found);
         let doc = json!({
             "dryRun": true, "path": path.display().to_string(), "plain": plain,
             "staged": ["store (engine snapshot)", "memory state (engine snapshot)", "SQLite databases under state/ (backup API)"],
             "secrets": { "included": false, "note": note },
+            "media": found, "notArchived": missing,
         });
         out.ok("backup.create/1", &doc, || {
             format!(
-                "would write {}\n  copied: {}\n  staged by the core: the memory store, the memory state, SQLite databases under state/\n  {note}",
-                path.display(), plain.join(", ")
+                "would write {}\n  copied: {}\n  staged by the core: the memory store, the memory state, SQLite databases under state/{}\n  {note}",
+                path.display(), plain.join(", "), media_lines(&found, &missing)
             )
         });
         return;
@@ -187,16 +240,19 @@ fn create_cmd(out: &Out, layout: &Layout, dest: Option<PathBuf>, dry_run: bool, 
     if let Some(notice) = settings_notice(&keys) {
         crate::output::say_err(&format!("plur1bus: {notice}"));
     }
+    warn_unreadable(&r.media);
     let doc = json!({
         "path": r.path.display().to_string(), "bytes": r.bytes, "files": r.files, "units": r.units, "absent": r.absent,
         "skipped": r.skipped, "createdAtMs": r.created_at_ms, "engine": r.engine,
         "secrets": { "included": false, "note": r.secrets_note },
+        "media": r.media, "notArchived": r.not_archived,
     });
     out.ok("backup.create/1", &doc, || {
         let skipped = if r.skipped.is_empty() { String::new() } else { format!("\n  not archived (symlinks or special files): {}", r.skipped.join(", ")) };
         format!(
-            "wrote {} ({} files, {} bytes)\n  units: {}{skipped}\n  {}\n  verify it with: plur1bus backup verify {}",
-            r.path.display(), r.files, r.bytes, r.units.join(", "), r.secrets_note, r.path.display()
+            "wrote {} ({} files, {} bytes)\n  units: {}{skipped}{}\n  {}\n  verify it with: plur1bus backup verify {}",
+            r.path.display(), r.files, r.bytes, r.units.join(", "), media_lines(&r.media, &r.not_archived),
+            r.secrets_note, r.path.display()
         )
     });
 }
@@ -281,6 +337,7 @@ fn restore_cmd(
     for w in &r.retention_warnings {
         crate::output::say_err(&format!("plur1bus: WARNING: {w}"));
     }
+    say_notices(&r.notices);
     if r.nothing_on_record {
         crate::output::say_err(&format!(
             "plur1bus: WARNING: {}",

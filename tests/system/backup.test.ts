@@ -10,6 +10,8 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { BIN, CI_RECALL_HARD_MS, ENGINE_IMPL, REAL, cli, coreEnv, engineBin, home, logWarnings, selectEngineIn, startCore, stopCore, waitFor, type RunningCore } from "./helpers.ts";
 import { defaults, validate } from "../../packages/config-schema/src/index.ts";
 import { AccountStore } from "../../packages/api/src/account-store.ts";
+import { createMediaOutputStore, MEDIA_OUTPUT_RETENTION_MS } from "../../packages/core/src/media-output-store.ts";
+import type { ImageRequest } from "../../packages/media/src/index.ts";
 
 const QUERIES = ["when is the roadmap review", "quarterly budget draft", "harbour tour"];
 const FACTS = [
@@ -94,6 +96,50 @@ describe("M8 — backup and restore against a real core", () => {
     } finally {
       if (core) await stopCore(core);
       rmSync(h, { recursive: true, force: true });
+    }
+  });
+  // The media are written by the store the core uses, so a change of its files that the backup does not know shows here.
+  it("images and attachments move to another home, where the core reads them and removes the old ones", { timeout: 180_000 }, async () => {
+    const h = home(), other = home(), archive = join(h, "media.tar.gz");
+    let core: RunningCore | undefined;
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(64)]);
+    const wav = Buffer.alloc(64); wav.write("RIFF", 0); wav.writeUInt32LE(56, 4); wav.write("WAVE", 8);
+    const outputs = (at: string): string[] => cli(at, ["media", "outputs"]).outputs.map((o: { id: string }) => o.id).sort();
+    try {
+      cli(h, ["agent", "create", "bernd"]);
+      core = await startCore(h);
+      const store = createMediaOutputStore(h);
+      const owner = (id: string) => {
+        mkdirSync(join(h, "media", "owners"), { recursive: true });
+        writeFileSync(join(h, "media", "owners", `${id}.json`), JSON.stringify({ agentId: "bernd", userId: "local", connectionId: "" }));
+      };
+      for (const id of ["fresh", "old"]) {
+        await store.put(id, { prompt: "a forest", n: 1 } as ImageRequest, { files: [{ bytes: png, format: "png" }], metadata: { adapter: "test", model: "test", durationMs: 1 } });
+        owner(id);
+      }
+      const sent = (await store.putUploaded({ kind: "audio", mimeType: "audio/wav", data: wav })).manifest.id;
+      owner(sent);
+      const manifest = join(h, "media", "outputs", "old", "manifest.json");
+      writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), createdAt: Date.now() - MEDIA_OUTPUT_RETENTION_MS - 1000 }));
+
+      const without = cli(h, ["backup", "create", "--no-media", "--out", join(h, "without.tar.gz")]);
+      assert.deepEqual([without.media.state, without.media.items, without.units.includes("media")], ["left-out", 3, false]);
+      const created = cli(h, ["backup", "create", "--out", archive]);
+      assert.deepEqual([created.media.state, created.media.items, created.media.gone, created.media.unreadable], ["included", 3, 0, 0]);
+      assert.equal(cli(h, ["backup", "verify", archive]).media, "included");
+      assert.deepEqual(outputs(h), ["fresh", "old"], "a backup changes nothing in the home");
+      await stopCore(core); core = undefined;
+
+      assert.equal(cli(other, ["backup", "restore", "--yes", archive]).applied, true);
+      assert.ok(existsSync(join(other, "media", "outputs", "old", "0.png")));
+      core = await startCore(other);
+      assert.deepEqual(outputs(other), ["fresh"], "the core removes what is older than 30 days");
+      assert.deepEqual(readFileSync(join(other, "media", "outputs", "fresh", "0.png")), png);
+      const upload = await createMediaOutputStore(other).getUploaded(sent);
+      assert.deepEqual(readFileSync(upload!.file), wav);
+    } finally {
+      if (core) await stopCore(core);
+      for (const dir of [h, other]) rmSync(dir, { recursive: true, force: true });
     }
   });
   it("create → restore round trip gives identical recall; corrupt archives and failed restores change nothing", { skip: REAL && "flat embedder only", timeout: 300_000 }, async (t) => {
