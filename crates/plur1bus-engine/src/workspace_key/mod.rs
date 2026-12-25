@@ -957,6 +957,7 @@ fn finish(scene: &Scene, change: &Change, request: &Request) -> Result<Outcome, 
     let mut value = json!({"action":change.action, "agentId":change.agent, "changes":change.pending,
         "applied":applied, "backedUp":backed_up, "revision":revision,
         "agents":change.steps_json(&scene.survey), "unreadablePending":change.unreadable,
+        "unreadable":scene.survey.unreadable, "unassignedFolders":scene.survey.unassigned,
         "undo":change.undo});
     if let Some(repair) = &change.repair {
         let kept = repair.kept.iter().filter_map(|agent| {

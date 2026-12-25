@@ -668,9 +668,12 @@ fn personal_files_count_and_are_named_before_a_change() {
     let action = || home.set(ALPHA, &home.old, &[]);
     let plan = home.call(action(), None, false).unwrap();
     assert_eq!(plan.value["agents"][0]["filesNoLongerRead"], 3);
+    assert_eq!(plan.value["unassignedFolders"], 1);
     for said in [
-        "3 personal files of the first key are no longer read (1 knowledge file, 1 style profile, 1 file of skill proposals)",
-        "2 conversations of the first key still wait",
+        "3 personal files under the key that is given up are no longer read (1 knowledge file, 1 style profile, 1 file of skill proposals)",
+        "2 conversations waiting for their episode; there will be none",
+        // Nobody can say whose it is, so the number may be too low.
+        "not in these numbers: 1 folder with",
     ] {
         assert!(plan.human.contains(said), "{}", plan.human);
     }

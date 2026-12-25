@@ -53,7 +53,6 @@ fn named(key: &str, paths: bool) -> String {
 }
 
 pub(super) fn show(file: &str, views: &[View], survey: &Survey, paths: bool) -> String {
-    let unreadable = survey.unreadable;
     let mut out = String::new();
     match file {
         "gone" => out.push_str("The key file is gone, but notes say that there was one: the engine refuses every request that needs a workspace. `plur1bus memory workspace-key repair` puts it back.\n\n"),
@@ -112,20 +111,30 @@ pub(super) fn show(file: &str, views: &[View], survey: &Survey, paths: bool) -> 
     if views.is_empty() {
         out.push_str("no agents\n");
     }
+    incomplete(&mut out, survey);
+    out.trim_end().to_owned()
+}
+
+/// What the numbers leave out.
+fn incomplete(out: &mut String, survey: &Survey) {
     if survey.unassigned > 0 {
         let _ = writeln!(
             out,
-            "{} folders with personal files (knowledge, style, skill proposals) belong to a person or a workspace that nothing else in the store names",
-            survey.unassigned
+            "not in these numbers: {} with personal files (knowledge, style, skill proposals) of a person or a workspace that nothing else in the store names",
+            if survey.unassigned == 1 {
+                "1 folder".to_owned()
+            } else {
+                format!("{} folders", survey.unassigned)
+            }
         );
     }
-    if unreadable > 0 {
+    if survey.unreadable > 0 {
         let _ = writeln!(
             out,
-            "{unreadable} tables or files could not be read; the numbers are incomplete"
+            "{} tables or files could not be read; the numbers are incomplete",
+            survey.unreadable
         );
     }
-    out.trim_end().to_owned()
 }
 
 pub(super) fn change(change: &Change, survey: &Survey, applied: bool, paths: bool) -> String {
@@ -154,6 +163,9 @@ pub(super) fn change(change: &Change, survey: &Survey, applied: bool, paths: boo
     }
     if change.unreadable > 0 {
         let _ = writeln!(out, "{} unfinished captures cannot be read; they may be of these agents and are not finished either way", change.unreadable);
+    }
+    if change.pending && !change.steps.is_empty() {
+        incomplete(&mut out, survey);
     }
     if applied {
         out.push_str("done\n");
@@ -246,17 +258,26 @@ fn one(out: &mut String, step: &Step, survey: &Survey, paths: bool, words: [&str
             files: given_up.files,
             ..Counts::default()
         };
+        let what = if files == 1 {
+            "1 personal file under the key that is given up is".to_owned()
+        } else {
+            format!("{files} personal files under the key that is given up are")
+        };
         let _ = writeln!(
             out,
-            "  {files} personal files of the first key are no longer read ({}); they stay where they are, and going back brings them back",
+            "  {what} no longer read ({}); nothing is deleted, and the way back brings it back",
             counted(only)
         );
     }
     if given_up.waiting > 0 {
+        let only = Counts {
+            waiting: given_up.waiting,
+            ..Counts::default()
+        };
         let _ = writeln!(
             out,
-            "  {} conversations of the first key still wait for their episode and get none",
-            given_up.waiting
+            "  under the key that is given up: {}; there will be none",
+            counted(only)
         );
     }
     if step.keep_off {

@@ -209,6 +209,7 @@ fn question(plan: &Value) -> String {
             let agent = step["agentId"].as_str().unwrap_or("?");
             let unread = match step["filesNoLongerRead"].as_u64() {
                 None | Some(0) => String::new(),
+                Some(1) => ", 1 personal file no longer read".into(),
                 Some(files) => format!(", {files} personal files no longer read"),
             };
             format!("{agent}: {} -> {}{unread}", id("from"), id("to"))
