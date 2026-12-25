@@ -41,7 +41,7 @@ jobs:
       - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
         with:
           shared-key: ${{ matrix.os == 'windows-2025' && 'windows-release-service' || '' }}
-          save-if: ${{ matrix.os != 'windows-2025' || github.ref == 'refs/heads/main' }}
+          save-if: false
           cache-on-failure: false
       - name: install pinned dependencies
         shell: bash

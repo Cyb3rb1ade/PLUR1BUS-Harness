@@ -28,10 +28,23 @@ schema file holds the 79 columns 7.29.3 appends, the seed rows of four earlier v
 
 | Store | Form | Rows (physical / active / archived / superseded / deleted) |
 | --- | --- | --- |
-| `agent-alpha` (reminder, chunk group with `sourceMessageId`) | fresh | 8 / 5 / 1 / 1 / 1 |
+| `agent-alpha` (reminder, chunk group with `sourceMessageId`) | fresh | 13 / 10 / 1 / 1 / 1 |
 | `agent-beta` | migrated | 5 / 2 / 1 / 1 / 1 |
 | shared workspace pool | fresh | 2 / 1 / 0 / 0 / 1 |
-| shared user pool | migrated | 2 / 2 / 0 / 0 / 0 |
+| shared user pool | migrated | 3 / 3 / 0 / 0 / 0 |
+
+## Who a row names
+
+One card per way the plugin writes a row (the constants in the builder):
+
+| Row | `agentId` | `workspaceId` / `workspaceKey` | `ownerUserId` | Written by |
+| --- | --- | --- | --- | --- |
+| captured automatically | empty, `storedBy` only | empty / empty | empty | `engine/capture/capture-turn.js` |
+| saved with the tool | set | empty / empty | empty | `engine/create-engine.js` `resolveStoreScopeAccess` |
+| shared in the workspace | set | the same full identity in both | empty | `lib/shared-memory.js` |
+| shared with the person | set | empty / empty | `user:v1:` | `lib/shared-memory.js` |
+| reminder | empty, `storedBy` only | empty / the bare directory | `user:v1:` or empty | `lib/reminder-store.js` |
+| dream, one per partition | set | by partition | by partition | `lib/dreaming/dream-narrative.js`, `rem-dream.js` |
 
 Beside the stores: `_schema.json`, `_tombstones/` and `_proposals/` (siblings of the base path),
 `_neo/`, `_media/agent-alpha/`, `_semantic-lens/`, and one workspace with `memory/episodes/` and

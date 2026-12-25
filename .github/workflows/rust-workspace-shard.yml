@@ -56,8 +56,8 @@ jobs:
           # Keep compiled dependencies for the longest builds. The other shards cache
           # downloads only, reducing pressure on the repository's shared cache quota.
           cache-targets: ${{ matrix.shard == 'engine' }}
-          # A same-repository pull request publishes only to its own merge ref.
-          save-if: ${{ github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+          # Only main publishes, and only the Ubuntu engine shard: pull requests restore its entry (docs/ci.md, budget).
+          save-if: ${{ github.ref == 'refs/heads/main' && inputs.os == 'ubuntu-24.04' && matrix.shard == 'engine' }}
           cache-on-failure: true
       - name: install bubblewrap (Linux)
         if: runner.os == 'Linux'
@@ -286,7 +286,8 @@ jobs:
           ENGINE_PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
-          # Two jobs on two runners share this step: `lib` and `integration` (rust-workspace-shards.mjs).
+          # Three jobs on three runners share this step: `lib-a`, `lib-b` and `integration`
+          # (rust-workspace-shards.mjs).
           # The caller deadlines in these tests measure owner isolation. Do not
           # let unrelated Rust tests contend for the same Windows filesystem.
           isolation=(
@@ -297,9 +298,18 @@ jobs:
           for filter in "${isolation[@]}"; do remainder+=(--skip "$filter"); done
           status=0
           case "$ENGINE_PART" in
-            lib)
+            lib-a)
+              selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)
+              read -r -a half <<< "$selection"
+              cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${half[@]}" "${remainder[@]}" || status=$?
+              ;;
+            lib-b)
+              selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)
+              read -r -a half <<< "$selection"
+              skips=()
+              for filter in "${half[@]}"; do skips+=(--skip "$filter"); done
               cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?
-              cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${remainder[@]}" || status=$?
+              cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${skips[@]}" "${remainder[@]}" || status=$?
               ;;
             integration)
               selection=$(node scripts/ci/windows-engine-parts.mjs --select)
@@ -313,7 +323,7 @@ jobs:
           esac
           exit "$status"
         timeout-minutes: 30
-      # Lists what Cargo really selects, after every test target is built: both parts together are the whole suite.
+      # Lists what Cargo really selects, after every test target is built: the parts together are the whole suite.
       - name: Prove the Windows engine parts cover every test exactly once
         if: ${{ !cancelled() && runner.os == 'Windows' && matrix.part == 'integration' }}
         shell: bash
