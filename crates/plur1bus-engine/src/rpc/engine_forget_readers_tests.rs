@@ -97,11 +97,20 @@ fn answer(prompt: &str, marker: Marker) -> String {
         r#"{"send":true,"text":"The shelves could use labels as well."}"#
     } else if prompt.contains("JSON-Liste") {
         r#"["The person keeps an archive with many shelves in it."]"#
+    } else if marker == LISTENS.0 {
+        LISTENS.1
     } else {
         "Im stillen Garten fällt der Regen auf einen Weg aus blauem Glas."
     };
     answer.into()
 }
+
+/// The test that waits until its dream is embedded, by its marker, and what it dreams: all
+/// others dream the same, and it would hear them too.
+const LISTENS: (Marker, &str) = (
+    "Speierlingspeicher",
+    "Im stillen Garten liegt Schnee auf einem Weg aus grünem Glas.",
+);
 
 const RUNS: [&str; 2] = ["run-a", "run-b"];
 
@@ -785,6 +794,51 @@ fn an_episode_without_a_message_left_is_withdrawn() {
     world.engine.close(None).unwrap();
 }
 
+/// The session goes on after an episode, a message of it is forgotten, and the state of the session
+/// is lost. The other messages of that hidden episode count as told all the same, before and after
+/// it is told anew: when its run comes again, the episodes stay as they are with the state.
+#[test]
+fn a_hidden_episode_still_says_what_was_told_when_the_session_state_is_lost() {
+    let marker = "Quittenspeicher";
+    for (lost, rebuilt) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("lost={lost} rebuilt={rebuilt}");
+        let world = world(marker, false);
+        world.run_when_due(JobName::PostTurnRefine);
+        world.host.set_now_ms(world.host.now_ms() + 24 * HOUR);
+        let next = [
+            ("user", "Das Archiv zieht im Sommer um.".to_owned()),
+            ("assistant", "Dann plane ich den Umzug.".to_owned()),
+        ];
+        world.put_off("run-next", &next);
+        world.run(JobName::PostTurnRefine);
+        assert_eq!(world.episodes().len(), 2, "{case}: the first is closed");
+        world.forget();
+        assert_eq!(world.read_episodes().len(), 1, "{case}: hidden");
+        if rebuilt {
+            world.run(JobName::EpisodesRebuild);
+            assert_eq!(world.read_episodes().len(), 2, "{case}: told anew");
+        }
+        let path = journal(world.root(), "episodes.jsonl");
+        if lost {
+            let mut gone = 0;
+            for entry in fs::read_dir(path.parent().unwrap()).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with("native-hook-state-") {
+                    fs::remove_file(entry.path()).unwrap();
+                    gone += 1;
+                }
+            }
+            assert_eq!(gone, 1, "{case}");
+        }
+        let before = lines(&path);
+        world.put_off(RUNS[0], &conversation(marker)[..4]);
+        let run = world.run(JobName::PostTurnRefine);
+        assert_eq!(run.counts["processed"].as_u64(), Some(1), "{case}: {run:?}");
+        assert_eq!(lines(&path), before, "{case}");
+        world.engine.close(None).unwrap();
+    }
+}
+
 /// An open episode keeps the beginning of each message in the state of its session. The next
 /// turn goes on without the forgotten one, for the provider and in that state.
 #[test]
@@ -988,3 +1042,36 @@ console.log(JSON.stringify([rows.length,blocking?.tombstoneId,known?.tombstoneId
         engine.close(None).unwrap();
     }
 }
+
+/// A person says the same thing again, in the same session. Every message is there, and the
+/// prelude has the sentence as often as if it had been said once.
+#[test]
+fn what_is_repeated_does_not_fill_the_prelude() {
+    const WISH: &str = "Mach das bitte immer so mit den Paketen.";
+    let blocks = [1, 4].map(|times| {
+        let world = world("Mirabellenspeicher", false);
+        for n in 0..times {
+            let run = format!("wish-{n}");
+            let turn = say(world.root(), "owner-a", &run, &[("user", WISH)]);
+            let time = crate::neo::turn_batch::MessageMetadata {
+                timestamp_ms: Some(world.host.now_ms() - HOUR + n),
+                ..Default::default()
+            };
+            let handle = world
+                .engine
+                .capture_host_turn(turn, options(), Some(vec![time]));
+            done(&handle.unwrap());
+        }
+        let said = lines(&journal(world.root(), "turn-journal.jsonl"));
+        let said = said.iter().filter(|row| row["content"] == WISH).count();
+        assert_eq!(said as i64, times);
+        let block = world.ask("Soll ich das mit den Paketen immer so machen?");
+        world.engine.close(None).unwrap();
+        block.matches(WISH).count()
+    });
+    assert!(blocks[0] > 0);
+    assert_eq!(blocks[0], blocks[1]);
+}
+
+#[path = "engine_forget_dreams_tests.rs"]
+mod dreams;

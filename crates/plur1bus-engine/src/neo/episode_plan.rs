@@ -21,7 +21,7 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[path = "episode_plan_narrative.rs"]
 mod narrative;
@@ -123,6 +123,32 @@ pub(super) struct Build<'a> {
 pub(super) fn is_forgotten(forgotten: &Forgotten, turn: Option<&Json>) -> bool {
     turn.is_some_and(|turn| forgotten.hides(RecordKind::Turns, turn))
 }
+/// Whether this run brought the message (RE-D63). A host sends what was said in the run, or the
+/// whole conversation: then the rows of earlier messages are there, with the run that wrote
+/// them, or the cap of the journal has taken them. How many messages there were last time says
+/// nothing about that.
+fn is_of_run(row: Option<&Json>, turn: &TurnRecord) -> bool {
+    let run = turn.run_id.as_deref().filter(|run| !run.is_empty());
+    row.is_some_and(|row| run.is_none_or(|run| turn_batch::of_run(row, run)))
+}
+/// Those of `ids` that an episode of this person tells. The session state says so, too, but it
+/// begins anew when its file is lost or the agent works in another directory. The ID of a message
+/// is made with its session, so such an episode is one of the same session.
+fn in_episodes(episodes: &[Json], ids: &[JsString], ctx: &RequestContext) -> Vec<JsString> {
+    let mut found = HashSet::new();
+    if !ids.is_empty() {
+        for episode in episodes.iter().filter(|row| journal_io::owned(row, ctx)) {
+            if let Some(Json::Array(told)) = field(episode, "memoryIds") {
+                found.extend(told.iter().filter_map(|id| match id {
+                    Json::String(id) => Some(id),
+                    _ => None,
+                }));
+            }
+        }
+    }
+    let ids = ids.iter().filter(|id| found.contains(id));
+    ids.cloned().collect()
+}
 /// How often an episode is told anew because a message in it was forgotten meanwhile.
 pub(super) const ATTEMPTS: usize = 3;
 
@@ -177,9 +203,6 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
         ..
     } = *input;
     let watermark = watermark::read_session(state, session);
-    if watermark.known && watermark.count == turn.messages.len() as f64 {
-        return Ok(Attempt::Done(None));
-    }
     let forgotten = (input.forgotten)()?;
     let rows = sources(dir, cancel)?;
     let previous = entry(state, &watermark.key)?;
@@ -218,9 +241,12 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
     let workspace = JsString::from(ctx.workspace_key.as_str());
     let agent = JsString::from(ctx.agent_id.as_str());
     let raw_session = JsString::from(turn.session_key.as_deref().unwrap_or(""));
+    // The capture chose the IDs with the rows in mind that a cap has taken since.
+    let (history, owned) = super::append_history::read_owned(dir, ctx, cancel)?;
+    let taken = capture_plan::Known::of([(&history[0], &owned[0]), (&[], &[])], false);
     let holder = |id: &JsString| {
-        rows.get(id)
-            .map(|row| turn_batch::Holder::of(journal_io::owned(row, ctx)))
+        let live = |row| (turn_batch::Holder::of(journal_io::owned(row, ctx)), row);
+        rows.get(id).map(live).or_else(|| taken.holder(id))
     };
     let selected = turn_batch::for_person(
         &TurnBuilder::new()?,
@@ -234,24 +260,40 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
             start_turn_index: 0.,
             created_at: now,
         },
-        watermark.count as usize,
+        0,
         Some(&turn_batch::PersonIds {
             owner: &ctx.owner_user_id,
+            run: turn.run_id.as_deref(),
             holder: &holder,
             separate: false,
         }),
         cancel,
     )?;
-    let mut required = Vec::new();
-    let mut actual = Vec::new();
+    let mut new = Vec::new();
+    let told: HashSet<_> = known.iter().collect();
     for selected in selected {
         let id = journal_io::id(&selected)?;
+        if !told.contains(&id) && is_of_run(rows.get(&id), turn) {
+            new.push(id);
+        }
+    }
+    let recorded = in_episodes(&existing, &new, ctx);
+    // In front, where the cap cuts: they are older than what the state still knows.
+    let known = postprocessing::merge_episoded_ids(&recorded, std::slice::from_ref(&known), 2000.);
+    new.retain(|id| !recorded.contains(id));
+    let nothing_new = new.is_empty();
+    let mut required = Vec::new();
+    let mut actual = Vec::new();
+    for id in new {
         let row = source(&rows, &id, ctx)?;
         if is_forgotten(&forgotten, Some(row)) {
             continue;
         }
         required.push(id);
         actual.push(row.clone());
+    }
+    if watermark.known && nothing_new {
+        return Ok(Attempt::Done(None));
     }
     if let Some(open) = open {
         validate_object(open)?;

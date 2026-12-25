@@ -159,6 +159,11 @@ fn validate_record(stored_key: &str, record: &Value) -> Result<Value, PolicyErro
         "actorId": actor(&record["actorId"])?
     }))
 }
+/// The same question for the key of the directory, if `input` names one.
+fn under_directory(input: &Value) -> Option<Value> {
+    let directory = input.get("directoryIdentity")?;
+    Some(json!({"agentId":input["agentId"],"workspaceIdentity":directory}))
+}
 /// Internal operator store. Public caller-bound administration is composed separately.
 pub struct PolicyStore {
     path: PathBuf,
@@ -186,6 +191,18 @@ impl PolicyStore {
             .cloned()
             .map_or_else(|| default_record(&a, &w), external))
     }
+    /// [`Self::get`] for an agent that keeps its key in another directory (`directoryIdentity`):
+    /// switched off under either of the two is switched off. The Node engine files the switch
+    /// under the directory. The record is that of the key.
+    pub fn get_effective(&self, input: &Value) -> Result<Value, PolicyError> {
+        let mut policy = self.get(input)?;
+        if policy["enabled"] == true {
+            if let Some(directory) = under_directory(input) {
+                policy["enabled"] = self.get(&directory)?["enabled"].clone();
+            }
+        }
+        Ok(policy)
+    }
     /// Internal operator list in Node's pinned locale order; not a caller-authorized API.
     pub fn list(&self) -> Result<Value, PolicyError> {
         let state = self.read()?;
@@ -210,7 +227,9 @@ impl PolicyStore {
         });
         Ok(Value::Array(rows))
     }
-    /// Compare-and-set one tuple; revision and durable state advance together.
+    /// Compare-and-set one tuple; revision and durable state advance together. With a
+    /// `directoryIdentity` the switch is set under both keys in the same write: one that stayed
+    /// off under the other could never be turned on again.
     pub fn set(&self, input: &Value, now: i64) -> Result<Value, PolicyError> {
         let (a, w) = identity(input)?;
         let enabled = input["enabled"].as_bool().ok_or(PolicyError::Invalid)?;
@@ -244,7 +263,20 @@ impl PolicyStore {
         if current_revision == MAX_SAFE || global == MAX_SAFE {
             return Err(PolicyError::InvalidState);
         }
-        let record = json!({"agentId":a,"workspaceIdentity":w,"enabled":enabled,"revision":current_revision+1,"updatedAt":timestamp(&json!(now))?,"actorId":actor});
+        let updated = timestamp(&json!(now))?;
+        let record = json!({"agentId":a,"workspaceIdentity":w,"enabled":enabled,"revision":current_revision+1,"updatedAt":updated,"actorId":actor});
+        if let Some(directory) = under_directory(input) {
+            let (_, directory) = identity(&directory)?;
+            let other = format!("{a}\0{directory}");
+            let revision = match state["policies"].get(&other) {
+                Some(record) => revision(&record["revision"])?,
+                None => 0,
+            };
+            if revision == MAX_SAFE {
+                return Err(PolicyError::InvalidState);
+            }
+            state["policies"][other] = json!({"agentId":a,"workspaceIdentity":directory,"enabled":enabled,"revision":revision+1,"updatedAt":updated,"actorId":actor});
+        }
         state["revision"] = json!(global + 1);
         state["policies"][key] = record.clone();
         if !lease.is_owned() {
@@ -267,7 +299,7 @@ impl PolicyStore {
         {
             return Err(PolicyError::IdentityRequired);
         }
-        let policy = self.get(context)?;
+        let policy = self.get_effective(context)?;
         Ok(json!({"allowed":policy["enabled"],"policy":policy}))
     }
     /// Explicit paths reject disabled or switching workspaces.

@@ -2,9 +2,9 @@
 //! the plugin writes a row: what the read check allows, what is served, what background jobs
 //! maintain. These tests record what happens, not what is wanted.
 //!
-//! Z1 is there: an entry in `control/workspace-keys.json` keeps the old key. KNOWN-GAP Z2 (the
-//! engine does not record a key by itself), Z3 (nothing writes the entry after an import), Z4
-//! (`user:v1:` persons), Z5 (cards that name no person or workspace).
+//! Z1 and Z2 are there: an entry in `control/workspace-keys.json` keeps the old key, and the
+//! engine writes the entry of an agent it knew before the move. KNOWN-GAP Z3 (nothing writes it
+//! after an import), Z4 (`user:v1:` persons), Z5 (cards that name no person or workspace).
 //!
 //! The read lock of R-Ü9-5 refuses a plugin table before any of this. "Served" is measured with the
 //! test-only switch that lifts it on this thread; what ships refuses all of these cards
@@ -356,9 +356,35 @@ impl Moved {
     }
 }
 
-/// KNOWN-GAP Z5: the plugin's reminder names no workspace in `workspaceId` and no agent, so it is
-/// a readable card but never a due reminder, moved or not. Delivery asks for the same fields
-/// (`jobs/reminder_dispatch.rs`, `filter`).
+/// A plugin reminder that names no person but its direct chat comes up in that chat, for whoever
+/// is there, and only with the key of the directory it says. After a move that is the fixed key.
+#[test]
+fn a_plugin_reminder_without_a_person_comes_up_in_its_chat() {
+    for (moved, count) in [(Move::None, 1), (Move::Unrecorded, 0), (Move::Fixed, 1)] {
+        for person in [Person::Harness, Person::Linked] {
+            let installation = installation(moved);
+            let table = installation.fixture.base.join(AGENT);
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let connection = lancedb::connect(table.to_str().unwrap());
+                let connection = connection.execute().await.unwrap();
+                let memories = connection.open_table("memories").execute().await.unwrap();
+                let reminder = format!("id = '{}'", card_id(plugin_7293::REMINDER));
+                let update = memories.update().only_if(reminder);
+                let update = update.column("ownerUserId", "''");
+                update.execute().await.unwrap();
+            });
+            installation.host.set_now_ms(NOW + 40 * 86_400_000);
+            let due = installation.due_reminders(person);
+            let found = due.matches("Water the fixture garden.").count();
+            assert_eq!(found, count, "{moved:?} {due}");
+        }
+    }
+}
+
+/// KNOWN-GAP Z5: the plugin's reminder that names a person names no workspace in `workspaceId` and
+/// no agent, so it is a readable card but never a due reminder, moved or not. Delivery asks for the
+/// same fields (`jobs/reminder_dispatch.rs`, `filter`).
 #[test]
 fn the_plugins_reminder_never_falls_due() {
     for moved in [Move::None, Move::Unrecorded, Move::Fixed] {
@@ -376,57 +402,64 @@ fn the_plugins_reminder_never_falls_due() {
 }
 
 /// The switch that turns capture off for a workspace is filed under the workspace key, and no
-/// entry means enabled. With the old key as the fixed one it stays off in a new directory.
-/// KNOWN-GAP Z2: a move nobody recorded is a new key, and capture runs again.
+/// entry means enabled. The engine wrote the key down when the agent first spoke, so the switch
+/// holds in a new directory. KNOWN-GAP Z3: after an import nobody has written it down, and
+/// capture runs again.
 #[test]
-fn a_disabled_capture_stays_off_in_a_new_directory_with_the_old_key() {
-    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let root = scratch.path();
-    let base = root.join("db");
-    let host = Arc::new(FakeHost::new(
-        root.join("state"),
-        serde_json::from_value(json!({"baseDbPath":base, "neo":{"enabled":false},
-            "namespaces":{"activeWriteNamespace":"current"}}))
-        .unwrap(),
-    ));
-    host.set_now_ms(NOW);
-    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
-    let capture = |directory: &Path, run: &str| {
-        fs::create_dir_all(directory).unwrap();
-        host.set_workspace(&AGENT.parse().unwrap(), directory.to_owned());
-        let turn = serde_json::from_value(json!({"agentId":AGENT,
-            "principal":{"agentId":AGENT, "workspace":identity_of(directory), "channel":"cli",
-                "accountId":"fixture", "chat":{"id":"fixture","kind":"direct"}, "trust":"inferred"},
-            "agent":{"origin":"user","background":false}, "sessionKey":"fixture-session",
-            "runId":run, "incognito":false,
-            "messages":[{"role":"user","content":
-                "Please remember that the fixture test project always uses green labels."}]}))
-        .unwrap();
-        let handle = engine
-            .capture(turn, serde_json::from_value(json!({})).unwrap())
+fn a_disabled_capture_stays_off_in_a_new_directory() {
+    for (known, stored) in [(true, 0), (false, 1)] {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = scratch.path();
+        let base = root.join("db");
+        let host = Arc::new(FakeHost::new(
+            root.join("state"),
+            serde_json::from_value(json!({"baseDbPath":base, "neo":{"enabled":false},
+                "namespaces":{"activeWriteNamespace":"current"}}))
+            .unwrap(),
+        ));
+        host.set_now_ms(NOW);
+        let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        let keys = engine.keys.as_ref().unwrap();
+        let capture = |directory: &Path, run: &str| {
+            fs::create_dir_all(directory).unwrap();
+            host.set_workspace(&AGENT.parse().unwrap(), directory.to_owned());
+            let turn = serde_json::from_value(json!({"agentId":AGENT,
+                "principal":{"agentId":AGENT, "workspace":identity_of(directory), "channel":"cli",
+                    "accountId":"fixture", "chat":{"id":"fixture","kind":"direct"},
+                    "trust":"inferred"},
+                "agent":{"origin":"user","background":false}, "sessionKey":"fixture-session",
+                "runId":run, "incognito":false,
+                "messages":[{"role":"user","content":
+                    "Please remember that the fixture test project always uses green labels."}]}))
             .unwrap();
-        let result = handle.done.recv_timeout(Duration::from_secs(60)).unwrap();
-        serde_json::to_value(result).unwrap()["stored"].clone()
-    };
-    let old = root.join("old-workspace");
-    crate::ops::workspace_policy::PolicyStore::new(&base)
-        .unwrap()
-        .set(
-            &json!({"agentId":AGENT, "workspaceIdentity":identity_of(&old),
-                "expectedRevision":0, "enabled":false, "actorId":"system"}),
-            10_000,
-        )
-        .unwrap();
-    assert_eq!(capture(&old, "run-before"), 0);
-    let new = root.join("new-workspace");
-    write_keys(&base, AGENT, &identity_of(&old));
-    assert_eq!(capture(&new, "run-after"), 0);
-    crate::store::state_file::StateFile::store(
-        &base.join("control/workspace-keys.json"),
-        &json!({"schemaVersion":1, "agents":[]}),
-    )
-    .unwrap();
-    assert_eq!(capture(&new, "run-unrecorded"), 1);
+            let handle = engine
+                .capture(turn, serde_json::from_value(json!({})).unwrap())
+                .unwrap();
+            let result = handle.done.recv_timeout(Duration::from_secs(60)).unwrap();
+            serde_json::to_value(result).unwrap()["stored"].clone()
+        };
+        let old = root.join("old-workspace");
+        crate::ops::workspace_policy::PolicyStore::new(&base)
+            .unwrap()
+            .set(
+                &json!({"agentId":AGENT, "workspaceIdentity":identity_of(&old),
+                    "expectedRevision":0, "enabled":false, "actorId":"system"}),
+                10_000,
+            )
+            .unwrap();
+        keys.hold(!known);
+        assert_eq!(capture(&old, "run-before"), 0);
+        if known {
+            assert!(keys.settled(Duration::from_secs(60)));
+        }
+        assert_eq!(capture(&root.join("new-workspace"), "run-after"), stored);
+        keys.hold(false);
+        assert!(keys.settled(Duration::from_secs(60)));
+        // The switch names the old key, so the new directory is not taken for the right one.
+        let expected: &[&str] = if known { &[] } else { &["earlier-key-found"] };
+        assert_eq!(keys.reports(), expected);
+    }
 }
 
 /// The read lock on plugin tables stands. A fixed key makes the plugin's shared folder reachable
@@ -436,6 +469,8 @@ fn a_disabled_capture_stays_off_in_a_new_directory_with_the_old_key() {
 fn the_reopened_share_of_a_plugin_locks_the_reads_of_an_agent_with_a_clean_table() {
     const CLEAN: &str = "agent-clean";
     let installation = installation(Move::Unrecorded);
+    // The file is written by hand here.
+    installation.engine.keys.as_ref().unwrap().hold(true);
     let directory = installation._scratch.path().join("clean-workspace");
     fs::create_dir_all(&directory).unwrap();
     installation

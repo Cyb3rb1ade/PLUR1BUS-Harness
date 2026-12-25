@@ -4,11 +4,15 @@
 //! looked for once, whatever comes of it; only one whose journal cannot be read waits for the
 //! next run. The registry keeps every line it has: what was found is one more record of the
 //! same deletion ([`crate::neo::forgotten_later`]).
+//!
+//! Then the diaries: an entry of a dream that goes with a deletion is taken out, if `forget`
+//! could not do it, did not know of it yet, or a backup brought it back.
 use super::write::lineage;
 use crate::{
-    contract::{Cancel, EngineError},
+    contract::{Cancel, EngineError, HostServices},
+    jobs::dream_diary,
     neo::{
-        forgotten_later::{card_id, unnamed, Journals},
+        forgotten_later::{card_id, unnamed, wants_message, Journals},
         forgotten_source::ForgottenSources,
     },
     recall::namespaces::NamespaceStores,
@@ -38,6 +42,9 @@ pub(crate) struct Run {
     pub(crate) written: usize,
     /// Deletions that are left for the next run.
     pub(crate) waiting: usize,
+    /// The deletions that hide light dreams only because these are older: nobody knows when
+    /// the message was said, nor which messages the dream used.
+    pub(crate) guessed: usize,
 }
 
 pub(crate) struct MissingRefs {
@@ -46,7 +53,11 @@ pub(crate) struct MissingRefs {
     stores: Arc<NamespaceStores>,
     /// The registries in which nothing is missing, as they were then.
     done: Mutex<HashMap<String, Option<(SystemTime, u64)>>>,
+    /// Whose diaries are looked after, and how they and the registry stood when that was done.
+    host: Option<Arc<dyn HostServices>>,
+    cleared: Mutex<HashMap<String, Cleared>>,
 }
+type Cleared = (Option<(SystemTime, u64)>, Vec<(PathBuf, SystemTime, u64)>);
 
 impl MissingRefs {
     pub(crate) fn new(base: PathBuf, neo_root: PathBuf, stores: Arc<NamespaceStores>) -> Self {
@@ -55,18 +66,70 @@ impl MissingRefs {
             neo: ForgottenSources::new(neo_root),
             stores,
             done: Mutex::default(),
+            host: None,
+            cleared: Mutex::default(),
         }
+    }
+
+    pub(crate) fn with_diaries(mut self, host: Arc<dyn HostServices>) -> Self {
+        self.host = Some(host);
+        self
     }
 
     /// [`Self::make_up`] in the background, where only the log hears of what is left.
     pub(crate) fn run(&self, cancel: &Cancel) {
         let left = match self.make_up(cancel) {
-            Ok(run) => run.waiting > 0,
+            Ok(run) => {
+                if run.guessed > 0 {
+                    crate::rpc::diagnostics::degraded("neo", "dreams-hidden-by-their-time");
+                }
+                run.waiting > 0
+            }
             Err(_) => !cancel.is_cancelled(),
         };
         if left {
             crate::rpc::diagnostics::degraded("neo", "forgotten-messages-not-all-named");
         }
+        let (mut changed, mut left) = (0, false);
+        for agent in registry_owners(&self.base).unwrap_or_default() {
+            match self.clear_diaries(&agent, cancel) {
+                Ok(more) => changed += more,
+                Err(_) => left |= !cancel.is_cancelled(),
+            }
+        }
+        if changed > 0 {
+            crate::rpc::diagnostics::degraded("dream-diary", "changed-entries-kept");
+        }
+        if left {
+            crate::rpc::diagnostics::degraded("dream-diary", "entries-not-taken-out");
+        }
+    }
+
+    /// How many entries of this agent somebody changed, if anything is new since the last time.
+    fn clear_diaries(&self, agent: &str, cancel: &Cancel) -> Result<usize, EngineError> {
+        let Some(host) = &self.host else {
+            return Ok(0);
+        };
+        cancel.check()?;
+        let registry = TombstoneRegistry::new(&self.base, agent)?;
+        let stamp = registry.stamp()?;
+        let stands = |diaries| Some((stamp, diaries));
+        let before = stands(dream_diary::stand(host.as_ref(), agent)?);
+        let cleared = || self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
+        if cleared().get(agent) == before.as_ref() {
+            return Ok(0);
+        }
+        let done = self
+            .neo
+            .clear_diaries(host.as_ref(), &registry.gone()?, cancel)?;
+        // A dream that is written meanwhile changes the file, and it is looked at again.
+        let after = if done.removed > 0 {
+            stands(dream_diary::stand(host.as_ref(), agent)?)
+        } else {
+            before
+        };
+        cleared().extend(after.map(|after| (agent.to_owned(), after)));
+        Ok(done.changed)
     }
 
     pub(crate) fn make_up(&self, cancel: &Cancel) -> Result<Run, EngineError> {
@@ -127,6 +190,16 @@ impl MissingRefs {
     }
 }
 
+/// A deletion once more, with what was found.
+#[derive(Default)]
+struct Named {
+    row: Option<Json>,
+    /// Nothing has to be looked for again.
+    whole: bool,
+    /// Dreams were taken by their time alone.
+    guessed: bool,
+}
+
 /// The deletions of one agent.
 struct Search<'a> {
     registry: TombstoneRegistry,
@@ -139,10 +212,10 @@ impl Search<'_> {
         let (mut part, mut since) = (Vec::new(), Instant::now());
         for row in missing {
             self.cancel.check()?;
-            match self.named(row)? {
-                Some(row) => part.push(row),
-                None => run.waiting += 1,
-            }
+            let named = self.named(row)?;
+            run.waiting += usize::from(!named.whole);
+            run.guessed += usize::from(named.guessed);
+            part.extend(named.row);
             if part.len() >= PART || since.elapsed() >= PART_TIME {
                 self.write(&mut part, run)?;
                 since = Instant::now();
@@ -151,18 +224,37 @@ impl Search<'_> {
         self.write(&mut part, run)
     }
 
-    fn named(&self, row: &Json) -> Result<Option<Json>, EngineError> {
+    fn named(&self, row: &Json) -> Result<Named, EngineError> {
         let card = match self.store.as_ref().map(|store| store.get(&card_id(row))) {
             Some(Ok(card)) => card,
             // It may be there, and it knows more than its tombstone.
-            Some(Err(_)) => return Ok(None),
+            Some(Err(_)) => return Ok(Named::default()),
             None => None,
         };
         let cards = match (&card, &self.store) {
             (Some(card), Some(store)) => lineage(card, store),
             _ => Vec::new(),
         };
-        self.journals.name_message(row, &cards, self.cancel)
+        let mut named = Named::default();
+        if wants_message(row) {
+            named.row = self.journals.name_message(row, &cards, self.cancel)?;
+            if named.row.is_none() {
+                return Ok(named);
+            }
+        }
+        let base = named.row.as_ref().unwrap_or(row);
+        let store = self.store.as_deref();
+        if let Some((row, guessed)) = self
+            .journals
+            .name_dreams(base, &cards, store, self.cancel)?
+        {
+            named = Named {
+                row: Some(row),
+                whole: true,
+                guessed,
+            };
+        }
+        Ok(named)
     }
 
     fn write(&self, part: &mut Vec<Json>, run: &mut Run) -> Result<(), EngineError> {

@@ -139,6 +139,37 @@ fn a_captured_reminder_comes_up_in_the_direct_chat_of_its_person() {
     }
 }
 
+/// One sentence makes a memory and a reminder, two cards with the same text. Who forgets the memory
+/// is still reminded: an appointment that vanishes silently does more harm than one that comes up
+/// once more. Forgotten by its own ID, the reminder is gone.
+#[test]
+fn a_reminder_stays_until_it_is_forgotten_itself() {
+    for also in [false, true] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let (host, engine) = setup(root, "active");
+        say(&engine, root, Me, DIRECT, "run");
+        let reminder = reminders(root).remove(0);
+        let mut memory = rows(root, "agent");
+        memory.retain(|row| row.memory_kind != "reminder");
+        assert_eq!(memory.len(), 1);
+        assert_eq!(memory[0].text, reminder.text);
+        let forget = |id: &str| {
+            let request = asks(root, DIRECT, &json!({ "id": id }));
+            assert!(call(&engine, "engine.memory.forget", &request).is_ok());
+        };
+        forget(&memory[0].id);
+        if also {
+            forget(&reminder.id);
+        }
+        wait_until_due(&host);
+        dispatch(&engine, &host, root);
+        assert_eq!(reminded(&engine, root, Me, DIRECT), !also);
+        assert!(!reminded(&engine, root, Me, DIRECT));
+        engine.close(None).unwrap();
+    }
+}
+
 /// Wherever a person made it, a reminder comes up for that person in a direct chat and nowhere else: not
 /// for somebody else, not in a group, not for a speaker nobody can name.
 #[test]

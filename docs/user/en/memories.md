@@ -102,10 +102,12 @@ The memory commands other than `add` and `recall` are marked experimental in the
 
 `memory forget` does not erase any text. The card is no longer used. The same wording is not stored again. Worded differently, the content can be stored again.
 
+If you asked for a reminder of an appointment in the same message, that reminder stays and still comes up with its text. It is a card of its own, which you can forget as well.
+
 If the card came from a message, that message stays in the log of your conversations. Whether it is still used depends on the engine:
 
 - **Current engine (default):** dreams, episodes and background jobs can still use the message.
-- **New engine (`engine.implementation: rust`):** new dreams, episodes and background jobs no longer use it, also when the card was only a piece of it. An episode is the summary of a conversation. If the message was in one, that episode stays hidden until it is built again without the message. For cards that you forgot with an older version or with the current engine, the new engine looks for the message in the background after it starts. If the card was only a piece of it, this holds from then on, and only if the message is found.
+- **New engine (`engine.implementation: rust`):** new dreams, episodes and background jobs no longer use it, also when the card was only a piece of it. An episode is the summary of a conversation. If the message was in one, that episode stays hidden until it is built again without the message. For cards that you forgot with an older version or with the current engine, the new engine looks for the message in the background after it starts. If the card was only a piece of it, this holds from then on, and only if the message is found. If you say the same thing again after forgetting it, that is a new message: the new engine uses it again but makes no card of it. If it could not tell for certain which message the card came from, the new one stays hidden too. Earlier dreams made from the message or the card are no longer shown by the new engine, also when only a part of them came from it. The same goes for anything that was in turn made from such a dream. In the diary, “Eintrag entfernt” (entry removed) then stands in place of the dream. If you changed the entry yourself, it stays as it is.
 
 This stays:
 
@@ -113,13 +115,13 @@ This stays:
 - your chat history and the log that the memory keeps of your conversations,
 - backups, including this text,
 - shared copies of the card,
-- what was made from it before: dreams, the agent's diary, lines it learned about its tone, and notes on recurring topics.
+- what was made from it before: dreams and the diary (the new engine no longer shows them but keeps their text), lines the agent learned about its tone, and notes on recurring topics.
 
 So the content can show up again:
 
 - A long message often becomes several cards: one with all of it and others with pieces. If you forget one, the others stay.
 - The same content can be in another message, for example in the agent's reply. That one is still used.
-- Dreams can hold it in other words.
+- Dreams can hold it in other words: all of them with the current engine, and with the new one those made from another message with the same content.
 - It can be in the knowledge file of your workspace.
 - It can come from the conversation you are in.
 

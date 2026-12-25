@@ -150,11 +150,7 @@ pub(super) fn automatic_allowed(base: &Path, context: &RequestContext) -> bool {
         .and_then(|store| store.switching())
         .is_ok_and(|switching| {
             PolicyStore::new(base).is_ok_and(|policy| {
-                policy.automatic(
-                    &json!({"agentId":context.agent_id,"workspaceIdentity":context.workspace_key}),
-                    switching,
-                )["allowed"]
-                    == true
+                policy.automatic(&context.policy_identity(), switching)["allowed"] == true
             })
         })
 }

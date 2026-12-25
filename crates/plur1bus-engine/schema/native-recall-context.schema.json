@@ -27,6 +27,11 @@
       "type": "string",
       "enum": ["shadow", "active"],
       "description": "A single memory card."
+    },
+    "change": {
+      "type": "string",
+      "enum": ["shadow", "active"],
+      "description": "Forgetting, correcting and sharing a card, and the proposals to change one."
     }
   }
 }

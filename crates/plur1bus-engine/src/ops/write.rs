@@ -7,11 +7,15 @@ use super::{
 use crate::{
     context::RequestContext,
     contract::{
-        AgentContext, EngineError, MemoryForgetResult, MemoryOpErrorCode, MemoryRow, Principal,
-        StoreError,
+        AgentContext, Cancel, EngineError, MemoryForgetResult, MemoryOpErrorCode, MemoryRow,
+        Principal, StoreError,
     },
     neo::forgotten_source::ForgottenSources,
-    recall::{acl, lifecycle::is_recall_entry_live},
+    recall::{
+        acl,
+        lifecycle::is_recall_entry_live,
+        origin::{OriginFilter, Surface},
+    },
     store::{
         tombstone::{content_fingerprint, TombstoneRegistry},
         RowPatch, Store,
@@ -19,7 +23,12 @@ use crate::{
     text::json::parse_json,
 };
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 /// Existing writable store lookup. Forget must not create an absent table.
@@ -74,7 +83,30 @@ impl MemoryWriter {
         let Some(neo) = &self.neo else {
             return json!({});
         };
-        json!({"neo":neo.refs(&lineage(row, store), ctx.agent_id.as_str(), &ctx.workspace_key)})
+        json!({"neo":neo.refs(&lineage(row, store), ctx.agent_id.as_str(), &ctx.workspace_key, store)})
+    }
+    /// Take the entries of the dreams that go with this deletion out of the diary. The deletion
+    /// stands whatever comes of it: what is left is done by the recovery pass
+    /// ([`super::tombstone_refs`]).
+    fn clear_diaries(&self, tombstone: &Value) {
+        const TIME: Duration = Duration::from_secs(1);
+        let Some(neo) = &self.neo else {
+            return;
+        };
+        let dreams = tombstone["refs"]["neo"]["dreams"].as_array();
+        let mut cards: HashSet<_> = dreams
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Some(id.as_str()?.to_owned()))
+            .collect();
+        if tombstone["memoryClass"] == "dream" {
+            cards.extend(tombstone["memoryId"].as_str().map(str::to_owned));
+        }
+        let cancel = Cancel::with_deadline(Instant::now() + TIME);
+        let done = neo.clear_diaries(self.context.host(), &cards, &cancel);
+        if done.is_ok_and(|done| done.changed > 0) {
+            crate::rpc::diagnostics::degraded("dream-diary", "changed-entries-kept");
+        }
     }
     /// Process parity substitutes only the source of newly allocated receipt IDs.
     pub(crate) fn set_tombstone_id_source(
@@ -82,6 +114,25 @@ impl MemoryWriter {
         source: impl Fn() -> Uuid + Send + Sync + 'static,
     ) {
         self.tombstone_id = Box::new(source);
+    }
+    /// The origin check of a change, where it is applied (RS2-7f). A card it holds back is answered like
+    /// one that is not there, before anything is written. `None` changes nothing and reads nothing.
+    pub(super) fn change_check(
+        &self,
+        ctx: &RequestContext,
+    ) -> Result<Option<OriginFilter>, EngineError> {
+        let config = serde_json::to_value(self.context.host().config())
+            .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        let origin = OriginFilter::new(ctx, Surface::Change, &config, &self.base);
+        if !origin.is_active() {
+            return Ok(None);
+        }
+        // Asked for before any card, so that a report about them does not tell whether there is one.
+        origin.read_verdicts_first();
+        if let Some(sharing) = &self.sharing {
+            sharing.reader.name_tables(&origin, ctx);
+        }
+        Ok(Some(origin))
     }
     /// Forget an owned private-pool card with the host clock.
     pub fn forget(
@@ -107,6 +158,7 @@ impl MemoryWriter {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
         let _mutation = self.context.mutation()?;
+        let origin = self.change_check(ctx)?;
         let store = self
             .stores
             .existing_private(ctx)
@@ -121,8 +173,9 @@ impl MemoryWriter {
                 acl::allowed(row, ctx).is_ok()
                     && (row.status == "deleted" || is_recall_entry_live(row, now, None))
             });
+        let row = readable(origin.as_ref(), store.as_deref(), id, row, |row| row)?;
         let Some(row) = row else {
-            let card = self.require_shared(id, ctx, now)?;
+            let card = self.require_shared(id, ctx, now, origin.as_ref())?;
             return self.retract_locked(&card, ctx, now, "MemoryOps.forget");
         };
         let store = store.ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
@@ -180,6 +233,7 @@ impl MemoryWriter {
             }
             tombstone["status"] = json!("committed");
             append(&registry, &tombstone)?;
+            self.clear_diaries(&tombstone);
         }
         archive::audit(
             &workspace,
@@ -187,6 +241,27 @@ impl MemoryWriter {
         )?;
         serde_json::from_value(json!({"id":id,"archived":!deleted,"tombstoneId":tombstone["tombstoneId"],"alreadyForgotten":deleted})).map_err(|_|error(MemoryOpErrorCode::Storage))
     }
+}
+/// `found`, unless the origin check of a change holds it back.
+pub(super) fn readable<T>(
+    origin: Option<&OriginFilter>,
+    store: Option<&Store>,
+    id: &str,
+    found: Option<T>,
+    row: impl Fn(&T) -> &MemoryRow,
+) -> Result<Option<T>, EngineError> {
+    let (Some(origin), Some(store)) = (origin, store) else {
+        return Ok(found);
+    };
+    let Some(card) = &found else {
+        origin.ask_in_vain(store, id);
+        return Ok(None);
+    };
+    let keeps = origin.keeps(store, row(card));
+    if !keeps.map_err(|_| error(MemoryOpErrorCode::Storage))? {
+        return Ok(None);
+    }
+    Ok(found)
 }
 /// The card and the cards of this caller it replaced or was merged from, as far as they are
 /// still in its table.

@@ -128,15 +128,22 @@ impl JobBody for LightDream {
             Ok(())
         };
         let finish = |record: &Value| {
-            if settings["storeAsMemory"] != false {
-                let stored = self.memory.publish(
+            let stored = (settings["storeAsMemory"] != false).then(|| {
+                self.memory.publish(
                     &self.scope,
                     authority,
                     &source.visibility,
                     record,
                     cancel,
                     &check_memory,
-                )?;
+                )
+            });
+            // The entry in the diary was written first. A message that was forgotten since did
+            // not know this dream: there is no card of it then, and there must be no entry.
+            if !dream_sources::light_stands(&journal, authority, record, cancel, &check)? {
+                dream_diary::take_out(host.as_ref(), &told(record), cancel)?;
+            }
+            if let Some(stored) = stored.transpose()? {
                 context.note_count("dreamMemoriesStored", usize::from(stored))?;
             }
             let insights = record["insights"]
@@ -312,6 +319,19 @@ pub(super) fn clean(raw: &str) -> String {
     let raw = raw.strip_prefix(['"', '„']).unwrap_or(raw);
     let raw = raw.strip_suffix(['"', '“']).unwrap_or(raw);
     js_trim(raw).to_owned()
+}
+
+/// What the record of a light dream says that its entry does.
+fn told(record: &Value) -> Vec<dream_diary::Told> {
+    let text = |name: &str| record[name].as_str().unwrap_or_default().to_owned();
+    vec![dream_diary::Told {
+        light: true,
+        run_key: text("id"),
+        narrative: text("narrative"),
+        at_ms: record["atMs"].as_i64().unwrap_or_default(),
+        agent: text("agentId"),
+        owner: text("ownerUserId"),
+    }]
 }
 
 fn report(outcome: JobOutcome, reason: &str) -> JobReport {

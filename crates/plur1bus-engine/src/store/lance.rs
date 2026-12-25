@@ -438,6 +438,35 @@ impl Store {
         self.executor
             .run(async move { table.count_rows(Some(filter)).await.map_err(backend_error) })
     }
+    /// Whether one row matches `predicate`, `None` when `left` was not enough to tell. Reads no
+    /// memory content.
+    pub(crate) fn any_row(
+        &self,
+        predicate: String,
+        left: Duration,
+    ) -> Result<Option<bool>, StoreError> {
+        self.trusted()?;
+        let table = self.table.clone();
+        self.executor.run(async move {
+            let search = async {
+                table
+                    .query()
+                    .only_if(predicate)
+                    .select(lancedb::query::Select::columns(&["id"]))
+                    .limit(1)
+                    .execute()
+                    .await
+                    .map_err(backend_error)?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(backend_error)
+            };
+            match tokio::time::timeout(left, search).await {
+                Ok(batches) => Ok(Some(batches?.iter().any(|batch| batch.num_rows() > 0))),
+                Err(_) => Ok(None),
+            }
+        })
+    }
     /// Inspect missing owner keys without reading any memory content or assigning ownership.
     pub fn count_ownerless_rows(&self) -> Result<usize, StoreError> {
         self.trusted()?;

@@ -3,6 +3,7 @@ use super::{context::error, memory::valid_id};
 use crate::{
     context::RequestContext,
     contract::{EngineError, MemoryOpErrorCode, MemoryProposal},
+    recall::origin::RowOrigin,
     store::{paths::assert_trusted_path, state_file::StateFile},
     text::{
         js::JsString,
@@ -27,7 +28,12 @@ const KEYS: &[&str] = &[
     "resultId",
     "resolutionNote",
     "poolKey",
+    "chatKey",
+    "chatOrigin",
 ];
+/// What a stored proposal has and nobody is told. An older build leaves `chatKey` and `chatOrigin` as
+/// they are and does not look at them.
+const PRIVATE: [&str; 3] = ["poolKey", "chatKey", "chatOrigin"];
 fn storage() -> EngineError {
     error(MemoryOpErrorCode::Storage)
 }
@@ -42,12 +48,7 @@ impl Proposal {
     }
     fn decode(raw: TolerantJsonValue) -> Result<Self, EngineError> {
         let data = super::json_fields::project(&raw, KEYS);
-        let mut public = data.clone();
-        public
-            .as_object_mut()
-            .ok_or_else(storage)?
-            .remove("poolKey");
-        serde_json::from_value::<MemoryProposal>(public).map_err(|_| storage())?;
+        serde_json::from_value::<MemoryProposal>(public(&data)).map_err(|_| storage())?;
         if !data["poolKey"].is_string() {
             return Err(storage());
         }
@@ -57,11 +58,12 @@ impl Proposal {
         self.data[key].as_str().unwrap_or("")
     }
     pub fn public(&self) -> Value {
-        let mut value = self.data.clone();
-        if let Some(fields) = value.as_object_mut() {
-            fields.remove("poolKey");
-        }
-        value
+        public(&self.data)
+    }
+    /// The chat the proposal was made in. The new text and the note were said there. A proposal from
+    /// before RS2-7f names none.
+    pub fn chat(&self) -> RowOrigin {
+        RowOrigin::new(self.text("chatKey"), self.text("chatOrigin"))
     }
     pub fn set(&mut self, key: &str, value: Value) -> Result<(), EngineError> {
         let encoded = parse_json(&value.to_string()).map_err(|_| storage())?;
@@ -82,11 +84,51 @@ impl Proposal {
         reachable_pool(self.text("poolKey"), ctx)
     }
 }
+fn public(data: &Value) -> Value {
+    let mut value = data.clone();
+    if let Some(fields) = value.as_object_mut() {
+        fields.retain(|name, _| !PRIVATE.contains(&name.as_str()));
+    }
+    value
+}
+/// How many proposals in the state directory of this store base name no chat, pending and resolved. Where
+/// the origin check is applied to changes, they are held back.
+///
+/// # Errors
+///
+/// The directory is there and cannot be read.
+pub fn proposals_without_chat(base: &Path) -> Result<(usize, usize), EngineError> {
+    let store = ProposalStore::new(base)?;
+    let entries = match std::fs::read_dir(&store.root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(_) => return Err(storage()),
+    };
+    let (mut pending, mut resolved) = (0, 0);
+    for entry in entries {
+        let name = entry.map_err(|_| storage())?.file_name();
+        let Some(agent) = name.to_str().filter(|name| agent_valid(name)) else {
+            continue;
+        };
+        for proposal in store.records(agent)? {
+            if proposal.text("chatKey").is_empty() {
+                if proposal.text("status") == "pending" {
+                    pending += 1;
+                } else {
+                    resolved += 1;
+                }
+            }
+        }
+    }
+    Ok((pending, resolved))
+}
 fn reachable_pool(key: &str, ctx: &RequestContext) -> bool {
     (!ctx.workspace_key.is_empty() && key == crate::context::workspace_pool_key(&ctx.workspace_key))
         || (!ctx.owner_user_id.is_empty()
             && key == crate::context::user_pool_key(&ctx.owner_user_id))
 }
+/// Whether a proposal may be known to the asking chat.
+pub(super) type Shown<'a> = &'a dyn Fn(&Proposal) -> Result<bool, EngineError>;
 pub(super) struct ProposalStore {
     root: PathBuf,
 }
@@ -177,18 +219,31 @@ impl ProposalStore {
         }
         Ok(records)
     }
-    pub fn pending(&self, agent: &str, shared: &str, proposer: &str) -> Result<bool, EngineError> {
-        Ok(self.records(agent)?.iter().any(|p| {
-            p.text("status") == "pending"
+    /// Whether this agent has an open proposal for this card, among those `shown` lets through.
+    pub fn pending(
+        &self,
+        agent: &str,
+        shared: &str,
+        proposer: &str,
+        shown: Shown<'_>,
+    ) -> Result<bool, EngineError> {
+        for p in self.records(agent)? {
+            if p.text("status") == "pending"
                 && p.text("sharedId").eq_ignore_ascii_case(shared)
                 && p.text("proposerAgentId") == proposer
-        }))
+                && shown(&p)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     pub fn list(
         &self,
         ctx: &RequestContext,
         status: Option<&str>,
         limit: usize,
+        shown: Shown<'_>,
     ) -> Result<Value, EngineError> {
         if !agent_valid(ctx.agent_id.as_str()) {
             return Err(storage());
@@ -222,6 +277,7 @@ impl ProposalStore {
                     || p.text("proposerAgentId") == ctx.agent_id.as_str())
                     && p.reachable(ctx)
                     && status.is_none_or(|s| s == p.text("status"))
+                    && shown(&p)?
                 {
                     items.push(p.public());
                 }

@@ -1,10 +1,12 @@
 //! `control/workspace-keys.json`: the workspace key an agent keeps, whatever directory it works in.
 //!
 //! Without the file, or without an entry in it, an agent's key is its real directory. The engine
-//! only reads the file; an operator's command writes it. A file that cannot be trusted refuses
-//! every request that needs a workspace. It never means "use the directory": rows would then be
-//! stored under another key than the ones the agent already has. Nor does a file that is gone:
-//! once this process has met one in a store, its absence there is refused as well.
+//! writes that key down once ([`record`]), so that a later move does not change it; a key that
+//! came with a store that was taken over is written by an operator's command. A file that cannot
+//! be trusted refuses every request that needs a workspace. It never means "use the directory":
+//! rows would then be stored under another key than the ones the agent already has. Nor does a
+//! file that is gone. Each recorded agent has a note of its key beside the file, in
+//! `_workspace-keys/`, and a note without its entry says that there was one.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -12,16 +14,18 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{is_safe_agent_id, node_realpath, normalize_workspace_target, WORKSPACE_DIR_PREFIX};
 use crate::{
-    contract::{AgentId, EngineError, HostServices},
-    store::paths::assert_trusted_path,
+    contract::{AgentId, EngineError, HostServices, StoreError},
+    store::{paths::assert_trusted_path, state_file::StateFile},
 };
 
 const FILE: &str = "control/workspace-keys.json";
+/// One note per recorded agent, apart from `control/` so that the two are not lost together.
+const NOTES: &str = "_workspace-keys";
 const SCHEMA_VERSION: u64 = 1;
 const MAX_BYTES: u64 = 1024 * 1024;
 /// The latest recording time the file may name, as in the other control files.
@@ -66,16 +70,24 @@ struct Version {
     schema_version: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Document {
-    #[serde(rename = "schemaVersion")]
-    _schema_version: u64,
+    schema_version: u64,
     agents: Vec<Entry>,
 }
 
+/// The key of one agent as the engine last saw it in the file.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Note {
+    schema_version: u64,
+    agent_id: String,
+    workspace_key: String,
+}
+
 /// Where a fixed key comes from.
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Source {
     /// Found in a store that was taken over.
@@ -84,13 +96,12 @@ enum Source {
     Recorded,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
     agent_id: String,
     workspace_key: String,
-    #[serde(rename = "source")]
-    _source: Source,
+    source: Source,
     recorded_at: u64,
     /// Every other agent with this key. Two entries with one key that do not name each other
     /// make the file unusable.
@@ -98,11 +109,19 @@ struct Entry {
     shared_with: Vec<String>,
 }
 
-/// By store base and agent: the version of the file whose key for the agent was found free.
-type Cleared = HashMap<(PathBuf, String), [u8; 32]>;
+/// By store base, agent and key: the version of the file in which the agent may use the key.
+type Settled = HashMap<(PathBuf, String, String), [u8; 32]>;
+
+fn settled() -> MutexGuard<'static, Settled> {
+    static SETTLED: OnceLock<Mutex<Settled>> = OnceLock::new();
+    SETTLED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The file as one request found it.
-pub(super) struct WorkspaceKeys {
+pub(crate) struct WorkspaceKeys {
     base: PathBuf,
     digest: [u8; 32],
     agents: Vec<Entry>,
@@ -120,21 +139,40 @@ fn met() -> MutexGuard<'static, HashSet<PathBuf>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Read the file of this host's store. `None` when there is no file.
+/// The stores this process has found without a file and without a note.
+fn unmarked() -> MutexGuard<'static, HashSet<PathBuf>> {
+    static UNMARKED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    UNMARKED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Read the file of this host's store. `None` when there is no file and never was one.
 pub(super) fn load(host: &dyn HostServices) -> Result<Option<WorkspaceKeys>, EngineError> {
     #[cfg(test)]
     LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let Some(base) = host.store_base() else {
-        return Ok(None);
-    };
+    match host.store_base() {
+        Some(base) => load_at(base),
+        None => Ok(None),
+    }
+}
+
+fn load_at(base: PathBuf) -> Result<Option<WorkspaceKeys>, EngineError> {
     let path = base.join(FILE);
     match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            return if met().contains(&base) {
-                Err(unusable("file-gone"))
-            } else {
-                Ok(None)
-            };
+            if met().contains(&base) {
+                return Err(unusable("file-gone"));
+            }
+            // Only this process writes notes while it runs, and it writes the file first.
+            if !unmarked().contains(&base) {
+                if any_note(&base).map_err(unusable)? {
+                    return Err(unusable("file-gone"));
+                }
+                unmarked().insert(base);
+            }
+            return Ok(None);
         }
         Ok(_) => {
             let mut met = met();
@@ -152,6 +190,41 @@ pub(super) fn load(host: &dyn HostServices) -> Result<Option<WorkspaceKeys>, Eng
         digest: Sha256::digest(&bytes).into(),
         agents,
     }))
+}
+
+fn any_note(base: &Path) -> Result<bool, &'static str> {
+    let entries = match fs::read_dir(base.join(NOTES)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("note-unreadable"),
+    };
+    for entry in entries {
+        let name = entry.map_err(|_| "note-unreadable")?.file_name();
+        // What an interrupted write left behind is no note.
+        if !name.to_string_lossy().starts_with('.') {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn note_path(base: &Path, agent: &str) -> PathBuf {
+    base.join(NOTES).join(format!("{agent}.json"))
+}
+
+/// The key in the note of `agent`, `None` without a note.
+fn noted(base: &Path, agent: &str) -> Result<Option<String>, &'static str> {
+    let path = note_path(base, agent);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        _ => {}
+    }
+    let bytes = read(&path).map_err(|_| "note-unreadable")?;
+    let note: Note = serde_json::from_slice(&bytes).map_err(|_| "note-unreadable")?;
+    if note.schema_version != SCHEMA_VERSION || note.agent_id != agent {
+        return Err("note-unreadable");
+    }
+    Ok(Some(note.workspace_key))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
@@ -233,102 +306,164 @@ pub(super) fn names_directory(key: &str, directory: &str) -> bool {
     })
 }
 
+/// The real directory `agent` works in. One that is gone has no real path and keeps its name,
+/// because its agent's rows still carry it. `None` when the host knows no directory.
+fn directory_of(host: &dyn HostServices, agent: &AgentId) -> Result<Option<String>, EngineError> {
+    Ok(host
+        .workspace_dir(agent)?
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .map(|directory| {
+            let named = directory.to_string_lossy();
+            node_realpath(&named).unwrap_or_else(|_| named.into_owned())
+        }))
+}
+
 impl WorkspaceKeys {
-    /// The fixed key of `agent`, once it is known that no other agent works in the directory the
-    /// key names. The host is asked for the others once per version of the file. Only the good
-    /// answer is kept, and [`Self::require_unclaimed`] keeps it true: an agent that comes into
-    /// that directory later is refused before it can store anything. A host that does not
-    /// answer leaves the question open, and its failure ends the request.
+    fn entry(&self, agent: &str) -> Option<&Entry> {
+        self.agents.iter().find(|entry| entry.agent_id == agent)
+    }
+
+    fn is_settled(&self, agent: &AgentId, key: &str) -> bool {
+        let place = (self.base.clone(), agent.to_string(), key.to_owned());
+        settled().get(&place) == Some(&self.digest)
+    }
+
+    fn settle(&self, agent: &AgentId, key: &str) {
+        let place = (self.base.clone(), agent.to_string(), key.to_owned());
+        settled().insert(place, self.digest);
+    }
+
+    /// The fixed key of `agent`, once it is known that it agrees with the agent's note and that
+    /// no other agent has a claim to the directory it names. The host is asked for the others
+    /// once per version of the file. Only the good answer is kept, and
+    /// [`Self::require_unclaimed`] keeps it true: an agent that comes into that directory later
+    /// is refused before it can store anything. A host that does not answer leaves the question
+    /// open, and its failure ends the request.
     pub(super) fn fixed(
         &self,
         host: &dyn HostServices,
         agent: &AgentId,
     ) -> Result<Option<&str>, EngineError> {
-        static CLEARED: OnceLock<Mutex<Cleared>> = OnceLock::new();
-        let Some(entry) = self
-            .agents
-            .iter()
-            .find(|entry| entry.agent_id == agent.as_str())
-        else {
+        let Some(entry) = self.entry(agent) else {
             return Ok(None);
         };
-        let cleared = CLEARED.get_or_init(Mutex::default);
-        let place = (self.base.clone(), agent.to_string());
-        let known = cleared
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&place)
-            == Some(&self.digest);
-        if !known {
+        if !self.is_settled(agent, &entry.workspace_key) {
+            self.require_note(entry.agent_id.as_str(), Some(&entry.workspace_key))?;
             self.require_free(host, entry)?;
-            cleared
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(place, self.digest);
+            self.settle(agent, &entry.workspace_key);
         }
         Ok(Some(&entry.workspace_key))
+    }
+
+    fn require_note(&self, agent: &str, key: Option<&str>) -> Result<(), EngineError> {
+        match (noted(&self.base, agent).map_err(unusable)?, key) {
+            (None, _) => Ok(()),
+            (Some(noted), Some(key)) if noted == key => Ok(()),
+            (Some(_), Some(_)) => Err(unusable("entry-changed")),
+            (Some(_), None) => Err(unusable("entry-gone")),
+        }
     }
 
     fn require_free(&self, host: &dyn HostServices, entry: &Entry) -> Result<(), EngineError> {
         if !entry.workspace_key.starts_with(WORKSPACE_DIR_PREFIX) {
             return Ok(());
         }
-        for other in self.known_agents()? {
+        for other in known_agents(&self.base, &self.agents)? {
             if other == entry.agent_id || entry.shared_with.contains(&other) {
+                continue;
+            }
+            // An agent whose own key was recorded has stored under that key only: it had no
+            // other when it was recorded, and has used it since.
+            if self
+                .entry(&other)
+                .is_some_and(|other| other.source == Source::Recorded)
+            {
                 continue;
             }
             let Ok(other) = other.parse::<AgentId>() else {
                 continue;
             };
-            let Some(directory) = host.workspace_dir(&other)? else {
+            let Some(real) = directory_of(host, &other)? else {
                 continue;
             };
-            let named = directory.to_string_lossy();
-            // A directory that is gone has no real path; its agent's rows still carry its name.
-            let real = node_realpath(&named).unwrap_or_else(|_| named.into_owned());
-            if names_directory(&entry.workspace_key, &real) {
+            if names_directory(&entry.workspace_key, &real) && !self.holders_at_home(host, &real)? {
                 return Err(conflict());
             }
         }
         Ok(())
     }
 
-    /// The agents this store knows: those the file names, and those with a directory of their
-    /// own in the store or in one of its namespaces.
-    fn known_agents(&self) -> Result<BTreeSet<String>, EngineError> {
-        let mut known: BTreeSet<_> = self
-            .agents
-            .iter()
-            .map(|entry| entry.agent_id.clone())
-            .collect();
-        for name in directories(&self.base)? {
-            known.extend(directories(&self.base.join(&name))?);
-            known.insert(name);
+    /// Whether everyone whose fixed key names the directory `real` works in it at this moment and
+    /// had the key recorded there. They share the directory then, as agents without a file do,
+    /// and whoever works there with them shares it too. A key that an operator gave is different:
+    /// only the operator can say who shares it.
+    fn holders_at_home(&self, host: &dyn HostServices, real: &str) -> Result<bool, EngineError> {
+        for entry in &self.agents {
+            if !names_directory(&entry.workspace_key, real) {
+                continue;
+            }
+            let Ok(holder) = entry.agent_id.parse::<AgentId>() else {
+                return Ok(false);
+            };
+            if entry.source != Source::Recorded
+                || directory_of(host, &holder)?.as_deref() != Some(real)
+            {
+                return Ok(false);
+            }
         }
-        Ok(known)
+        Ok(true)
     }
 
-    /// Refuse an agent without an entry whose key is another agent's fixed key.
-    pub(super) fn require_unclaimed(&self, agent: &AgentId, key: &str) -> Result<(), EngineError> {
+    /// Refuse an agent without an entry whose key is another agent's fixed key, unless they work
+    /// in that directory together (`at_home`: the key is this agent's real directory). Refuse
+    /// it, too, when its note says that it had an entry.
+    pub(super) fn require_unclaimed(
+        &self,
+        host: &dyn HostServices,
+        agent: &AgentId,
+        key: &str,
+        at_home: bool,
+    ) -> Result<(), EngineError> {
+        if self.is_settled(agent, key) {
+            return Ok(());
+        }
+        self.require_note(agent, None)?;
         let directory = key.strip_prefix(WORKSPACE_DIR_PREFIX);
         let claimed = self.agents.iter().any(|entry| {
-            entry.agent_id != agent.as_str()
-                && (entry.workspace_key == key
-                    || directory.is_some_and(|real| names_directory(&entry.workspace_key, real)))
+            entry.workspace_key == key
+                || directory.is_some_and(|real| names_directory(&entry.workspace_key, real))
         });
         if claimed {
-            Err(conflict())
-        } else {
-            Ok(())
+            match directory.filter(|_| at_home) {
+                Some(real) if self.holders_at_home(host, real)? => {}
+                _ => return Err(conflict()),
+            }
         }
+        self.settle(agent, key);
+        Ok(())
     }
+}
+
+/// The agents a store knows: those the file names, and those with a directory of their own in
+/// the store or in one of its namespaces.
+fn known_agents(base: &Path, entries: &[Entry]) -> Result<BTreeSet<String>, EngineError> {
+    let mut known: BTreeSet<_> = entries.iter().map(|entry| entry.agent_id.clone()).collect();
+    for name in directories(base)? {
+        known.extend(directories(&base.join(&name))?);
+        known.insert(name);
+    }
+    Ok(known)
 }
 
 /// The directories in `path` that can be an agent's: links and the engine's own are left out.
 fn directories(path: &Path) -> Result<Vec<String>, EngineError> {
     let failed = |_| unusable("store-not-listed");
+    let entries = match fs::read_dir(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(failed)?,
+    };
     let mut names = Vec::new();
-    for entry in fs::read_dir(path).map_err(failed)? {
+    for entry in entries {
         let entry = entry.map_err(failed)?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -342,6 +477,152 @@ fn directories(path: &Path) -> Result<Vec<String>, EngineError> {
         }
     }
     Ok(names)
+}
+
+/// What is left to write down for one agent.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Standing {
+    /// It has an entry. `directory` is the key of the directory it works in now.
+    Recorded {
+        /// The fixed key.
+        key: String,
+        /// The key its directory would give it.
+        directory: String,
+    },
+    /// Nobody has a claim to its directory but the agents that work in it.
+    Open {
+        /// The key of the directory.
+        key: String,
+        /// The agent and the known ones without an entry that work there with it, sorted.
+        members: Vec<String>,
+    },
+    /// Nothing can be written: it has no directory, or its requests are refused.
+    Closed,
+}
+
+/// Look at the file, the store and the host as they are now.
+pub(crate) fn standing(
+    host: &dyn HostServices,
+    base: &Path,
+    agent: &AgentId,
+) -> Result<Standing, EngineError> {
+    let Some(real) = directory_of(host, agent)? else {
+        return Ok(Standing::Closed);
+    };
+    let directory = format!("{WORKSPACE_DIR_PREFIX}{real}");
+    let keys = load_at(base.to_owned())?;
+    let entries = keys.as_ref().map_or(&[][..], |keys| &keys.agents);
+    if let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.agent_id == agent.as_str())
+    {
+        return Ok(Standing::Recorded {
+            key: entry.workspace_key.clone(),
+            directory,
+        });
+    }
+    if let Some(keys) = &keys {
+        keys.require_note(agent, None)?;
+        if !keys.holders_at_home(host, &real)? {
+            return Ok(Standing::Closed);
+        }
+    }
+    let mut members = BTreeSet::from([agent.to_string()]);
+    for other in known_agents(base, entries)? {
+        if entries.iter().any(|entry| entry.agent_id == other) {
+            continue;
+        }
+        let Ok(id) = other.parse::<AgentId>() else {
+            continue;
+        };
+        if directory_of(host, &id)?.as_deref() == Some(real.as_str()) {
+            members.insert(other);
+        }
+    }
+    Ok(Standing::Open {
+        key: directory,
+        members: members.into_iter().collect(),
+    })
+}
+
+/// Write `key` down for `members`, in one replacement of the file: with those who hold the key
+/// already, each names all the others. Then write the notes. The caller holds the lock of the
+/// file and has just looked at [`standing`].
+pub(crate) fn record(
+    base: &Path,
+    key: &str,
+    members: &[String],
+    now_ms: i64,
+) -> Result<(), EngineError> {
+    let mut agents = load_at(base.to_owned())?.map_or_else(Vec::new, |keys| keys.agents);
+    let recorded_at = u64::try_from(now_ms).unwrap_or(0).clamp(1, MAX_TIME_MS);
+    agents.extend(members.iter().map(|agent| Entry {
+        agent_id: agent.clone(),
+        workspace_key: key.to_owned(),
+        source: Source::Recorded,
+        recorded_at,
+        shared_with: Vec::new(),
+    }));
+    let holders: Vec<_> = agents
+        .iter()
+        .filter(|entry| entry.workspace_key == key)
+        .map(|entry| entry.agent_id.clone())
+        .collect();
+    for entry in &mut agents {
+        if entry.workspace_key == key {
+            entry.shared_with.clone_from(&holders);
+            entry.shared_with.retain(|other| *other != entry.agent_id);
+        }
+    }
+    let document = Document {
+        schema_version: SCHEMA_VERSION,
+        agents,
+    };
+    StateFile::store(&base.join(FILE), &document)?;
+    met().insert(base.to_owned());
+    #[cfg(test)]
+    if STOP_BEFORE_NOTES.get() {
+        return Ok(());
+    }
+    for agent in members {
+        write_note(base, agent, key)?;
+    }
+    Ok(())
+}
+
+/// Write the note of an agent with an entry that has none: after an interruption between the
+/// two, or after somebody else wrote the entry. The caller holds the lock of the file.
+pub(crate) fn complete_note(base: &Path, agent: &str) -> Result<(), EngineError> {
+    let Some(keys) = load_at(base.to_owned())? else {
+        return Ok(());
+    };
+    match keys.entry(agent) {
+        Some(entry) if noted(base, agent).map_err(unusable)?.is_none() => {
+            Ok(write_note(base, agent, &entry.workspace_key)?)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether `agent` has a note. One that cannot be read counts.
+pub(crate) fn has_note(base: &Path, agent: &str) -> bool {
+    !matches!(noted(base, agent), Ok(None))
+}
+
+fn write_note(base: &Path, agent: &str, key: &str) -> Result<(), StoreError> {
+    let note = Note {
+        schema_version: SCHEMA_VERSION,
+        agent_id: agent.to_owned(),
+        workspace_key: key.to_owned(),
+    };
+    StateFile::store(&note_path(base, agent), &note)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// End [`record`] on this thread between the file and the notes.
+    pub(crate) static STOP_BEFORE_NOTES: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

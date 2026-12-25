@@ -125,9 +125,7 @@ impl NativeCorrectionEffects {
     fn row(&self, store: &Store, id: &str, ctx: &RequestContext) -> Result<MemoryRow, EngineError> {
         let row = store.get(id)?.ok_or(StoreError::InvalidInput)?;
         if !private(&row, ctx)
-            || TombstoneRegistry::new(self.base.path(), ctx.agent_id.as_str())?
-                .find_by_origin(id, false)?
-                .is_some()
+            || TombstoneRegistry::new(self.base.path(), ctx.agent_id.as_str())?.hides(id)?
         {
             return Err(StoreError::InvalidInput.into());
         }

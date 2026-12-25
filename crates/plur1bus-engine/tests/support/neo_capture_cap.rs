@@ -52,6 +52,15 @@ fn archive_does_not_forget_ids_of_trimmed_original_turns() {
         .unwrap();
     assert_eq!(result.turns, 0);
     assert_eq!(rows(&f.directory, "turn-journal.jsonl").len(), 500);
+    // When a message was said tells it from a later one with the same words.
+    let first: Value =
+        serde_json::from_slice(original.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
+    let history = rows(&f.directory, "native-append-history.json").remove(0);
+    for key in ["id", "createdAt", "captureContext"] {
+        assert!(!first[key].is_null(), "{key}");
+        assert_eq!(history["records"][0][0][key], first[key]);
+    }
+    assert!(history["records"][0][0]["content"].is_null());
     assert_eq!(
         f.journal
             .record(&f.turn, &f.context, &Cancel::never())

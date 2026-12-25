@@ -607,6 +607,49 @@ fn two_agents_share_a_key_only_when_both_entries_say_so() {
     }
 }
 
+/// An agent without an entry shares a recorded key only from inside that directory, and only
+/// while everybody who holds the key works there. Naming the key is not enough.
+#[test]
+fn a_recorded_key_is_shared_by_working_there_and_not_by_a_claim() {
+    let home = home();
+    let set = |agent: &str, at: &str| {
+        home.host
+            .inner
+            .set_workspace(&agent.parse().unwrap(), home.root.join(at));
+    };
+    let mut holder = entry("alpha", &home.old());
+    holder["source"] = json!("recorded");
+    set("alpha", "moved-from");
+    set("beta", "moved-from");
+    home.write(std::slice::from_ref(&holder));
+    for agent in ["alpha", "beta"] {
+        let context = home.build(agent, &home.old(), "proved").unwrap();
+        assert_eq!(context.workspace_key, home.old(), "{agent}");
+        assert_eq!(context.fixed_workspace_path(), None);
+    }
+    assert_eq!(
+        refused(home.build("epsilon", &home.old(), "proved")),
+        CONFLICT
+    );
+    // The holder does not answer: that is no permission.
+    home.write(&[holder.clone(), entry("gamma", "workspace:v1:garden")]);
+    home.host.silent.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        home.build("alpha", &home.old(), "proved"),
+        Err(EngineError::Host(HostError::Unavailable))
+    ));
+    home.host.silent.store(false, Ordering::SeqCst);
+    // The holder has left before the other came.
+    set("alpha", "agents/alpha");
+    for agent in ["alpha", "beta"] {
+        assert_eq!(
+            refused(home.build(agent, &home.old(), "proved")),
+            CONFLICT,
+            "{agent}"
+        );
+    }
+}
+
 /// `cargo test -p plur1bus-engine --release --lib -- --ignored --nocapture key_file_cost`
 #[test]
 #[ignore = "measurement"]

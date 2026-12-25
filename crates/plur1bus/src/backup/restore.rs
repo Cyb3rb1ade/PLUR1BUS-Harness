@@ -839,6 +839,60 @@ mod tests {
         )
     }
 
+    /// The engine refuses an agent whose note and key file contradict each other, so a restore must bring both back
+    /// from the archive and leave neither of the replaced store behind.
+    #[test]
+    fn a_restore_brings_back_the_key_file_and_its_notes_together() {
+        const KEYS: &str = "control/workspace-keys.json";
+        const NOTE: &str = "_workspace-keys/bernd.json";
+        const LATER_NOTE: &str = "_workspace-keys/clara.json";
+        let d = tempfile::tempdir().unwrap();
+        let src = Layout::new(d.path().join("src"));
+        let mut snapshot = create::testkit::staged(&src, b"BACKED-UP-DB", false);
+        for (name, contents) in [(KEYS, "archived keys"), (NOTE, "archived note")] {
+            let path = snapshot.dir.join("store").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            let (sha256, bytes) = super::super::archive::hash_file(&path).unwrap();
+            snapshot.files.push(SnapFile {
+                path: format!("store/{name}"),
+                bytes,
+                sha256,
+            });
+        }
+        let out = d.path().join("backup.tar.gz");
+        create::create(&src, &out, &snapshot).unwrap();
+
+        let dst = Layout::new(d.path().join("dst"));
+        let store = dst.state().join("lancedb");
+        for (name, contents) in [
+            (KEYS, "live keys"),
+            (NOTE, "live note"),
+            (LATER_NOTE, "live note"),
+        ] {
+            let path = store.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        let report = apply(&dst, &out, None).unwrap();
+        assert!(report.applied);
+
+        for (name, contents) in [(KEYS, "archived keys"), (NOTE, "archived note")] {
+            let path = store.join(name);
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents, "{name}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "{name}");
+            }
+        }
+        assert!(
+            !exists(&store.join(LATER_NOTE)),
+            "a note without its entry would refuse the agent"
+        );
+    }
+
     #[test]
     fn a_restore_keeps_the_tombstone_registry_and_leaves_the_reapply_marker() {
         let d = tempfile::tempdir().unwrap();
