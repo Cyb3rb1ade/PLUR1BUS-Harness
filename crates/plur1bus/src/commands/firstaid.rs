@@ -1,7 +1,7 @@
 //! `plur1bus 1staid check` (spec §6.6, D12, ADR-016 §5): a read-only diagnostic pass over the installation. It
 //! never writes, starts or signals anything (S12) and works whether or not the supervisor or the core are running.
-//! One row, `engine.reminders`, has the engine binary count rows in a short process of its own that ends with the
-//! answer or is ended with the budget.
+//! Two rows, `engine.reminders` and `engine.workspace-keys`, ask the engine binary in a short process of its own that
+//! ends with the answer or is ended with the budget.
 //!
 //! [`gather`] is pure orchestration over small readers, each producing one [`Check`] in the fixed table order
 //! (ruling H3-R5): later tasks insert more checks by name (Task 13 `models.warm` after `core.state`, Task 14
@@ -35,7 +35,7 @@ pub(crate) const GATHER_BUDGET: Duration = Duration::from_secs(3);
 
 /// Every check id, in the fixed table order (ruling H3-R5) — used to fill in the checks a budget-exhausted `gather`
 /// never got to.
-const CHECK_IDS: [&str; 41] = [
+const CHECK_IDS: [&str; 42] = [
     "config.valid",
     "config.store-path",
     "host_mode_coexistence",
@@ -78,6 +78,7 @@ const CHECK_IDS: [&str; 41] = [
     "engine.runtime",
     "jobs.background-work",
     "engine.reminders",
+    "engine.workspace-keys",
 ];
 
 /// The summary of a row [`gather`] never got to before its deadline (`1staid repair` plans nothing for it).
@@ -450,6 +451,10 @@ pub fn gather(layout: &Layout, env: &Env, deadline: Instant) -> Vec<Check> {
         return checks;
     }
     checks.push(super::firstaid_engine::reminders(layout, deadline));
+    if out_of_budget(deadline, &mut checks) {
+        return checks;
+    }
+    checks.push(super::firstaid_keys::check(layout, deadline));
     checks
 }
 

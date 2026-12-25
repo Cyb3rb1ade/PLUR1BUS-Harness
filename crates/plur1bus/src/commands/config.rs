@@ -419,7 +419,7 @@ pub(crate) fn apply(
 }
 
 // Guidance is read-only and advisory: failure to obtain a warning snapshot must not change a config command's result.
-fn emit_reference_warnings(layout: &Layout, changes: Option<&[(String, Value)]>) {
+fn emit_warnings(layout: &Layout, changes: Option<&[(String, Value)]>) {
     let snapshot = match route(layout) {
         Ok(Route::Supervisor(mut client)) => call(&mut client, "config.watch", json!({}))
             .ok()
@@ -432,6 +432,9 @@ fn emit_reference_warnings(layout: &Layout, changes: Option<&[(String, Value)]>)
         let Ok(plan) = cfg::set_many(&config, changes) else {
             return;
         };
+        for line in super::firstaid_keys::engine_change(layout, &config, &plan.after) {
+            crate::output::say_err(&line);
+        }
         config = plan.after;
     }
     if let Ok(policy) = crate::config_redaction::ConfigDisclosurePolicy::load(layout, &config) {
@@ -505,7 +508,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
                         )
                     })
             });
-            emit_reference_warnings(layout, None);
+            emit_warnings(layout, None);
             out.ok("config.get/1", &v, || match v["key"].as_str() {
                 Some(k) => format!(
                     "{k} = {}  [{}, {}]",
@@ -524,7 +527,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
             background,
         } => {
             let changes = vec![(key, parse_value(&value))];
-            emit_reference_warnings(layout, Some(&changes));
+            emit_warnings(layout, Some(&changes));
             // The memory engine's models are checked by the running core first; a change that moves a store with data
             // runs the re-embedding migration, whose switch writes the new embedding (config_embedding.rs).
             if config_embedding::touches_memory_models(&changes) {

@@ -11,10 +11,12 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
+    capture::emotion_store::mood_file,
     context::{workspace_keys::edit::key_of_field, workspace_pool_key},
     contract::StoreError,
     neo::merged::Layout,
     ops::workspace_policy::PolicyStore,
+    recall::knowledge,
     store::{FiledRow, OpenMode, Store},
     verify::inventory,
 };
@@ -31,6 +33,10 @@ pub(super) struct Counts {
     pub shared: u64,
     /// Lines of its Neo journals.
     pub journal: u64,
+    /// What it keeps for single persons outside of the tables.
+    pub files: Files,
+    /// Conversations that wait for their episode.
+    pub waiting: u64,
     /// Automatic capture is switched off.
     pub capture_off: bool,
 }
@@ -40,6 +46,37 @@ impl Counts {
         *self == Self::default()
     }
 }
+
+/// Files an agent keeps for one person each. Their name is made of agent, person and key, so under
+/// another key they are not found. What a job derives anew by itself is not counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Files {
+    /// `_knowledge/…/KNOWLEDGE.md`, which recall reads.
+    pub knowledge: u64,
+    /// `_reflection/…/persona-voice*.json`: how the agent speaks with the person.
+    pub voice: u64,
+    /// `_skills/…/skill-proposals.jsonl`.
+    pub skills: u64,
+    /// `.emotional-state-….json` in the directory of the agent.
+    pub mood: u64,
+}
+
+impl Files {
+    pub(super) fn total(self) -> u64 {
+        self.knowledge + self.voice + self.skills + self.mood
+    }
+}
+
+/// The folders with one folder per person in them, and the files that count there.
+const PERSONAL: [(&str, &[&str]); 3] = [
+    (knowledge::PRIVATE_ROOT, &["KNOWLEDGE.md"]),
+    (
+        "_reflection",
+        &["persona-voice-direct.json", "persona-voice.json"],
+    ),
+    ("_skills", &["skill-proposals.jsonl"]),
+];
+const WAITING: &str = "_post-turn";
 
 /// The cards shared in one workspace.
 #[derive(Debug, Default)]
@@ -60,9 +97,13 @@ pub(super) struct Survey {
     pub locked: BTreeSet<String>,
     /// Tables and journals that could not be read through.
     pub unreadable: u64,
+    /// The persons that cards and journal lines name, by agent.
+    owners: BTreeMap<String, BTreeSet<String>>,
+    /// Folders with personal files of nobody and no key that is known here.
+    pub unassigned: u64,
 }
 
-/// The two fields of a journal line that count here.
+/// The fields of a journal line that count here.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Line {
@@ -70,6 +111,8 @@ struct Line {
     agent_id: String,
     #[serde(default)]
     workspace_key: String,
+    #[serde(default)]
+    owner_user_id: String,
 }
 
 impl Survey {
@@ -96,9 +139,85 @@ impl Survey {
         found.copied().unwrap_or_default()
     }
 
+    /// Count the personal files of `agent` under each of `keys`. `directory` is where it works.
+    pub(super) fn personal(
+        &mut self,
+        base: &Path,
+        agent: &str,
+        keys: &BTreeSet<String>,
+        directory: Option<&str>,
+        assigned: &mut BTreeSet<PathBuf>,
+    ) {
+        let owners = self.owners.get(agent).cloned().unwrap_or_default();
+        for (key, owner) in keys
+            .iter()
+            .flat_map(|key| owners.iter().map(move |o| (key, o)))
+        {
+            let Some(name) = knowledge::private_key_of(agent, owner, key) else {
+                continue;
+            };
+            let mut found = [0; PERSONAL.len()];
+            for (count, (root, files)) in found.iter_mut().zip(PERSONAL) {
+                let folder = base.join(root).join(&name);
+                if holds(&folder, files) {
+                    *count = 1;
+                    assigned.insert(folder);
+                }
+            }
+            let queue = fs::read_dir(base.join(WAITING).join(&name));
+            let queue = queue.into_iter().flatten().flatten();
+            let waiting = queue.filter(|entry| {
+                Path::new(&entry.file_name())
+                    .extension()
+                    .is_some_and(|kind| kind == "json")
+            });
+            let waiting = waiting.count() as u64;
+            let mood = directory.is_some_and(|directory| {
+                let file = mood_file(agent, owner, key, directory);
+                file.len() > ".emotional-state-.json".len()
+                    && Path::new(directory).join(file).is_file()
+            });
+            let [knowledge, voice, skills] = found;
+            let files = Files {
+                knowledge,
+                voice,
+                skills,
+                mood: mood.into(),
+            };
+            if files.total() + waiting > 0 {
+                let counts = self.at(agent, key.clone());
+                counts.files.knowledge += files.knowledge;
+                counts.files.voice += files.voice;
+                counts.files.skills += files.skills;
+                counts.files.mood += files.mood;
+                counts.waiting += waiting;
+            }
+        }
+    }
+
+    /// What [`Self::personal`] assigned to nobody.
+    pub(super) fn rest(&mut self, base: &Path, assigned: &BTreeSet<PathBuf>) {
+        for (root, files) in PERSONAL {
+            let folders = directories(&base.join(root));
+            let others = folders
+                .iter()
+                .filter(|folder| holds(folder, files) && !assigned.contains(*folder));
+            self.unassigned += others.count() as u64;
+        }
+    }
+
     fn at(&mut self, agent: &str, key: String) -> &mut Counts {
         let keys = self.found.entry(agent.to_owned()).or_default();
         keys.entry(key).or_default()
+    }
+
+    fn names(&mut self, agent: &str, owner: &str) {
+        if !owner.is_empty() {
+            let owners = self.owners.entry(agent.to_owned()).or_default();
+            if !owners.contains(owner) {
+                owners.insert(owner.to_owned());
+            }
+        }
     }
 
     fn own_table(
@@ -115,6 +234,7 @@ impl Survey {
             if !seen.insert((agent.to_owned(), row.id.clone())) {
                 continue;
             }
+            self.names(agent, &row.owner);
             match key_of(&row) {
                 Some(key) if row.reminder => self.at(agent, key).reminders += 1,
                 Some(key) => self.at(agent, key).private += 1,
@@ -144,6 +264,7 @@ impl Survey {
             let pool = self.pools.entry(key.clone()).or_default();
             pool.cards += 1;
             pool.agents.insert(row.agent.clone());
+            self.names(&row.agent, &row.owner);
             self.at(&row.agent, key.clone()).shared += 1;
         }
     }
@@ -174,6 +295,7 @@ impl Survey {
                         || layout.legacy.is_some_and(|legacy| *folder == *legacy);
                     match key_of_field(&line.workspace_key) {
                         Some(key) if here && !line.agent_id.is_empty() => {
+                            self.names(&line.agent_id, &line.owner_user_id);
                             self.at(&line.agent_id, key).journal += 1;
                         }
                         _ => {}
@@ -198,6 +320,10 @@ impl Survey {
             }
         }
     }
+}
+
+fn holds(folder: &Path, files: &[&str]) -> bool {
+    files.iter().any(|file| folder.join(file).is_file())
 }
 
 fn key_of(row: &FiledRow) -> Option<String> {

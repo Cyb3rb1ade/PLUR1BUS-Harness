@@ -193,11 +193,18 @@ besten machst du es **nach dem Import und vor dem ersten Start**:
 3. Starte den Core.
 
 Hat der Core schon gearbeitet, halte ihn an und geh genauso vor. Hat ein Agent in beiden Arbeitsbereichen etwas, wähle den
-mit mehr Inhalt. Private Karten bleiben in jedem Fall lesbar. Es wird keine Karte geändert oder gelöscht. Zurück geht es
+mit mehr Inhalt. Private Karten bleiben in jedem Fall lesbar. Was der Agent sich zu einzelnen Personen in Dateien merkt
+(Wissen, Gesprächsstil, Skill-Vorschläge, Stimmung), gilt dagegen nur für einen Arbeitsbereich. Der Befehl sagt vorher,
+wie viele dieser Dateien er danach nicht mehr liest. Es wird keine Karte und keine Datei geändert oder gelöscht. Zurück geht es
 mit `plur1bus memory workspace-key clear --agent <agent>`; den passenden Befehl nennt auch die Ausgabe.
 
 Meldet der Befehl unfertige Aufnahmen, starte den Core und lass sie fertig werden, spätestens mit der nächsten Nachricht
 dieser Person. Halte ihn dann an und wiederhole den Befehl. Wurde er unterbrochen, führe denselben Befehl noch einmal aus.
+
+Meldet `plur1bus 1staid check` später, dass die Schlüsseldatei fehlt oder unbrauchbar ist, halte den Core an und führe
+`plur1bus memory workspace-key repair` aus. Der Befehl stellt sie aus den Notizen wieder her, die daneben liegen. Er zeigt
+vorher, welcher Agent welchen Arbeitsbereich behält und wer ihn teilt. Widersprechen sich Datei und Notizen, sagst du mit
+`--from file` oder `--from notes`, was gilt; mit `--dry-run` siehst du vorher, was daraus wird.
 
 War die automatische Aufnahme in der alten Installation abgeschaltet, übernimmt der Import das nicht. Schalte sie erneut ab.
 

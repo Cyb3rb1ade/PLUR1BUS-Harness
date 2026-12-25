@@ -2,7 +2,13 @@
 
 use crate::{paths::Layout, supervisor::child::ChildSpec};
 use serde_json::Value;
-use std::{ffi::OsStr, path::Path};
+use std::{
+    ffi::OsStr,
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 pub(crate) fn selected(config: &Value) -> Result<bool, &'static str> {
     match config.pointer("/engine/implementation") {
@@ -124,6 +130,36 @@ pub(crate) fn executable() -> Result<std::path::PathBuf, &'static str> {
     let current = std::env::current_exe().ok();
     let override_path = std::env::var_os("PLUR1BUS_ENGINE_BIN");
     executable_path(current.as_deref(), override_path.as_deref())
+}
+
+/// What a one-shot subcommand prints, one short JSON line, if it ends well before `deadline`. A helper of checks and
+/// hints: whatever goes wrong is `None`.
+pub(crate) fn one_shot(args: &[&OsStr], deadline: Instant) -> Option<Value> {
+    let mut child = Command::new(executable().ok()?)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        // Dropped: a storage library error on a damaged file may quote its content.
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    // One short line, so the pipe never fills before the process ends.
+    let mut answer = String::new();
+    child.stdout.take()?.read_to_string(&mut answer).ok()?;
+    ended.then(|| serde_json::from_str(&answer).ok())?
 }
 
 fn executable_path(

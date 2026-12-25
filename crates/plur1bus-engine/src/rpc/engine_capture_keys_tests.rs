@@ -666,16 +666,19 @@ fn unfinished_work_of_the_old_directory_is_dropped_and_never_doubled() {
 /// A reminder is recognised by the path in the key, and it names the key like a card. After a move
 /// the same request is not stored a second time, and it comes up once for the person who made it.
 /// The same holds for one from before reminders named their person: it says the bare directory and
-/// its direct chat, whether that directory is still there or not.
+/// its direct chat, whether that directory is still there or not. The delivery job finds the one that
+/// names its person, too, and once; the other it finds without a move neither.
 #[test]
 fn a_reminder_is_recognised_and_comes_up_after_a_move() {
     for (unnamed, gone) in [(false, false), (true, false), (true, true)] {
-        reminder_after_a_move(unnamed, gone);
+        for job in [false, true] {
+            reminder_after_a_move(unnamed, gone, job);
+        }
     }
 }
 
-fn reminder_after_a_move(unnamed: bool, gone: bool) {
-    let case = format!("unnamed={unnamed} gone={gone}");
+fn reminder_after_a_move(unnamed: bool, gone: bool, job: bool) {
+    let case = format!("unnamed={unnamed} gone={gone} job={job}");
     let text = "Bitte Testbericht in 2 Minuten prüfen.";
     let reminder = |root: &Path, run: &str| {
         let mut turn = user_turn(root, "owner-a", run);
@@ -725,8 +728,31 @@ fn reminder_after_a_move(unnamed: bool, gone: bool) {
                 .count()
         })
     };
+    let dispatched = || {
+        let grant = crate::jobs::authority::JobAuthority::from_host(
+            host.as_ref(),
+            JobName::ReminderDispatch,
+            &again.principal.agent_id,
+            again.principal.clone(),
+            serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
+            crate::context::RouteVocabulary::shared(),
+        );
+        let options = serde_json::from_value(json!({"trigger":"harness"})).unwrap();
+        let run = engine.run_authorized_job(grant.unwrap(), options, &Cancel::never());
+        let run = serde_json::to_value(run.unwrap()).unwrap();
+        assert_eq!(run["outcome"], "completed", "{case}: {run}");
+        assert_eq!(run["counts"]["withoutPerson"], 0, "{case}: {run}");
+        run["counts"]["dispatched"].clone()
+    };
     assert_eq!(due(), 0, "{case}: not yet");
+    if job {
+        assert_eq!(dispatched(), 0, "{case}: not yet");
+    }
     host.set_now_ms(host.now_ms() + 180_000);
+    if job {
+        assert_eq!(dispatched(), usize::from(!unnamed), "{case}");
+        assert_eq!(dispatched(), 0, "{case}: once");
+    }
     assert_eq!(due(), 1, "{case}");
     assert_eq!(due(), 0, "{case}: once");
 }

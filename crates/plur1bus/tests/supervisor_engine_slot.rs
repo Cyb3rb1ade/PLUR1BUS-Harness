@@ -943,7 +943,7 @@ fn firstaid(home: &Path) -> Vec<Value> {
 }
 
 fn engine_rows(checks: &[Value]) -> Vec<(String, String)> {
-    assert_eq!(checks.len(), 41, "{checks:?}");
+    assert_eq!(checks.len(), 42, "{checks:?}");
     checks[36..39]
         .iter()
         .map(|c| {
@@ -986,6 +986,10 @@ fn one_staid_check_reports_engine_process_store_and_runtime() {
     // Nothing was captured here, so no reminder can be without its person.
     assert_eq!(checks[40]["id"], "engine.reminders", "{:#}", checks[40]);
     assert_eq!(checks[40]["status"], "ok", "{:#}", checks[40]);
+    assert_eq!(
+        (&checks[41]["id"], &checks[41]["status"]),
+        (&json!("engine.workspace-keys"), &json!("ok"))
+    );
     stop(&mut sup, &mut c);
 
     // Selected but not running: the process row fails once, the other two cannot be checked.
