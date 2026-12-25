@@ -8,6 +8,8 @@ pub mod curation;
 /// Common native composition of the unchanged memory contract.
 pub mod facade;
 pub mod import;
+/// Deletions and verdicts of a plugin store after an import of its tables.
+pub mod import_deletions;
 pub mod import_ledger;
 pub mod import_lock;
 pub mod import_primitives;

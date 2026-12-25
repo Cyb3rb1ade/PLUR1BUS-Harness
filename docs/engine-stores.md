@@ -4141,7 +4141,7 @@ The search for further cards ends at 2000 rows here too. A direct chat with few 
 
 Capture follows: beside such a table only a text this chat can find makes a new one a duplicate. Otherwise something said again in a direct chat would be dropped because a group has it, and recall would not find it.
 
-**The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import does not take over. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So whoever takes them over says so in `<store base>/control/imported-deletions.json` (RS2-11c; format and checks in `store/imported_deletions.rs`). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
+**The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import leaves behind. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So `plur1bus import deletions` takes them over and says so in `<store base>/control/imported-deletions.json` ("Taken over deletions" below). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
 
 **Back:** set `recall` to `shadow` or remove it. Recall changes no card; reminders it has shown stay marked as shown.
 
@@ -4206,6 +4206,36 @@ A key contains a path and often the name of a person. Messages, the JSON documen
 **Changing to the Node engine and back.** While key and directory are the same, both engines file alike. After a move the Node engine files shared cards, journals and reminders under the directory, and this engine does not see them. It says so at the next opening of the agent (`cards-under-the-directory`) and joins nothing. `plur1bus config set engine.implementation` names these agents before it asks, and first those whose capture is off under the key only, because the Node engine would capture again. The web interface and a change by hand say nothing; there `1staid check` does, also with the Node engine selected.
 
 **The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. `imported` opens only recall in direct chats. So do not give an agent the key of a plugin's workspace if it has to be served elsewhere too.
+
+### Taken over deletions
+
+An import takes over the tables of a plugin store and nothing beside them. What the plugin knows of forgotten and of private cards comes with `plur1bus import deletions` (`ops/import_deletions.rs`; for users: `docs/import.md` 10.8). Until then nobody can say whether a card in such a table was forgotten.
+
+**The proof** is `<store>/control/imported-deletions.json`, mode `0600`, no link, written last:
+
+```json
+{"schemaVersion":1,"at":1796169600000,"tables":["agent-alpha",".plur1bus-shared/workspaces/w-1f"],
+ "deletions":[{"agentId":"agent-alpha","rows":12}],"verdictLines":3}
+```
+
+- `tables`: the directories of the tables it speaks for, relative to the store, as in the flat layout. A table below `generations/<g>/` is the same table embedded anew: the part behind that counts.
+- `deletions`: for each agent, how many different `tombstoneId` the rows with `"adopted":1` in `_tombstones/<agent>.jsonl` have. There is always at least one: the move writes a row with `sourceOp: "import-receipt"` and the status `failed`, which hides nothing.
+- `verdictLines`: how many lines that are not empty `_sensitivity/verdicts.jsonl` has.
+
+**It holds** only if the file can be read, has this version, names the table, and at least as many rows and lines are there as it says. More is fine: records are only ever added. Otherwise the deletions of the table are not proved, and a reader that needs the proof refuses.
+
+- *Backup and copy.* The records lie beside the store. Whoever copies only the store, or records from before the proof, has a proof without its rows, and it does not hold.
+- *Another import* replaces the store as a whole, and the proof goes with the old one. Taking an import back removes the store or brings the old one back with its own proof. The import for Hermes copies the whole directory, also a `control/` in it. A proof from there does not hold, because the rows it counts, at least the receipt, are not here.
+- *Later lines.* What the engine makes up for in a record is one more line of the same deletion. It keeps the mark and the id, so the number stays.
+- *Not noticed:* somebody replaces the directory of a single table by hand.
+
+**What is taken over.** The records beside the old store, and those inside it from when one of its directories was the store itself. The last committed record of each deletion goes in, unchanged but for the mark. In doubt it stays forgotten: an attempt without an end counts as committed. One that failed is left out, because its card was left there on purpose.
+
+- *Fingerprints.* 7.18.4 takes the fingerprint of the whole text of a group message, 7.29.3 leaves out the line with the speaker. If the card is still in a table, both are recorded. If not, a text with such a line is also compared without it.
+- *Workspaces and persons.* The plugin names both otherwise (`workspace:v1:`, `user:v1:`), and a fixed workspace key settles only one of them. A record with the mark therefore holds for every request of the same kind (private, workspace, person) to that agent, with a fixed key or without.
+- *Verdicts.* Only `personal` and `confidential` go in, and only where they are stricter than what is there. A level that cannot be read counts as `confidential`. A `banal` is left out; it would release nothing here anyway.
+
+**Limits.** If a card is gone from every table and 7.18.4 recorded it with its speaker, the same words without that line can become a card again. Old light dreams and other things the plugin made of a forgotten card are not looked for; native recall shows none of the plugin's dreams.
 
 ### A root is known by its ID
 

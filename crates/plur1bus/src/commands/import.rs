@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+#[path = "import_deletions.rs"]
+mod deletions;
 #[path = "import_ssh.rs"]
 mod ssh;
 #[path = "import_verify.rs"]
@@ -40,6 +42,7 @@ pub(crate) fn importer_args(a: &ImportArgs, layout: &Layout) -> Vec<OsString> {
         ImportSource::Backfill => "backfill".into(),
         ImportSource::Ssh => "ssh".into(),
         ImportSource::Verify => "verify".into(),
+        ImportSource::Deletions => "deletions".into(),
     }];
     if a.detect {
         v.push("--detect".into());
@@ -143,6 +146,10 @@ pub fn run(out: &Out, layout: &Layout, a: ImportArgs) {
     }
     if a.source_type == ImportSource::Verify {
         verify::run(out, layout, &a);
+        return;
+    }
+    if a.source_type == ImportSource::Deletions {
+        deletions::run(out, layout, &a);
         return;
     }
     if ssh::is_ssh(&a) {

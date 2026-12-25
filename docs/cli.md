@@ -4728,6 +4728,8 @@ Examples:
 
 `import verify` checks the memory stores without changing them: rows by status, embedding identity, columns, deletion records and the companion data an import leaves behind. `--report` and `--against` compare the counts; a difference or an unusable store ends with exit code 1.
 
+`import deletions` comes after an import that took over a store, with the core stopped: what was forgotten there stays forgotten here, and what was judged private stays private. It shows what it would do; `--apply` does it. The old store is only read.
+
 **Usage:** `plur1bus import [OPTIONS] <SOURCE_TYPE>`
 
 Examples:
@@ -4748,6 +4750,8 @@ Examples:
     SSH identity, connection, host-key trust and supervised-run operations
   - `verify`:
     Read-only check of the memory stores, with a count comparison after an import
+  - `deletions`:
+    Take over what the old store knows of forgotten and of private cards, after an import of its tables
 
 
 ###### **Options:**
@@ -4794,10 +4798,11 @@ Examples:
 * `--abort-run <RUN_ID>` — Abort an SSH maintenance run through the supervisor
 * `--runs` — List supervised import runs
 * `--rollback-run <RUN_ID>` — Preflight a supervised rollback; --apply dispatches it after a fresh ticket
-* `--store <DIR>` — `verify`: the store tree to check (default: <home>/state/lancedb)
+* `--store <DIR>` — `verify`, `deletions`: the store tree to check or to complete (default: <home>/state/lancedb)
 * `--report <FILE>` — `verify`: report.json of an applied import run, to compare the row counts with
-* `--against <DIR>` — `verify`: the store the import read from (the plugin's baseDbPath), to compare the active rows
+* `--against <DIR>` — The store the import read from (the plugin's baseDbPath). `verify` compares the active rows; `deletions` reads from it (default: the one of the last import)
 * `--workspace <DIR>` — `verify`: an agent workspace whose episode and learning files to list (repeatable)
+* `--skip-unreadable` — `deletions`: go on although lines of the old store cannot be read; they are left out and counted
 
 
 
