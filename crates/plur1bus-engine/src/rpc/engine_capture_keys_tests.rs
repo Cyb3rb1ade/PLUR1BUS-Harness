@@ -247,6 +247,80 @@ fn a_waiting_capture_keeps_its_agent_from_getting_another_key() {
     }
 }
 
+/// After a restore the command may come before the first start. Plans from before the root had an
+/// ID count, and so do those that wait for their place behind another one.
+#[test]
+fn plans_that_wait_after_a_restore_keep_their_agent_from_getting_another_key() {
+    use crate::workspace_key::{run, Action, Request};
+    let scratch = killed("neo-plan");
+    let root = scratch.path();
+    fs::write(
+        root.join("config.json"),
+        json!({"schemaVersion":1, "engine":{"baseDbPathOverride":root.join("db")},
+            "agents":{"agent":{}}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::remove_dir_all(root.join("db/_capture-admissions")).unwrap();
+    let old = key_of(&root.join("workspace-agent"));
+    write_keys(root, &[("agent", &old, &[])]);
+    let refused = || {
+        let request = Request {
+            home: root.to_owned(),
+            action: Action::Clear {
+                agent: "agent".into(),
+            },
+            apply: None,
+            paths: false,
+        };
+        run(&request).unwrap_err().reason
+    };
+    let plan = neo_plan_files(root)
+        .into_iter()
+        .find(|path| path.to_str().unwrap().contains("native-capture-pending-"))
+        .unwrap();
+    let directory = plan.parent().unwrap().to_owned();
+    let mut value: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    fs::remove_file(&plan).unwrap();
+    assert_eq!(waiting(root), (0, 0));
+
+    // Not taken over yet: the owner is named by the directories, and the ID of the root is not
+    // there.
+    fs::remove_file(root.join("db/_neo/root-id.json")).unwrap();
+    let mut ownership = value["ownership"].clone();
+    ownership.as_object_mut().unwrap().remove("neoRootId");
+    ownership["version"] = json!(1);
+    for (key, at) in [
+        ("workspaceDirectory", "/before/workspace"),
+        ("neoRoot", "/before/neo"),
+        ("workspaceFileIdentity", "1:2"),
+        ("neoRootFileIdentity", "1:3"),
+    ] {
+        ownership[key] = json!(at);
+    }
+    value["ownership"] = ownership;
+    let earlier = directory.join(format!("native-capture-pending-{}.json", "a".repeat(64)));
+    fs::write(&earlier, value.to_string()).unwrap();
+    assert_eq!(waiting(root), (0, 1));
+    assert_eq!(refused(), "captures-pending");
+    fs::remove_file(earlier).unwrap();
+
+    // Taken over, and behind another plan.
+    let episode = json!({"ownership":value["ownership"],
+        "plan":{"caller":value["caller"], "session":"fixture", "content":USER}});
+    let queue = directory.join(".native-waiting-plans");
+    fs::create_dir(&queue).unwrap();
+    let name = |ending: &str| format!("{}.{}{ending}", "a".repeat(64), "b".repeat(64));
+    for (ending, value) in [(".json", &value), (".episode.json", &episode)] {
+        let file = queue.join(name(ending));
+        fs::write(&file, value.to_string()).unwrap();
+        assert_eq!(waiting(root), (0, 1), "{ending}");
+        assert_eq!(refused(), "captures-pending", "{ending}");
+        fs::remove_file(file).unwrap();
+    }
+    assert_eq!(waiting(root), (0, 0));
+}
+
 /// No restart is needed: after the repair the owner's next turn finishes what waited.
 #[test]
 fn the_owners_next_turn_after_the_repair_finishes_what_waited() {
