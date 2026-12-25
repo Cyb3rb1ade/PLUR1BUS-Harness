@@ -53,11 +53,23 @@ pub(super) struct Companion {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct Deletions {
+    /// `none-needed`, `yes`, `no` or `incomplete`.
+    pub state: &'static str,
+    /// Plugin tables nothing is said about.
+    pub tables: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Inventory {
     pub root: String,
     pub stores: Vec<StoreEntry>,
     pub tombstones: Vec<Tombstones>,
     pub not_carried_by_import: Vec<Companion>,
+    /// Whether `plur1bus import deletions` took over the deletion records and the verdicts that
+    /// belong to the plugin tables here.
+    pub deletions_taken_over: Deletions,
     /// Entries at the top of the tree that this command does not know.
     pub unrecognised: Vec<String>,
     /// `_schema.json` of the tree names a schema this version does not know.
@@ -333,6 +345,11 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
         n.ends_with(".jsonl")
     })];
     out[0].records = Some(tombstones.iter().map(|t| t.records).sum());
+    let mut verdicts = measure("sensitivity-verdicts", &below("_sensitivity"), &|n| {
+        n == "verdicts.jsonl"
+    });
+    verdicts.records = Some(lines(&root.join("_sensitivity/verdicts.jsonl")).0);
+    out.push(verdicts);
     let proposals: Vec<PathBuf> = beside("_proposals");
     out.push(measure("proposals", &proposals, &|n| n.ends_with(".json")));
     out.push(measure("neo", &below("_neo"), &any));
@@ -357,8 +374,9 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
 }
 
 fn unrecognised(root: &Path, stores: &[StoreEntry]) -> Vec<String> {
-    const KNOWN: [&str; 10] = [
+    const KNOWN: [&str; 11] = [
         "_neo",
+        "_sensitivity",
         "_workspace-keys",
         "_media",
         "_semantic-lens",
@@ -404,12 +422,16 @@ fn newer_marker(root: &Path) -> bool {
 /// Inspect the canonical directory `root`.
 pub(super) fn take(root: &Path, workspaces: &[PathBuf]) -> Inventory {
     let newer_marker = newer_marker(root);
+    let mut plugin_tables = Vec::new();
     let stores: Vec<StoreEntry> = partitions(root)
         .into_iter()
         .map(|found| {
             let mut facts = store::inspect(&found.path);
             if newer_marker {
                 facts.status = "newer-schema";
+            }
+            if !facts.columns.plugin.is_empty() {
+                plugin_tables.push(found.path);
             }
             StoreEntry {
                 store_id: found.store_id,
@@ -421,7 +443,9 @@ pub(super) fn take(root: &Path, workspaces: &[PathBuf]) -> Inventory {
         })
         .collect();
     let tombstones = tombstones(root);
+    let (state, tables) = crate::ops::import_deletions::state(root, &plugin_tables);
     Inventory {
+        deletions_taken_over: Deletions { state, tables },
         root: root.display().to_string(),
         not_carried_by_import: companions(root, workspaces, &tombstones),
         unrecognised: unrecognised(root, &stores),

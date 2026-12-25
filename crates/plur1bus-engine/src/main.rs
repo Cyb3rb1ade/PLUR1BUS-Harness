@@ -77,6 +77,23 @@ enum Command {
         #[arg(long)]
         neo: Option<PathBuf>,
     },
+    /// Take over what a plugin store knows of deletions and private cards (called by the CLI, which
+    /// holds the locks of the home); prints one JSON envelope line.
+    #[command(hide = true)]
+    ImportDeletions {
+        /// The store of the Harness.
+        #[arg(long)]
+        root: PathBuf,
+        /// The store the import read from.
+        #[arg(long)]
+        from: PathBuf,
+        /// Write; otherwise only say what would be written.
+        #[arg(long)]
+        apply: bool,
+        /// Go on although lines of the source cannot be read.
+        #[arg(long)]
+        skip_unreadable: bool,
+    },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
         #[arg(long)]
@@ -173,9 +190,9 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             instance,
             test_internals,
         } => (home, lifeline, instance, test_internals),
-        Command::VerifyStore { .. } | Command::WorkspaceKey { .. } => {
-            return Err((2, "handled before".into()))
-        }
+        Command::VerifyStore { .. }
+        | Command::WorkspaceKey { .. }
+        | Command::ImportDeletions { .. } => return Err((2, "handled before".into())),
         Command::RemindersWithoutPerson { root } => {
             let count = plur1bus_engine::jobs::stranded_reminders(&root)
                 .map_err(|error| (2, error.to_string()))?;
@@ -352,6 +369,28 @@ fn verify_store(request: &plur1bus_engine::verify::Request) -> ExitCode {
     ExitCode::from(exit)
 }
 
+/// The same envelope for the deletions.
+fn import_deletions(request: &plur1bus_engine::ops::import_deletions::Request) -> ExitCode {
+    use plur1bus_engine::ops::import_deletions::{run, SCHEMA};
+    std::panic::set_hook(Box::new(|_| {}));
+    let (envelope, exit) = match run(request) {
+        Ok(outcome) => (
+            serde_json::json!({"ok":true, "schema":SCHEMA, "value":outcome.value,
+                "human":outcome.human, "exit":0}),
+            0,
+        ),
+        Err(failure) => (
+            serde_json::json!({"ok":false, "error":failure.error, "reason":failure.reason,
+                "message":failure.message, "exit":1}),
+            1,
+        ),
+    };
+    if writeln!(io::stdout().lock(), "{envelope}").is_err() {
+        return ExitCode::from(1);
+    }
+    ExitCode::from(exit)
+}
+
 /// The same envelope for the workspace keys.
 fn workspace_key(request: &plur1bus_engine::workspace_key::Request) -> ExitCode {
     std::panic::set_hook(Box::new(|_| {}));
@@ -387,6 +426,27 @@ fn main() -> ExitCode {
                 against,
                 workspaces,
             })
+        }
+        Command::ImportDeletions {
+            root,
+            from,
+            apply,
+            skip_unreadable,
+        } => {
+            let now_ms = match now_ms() {
+                Ok(now) => now,
+                Err((code, text)) => {
+                    let _ = writeln!(io::stderr().lock(), "plur1bus-engine: {text}");
+                    return ExitCode::from(code);
+                }
+            };
+            return import_deletions(&plur1bus_engine::ops::import_deletions::Request {
+                root,
+                from,
+                apply,
+                skip_unreadable,
+                now_ms,
+            });
         }
         Command::WorkspaceKey {
             action,

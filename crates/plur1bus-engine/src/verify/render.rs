@@ -113,6 +113,19 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
         }
         let _ = writeln!(out);
     }
+    let deletions = &tree.deletions_taken_over;
+    let state = match deletions.state {
+        "yes" => "deletion records and verdicts of the old store: taken over",
+        "no" => "deletion records and verdicts of the old store: NOT taken over; run `plur1bus import deletions`",
+        "incomplete" => "deletion records and verdicts of the old store: taken over once, and not all of it is here now; run `plur1bus import deletions`",
+        _ => "",
+    };
+    if !state.is_empty() {
+        let _ = writeln!(out, "  {state}");
+    }
+    if deletions.state != "no" && !deletions.tables.is_empty() {
+        let _ = writeln!(out, "      not for: {}", deletions.tables.join(", "));
+    }
     let _ = writeln!(
         out,
         "  companion data that `plur1bus import` does NOT take over:"

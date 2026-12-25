@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
 
-/// Flags of the other `import` sources that `verify` does not take.
+/// Flags of the importers, which `verify` and, but for `--apply`, `deletions` do not take.
 fn importer_flags(a: &ImportArgs) -> [(bool, &'static str); 28] {
     [
         (a.detect, "--detect"),
@@ -49,15 +49,30 @@ fn importer_flags(a: &ImportArgs) -> [(bool, &'static str); 28] {
 
 /// The first flag that does not belong to the chosen source.
 pub(crate) fn misplaced_flag(a: &ImportArgs) -> Option<&'static str> {
-    let flags = if a.source_type == ImportSource::Verify {
-        importer_flags(a).to_vec()
-    } else {
-        vec![
+    let skip = (a.skip_unreadable, "--skip-unreadable");
+    let counted = [
+        (a.report.is_some(), "--report"),
+        (!a.workspaces.is_empty(), "--workspace"),
+    ];
+    let flags = match a.source_type {
+        ImportSource::Verify => {
+            let mut flags = importer_flags(a).to_vec();
+            flags.push(skip);
+            flags
+        }
+        ImportSource::Deletions => {
+            let mut flags = importer_flags(a).to_vec();
+            flags.retain(|(_, name)| *name != "--apply");
+            flags.extend(counted);
+            flags
+        }
+        _ => vec![
             (a.store.is_some(), "--store"),
-            (a.report.is_some(), "--report"),
+            counted[0],
             (a.against.is_some(), "--against"),
-            (!a.workspaces.is_empty(), "--workspace"),
-        ]
+            counted[1],
+            skip,
+        ],
     };
     flags
         .into_iter()
@@ -219,6 +234,18 @@ mod tests {
             (vec!["ssh", "--against", "/s"], Some("--against")),
             (vec!["hermes", "--workspace", "/w"], Some("--workspace")),
             (vec!["hermes", "--detect"], None),
+            (vec!["deletions", "--apply", "--skip-unreadable"], None),
+            (vec!["deletions", "--store", "/t", "--against", "/s"], None),
+            (vec!["deletions", "--source", "/s"], Some("--source")),
+            (vec!["deletions", "--report", "/r"], Some("--report")),
+            (
+                vec!["verify", "--skip-unreadable"],
+                Some("--skip-unreadable"),
+            ),
+            (
+                vec!["openclaw", "--skip-unreadable"],
+                Some("--skip-unreadable"),
+            ),
         ] {
             let mut full = vec!["plur1bus", "import"];
             full.extend(&argv);

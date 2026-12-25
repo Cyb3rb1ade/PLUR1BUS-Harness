@@ -276,6 +276,8 @@ Examples:
     /// [experimental] Import from OpenClaw/Hermes: read-only --detect and the --skills import now; the full import is M7
     ///
     /// `import verify` checks the memory stores without changing them: rows by status, embedding identity, columns, deletion records and the companion data an import leaves behind. `--report` and `--against` compare the counts; a difference or an unusable store ends with exit code 1.
+    ///
+    /// `import deletions` comes after an import that took over a store, with the core stopped: what was forgotten there stays forgotten here, and what was judged private stays private. It shows what it would do; `--apply` does it. The old store is only read.
     Import(ImportArgs),
     /// [experimental] Remove the installation (service, daemon, binary, runtime); the data stays unless --purge
     ///
@@ -439,18 +441,21 @@ pub struct ImportArgs {
     /// Preflight a supervised rollback; --apply dispatches it after a fresh ticket
     #[arg(long, value_name = "RUN_ID")]
     pub rollback_run: Option<String>,
-    /// `verify`: the store tree to check (default: <home>/state/lancedb)
+    /// `verify`, `deletions`: the store tree to check or to complete (default: <home>/state/lancedb)
     #[arg(long, value_name = "DIR")]
     pub store: Option<PathBuf>,
     /// `verify`: report.json of an applied import run, to compare the row counts with
     #[arg(long, value_name = "FILE")]
     pub report: Option<PathBuf>,
-    /// `verify`: the store the import read from (the plugin's baseDbPath), to compare the active rows
+    /// The store the import read from (the plugin's baseDbPath). `verify` compares the active rows; `deletions` reads from it (default: the one of the last import)
     #[arg(long, value_name = "DIR")]
     pub against: Option<PathBuf>,
     /// `verify`: an agent workspace whose episode and learning files to list (repeatable)
     #[arg(long = "workspace", value_name = "DIR")]
     pub workspaces: Vec<PathBuf>,
+    /// `deletions`: go on although lines of the old store cannot be read; they are left out and counted
+    #[arg(long)]
+    pub skip_unreadable: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -462,6 +467,8 @@ pub enum ImportSource {
     Ssh,
     /// Read-only check of the memory stores, with a count comparison after an import
     Verify,
+    /// Take over what the old store knows of forgotten and of private cards, after an import of its tables
+    Deletions,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
