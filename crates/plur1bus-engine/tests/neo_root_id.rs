@@ -3,7 +3,7 @@
 #[path = "recall_support.rs"]
 mod support;
 use plur1bus_engine::{
-    capture::{emotion_pool::EmotionalPool, shared_scope::CapturePolicy},
+    capture::shared_scope::CapturePolicy,
     context::{harness_user_principal, RequestContext},
     contract::{Cancel, EngineError, StoreError, TurnRecord},
     neo::{
@@ -90,7 +90,10 @@ fn mark(f: &Fixture) -> Value {
     serde_json::from_slice(&fs::read(id_file(f)).unwrap()).unwrap()
 }
 fn reopened(f: &Fixture) -> EpisodeStore {
-    let mood = Arc::new(EmotionalPool::new(f.host.clone(), json!({})));
+    let mood = Arc::new(plur1bus_engine::capture::emotion_pool::EmotionalPool::new(
+        f.host.clone(),
+        json!({}),
+    ));
     EpisodeStore::open(f.root.path(), f.host.clone(), f.policy.clone(), mood).unwrap()
 }
 fn sessions(f: &Fixture) -> SessionStore {
