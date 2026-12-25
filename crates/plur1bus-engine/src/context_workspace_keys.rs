@@ -198,15 +198,12 @@ fn load_at(base: PathBuf) -> Result<Option<WorkspaceKeys>, EngineError> {
             return Err(unusable("file-gone"));
         }
     }
-    match found {
-        Ok(_) => {
-            let mut met = met();
-            if !met.contains(&base) {
-                met.insert(base.clone());
-            }
+    // Where it cannot be looked at, reading it says what is wrong.
+    if found.is_ok() {
+        let mut met = met();
+        if !met.contains(&base) {
+            met.insert(base.clone());
         }
-        // Reading it says what is wrong.
-        Err(_) => {}
     }
     let bytes = read(&path).map_err(unusable)?;
     let agents = parse(&bytes).map_err(unusable)?;
