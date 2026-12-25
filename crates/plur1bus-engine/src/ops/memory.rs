@@ -399,7 +399,13 @@ impl MemoryReader {
                         return Ok(Some(row));
                     }
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    if let Some(filter) =
+                        origin.filter(|filter| filter.surface() == Surface::Change)
+                    {
+                        filter.ask_in_vain(&source.store, id);
+                    }
+                }
                 Err(_) if !strict => {}
                 Err(_) => return Err(error(MemoryOpErrorCode::Storage)),
             }

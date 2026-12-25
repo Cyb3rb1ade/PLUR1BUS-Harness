@@ -215,7 +215,7 @@ impl MemoryWriter {
             acl::allowed(&record.row, ctx).is_ok() && is_recall_entry_live(&record.row, now, None)
         });
         let record =
-            super::write::readable(origin, private.as_deref(), record, |record| &record.row)?;
+            super::write::readable(origin, private.as_deref(), id, record, |record| &record.row)?;
         let Some(record) = record else {
             services.reader.find_readable_record(id, ctx, now, origin)?;
             return Err(error(MemoryOpErrorCode::Denied));

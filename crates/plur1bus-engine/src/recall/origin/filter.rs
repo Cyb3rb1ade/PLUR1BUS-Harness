@@ -37,6 +37,7 @@
 use super::sensitivity::{self, Card, ImportedVerdicts, Origins, SensitivityColumns};
 use super::{relation, ChatKind, Relation, RequestChat, RowOrigin};
 use crate::{
+    capture::row_defaults::schema_defaults,
     context::RequestContext,
     contract::{MemoryRow, StoreError},
     recall::{acl, lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask},
@@ -750,6 +751,14 @@ impl OriginFilter {
         Ok(self.judge(store, &[row])?.iter().all(|v| v.keeps()))
     }
 
+    /// Ask the tables about an id without a card as about a card that is held back, so that the time an
+    /// answer takes does not tell the two apart. The answer itself does not depend on it.
+    pub(crate) fn ask_in_vain(&self, store: &Store, id: &str) {
+        let mut nothing = schema_defaults(Vec::new());
+        nothing.id = id.to_owned();
+        let _ = self.judge(store, &[&nothing]);
+    }
+
     /// Whether a text made from these cards may be read here: only if every one of them may
     /// (RS2-7e). A card that no table of the request has, or that the ACL refuses, says nothing about
     /// its chat, so it counts as withheld, and so does a text that names no card.
@@ -772,9 +781,21 @@ impl OriginFilter {
         if !self.applies_to(first)? {
             return Ok(true);
         }
+        // What this request judged already needs no second look: a verdict is the strictest over all its
+        // tables, and only a card the ACL let through has one.
         let mut found = HashSet::new();
+        for ((_, id, _), verdict) in self.known().iter() {
+            if ids.contains(&id.as_str()) {
+                if !verdict.keeps() {
+                    return Ok(false);
+                }
+                found.insert(id.clone());
+            }
+        }
+        let open = ids.iter().filter(|id| !found.contains(**id));
+        let open = open.copied().collect::<Vec<_>>();
         for table in tables {
-            let rows = table.get_many(ids)?;
+            let rows = table.get_many(&open)?;
             let rows = rows
                 .values()
                 .filter(|row| acl::allowed(row, context).is_ok())

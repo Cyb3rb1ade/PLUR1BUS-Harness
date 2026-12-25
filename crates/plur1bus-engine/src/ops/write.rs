@@ -145,7 +145,7 @@ impl MemoryWriter {
                 acl::allowed(row, ctx).is_ok()
                     && (row.status == "deleted" || is_recall_entry_live(row, now, None))
             });
-        let row = readable(origin.as_ref(), store.as_deref(), row, |row| row)?;
+        let row = readable(origin.as_ref(), store.as_deref(), id, row, |row| row)?;
         let Some(row) = row else {
             let card = self.require_shared(id, ctx, now, origin.as_ref())?;
             return self.retract_locked(&card, ctx, now, "MemoryOps.forget");
@@ -217,14 +217,20 @@ impl MemoryWriter {
 pub(super) fn readable<T>(
     origin: Option<&OriginFilter>,
     store: Option<&Store>,
+    id: &str,
     found: Option<T>,
     row: impl Fn(&T) -> &MemoryRow,
 ) -> Result<Option<T>, EngineError> {
-    if let (Some(origin), Some(store), Some(card)) = (origin, store, &found) {
-        let keeps = origin.keeps(store, row(card));
-        if !keeps.map_err(|_| error(MemoryOpErrorCode::Storage))? {
-            return Ok(None);
-        }
+    let (Some(origin), Some(store)) = (origin, store) else {
+        return Ok(found);
+    };
+    let Some(card) = &found else {
+        origin.ask_in_vain(store, id);
+        return Ok(None);
+    };
+    let keeps = origin.keeps(store, row(card));
+    if !keeps.map_err(|_| error(MemoryOpErrorCode::Storage))? {
+        return Ok(None);
     }
     Ok(found)
 }

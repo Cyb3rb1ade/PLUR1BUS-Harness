@@ -96,7 +96,7 @@ impl MemoryWriter {
             .map_err(storage)?
             .flatten()
             .filter(|row| acl::allowed(row, ctx).is_ok() && is_recall_entry_live(row, now, None));
-        let old = super::write::readable(origin, store.as_deref(), old, |row| row)?;
+        let old = super::write::readable(origin, store.as_deref(), id, old, |row| row)?;
         let Some(old) = old else {
             let card = self.require_shared(id, ctx, now, origin)?;
             let refreshed = self.refresh_locked(&card, new_text, ctx, now, "MemoryOps.correct")?;

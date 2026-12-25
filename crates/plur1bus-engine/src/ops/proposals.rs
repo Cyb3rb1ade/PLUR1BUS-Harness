@@ -86,12 +86,13 @@ impl Proposals {
                 .map_err(|_| storage())?)
     }
     fn pending(&self, id: &str, ctx: &RequestContext) -> Result<Proposal, EngineError> {
+        let change = self.writer.change_check(ctx)?;
         let proposal = self
             .store()?
             .get(ctx, id)?
             .filter(|p| p.reachable(ctx))
             .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
-        if !Self::shown(self.writer.change_check(ctx)?.as_ref(), &proposal, ctx)? {
+        if !Self::shown(change.as_ref(), &proposal, ctx)? {
             return Err(error(MemoryOpErrorCode::NotFound));
         }
         if proposal.text("status") != "pending" {
