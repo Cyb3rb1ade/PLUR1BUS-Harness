@@ -166,6 +166,41 @@ vergleichen, nicht die aktiven Karten, und auf die aktiven Karten kommt es an. W
 Bestand nicht nutzbar, endet der Befehl mit Exit-Code 1. Behalte die alte Installation, bis du das Ergebnis geprüft
 hast.
 
+### Geteilte Karten des alten Arbeitsbereichs behalten
+
+Nach dem Import arbeitet jeder Agent in einem neuen Ordner. Karten, die er im alten Arbeitsbereich mit anderen geteilt
+hat, findet er dort nicht mehr. Du kannst ihm den alten Arbeitsbereich zurückgeben. Das gilt für die Rust-Engine, und am
+besten machst du es **nach dem Import und vor dem ersten Start**:
+
+1. Lass den Core angehalten und sieh dir an, was gefunden wurde:
+
+   ```sh
+   plur1bus memory workspace-key show
+   ```
+
+   Zu jedem Agenten steht dort, welche Arbeitsbereiche seine Karten nennen und wie viele es sind, nie deren Inhalt.
+   Jeder Arbeitsbereich hat eine Kennung, die mit `wk-` beginnt. Den Ordner dahinter zeigt der Befehl nur im Terminal.
+   Steht bei einem Agenten nur sein eigener Ordner, ist nichts zu tun.
+2. Gib dem Agenten den alten Arbeitsbereich:
+
+   ```sh
+   plur1bus memory workspace-key set --agent <agent> --key <kennung>
+   ```
+
+   Der Befehl zeigt zuerst, was sichtbar wird und was nicht mehr, und fragt dann nach. Haben mehrere Agenten den
+   Arbeitsbereich geteilt, nenne die anderen dazu: `--share-with <agent>`, für jeden einmal. Alle Genannten sehen dann
+   seine geteilten Karten.
+3. Starte den Core.
+
+Hat der Core schon gearbeitet, halte ihn an und geh genauso vor. Hat ein Agent in beiden Arbeitsbereichen etwas, wähle den
+mit mehr Inhalt. Private Karten bleiben in jedem Fall lesbar. Es wird keine Karte geändert oder gelöscht. Zurück geht es
+mit `plur1bus memory workspace-key clear --agent <agent>`; den passenden Befehl nennt auch die Ausgabe.
+
+Meldet der Befehl unfertige Aufnahmen, starte den Core und lass sie fertig werden, spätestens mit der nächsten Nachricht
+dieser Person. Halte ihn dann an und wiederhole den Befehl. Wurde er unterbrochen, führe denselben Befehl noch einmal aus.
+
+War die automatische Aufnahme in der alten Installation abgeschaltet, übernimmt der Import das nicht. Schalte sie erneut ab.
+
 ### SSH-Quellen
 
 [1] OpenSSH-Schlüsselbeschränkungen und schreibgeschütztes SFTP, [2] Red-Hat- und archivierte Arch-Paketpfade,

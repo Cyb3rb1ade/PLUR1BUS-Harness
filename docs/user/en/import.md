@@ -150,6 +150,40 @@ the old installation. Without `--against` only the total rows can be compared, n
 active cards that count. If a number differs or a store cannot be used, the command ends with exit code 1. Keep the
 old installation until you have checked the result.
 
+### Keep the shared cards of the old workspace
+
+After the import each agent works in a new folder. It no longer finds the cards it shared with others in the old
+workspace. You can give it the old workspace back. This is for the Rust engine, and the best time is **after the import and
+before the first start**:
+
+1. Leave the Core stopped and look at what was found:
+
+   ```sh
+   plur1bus memory workspace-key show
+   ```
+
+   For each agent it lists the workspaces its cards name and how many there are, never their content. Each workspace has
+   an id that starts with `wk-`. The folder behind it is shown only in a terminal. If an agent has only its own folder,
+   there is nothing to do.
+2. Give the agent the old workspace:
+
+   ```sh
+   plur1bus memory workspace-key set --agent <agent> --key <id>
+   ```
+
+   The command first shows what becomes visible and what no longer is, and then asks. If several agents shared the
+   workspace, name the others as well: `--share-with <agent>`, once for each. All of them then see its shared cards.
+3. Start the Core.
+
+If the Core has worked already, stop it and do the same. If an agent has something in both workspaces, choose the one that
+holds more. Private cards stay readable either way. No card is changed or deleted. The way back is
+`plur1bus memory workspace-key clear --agent <agent>`; the output also names the command that fits.
+
+If the command reports unfinished captures, start the Core and let it finish them, at the latest with the next message of
+that person. Then stop it and repeat the command. If it was interrupted, run the same command again.
+
+If automatic capture was switched off in the old installation, the import does not take that over. Switch it off again.
+
 ### SSH sources
 
 [1] OpenSSH authorized-key restrictions and read-only SFTP, [2] Red Hat and archived Arch package paths,

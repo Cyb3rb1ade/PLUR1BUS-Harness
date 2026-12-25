@@ -194,8 +194,13 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
     let caller = identity::caller();
 
     match cmd {
-        MemoryCmd::Add { .. } | MemoryCmd::Recall { .. } | MemoryCmd::Reembed(_) => {
-            unreachable!("memory add/recall/reembed are dispatched by commands::memory::run")
+        MemoryCmd::Add { .. }
+        | MemoryCmd::Recall { .. }
+        | MemoryCmd::Reembed(_)
+        | MemoryCmd::WorkspaceKey { .. } => {
+            unreachable!(
+                "memory add/recall/reembed/workspace-key are dispatched by commands::memory::run"
+            )
         }
         MemoryCmd::List {
             agent,
