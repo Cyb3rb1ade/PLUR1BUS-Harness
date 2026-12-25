@@ -63,7 +63,7 @@ Refusals use the closed error codes; the `reason` says which rule applied.
 
 ## Forgetting
 
-Forgetting is not erasing. The card is no longer used, and the same wording is not stored again. The text stays in the database, in an archive, in the chat history and in backups. The content can also show up again, for example from older dreams or from the knowledge file. More: [memories.md](memories.md#what-forgetting-does).
+Forgetting is not erasing. The card is no longer used, and the same wording is not stored again. The text stays in the database, in an archive, in the chat history and in backups. The content can also show up again, for example from dreams or from the knowledge file. More: [memories.md](memories.md#what-forgetting-does).
 
 ## Next
 

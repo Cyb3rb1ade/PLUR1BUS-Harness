@@ -164,6 +164,28 @@ fn proposal_status_str(s: &ProposalStatus) -> &'static str {
     }
 }
 
+/// What `memory forget` says about the text. Only the Rust engine keeps a forgotten message from
+/// dreams, episodes and jobs; if the engine is not known, nothing is promised.
+fn what_stays(rust: Result<bool, &'static str>, already_forgotten: bool) -> &'static str {
+    match rust {
+        Ok(true) if already_forgotten => {
+            // The other engine or an older version may not have named the message.
+            "It was already forgotten. The text is not erased."
+        }
+        Ok(true) => {
+            "The text is not erased. If the card came from a message, that message stays in the \
+             conversation log, but new dreams, episodes and background jobs no longer use it. \
+             Other cards and messages that say the same are still used. What was made from it \
+             before stays too: dreams, the diary, lines the agent learned about its tone, and \
+             notes on recurring topics."
+        }
+        Ok(false) | Err(_) => {
+            "The text is not erased. If the card came from a message, that message stays in the \
+             conversation log, and dreams, episodes and background jobs can still use it."
+        }
+    }
+}
+
 pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
     // Read without creating config.json: only the supervisor (or a config-writing command) writes it (M4).
     let config = cfg::read_for_lookup(&layout.config_path(), &[])
@@ -265,18 +287,8 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
                 "memory.forget/1",
                 |v| {
                     // Of a shared card only the copy is withdrawn; it has no tombstone.
-                    let kept = "The text is not erased. If the card came from a message, that \
-                                message stays in the conversation log, but new dreams, \
-                                episodes and background jobs no longer use it. Other cards and \
-                                messages that say the same are still used. What was made from \
-                                it before stays too: dreams, the diary, lines the agent \
-                                learned about its tone, and notes on recurring topics.";
-                    // An older version may have forgotten it without naming its message.
-                    let kept = if v["alreadyForgotten"] == true {
-                        "It was already forgotten. The text is not erased."
-                    } else {
-                        kept
-                    };
+                    let rust = crate::engine_process::selected(&config);
+                    let kept = what_stays(rust, v["alreadyForgotten"] == true);
                     format!(
                         "forgot {}{}",
                         v["id"].as_str().unwrap_or("?"),
@@ -654,6 +666,30 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a selection that can be read and names the Rust engine promises anything.
+    #[test]
+    fn forget_promises_only_what_the_selected_engine_keeps() {
+        let says = |config: Value, already: bool| {
+            what_stays(crate::engine_process::selected(&config), already)
+        };
+        let rust = json!({"engine":{"implementation":"rust"}});
+        assert!(says(rust.clone(), false).contains("no longer use it"));
+        assert!(!says(rust, true).contains("use it"));
+        for config in [
+            json!({}),
+            json!({"engine":{"implementation":"node"}}),
+            json!({"engine":{"implementation":"else"}}),
+            json!({"engine":{"implementation":7}}),
+            json!("unreadable"),
+        ] {
+            for already in [false, true] {
+                let said = says(config.clone(), already);
+                assert!(said.contains("can still use it"), "{config}: {said}");
+                assert!(!said.contains("no longer"), "{config}: {said}");
+            }
+        }
+    }
 
     #[test]
     fn parse_time_arg_accepts_epoch_millis() {

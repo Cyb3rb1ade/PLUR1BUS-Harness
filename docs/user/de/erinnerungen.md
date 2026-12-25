@@ -102,7 +102,10 @@ Die Gedächtnis-Befehle außer `add` und `recall` sind in der Befehlsreferenz al
 
 `memory forget` löscht keinen Text. Die Karte wird nicht mehr verwendet. Derselbe Wortlaut wird nicht erneut gespeichert. Anders formuliert kann der Inhalt wieder gespeichert werden.
 
-Stammt die Karte aus einer Nachricht, verwenden neue Träume, Episoden und Hintergrundaufgaben diese Nachricht nicht mehr, auch wenn die Karte nur ein Stück davon war. Eine Episode ist die Zusammenfassung eines Gesprächs. Kam die Nachricht in einer vor, bleibt diese Episode verborgen, bis sie ohne die Nachricht neu gebaut wird. Bei Karten, die du mit einer älteren Version vergessen hast, gilt das alles nur, wenn die Karte die ganze Nachricht enthielt.
+Stammt die Karte aus einer Nachricht, bleibt diese Nachricht im Protokoll deiner Gespräche. Ob sie noch verwendet wird, hängt von der Engine ab:
+
+- **Bisherige Engine (Voreinstellung):** Träume, Episoden und Hintergrundaufgaben können die Nachricht weiter verwenden.
+- **Neue Engine (`engine.implementation: rust`):** Neue Träume, Episoden und Hintergrundaufgaben verwenden sie nicht mehr, auch wenn die Karte nur ein Stück davon war. Eine Episode ist die Zusammenfassung eines Gesprächs. Kam die Nachricht in einer vor, bleibt diese Episode verborgen, bis sie ohne die Nachricht neu gebaut wird. Bei Karten, die du mit einer älteren Version oder mit der bisherigen Engine vergessen hast, gilt das nur, wenn die Karte die ganze Nachricht enthielt.
 
 Das bleibt:
 
@@ -116,7 +119,7 @@ Der Inhalt kann deshalb wieder auftauchen:
 
 - Aus einer langen Nachricht werden oft mehrere Karten: eine mit dem Ganzen und weitere mit Stücken. Vergisst du eine, bleiben die anderen.
 - Derselbe Inhalt kann in einer anderen Nachricht stehen, zum Beispiel in der Antwort des Agenten. Die wird weiter verwendet.
-- Ältere Träume können ihn in anderen Worten enthalten.
+- Träume können ihn in anderen Worten enthalten.
 - Er kann in der Wissensdatei deines Arbeitsbereichs stehen.
 - Er kann aus dem laufenden Gespräch kommen.
 

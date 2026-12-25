@@ -929,3 +929,41 @@ fn a_message_that_is_forgotten_before_its_episode_is_told_is_not_handed_out() {
         .all(|row| !row.to_string().contains(marker)));
     world.engine.close(None).unwrap();
 }
+
+/// A card that was forgotten with the Node plugin, before a change to this engine: its tombstone
+/// names no message. If the card had the whole message the readers here leave it out, and if it
+/// had a piece they cannot know.
+#[test]
+fn a_card_forgotten_with_the_node_plugin_counts_if_it_had_the_whole_message() {
+    let script = r#"
+import {createRequire} from 'node:module';import path from 'node:path';import {pathToFileURL} from 'node:url';
+let root;try{root=path.dirname(createRequire(path.join(process.cwd(),'package.json')).resolve('@cyb3rb1ade/plur1bus-memory/package.json'));}
+catch{throw new Error('run pnpm test:prep (the engine package is not installed)');}
+const api=await import(pathToFileURL(path.join(root,'lib/tombstone.js')));
+const [base,text]=process.argv.slice(1);
+const stone=api.buildTombstone({card:JSON.parse(text),agentId:'agent',actor:'person'});
+api.appendTombstoneToRegistry(base,'agent',{...stone,status:'attempted'});
+api.appendTombstoneToRegistry(base,'agent',stone);
+"#;
+    let marker = "Zwetschgenspeicher";
+    for whole in [true, false] {
+        let world = world(marker, false);
+        assert!(world.block().contains(marker));
+        let all = message(marker);
+        let card = card(world.root(), "owner-a", |row| {
+            row.text.contains(marker) && (row.text == all) == whole
+        });
+        let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/core");
+        let output = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", script])
+            .arg(world.root().join("db"))
+            .arg(serde_json::to_string(&card).unwrap())
+            .current_dir(core)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{error}");
+        assert_eq!(world.block().contains(marker), !whole);
+        world.engine.close(None).unwrap();
+    }
+}
