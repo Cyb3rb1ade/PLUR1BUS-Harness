@@ -114,6 +114,31 @@ fn every_known_chat_keeps_the_same_sentence_once() {
     }
 }
 
+/// The topics of a group are one chat, so what was said in one of them is known in the others. The same
+/// holds for a direct chat with a Matrix bot and its threads.
+#[test]
+fn a_sentence_said_in_two_topics_is_stored_once() {
+    for mode in MODES {
+        for (first, same, other) in [
+            (TOPIC, [OTHER_TOPIC, FORUM], OTHER_FORUM),
+            (FORUM, [TOPIC, OTHER_TOPIC], OTHER_FORUM),
+            (MATRIX_THREAD, [MATRIX, MATRIX_THREAD], OTHER_MATRIX_BOT),
+        ] {
+            let scratch = scratch();
+            let root = scratch.path();
+            let engine = telling(&core(root, mode));
+            assert_eq!(say(root, &engine, first, "first"), stored_once());
+            for (at, chat) in same.into_iter().enumerate() {
+                let again = say(root, &engine, chat, &format!("again-{at}"));
+                assert_eq!(again, skipped(), "{mode} {first:?} {chat:?}");
+            }
+            let there = say(root, &engine, other, "other");
+            assert_eq!(there, stored_once(), "{mode} {other:?}");
+            assert_eq!(count(root), 2, "{mode} {first:?}");
+        }
+    }
+}
+
 /// At the highest threshold only the very same vector is near enough, and it still is.
 #[test]
 fn the_same_vector_is_found_at_a_threshold_of_one() {
