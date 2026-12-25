@@ -203,7 +203,7 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 - **A backup keeps the settings of the engine.** `backup create` took every text the shared configuration schema does not
   know for a secret, also a mode, a time zone or a namespace of the engine. After a restore the Rust engine did not start,
   or it started with a placeholder as its namespace and did not find the cards. Values from fixed lists, language, time
-  zones, schedules, model names, namespaces, the active generation and what identifies the vector space now stay; paths, ids and free text are replaced as
+  zones, schedules, model names, namespaces, the active generation and what identifies the vector space now stay; paths and free text are replaced as
   before. `backup create` and `backup restore` name each replaced engine setting with the command that sets it again,
   also for older archives, and the Rust engine refuses to start while a placeholder is left. `backup create` fails with
   `config-not-restorable` rather than archive another namespace.
@@ -215,6 +215,16 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   after it was made, a restored one as well. `backup create`, `verify` and `restore` name what is not in the archive, such
   as `data/ext` and `mcp`. `uninstall --purge` names it before it deletes, and stops with the new reason `media-not-saved`
   if media could not be read. Too little room is refused with `insufficient-disk` before anything large is written.
+
+- **A restored home starts, and the restore says what is still to do.** `backup create` replaced the ids of chats and people in
+  `channels.telegram.allowlist`, `userAllowlist` and `engine.security` as if they were secrets, and nothing started with the
+  placeholders. They now stay in the archive, those of other people too. From older archives `backup restore` takes the
+  placeholders out and names the setting; `config set` repairs a home that was restored before. The restore also names the secrets
+  another computer does not have, with their commands, among them the two keys without which approvals do not count.
+
+- **The way from the plugin is told step by step.** `import openclaw|hermes --apply` and `import verify` name the commands that
+  come next. `config set` refuses a value of `engine.recall.contextWeighting` that the engine does not know, and `imported` with
+  the Node engine.
 
 - **A restore says how to bring back memories of another directory.** Archives of earlier versions can hold cards, reminders
   and journals without the workspace key they are filed under; in a home of another path they were invisible, and only
