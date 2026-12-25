@@ -81,7 +81,6 @@ test("cache paths stay scoped and only workspace Rust shards can save on failure
       if (step.file === "rust-workspace-shard.yml" && step.job === "test") {
         assert.match(step.body, /^          cache-on-failure: true$/m);
         assert.match(step.body, /^          key: workspace-v2-\$\{\{ inputs\.os \}\}-\$\{\{ matrix\.shard \}\}$/m);
-        assert.match(step.body, /^          save-if: \$\{\{ github.ref == 'refs\/heads\/main' \|\| \(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository\) \}\}$/m);
         assert.match(step.body, /^          cache-targets: \$\{\{ matrix\.shard == 'engine' \}\}$/m);
         assert.doesNotMatch(step.body, /^          (?:shared-key|prefix-key):/m);
       } else {
@@ -104,13 +103,36 @@ test("cache paths stay scoped and only workspace Rust shards can save on failure
 });
 
 
+// The repository has 10 GB for all caches. Every Rust cache is 0.3 to 1.4 GB: with many publishers, main's entries were
+// gone within hours and pull requests missed almost every time (docs/ci.md). Publishing is therefore a short list; a new
+// publisher has to earn its place against that budget.
+test("only the listed jobs publish a Rust cache, and only from main", () => {
+  const main = "${{ github.ref == 'refs/heads/main' }}";
+  const publishers = {
+    "ci.yml/unit": main,
+    "ci.yml/front-door-windows": main,
+    "rust-workspace-shard.yml/test":
+      "${{ github.ref == 'refs/heads/main' && inputs.os == 'ubuntu-24.04' && matrix.shard == 'engine' }}",
+  };
+  const found = [];
+  for (const step of steps()) {
+    if (!step.body.includes("Swatinem/rust-cache@")) continue;
+    const name = `${step.file}/${step.job}`;
+    const saveIf = /^          save-if: (.+)$/m.exec(step.body)?.[1] ??
+      /^        with: \{ save-if: ([^,}]+?) *[,}]/m.exec(step.body)?.[1];
+    assert.equal(saveIf?.replace(/^"|"$/g, ""), publishers[name] ?? "false", name);
+    if (publishers[name]) found.push(name);
+  }
+  assert.deepEqual(found.sort(), Object.keys(publishers).sort());
+});
+
 test("unit Rust caches restore in PRs but only successful main runs can publish", () => {
   const unitCaches = steps().filter(step => step.file === "ci.yml" && ["unit", "unit-os"].includes(step.job) &&
     field(step, "uses")?.startsWith("Swatinem/rust-cache@"));
   assert.equal(unitCaches.length, 2);
   for (const step of unitCaches) {
     assert.equal(field(step, "if"), undefined, "PR restore is not gated on the publishing policy");
-    assert.match(step.body, /^          save-if: \$\{\{ github.ref == 'refs\/heads\/main' \}\}$/m);
+    if (step.job === "unit") assert.match(step.body, /^          save-if: \$\{\{ github.ref == 'refs\/heads\/main' \}\}$/m);
     assert.match(step.body, /^          cache-on-failure: false$/m);
     assert.doesNotMatch(step.body, /^          (?:key|shared-key|prefix-key):/m, "keep reviewed key isolation");
   }
