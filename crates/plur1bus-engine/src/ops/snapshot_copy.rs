@@ -19,7 +19,8 @@ const TABLE_TRIES: usize = 3;
 /// all of that. The key of an agent is written before anything that carries it, so whatever was
 /// copied finds its key here; the file is written before its notes, so a copied note finds its
 /// entry. The other files in `control/` keep their place before the data: a copy may switch capture
-/// back on or name a new generation of the tables only together with data that is not older.
+/// back on, name a new generation of the tables or vouch for imported deletion records only
+/// together with data that is not older.
 const LAST: [&str; 2] = ["store/_workspace-keys", "store/control/workspace-keys.json"];
 const TABLE_ORDER: [&str; 4] = ["data", "_indices", "_deletions", "_transactions"];
 
