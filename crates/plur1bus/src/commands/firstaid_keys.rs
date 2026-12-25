@@ -122,7 +122,7 @@ fn finding(state: &Value, rust: bool) -> (String, Option<String>, bool) {
             return (text, Some(hint.into()), false);
         }
         if let Some(who) = agents(&state["moved"], |_| true) {
-            let text = format!("{who} keep a workspace key of another directory, which the Node engine does not know: shared cards, journals and reminders under it are not seen, and new ones go under the directory");
+            let text = format!("the Node engine does not know the workspace key of {who}, which is not that of the directory: shared cards, journals and reminders under it are not seen, and new ones go under the directory");
             let hint = "`plur1bus memory workspace-key show` lists what is under which key";
             return (text, Some(hint.into()), false);
         }
@@ -138,7 +138,7 @@ fn finding(state: &Value, rust: bool) -> (String, Option<String>, bool) {
         return (text, Some(hint.into()), false);
     }
     if let Some(who) = found("cards-under-the-directory") {
-        let text = format!("{who} keep another workspace key, and something of them lies under their directory, where it is not seen");
+        let text = format!("something of {who} lies under the directory and not under the workspace key that is kept, so it is not seen");
         let hint = "`plur1bus memory workspace-key show` lists what is under which key";
         return (text, Some(hint.into()), false);
     }
@@ -178,7 +178,7 @@ fn change_lines(state: &Value, to_rust: bool) -> Vec<String> {
         }
     }
     if let Some(who) = agents(&state["moved"], |_| true) {
-        lines.push(format!("note: {who} keep a workspace key that is not their directory. Only the Rust engine knows it, so shared cards, journals and reminders that one engine writes for them are not seen by the other"));
+        lines.push(format!("note: the workspace key of {who} is not that of the directory. Only the Rust engine knows it, so shared cards, journals and reminders that one engine writes for them are not seen by the other"));
     }
     let broken = state["file"] == "gone" || state["file"] == "unusable";
     if to_rust && (broken || agents(&state["refused"], |_| true).is_some()) {
@@ -261,7 +261,7 @@ mod tests {
         let to_node = change_lines(&state, false);
         assert_eq!(to_node.len(), 2);
         assert!(to_node[0].starts_with("warning: automatic capture is switched off for a under"));
-        assert!(to_node[1].starts_with("note: a, b keep"));
+        assert!(to_node[1].starts_with("note: the workspace key of a, b is"));
         assert_eq!(change_lines(&state, true).len(), 1);
         let broken = change_lines(&known("unusable"), true);
         assert!(broken[0].contains("repair"), "{broken:?}");
