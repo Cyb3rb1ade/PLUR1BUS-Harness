@@ -161,7 +161,10 @@ pub fn verify(request: &Request) -> Result<Outcome, Failure> {
             &workspaces
         },
     );
-    let source = source_root.map(|path| inventory::take(&path, &workspaces));
+    let source = source_root.map(|path| inventory::Inventory {
+        deletions_taken_over: None,
+        ..inventory::take(&path, &workspaces)
+    });
     let compared = (receipt.is_some() || source.is_some()).then(|| {
         compare::compare(
             &target.stores,

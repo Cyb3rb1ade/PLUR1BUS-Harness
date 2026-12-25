@@ -2216,6 +2216,30 @@ entry again. The narrative is still in `dream-diary.jsonl`, like the messages in
   forgotten in between, the job takes the entry back.
 - The file is replaced as a whole, under the lease of the diary, and never through a link.
 
+**What was promoted from the card** (`KNOWLEDGE.md` in `memory/` of the workspace and of the persons below
+`_knowledge/`) goes with it (`ops::promoted_copy::take_out`). Recall leaves such a copy out anyway, but the
+workspace is open to the file tools of every chat.
+
+- **Only what the promotion wrote.** The marker of a copy is a hash over the agent, the ID and the text of
+  its card. If it still fits the quote below it, the copy goes from marker to quote, with either kind of line
+  break. What somebody wrote below stays under a heading with the date alone, and so does every other byte.
+  A copy with another text or without its marker stays (`changed-copies-kept`): the file tools show it as
+  before, recall does not.
+- **Which cards.** The forgotten one, those it replaced or was merged from, and the dreams and what was made
+  of them (`refs.neo.dreams`). While a corrected card is alive the copy of its earlier text stays.
+- **Which files.** Those of the persons, and the one in the directory the agent works in now. The key of a card
+  can name another directory, which is left alone. `knowledge-cache.json` has the text too and is dropped.
+- **When.** `forget` does it after its `committed` line, for one second at most, under the locks of a
+  promotion, and stands whatever comes of it. The recovery pass does what is left (`copies-not-taken-out`),
+  also with Neo switched off: for deletions from before, for those a restore or `import deletions` added, and
+  for a file that came back. It looks again once the registry or one of the files changed.
+- **A file that cannot be read** keeps no other copy back. While it is, or while `control/workspace-keys.json`
+  is damaged and nothing may be changed, the pass reports it every hour, but it only looks whether that was
+  put right. Then it searches again.
+- **What was kept aside** by `knowledge-to-person` in `_knowledge-backup/` is cleaned by the pass in the same
+  way, not by `forget` itself: no chat can open it.
+- **What it does not reach:** backups, and a version control in the workspace.
+
 Persona lines and the notes of `proactive-check` (`proactive.json`) made before the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
 
 Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
@@ -4085,13 +4109,13 @@ A copy moves if it still is exactly what the promotion wrote below its marker, i
 | `notesKept` | moved copies with something written by hand below. That stays, under a heading with the date alone |
 | `stay.readInEveryChat` | recall shows the card in every chat, so its copy may lie there |
 | `stay.withoutProvedPerson` | the card names nobody the Harness knows, or its rows disagree |
-| `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not |
+| `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not. The copy of a forgotten card is only there until the engine has taken it out, or if somebody changed it |
 | `stay.cardOfAnotherWorkspace` | the card is alive, but filed under another key than the workspace has now. `plur1bus memory workspace-key show` says which keys an agent has cards under |
 | `stay.changedByHand`, `stay.withoutMarker` | the text is not the one that was promoted, or the marker is missing |
 | `stay.personFileFull` | the file of the person would grow beyond 2 MiB, more than recall reads |
 | `busyFiles` | files somebody else was writing to. Run it again |
 
-The old files are kept first in `_knowledge-backup/<time>/` below the store base, one directory for each workspace with the place it came from in `place.json`. Then the file of the person is written, and last the one of the workspace. If the command is cut off, a copy can lie in both, and the next run finishes. The backup holds the text of the copies. Nothing removes it, also not a later forget, so delete it when all is well.
+The old files are kept first in `_knowledge-backup/<time>/` below the store base, one directory for each workspace with the place it came from in `place.json`. Then the file of the person is written, and last the one of the workspace. If the command is cut off, a copy can lie in both, and the next run finishes. The backup holds the text of the copies. The recovery pass takes the copy of a forgotten card out of it, but not one that somebody changed, and nothing removes the backup itself. So delete it when all is well.
 
 **Before the switch to `active`**, `plur1bus-engine origin-forecast --root <store base>` says what would be left. It reads only, prints numbers only and asks the check itself:
 
@@ -4102,6 +4126,7 @@ The old files are kept first in `_knowledge-backup/<time>/` below the store base
 | `cards.readIn` | where they could be read: `everyChat`, `everyDirectChat` (a model judged them banal), `ownChatOnly`, `noChat` |
 | `cardsWithoutPerson` | cards that name no person |
 | `cardsUnderAccountName` | cards from a direct chat whose key has a name for the bot account where the Harness has the id of the bot, as the plugin's host writes it. No chat of the Harness is that one, also where `readIn` says `ownChatOnly`. Counted for Telegram, Discord, Slack, Signal and Matrix, whose ids have a form of their own |
+| `accountNames` | for Telegram, the names that could be assigned to a bot and what that shows ("Account names of a plugin"): `names`, `cards` that recall would show in their direct chat with every name assigned, `assignedNames` and `assignedCards` with the file as it is, and `file` (`none`, `ok`, `unusable`) |
 | `sharedCopies` | the same for the copies in shared tables, as an agent without the original sees them |
 | `chats` | different chats in which a card would be kept |
 | `promotedInWorkspace` | `KNOWLEDGE.md` files found, copies of cards in them, and those recall would not show in every chat (`notInEveryChat`) |
@@ -4132,7 +4157,7 @@ The read lock on tables with plugin columns (`native-recall-origin-unverified`) 
 
 **What comes up in such a chat.**
 
-- Cards certainly made in it: same provider, bot account and peer, with the rules above. Cards of other chats stay away whoever judged them, also those of the same person in another direct chat, and so do cards whose key is missing, contradicts `origin` or names the account by a name (`cardsUnderAccountName` of the forecast counts these).
+- Cards certainly made in it: same provider, bot account and peer, with the rules above. Cards of other chats stay away whoever judged them, also those of the same person in another direct chat, and so do cards whose key is missing, contradicts `origin` or names the account by a name that nobody has assigned to this bot (next section).
 - Patterns that rest on cards of this chat only, and lines of the learned voice profile that are known to come from it. The part of the voice that a person wrote stays.
 - The reminders of the person who asks, wherever they made them.
 - No knowledge file at all, neither `memory/KNOWLEDGE.md` nor the private one. A text without a card in it names no chat (the import puts the old `MEMORY.md` there), and a section with one is the copy of a card that the search finds itself.
@@ -4141,9 +4166,36 @@ The search for further cards ends at 2000 rows here too. A direct chat with few 
 
 Capture follows: beside such a table only a text this chat can find makes a new one a duplicate. Otherwise something said again in a direct chat would be dropped because a group has it, and recall would not find it.
 
-**The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import does not take over. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So whoever takes them over says so in `<store base>/control/imported-deletions.json` (RS2-11c; format and checks in `store/imported_deletions.rs`). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
+**The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import leaves behind. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So `plur1bus import deletions` takes them over and says so in `<store base>/control/imported-deletions.json` ("Taken over deletions" below). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
 
 **Back:** set `recall` to `shadow` or remove it. Recall changes no card; reminders it has shown stay marked as shown.
+
+### Account names of a plugin (RS2-12c)
+
+The host of a plugin writes a direct chat as `agent:<agent>:telegram:<account name>:direct:<user id>`, where somebody chose the name in its configuration; without one it is `default`. The Harness has the id of the bot in that place. Nothing in a store says which name is which bot, so such a card is not in the chat of its person until somebody says so. `<store base>/control/chat-accounts.json` holds the answer:
+
+```json
+{"schemaVersion":1,"accounts":[{"channel":"telegram","name":"default","botId":"123456","recordedAt":1796083200000}]}
+```
+
+**The request is translated, never the card.** Where recall opens a plugin's table (`imported`), `OriginFilter::open_imported` reads the file and gives the asking chat the names of its bot. A card under such a name is then from this chat if it is a direct chat with the same user id. Everything else in the check stays: a contradicting `origin`, a copy from another chat and a deletion record still hold it back. Two cards are never compared by such names, and no other path reads the file. Capture follows recall: what a card under an assigned name says already is not stored again.
+
+**It joins bots, never persons.** Telegram gives a user one id, which is the same for every bot and in a private chat also the id of the chat (<https://core.telegram.org/api/bots/ids>). The host writes that id into the key, so a wrong name can show a person at most what they themselves said to another bot. The bot may be a new one that the plugin never had. Two cases to know:
+
+- With `identityLinks` the host writes a chosen name in place of the user id. Such a chat is assigned to nobody. If somebody chose the id of one person as the name for several, the plugin kept them as one person, and so does this.
+- Only `session.dmScope: per-account-channel-peer` puts the account into every such key. At `main`, the default of the host, the key is `agent:<agent>:main`, which names neither bot nor person; only the chats of further accounts that no binding gives to an agent have the long form there. Cards without an account in their key stay back, and no assignment helps.
+
+**Nothing is guessed.** Without the file no name stands for anything. The file counts as a whole or not at all: if it is damaged, of another version, a link, not this user's or open to others (Unix), names another channel, holds something that is no name or no bot id, or has two entries for one name, the cards stay back and the log says `chat-accounts-unusable`. A bot may have several names. A name that is itself a number of up to 20 digits is read as the id of a bot and cannot be assigned.
+
+**The command** `plur1bus memory chat-account` writes it (`ops/chat_accounts.rs`; the CLI takes the locks of a restore, `plur1bus-engine chat-account` reads and writes).
+
+- `show` lists the names in the direct chats of the store with their cards, chats and bot. If the direct chats of the store name only one bot id, it is suggested; nobody assigns it but the person who runs the command.
+- `set --name <name> --bot <id>` and `clear [--name <name>]` show what would change. `--apply` does it, with the Core stopped. Only a name the store has can be set. `clear` without a name takes the file away, also a damaged one, and everything is as before.
+- It prints names, bot ids and numbers. The audit log holds numbers only.
+
+An import replaces the store with its `control/`, so the names have to be set again after it. A backup holds the file.
+
+**Other channels** are not covered. Signal writes the same two things, a name and a person, but a phone number can pass to another person. On Discord, Slack and Matrix the host names the user and the Harness the room, so the account is not the only difference.
 
 ### Fixed workspace keys (Z1 to Z3)
 
@@ -4176,7 +4228,7 @@ The process log gets one `engine.status.degraded` record per category and minute
 
 **Unfinished work that was begun under an earlier key** is not dropped as long as no entry says which key the agent keeps. It waits as during maintenance, and new turns go on. No attempt is counted, also not when the engine closes in the middle of one. After `workspace-key set` with that key the next start finishes it. If the agent is to keep the key of its directory, the earlier one has to be set first, because the command does not give up unfinished work (`captures-pending`); the message names it. The seven-day limit on retained text still applies.
 
-**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, `reembedding-state.json`, because a newer one could name a generation that was not copied, and `imported-deletions.json`, because a newer one could vouch for deletion records that are not in the copy. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
+**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, `reembedding-state.json`, because a newer one could name a generation that was not copied, and `imported-deletions.json`, because a newer one could vouch for deletion records that are not in the copy. For `chat-accounts.json` the place does not matter: it says nothing about the age of the data, and where an entry is missing the cards stay back. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
 
 To find a conflict the engine asks the Core for the directories of the other agents it knows, which are those the file names and those with a folder in the store or in one of its namespaces. It does so once per agent and version of the file and keeps only the good answer; if the Core does not answer, the request fails as for any other missing host answer. An agent that comes into the directory later is judged on its own request.
 
@@ -4216,6 +4268,36 @@ A key contains a path and often the name of a person. Messages, the JSON documen
 The Node engine knows one mood per directory, for all persons: `.emotional-state.json` and `.current-mood.txt`, without an owner. It does not see the files per person. It begins with what `.emotional-state.json` holds, also if this engine wrote it for an older identity, or anew, and overwrites it. Back in this engine every person goes on from their own file as it was before the change; the mood of the Node engine is taken for nobody. An older identity, whose mood lies in that one file, gets none until the file is moved away.
 
 **The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. `imported` opens only recall in direct chats. So do not give an agent the key of a plugin's workspace if it has to be served elsewhere too.
+
+### Taken over deletions
+
+An import takes over the tables of a plugin store and nothing beside them. What the plugin knows of forgotten and of private cards comes with `plur1bus import deletions` (`ops/import_deletions.rs`; for users: `docs/import.md` 10.8). Until then nobody can say whether a card in such a table was forgotten.
+
+**The proof** is `<store>/control/imported-deletions.json`, mode `0600`, no link, written last:
+
+```json
+{"schemaVersion":1,"at":1796169600000,"tables":["agent-alpha",".plur1bus-shared/workspaces/w-1f"],
+ "deletions":[{"agentId":"agent-alpha","rows":12}],"verdictLines":3}
+```
+
+- `tables`: the directories of the tables it speaks for, relative to the store, as in the flat layout. A table below `generations/<g>/` is the same table embedded anew: the part behind that counts.
+- `deletions`: for each agent, how many different `tombstoneId` the rows with `"adopted":1` in `_tombstones/<agent>.jsonl` have. There is always at least one: the move writes a row with `sourceOp: "import-receipt"` and the status `failed`, which hides nothing.
+- `verdictLines`: how many lines that are not empty `_sensitivity/verdicts.jsonl` has.
+
+**It holds** only if the file can be read, is this user's and open to nobody else (Unix), has this version, names the table, and at least as many rows and lines are there as it says. More is fine: records are only ever added. Otherwise the deletions of the table are not proved, and a reader that needs the proof refuses. Recall and `import verify` ask the same function (`store/imported_deletions.rs`). A proof that cannot be used is written anew by the next `import deletions --apply`.
+
+- *Backup and copy.* The records lie beside the store. Whoever copies only the store, or records from before the proof, has a proof without its rows, and it does not hold.
+- *Another import* replaces the store as a whole, and the proof goes with the old one. Taking an import back removes the store or brings the old one back with its own proof. The import for Hermes copies the whole directory, also a `control/` in it. A proof from there does not hold, because the rows it counts, at least the receipt, are not here.
+- *Later lines.* What the engine makes up for in a record is one more line of the same deletion. It keeps the mark and the id, so the number stays.
+- *Not noticed:* somebody replaces the directory of a single table by hand.
+
+**What is taken over.** The records beside the old store, and those inside it from when one of its directories was the store itself. The last committed record of each deletion goes in, unchanged but for the mark. In doubt it stays forgotten: an attempt without an end counts as committed. One that failed is left out, because its card was left there on purpose.
+
+- *Fingerprints.* 7.18.4 takes the fingerprint of the whole text of a group message, 7.29.3 leaves out the line with the speaker. If the card is still in a table, both are recorded. If not, a text with such a line is also compared without it.
+- *Workspaces and persons.* The plugin names both otherwise (`workspace:v1:`, `user:v1:`), and a fixed workspace key settles only one of them. A record with the mark therefore holds for every request of the same kind (private, workspace, person) to that agent, with a fixed key or without.
+- *Verdicts.* Only `personal` and `confidential` go in, and only where they are stricter than what is there. A level that cannot be read counts as `confidential`. A `banal` is left out; it would release nothing here anyway.
+
+**Limits.** If a card is gone from every table and 7.18.4 recorded it with its speaker, the same words without that line can become a card again. Old light dreams and other things the plugin made of a forgotten card are not looked for; native recall shows none of the plugin's dreams. Copies the plugin promoted into `KNOWLEDGE.md` do go, with the next recovery pass ("What was promoted from the card").
 
 ### A root is known by its ID
 

@@ -62,7 +62,7 @@ const ASKERS: [Asker; 4] = [
 ];
 /// Keys that name no direct chat of an asker, with the `origin` beside them. A plugin writes the last
 /// ones for the main session, for a named account and before it wrote keys.
-const ELSEWHERE: [(&str, &str); 9] = [
+const ELSEWHERE: [(&str, &str); 11] = [
     ("agent:agent:telegram:group:-100500", "group"),
     ("agent:agent:telegram:group:-100500:topic:5", "group"),
     ("agent:agent:discord:channel:900", "group"),
@@ -71,11 +71,22 @@ const ELSEWHERE: [(&str, &str); 9] = [
     ("agent:agent:telegram:100001:direct:7001", "group"),
     ("agent:agent:main", "dm"),
     ("agent:agent:telegram:default:direct:7001", "dm"),
+    // Under a name that stands for a bot in some tests: another person, and a name for a person.
+    ("agent:agent:telegram:main-bot:direct:7009", "dm"),
+    ("agent:agent:telegram:main-bot:direct:ann", "dm"),
     ("", "dm"),
     ("", "group"),
 ];
 
+/// The names a plugin gave the two bots.
+const NAMES: [(&str, &str); 2] = [("main-bot", "100001"), ("second_bot", "100002")];
+
 impl Asker {
+    /// The chat as a plugin wrote it, under the name of the bot.
+    fn named_key(self) -> String {
+        let (name, _) = NAMES.into_iter().find(|(_, bot)| *bot == self.bot).unwrap();
+        format!("agent:agent:telegram:{name}:direct:{}", self.peer)
+    }
     fn key(self) -> String {
         format!("agent:agent:telegram:{}:direct:{}", self.bot, self.peer)
     }
@@ -150,6 +161,8 @@ struct Setup {
     taken_over: Option<Vec<&'static str>>,
     /// Whether the tables have the columns of a plugin.
     plugin: bool,
+    /// `control/chat-accounts.json`; with it one card of each chat is under the name of its bot.
+    accounts: Option<Value>,
 }
 const SHARED: &str = "shared";
 fn imported() -> Setup {
@@ -158,6 +171,16 @@ fn imported() -> Setup {
         more: json!({}),
         taken_over: Some(vec!["current/agent", SHARED]),
         plugin: true,
+        accounts: None,
+    }
+}
+/// The same, with one card of each chat under the name of its bot, and what stands in the file about them.
+fn named(accounts: &[(&str, &str)]) -> Setup {
+    let entry = |(name, bot): &(&str, &str)| json!({"channel":"telegram","name":name,"botId":bot,"recordedAt":1});
+    let accounts = accounts.iter().map(entry).collect::<Vec<_>>();
+    Setup {
+        accounts: Some(json!({"schemaVersion":1,"accounts":accounts})),
+        ..imported()
     }
 }
 
@@ -212,7 +235,7 @@ impl World {
             workspace_identity: "",
             user_principal: "",
         };
-        let rows = rows(&root, width, only);
+        let rows = rows(&root, width, only, setup.accounts.is_some());
         if setup.plugin {
             plugin_7293::write_table(&base.join("current/agent"), &format, false, &rows);
             let copies = shared_rows(&root, width, only);
@@ -236,6 +259,9 @@ impl World {
             };
             let tables = tables.iter().map(name).collect::<Vec<_>>();
             record(&base, &tables);
+        }
+        if let Some(accounts) = &setup.accounts {
+            StateFile::store(&base.join("control/chat-accounts.json"), accounts).unwrap();
         }
         Self {
             scratch,
@@ -303,7 +329,7 @@ fn word(asker: usize, n: usize) -> String {
 }
 
 /// The agent's own table.
-fn rows(root: &Path, width: usize, only: Option<usize>) -> Vec<Row> {
+fn rows(root: &Path, width: usize, only: Option<usize>, named: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut number = 100;
     for (at_, asker) in ASKERS.iter().enumerate() {
@@ -314,6 +340,8 @@ fn rows(root: &Path, width: usize, only: Option<usize>) -> Vec<Row> {
             let (level, source) = [("", ""), ("confidential", "llm"), ("banal", "llm")][n];
             let key = if n == 0 {
                 format!("{}:thread:7", asker.key())
+            } else if n == 1 && named {
+                asker.named_key()
             } else {
                 asker.key()
             };
@@ -498,11 +526,12 @@ fn told(world: &World, asker: Asker, reranker: &str) -> (Value, Vec<(String, Val
 /// No difference between a store with the cards of others and one without them, and every own card is there.
 #[test]
 fn an_answer_is_the_one_without_the_cards_of_others() {
-    for reranker in ["off", "on"] {
+    let setups = [("ids", imported()), ("names", named(&NAMES))];
+    for ((kind, setup), reranker) in setups.iter().flat_map(|it| [(it, "off"), (it, "on")]) {
         for (at_, asker) in ASKERS.into_iter().enumerate() {
-            let case = format!("{asker:?} reranker {reranker}");
-            let everything = World::new(&imported(), None);
-            let own = World::new(&imported(), Some(at_));
+            let case = format!("{asker:?} {kind} reranker {reranker}");
+            let everything = World::new(setup, None);
+            let own = World::new(setup, Some(at_));
             let (with, without) = (
                 told(&everything, asker, reranker),
                 told(&own, asker, reranker),
@@ -632,11 +661,15 @@ fn the_read_lock_opens_for_one_entry_only() {
         json!({"mode":"active","recall":"imported"}),
     ];
     let user = json!({"origin":"user","background":false});
-    for weighting in settings {
+    // That a name stands for a bot opens nothing.
+    let cases = settings
+        .iter()
+        .flat_map(|it| [(it, imported()), (it, named(&NAMES))]);
+    for (weighting, setup) in cases {
         let world = World::new(
             &Setup {
                 weighting: weighting.clone(),
-                ..imported()
+                ..setup
             },
             None,
         );
@@ -931,3 +964,6 @@ fn the_configuration_takes_the_word_for_recall_only() {
         assert!(!valid(json!({other:"imported"})), "{other}");
     }
 }
+
+#[path = "engine_chat_accounts_tests.rs"]
+mod chat_accounts;

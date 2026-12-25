@@ -225,24 +225,30 @@ fn one_chat(own: &ChatKey, other: &ChatKey) -> bool {
 }
 
 /// Whether a card was certainly made in another chat than the one that asks, for storing a text
-/// (RS2-7d). An unknown chat never is another one. What is one chat, [`one_chat`] decides.
+/// (RS2-7d). An unknown chat never is another one. What is one chat, [`asked_from`] decides.
 pub(crate) fn elsewhere(row: &RowOrigin, request: &RequestChat) -> bool {
-    let asked = request.chat();
-    row.certain() && asked.is_known() && !one_chat(&row.chat, asked)
+    row.certain() && request.is_known() && !asked_from(&row.chat, request)
+}
+
+/// Whether the request is asked from the chat of a card: [`one_chat`], or the same direct chat under a
+/// name a person has said stands for this bot (RS2-12c). Two cards are never compared by such names.
+fn asked_from(card: &ChatKey, request: &RequestChat) -> bool {
+    one_chat(card, request.chat()) || request.is_named_in(card)
 }
 
 /// What a readable key says on its own (R2).
-fn by_key(own: &ChatKey, asked: &ChatKey) -> Relation {
+fn by_key(own: &ChatKey, request: &RequestChat) -> Relation {
+    let asked = request.chat();
     if own.kind() == ChatKind::Direct {
         // Whose chat it is cannot be told when either side has no account (R-RS2-g).
         if own.same_direct_peer(asked) && !(own.has_account() && asked.has_account()) {
             Relation::Unknown
-        } else if one_chat(own, asked) {
+        } else if asked_from(own, request) {
             Relation::SameChat
         } else {
             Relation::ForeignDirect
         }
-    } else if one_chat(own, asked) {
+    } else if asked_from(own, request) {
         Relation::SameChat
     } else if asked.kind() == ChatKind::Direct {
         Relation::GroupInDirect
@@ -272,7 +278,7 @@ pub fn relation(row: &RowOrigin, request: &RequestChat, owner: Option<&OwnerDire
     let asked = request.chat();
     let column = by_origin(row.origin, asked.kind());
     if row.chat.is_known() {
-        let key = by_key(&row.chat, asked);
+        let key = by_key(&row.chat, request);
         return if row.contradicts() {
             key.stricter(column).stricter(Relation::Unknown)
         } else if row.origin == OriginColumn::Unreadable {

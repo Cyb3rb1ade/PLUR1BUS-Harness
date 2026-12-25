@@ -232,6 +232,9 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
     it was).
   - `dream-diary`: `changed-entries-kept` (somebody changed the entry of a dream that is hidden now, so it stays in
     the diary), `entries-not-taken-out` (a diary could not be read or written; it is tried again every hour).
+  - `knowledge`: `changed-copies-kept` (somebody changed the copy of a forgotten card in a `KNOWLEDGE.md`, so it stays
+    there and can be read with the file tools), `copies-not-taken-out` (a file or the key file could not be read or
+    written, or a promotion was writing; the other files are done, and it is tried again every hour).
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
     written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and
@@ -239,6 +242,7 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `store-compaction`: a table is not being compacted.
   - `jobs`: `root-not-bound`, `session-start-incomplete`, `classify-completion-failed`.
   - `recall`: `imported-verdicts-unreadable` (imported cards stay in their chat),
+    `chat-accounts-unusable` (imported cards under an account name stay back),
     `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`,
     `patterns-not-checked` (the cards of a pattern could not be judged; that recall shows no pattern).
   - `memory`: `export-incomplete` (an agent export would miss cards that the origin check withholds, and
