@@ -136,6 +136,27 @@ pub(crate) fn exit_code(env: &Value) -> i32 {
         .unwrap_or(1)
 }
 
+/// What comes after an import that took over a memory store (docs/import.md 10.8). Without it the forgotten cards and
+/// the private ones are not known here, and nobody finds the cards of the plugin again.
+const AFTER_A_STORE: &str = "\n
+The memory store was taken over. Next, with the core stopped and in this order:
+  plur1bus import deletions --apply           what was forgotten, and what is private
+  plur1bus memory chat-account show           Telegram: the names in the store; then
+  plur1bus memory chat-account set --name <name> --bot <bot id> --apply
+  plur1bus config set engine.implementation rust --yes
+  plur1bus config set engine.recall.contextWeighting.recall imported --yes
+The last one lets people find the cards of their own direct chats again. plur1bus import verify says how far you are";
+
+/// The hint after an import that was carried out: `value` is the importer's report.
+fn next_steps(a: &ImportArgs, value: &Value) -> &'static str {
+    let stores = value["stores"].as_array().map_or(&[][..], Vec::as_slice);
+    if a.apply && stores.iter().any(|store| store["action"] == "taken-over") {
+        AFTER_A_STORE
+    } else {
+        ""
+    }
+}
+
 pub fn run(out: &Out, layout: &Layout, a: ImportArgs) {
     if let Some(flag) = verify::misplaced_flag(&a) {
         out.fail(
@@ -198,7 +219,7 @@ pub fn run(out: &Out, layout: &Layout, a: ImportArgs) {
         let schema = env["schema"].as_str().unwrap_or("import/1").to_string();
         let human = env["human"].as_str().unwrap_or_default().to_string();
         let value = env.get("value").cloned().unwrap_or_else(|| json!({}));
-        out.ok(&schema, &value, || human);
+        out.ok(&schema, &value, || human + next_steps(&a, &value));
         let exit = env["exit"].as_i64().map_or(0, |e| e as i32);
         if exit != 0 {
             crate::output::exit(exit);
@@ -305,6 +326,23 @@ mod tests {
             "/a=/b"
         ])
         .is_err());
+    }
+
+    /// Only an import that was carried out and took over a store has these steps before it.
+    #[test]
+    fn the_next_steps_follow_a_store_that_was_taken_over() {
+        let planned = args(&["plur1bus", "import", "hermes"]);
+        let applied = args(&["plur1bus", "import", "hermes", "--apply"]);
+        let taken = json!({ "stores": [{ "action": "skipped" }, { "action": "taken-over" }] });
+        let said = next_steps(&applied, &taken);
+        let at = |command: &str| said.find(command).unwrap_or_else(|| panic!("{command}"));
+        assert!(at("import deletions --apply") < at("memory chat-account set"));
+        assert!(at("memory chat-account set") < at("engine.implementation rust"));
+        assert!(at("engine.implementation rust") < at("contextWeighting.recall imported"));
+        assert_eq!(next_steps(&planned, &taken), "");
+        for none in [json!({}), json!({ "stores": [{ "action": "skipped" }] })] {
+            assert_eq!(next_steps(&applied, &none), "");
+        }
     }
 
     #[test]

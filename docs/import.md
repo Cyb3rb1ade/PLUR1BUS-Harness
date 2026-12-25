@@ -753,9 +753,9 @@ Per agent and shared pool it reports:
 - the grown form of a table: baseline columns that an older plugin version appended to it. The engine reads and writes such a table. Where `halfLifeDays` was appended, it holds whole days only: a fraction is rounded to the nearest day, at least 1, and the engine logs that once per table and process. A fraction for any other such column fails with `store-fractional-value` and changes nothing. A table that lacks columns the current plugin appends is refused; `import verify` then says to open the store once for writing with that plugin;
 - known and unknown columns. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`), unless `imported` opens it for direct chats.
 
-For the tree it reports the deletion records per agent and an inventory of the companion data that the import **does not take over**: tombstones, sensitivity verdicts, proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`.
+For the tree it reports the deletion records per agent and an inventory of the companion data that the import **does not take over**: tombstones and sensitivity verdicts (not in the readable output once `import deletions` took them over), proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`.
 
-For a store with plugin tables it also says whether the tombstones and the verdicts of the old store are taken over (10.8), as `deletionsTakenOver`: `yes`, `no`, or `incomplete` if they were once and not all of it is here now, with the tables nothing is said about.
+For a store with plugin tables it also says whether the tombstones and the verdicts of the old store are taken over (10.8), as `deletionsTakenOver`: `yes`, `no`, or `incomplete` if they were once and not all of it is here now, with the tables nothing is said about. The readable output then lists the commands with which people find the cards of their own direct chats again.
 
 `--report` compares the physical rows of each partition with those recorded by the import run, plus the memory cards the run imported. `report.json` records no active rows, so `--against <source store>` is needed to compare them, and **the active rows are what decides the acceptance**. A partition is a deviation when a count differs, when it is missing, was not taken over (`skipped`, `re-embedding-migration`), or is in the source but not in the report. Run the check right after the import: rows the harness writes later are counted as differences.
 
@@ -795,7 +795,7 @@ plur1bus config set engine.implementation rust
 plur1bus config set engine.recall.contextWeighting.recall imported
 ```
 
-The Node engine does not know the last setting and does not start with it. Each person then finds the cards of their own direct chat there again. Groups, `memory list`, `memory show` and the terminal do not show them. A backup holds all of it, but not the bot token, and the chat ids in `channels.telegram.allowlist` come back as placeholders: write them into `config.json` again before the first start. `tests/system/move-from-plugin.test.ts` goes this way from end to end.
+The Node engine does not know the last setting and does not start with it. Each person then finds the cards of their own direct chat there again. Groups, `memory list`, `memory show` and the terminal do not show them. After an import that took over a store, the CLI names these steps, and `import verify` names them again. `config set` refuses `imported` while the Node engine is chosen, and any value the engine does not know. A backup holds all of it, but no secrets: a restore on another computer says which to set again, first of all the bot token (`docs/ops/backup-restore.md`). `tests/system/move-from-plugin.test.ts` goes this way from end to end.
 
 `plur1bus import verify` says whether it was done. How the engine recognises it: `docs/engine-stores.md`, "Taken over deletions".
 
