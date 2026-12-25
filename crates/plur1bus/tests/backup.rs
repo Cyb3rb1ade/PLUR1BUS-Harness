@@ -1027,7 +1027,8 @@ fn a_restore_names_the_command_for_a_workspace_key_that_is_not_kept() {
             "{said}"
         );
     }
-    for (engine, mode) in [("node", "--yes"), ("rust", "--dry-run")] {
+    // The home has the Rust engine from before, so only the dry run keeps it from being asked.
+    for (engine, mode) in [("rust", "--dry-run"), ("node", "--yes")] {
         let (said, calls) = restored(engine, &good, mode);
         assert!(
             !said.contains("workspace-key") && calls.is_empty(),
