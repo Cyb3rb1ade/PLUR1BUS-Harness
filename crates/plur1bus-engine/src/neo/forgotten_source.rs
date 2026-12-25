@@ -224,14 +224,20 @@ impl ForgottenSources {
         let Some(workspaces) = root.filter(|_| !cards.is_empty()) else {
             return Ok(TakenOut::default());
         };
-        let mut dreams = Vec::new();
+        let (mut dreams, mut unread) = (Vec::new(), None);
         for entry in fs::read_dir(workspaces.path()).map_err(StoreError::from)? {
             let entry = entry.map_err(StoreError::from)?;
             if let (Ok(name), true) = (entry.file_name().into_string(), entry.path().is_dir()) {
-                dreams.append(&mut told(&workspaces.open_child(&name)?, cards, cancel)?);
+                let read = workspaces.open_child(&name).map_err(EngineError::from);
+                match read.and_then(|dir| told(&dir, cards, cancel)) {
+                    Ok(mut more) => dreams.append(&mut more),
+                    // The others do not wait for this one.
+                    Err(error) => unread = Some(error),
+                }
             }
         }
-        dream_diary::take_out(host, &dreams, cancel)
+        let done = dream_diary::take_out(host, &dreams, cancel)?;
+        unread.map_or(Ok(done), Err)
     }
 
     fn find(

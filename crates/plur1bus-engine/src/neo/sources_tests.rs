@@ -355,8 +355,8 @@ fn every_raw_read_of_the_journals_has_a_reason() {
         ("neo/episode_rebuild.rs", Some(3), EPISODES),
         (
             "neo/forgotten_dreams.rs",
-            Some(1),
-            "looks for the dreams that told of what is forgotten",
+            Some(2),
+            "looks for the dreams that told of what is forgotten, and for their diary entries",
         ),
         (
             "neo/forgotten_later.rs",

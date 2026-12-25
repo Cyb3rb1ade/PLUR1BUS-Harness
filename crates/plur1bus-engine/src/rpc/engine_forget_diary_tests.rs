@@ -219,8 +219,35 @@ fn only_a_deletion_that_is_done_takes_the_entry_out() {
     assert_eq!(pass(), []);
     assert_eq!(text(&path), before);
     fs::write(registry(world.root()), rows).unwrap();
-    assert_eq!(pass(), []);
+    // What a file manager leaves there is no diary.
+    let people = path.parent().unwrap().parent().unwrap();
+    fs::write(people.join(".DS_Store"), "x").unwrap();
+    // Dreams of another workspace that cannot be read do not keep this one waiting.
+    let elsewhere = world.root().join("db/_neo/workspaces/elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let damaged = elsewhere.join("dream-diary.jsonl");
+    fs::write(&damaged, "{\"id\":\n").unwrap();
+    let left = [("dream-diary", "entries-not-taken-out")];
+    assert_eq!(pass(), left);
     assert_eq!(text(&path), without(&before));
+    assert_eq!(pass(), left);
+    fs::remove_file(damaged).unwrap();
+    assert_eq!(pass(), []);
+    world.engine.close(None).unwrap();
+}
+
+/// The Node plugin also knew a diary named in small letters.
+#[test]
+fn a_diary_with_the_earlier_name_is_one_too() {
+    let world = world("Weichselspeicher", false);
+    world.dream_into(JobName::LightDream, false);
+    let path = world.diary(false);
+    let before = text(&path);
+    let earlier = path.with_file_name("dreams.md");
+    fs::rename(&path, path.with_file_name("between")).unwrap();
+    fs::rename(path.with_file_name("between"), &earlier).unwrap();
+    world.forget();
+    assert_eq!(text(&earlier), without(&before));
     world.engine.close(None).unwrap();
 }
 

@@ -249,7 +249,10 @@ fn diaries(
             Some(person) => vec![hash(person)],
             None => std::fs::read_dir(private.path())
                 .map_err(StoreError::from)?
-                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .flatten()
+                // Not what a file manager leaves there.
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .filter_map(|entry| entry.file_name().into_string().ok())
                 .collect(),
         };
         for person in people {
