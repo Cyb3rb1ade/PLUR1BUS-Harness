@@ -271,16 +271,15 @@ describe("M8 — backup and restore against a real core", () => {
   }, async () => {
     const h = home(), other = home(), later = home(), archive = join(h, "snap.tar.gz"), old = join(h, "old.tar.gz");
     const model = "provider/org/name:free", timezone = "Europe/Berlin", cron = "0 3 * * *";
-    // Whole: with a part of it the engine takes no card, because its defaults then differ between the two places of a review.
-    const review = { enabled: false, cron, timezone, delivery: "announce", session: "isolated", applyMode: "manual", status: "pending_setup" };
+    const review = { cron, timezone };
     const settings = {
       language: "de", timezone, captureChunkingMode: "geteilt", chatModels: { bernd: model },
       namespaces: { activeWriteNamespace: "garden", activeRecallNamespaces: ["garden"], legacyReadOnlyNamespaces: ["shed"] },
       recall: { scoreScale: "legacy", contextWeighting: { mode: "active" } }, neo: { mode: "augment" },
       emotion: { tier: "t1", t3: { model } }, llmRouter: { defaultModel: model, agentModels: { bernd: { merging: model } } },
       afterthought: { timezone }, styleDirective: { timezone }, dreaming: { frequency: cron, timezone },
-      morningReview: { ...review, writeReviewBundle: true }, eveningReview: review, personaVoice: { cron, timezone },
-      obsidianBridge: { morningReview: { ...review, writeReviewBundle: true }, eveningReview: review },
+      morningReview: review, eveningReview: review, personaVoice: { cron, timezone },
+      obsidianBridge: { morningReview: review, eveningReview: review },
       skillMiner: { cron, timezone, model }, criticalPush: { model }, captureChunkingJev: { model }, schicht15: { model },
       reranker: { model, fallbackModel: model, local: { model } },
     };
@@ -298,7 +297,9 @@ describe("M8 — backup and restore against a real core", () => {
       selectEngineIn(h);
       allowSlowRecall(h);
       const before = config(h);
-      before.engine = { ...before.engine, ...settings, duplicateThreshold: 1.01 };
+      const space = { revision: "v2", dtype: "float32", normalization: "l2", prefixScheme: '["query: ","passage: ","mean",512]' };
+      const local = { ...before.engine.embedding?.local, revision: "614241f622f53c4eeff9890bdc4f31cfecc418b3", queryPrefix: "query: ", passagePrefix: "passage: " };
+      before.engine = { ...before.engine, ...settings, duplicateThreshold: 1.01, embedding: { ...before.engine.embedding, ...space, local } };
       writeFileSync(join(h, "config.json"), JSON.stringify(before));
       core = await startCore(h);
       for (const f of FACTS) assert.equal(cli(h, ["memory", "add", "--agent", "bernd", "--session", "s1", f]).stored, 1);

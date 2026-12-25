@@ -17,6 +17,8 @@ const TIMEZONES: &[&[&str]] = &[
     &["obsidianBridge", "morningReview", "timezone"],
     &["obsidianBridge", "eveningReview", "timezone"],
 ];
+/// The reviews may be named at the top, where they once were, or in `obsidianBridge`, but not in two ways.
+pub(super) const REVIEWS: [&str; 2] = ["morningReview", "eveningReview"];
 const SECRETS: &[&[&str]] = &[
     &["embedding", "apiKey"],
     &["embedding", "fallback", "apiKey"],
@@ -95,7 +97,7 @@ pub fn normalize(raw: &Value) -> Result<Value, Vec<ConfigError>> {
 fn normalize_one(raw: &Value) -> Result<Value, ConfigError> {
     validate_node(raw, schema(), "")?;
     let mut normalized = raw.clone();
-    for review in ["morningReview", "eveningReview"] {
+    for review in REVIEWS {
         let Some(legacy) = raw.get(review) else {
             continue;
         };
