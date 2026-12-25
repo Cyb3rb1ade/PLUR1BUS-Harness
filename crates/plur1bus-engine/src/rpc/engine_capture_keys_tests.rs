@@ -206,6 +206,11 @@ fn a_waiting_capture_keeps_its_agent_from_getting_another_key() {
             .to_string(),
         )
         .unwrap();
+        if phase == "neo-plan" {
+            // The plan alone holds the command back, too.
+            fs::remove_dir_all(root.join("db/_capture-admissions")).unwrap();
+            assert_eq!(waiting(root), (0, 1));
+        }
         // The key is the directory of before; without it the agent has that of the home.
         let old = key_of(&root.join("workspace-agent"));
         write_keys(root, &[("agent", &old, &[])]);
