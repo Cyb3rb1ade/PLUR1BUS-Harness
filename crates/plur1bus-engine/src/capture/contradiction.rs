@@ -182,7 +182,7 @@ impl<'a> Detector<'a> {
         match response {
             Ok(response) => Ok(js_to_lower_case(js_trim(&response.text)).starts_with("yes")),
             Err(_) => {
-                log::warn!("capture-contradiction: model-unavailable count=1");
+                crate::rpc::diagnostics::degraded("capture", "contradiction-check-unavailable");
                 Ok(false)
             }
         }

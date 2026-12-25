@@ -504,29 +504,29 @@ fn check_with(
     (outcome, log)
 }
 
-/// The log line of a check, naming the agent as the pin does (FC:180,183,187) and nothing
-/// else: no path, no backend text (the reason is one of `timeout|backend|open|conflict`).
-fn message(agent: &str, log: &CompactionLog) -> (log::Level, String) {
+/// The fixed category a check's outcome is reported under; `None` for a lost race, which the
+/// next check settles. The reason is one of `timeout|backend|open|conflict`; anything else is
+/// not repeated.
+fn reported(log: &CompactionLog) -> Option<&'static str> {
     match log {
-        CompactionLog::ConflictRetry => (
-            log::Level::Debug,
-            format!("compaction: optimize for '{agent}' lost to concurrent writes, retrying at the next check"),
-        ),
-        CompactionLog::ConflictStreak(streak) => (
-            log::Level::Warn,
-            format!("compaction: optimize for '{agent}' has lost to concurrent writes {streak} checks in a row, table may not be compacting"),
-        ),
-        CompactionLog::Failed(reason) => (
-            log::Level::Warn,
-            format!("compaction: optimize failed for '{agent}': {reason}"),
-        ),
+        CompactionLog::ConflictRetry => None,
+        CompactionLog::ConflictStreak(_) => Some("conflict-streak"),
+        CompactionLog::Failed(reason) => Some(match reason.as_str() {
+            "timeout" => "timeout",
+            "backend" => "backend",
+            "open" => "open",
+            "conflict" => "conflict",
+            _ => "other",
+        }),
     }
 }
 
 fn emit(agent: &str, log: Option<CompactionLog>) {
     if let Some(log) = log {
-        let (level, text) = message(agent, &log);
-        log::log!(level, "{text}");
+        match reported(&log) {
+            Some(reason) => crate::rpc::diagnostics::degraded("store-compaction", reason),
+            None => log::debug!("compaction: optimize for '{agent}' lost to concurrent writes, retrying at the next check"),
+        }
     }
 }
 
@@ -1203,17 +1203,15 @@ mod tests {
     }
 
     #[test]
-    fn log_lines_name_the_agent_and_nothing_else() {
+    fn a_check_is_reported_under_a_fixed_reason_only() {
         let cases = [
-            (CompactionLog::ConflictRetry, log::Level::Debug),
-            (CompactionLog::ConflictStreak(5), log::Level::Warn),
-            (CompactionLog::Failed("timeout".into()), log::Level::Warn),
+            (CompactionLog::ConflictRetry, None),
+            (CompactionLog::ConflictStreak(5), Some("conflict-streak")),
+            (CompactionLog::Failed("timeout".into()), Some("timeout")),
+            (CompactionLog::Failed("/a/path: text".into()), Some("other")),
         ];
-        for (entry, level) in cases {
-            let (actual, text) = message("agent-7", &entry);
-            assert_eq!(actual, level);
-            assert!(text.contains("'agent-7'"), "{text}");
-            assert!(!text.contains('/'), "{text}");
+        for (entry, reason) in cases {
+            assert_eq!(reported(&entry), reason);
         }
     }
 }

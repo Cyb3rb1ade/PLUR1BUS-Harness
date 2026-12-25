@@ -234,7 +234,7 @@ impl EpisodeStore {
             return match self.journal.discard_expired_plans(plans, budget) {
                 Ok((removed, left)) => {
                     if removed > 0 {
-                        log::warn!("neo: {removed} prepared plan files closed (recovery-expired)");
+                        crate::rpc::diagnostics::degraded("neo-plans", "recovery-expired");
                     }
                     if left {
                         // What is left is not past the bound; it waits for its own recovery.
@@ -252,10 +252,7 @@ impl EpisodeStore {
             Ok(PlanOutcome::Recovered) => true,
             Ok(PlanOutcome::Deferred) | Err(_) => false,
             Ok(PlanOutcome::Closed(reason)) => {
-                log::warn!(
-                    "neo: {} prepared plan files closed ({reason})",
-                    plans.files.len()
-                );
+                crate::rpc::diagnostics::degraded("neo-plans", reason);
                 match self.journal.discard_plans(plans, budget) {
                     Ok(()) => {
                         let _ = self.journal.note_plan_attempt(plans, 0);

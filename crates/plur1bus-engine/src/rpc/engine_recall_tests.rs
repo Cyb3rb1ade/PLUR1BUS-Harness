@@ -2126,5 +2126,157 @@ fn ue9_snapshot_and_restore_keep_all_plugin_values_and_the_read_lock() {
     assert_eq!(plugin_values(&table), before);
 }
 
+const PERSONA_FILE: &str = "# Voice\n\nA line outside the block.\n\n<!-- persona:begin -->\n<!-- managed -->\n- trocken und knapp.\n<!-- persona:seed-end -->\n- gelernte Wendung aus dem Direktchat;\n<!-- persona:end -->\n";
+const PERSONA_ALL: &str = "Deine Grundstimme (befolge sie, ohne sie zu benennen): trocken und knapp; gelernte Wendung aus dem Direktchat.";
+const PERSONA_SEED: &str =
+    "Deine Grundstimme (befolge sie, ohne sie zu benennen): trocken und knapp.";
+
+fn prompt_text(result: &Value) -> String {
+    result["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn in_chat(root: &Path, kind: &str) -> Value {
+    let mut params = params("synthetic project archive", "user");
+    params["query"]["principal"]["chat"]["kind"] = json!(kind);
+    // Only a proved principal has a chat kind at all.
+    params["query"]["principal"]["trust"] = json!("proved");
+    params["query"]["principal"]["channel"] = json!("telegram");
+    // A proved workspace claim has to name the host's own binding.
+    params["query"]["principal"]["workspace"] = json!(format!(
+        "workspace-dir:v1:{}",
+        root.join("workspace").display()
+    ));
+    params
+}
+
+#[test]
+fn recall_carries_the_workspace_persona_block_in_every_chat() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = ProcessEngine::new(host(root, false), Some(Seam::FlatEmbedder)).unwrap();
+    seeded(root, &engine);
+    fs::write(root.join("workspace/persona-voice.md"), PERSONA_FILE).unwrap();
+
+    let direct = prompt_text(&recall(&engine, &in_chat(root, "direct")));
+    assert!(direct.contains(PERSONA_ALL), "{direct}");
+    assert!(!direct.contains("outside the block"), "{direct}");
+    // Learned lines may come from private chats and stay there.
+    let group = prompt_text(&recall(&engine, &in_chat(root, "group")));
+    assert!(group.contains(PERSONA_SEED), "{group}");
+    assert!(!group.contains("gelernte Wendung"), "{group}");
+}
+
+#[test]
+fn the_workspace_persona_stands_before_the_learned_profile() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let host = host(root, false);
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    seeded(root, &engine);
+    fs::write(root.join("workspace/persona-voice.md"), PERSONA_FILE).unwrap();
+    let mut params = in_chat(root, "direct");
+    params["query"]["principal"]["user"] =
+        json!(crate::context::harness_user_principal("persona-owner"));
+    let context = crate::context::RequestContext::build(
+        &serde_json::from_value(params["query"]["principal"].clone()).unwrap(),
+        &serde_json::from_value(params["query"]["agent"].clone()).unwrap(),
+        host.as_ref(),
+    )
+    .unwrap();
+    let profile = root
+        .join("db/_reflection")
+        .join(crate::recall::knowledge::private_key(&context).unwrap());
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(
+        profile.join("persona-voice.json"),
+        r#"{"seed":["- knappe Antworten"],"learned":[]}"#,
+    )
+    .unwrap();
+
+    let text = prompt_text(&recall(&engine, &params));
+    let expected = format!("{PERSONA_ALL}\n\nStimm-Profil:\n- knappe Antworten");
+    assert!(text.contains(&expected), "{text}");
+}
+
+#[test]
+fn the_persona_directive_is_cut_and_split_like_node() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let extra = json!({"personaVoice":{"maxDirectiveChars":200}});
+    let engine = ProcessEngine::new(host_with(root, &extra), Some(Seam::FlatEmbedder)).unwrap();
+    seeded(root, &engine);
+    let path = root.join("workspace/persona-voice.md");
+
+    // A block from before the seed marker: the first three bullets are the seed.
+    fs::write(
+        &path,
+        "<!-- persona:begin -->\n- eins\n- zwei .;\n- drei\n- vier\n<!-- persona:end -->\n",
+    )
+    .unwrap();
+    let group = prompt_text(&recall(&engine, &in_chat(root, "group")));
+    assert!(
+        group.contains("ohne sie zu benennen): eins; zwei; drei."),
+        "{group}"
+    );
+
+    let long = "wort ".repeat(60);
+    fs::write(
+        &path,
+        format!("<!-- persona:begin -->\n- {long}\n<!-- persona:end -->\n"),
+    )
+    .unwrap();
+    // `loadPersonaDirective(dir, {maxChars: 200})` of the pinned plugin.
+    let expected = format!(
+        "Deine Grundstimme (befolge sie, ohne sie zu benennen): {}wort…",
+        "wort ".repeat(28)
+    );
+    let direct = prompt_text(&recall(&engine, &in_chat(root, "direct")));
+    assert!(direct.contains(&expected), "{direct}");
+}
+
+#[test]
+fn a_disabled_or_unusable_persona_file_leaves_recall_as_it_was() {
+    let cases: &[&str] = &["disabled", "oversize", "directory", "unclosed", "link"];
+    for case in cases {
+        if *case == "link" && !cfg!(unix) {
+            continue;
+        }
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = scratch.path();
+        let extra = json!({"personaVoice":{"enabled":*case != "disabled"}});
+        let engine = ProcessEngine::new(host_with(root, &extra), Some(Seam::FlatEmbedder)).unwrap();
+        let (_, row) = seeded(root, &engine);
+        let path = root.join("workspace/persona-voice.md");
+        match *case {
+            "disabled" => fs::write(&path, PERSONA_FILE).unwrap(),
+            "oversize" => {
+                let padding = " ".repeat(129 * 1024);
+                fs::write(&path, format!("{PERSONA_FILE}{padding}")).unwrap();
+            }
+            "directory" => fs::create_dir(&path).unwrap(),
+            "unclosed" => fs::write(&path, "<!-- persona:begin -->\n- offen\n").unwrap(),
+            _ => {
+                let elsewhere = root.join("elsewhere.md");
+                fs::write(&elsewhere, PERSONA_FILE).unwrap();
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+            }
+        }
+
+        let result = recall(&engine, &in_chat(root, "direct"));
+        let text = prompt_text(&result);
+        assert!(!text.contains("Grundstimme"), "{case}: {text}");
+        assert!(text.contains(&row.id), "{case}: {text}");
+        assert_eq!(result["degraded"], Value::Null, "{case}: {result}");
+    }
+}
+
 #[path = "engine_origin_tests.rs"]
 mod rs2_3;
