@@ -4159,7 +4159,7 @@ The host of a plugin writes a direct chat as `agent:<agent>:telegram:<account na
 **It joins bots, never persons.** Telegram gives a user one id, which is the same for every bot and in a private chat also the id of the chat (<https://core.telegram.org/api/bots/ids>). The host writes that id into the key, so a wrong name can show a person at most what they themselves said to another bot. The bot may be a new one that the plugin never had. Two cases to know:
 
 - With `identityLinks` the host writes a chosen name in place of the user id. Such a chat is assigned to nobody. If somebody chose the id of one person as the name for several, the plugin kept them as one person, and so does this.
-- With `session.dmScope` at `main`, the default of the host, direct chats have the key `agent:<agent>:main`, which names neither bot nor person. Those cards stay back, and no assignment helps.
+- Only `session.dmScope: per-account-channel-peer` puts the account into every such key. At `main`, the default of the host, the key is `agent:<agent>:main`, which names neither bot nor person; only the chats of further accounts that no binding gives to an agent have the long form there. Cards without an account in their key stay back, and no assignment helps.
 
 **Nothing is guessed.** Without the file no name stands for anything. The file counts as a whole or not at all: if it is damaged, of another version, a link, not this user's or open to others (Unix), names another channel, holds something that is no name or no bot id, or has two entries for one name, the cards stay back and the log says `chat-accounts-unusable`. A bot may have several names. A name that is itself a number of up to 20 digits is read as the id of a bot and cannot be assigned.
 
