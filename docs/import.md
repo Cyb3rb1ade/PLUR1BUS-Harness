@@ -784,7 +784,18 @@ The import takes over the tables. What was forgotten, and which cards were judge
 - Another import replaces the store, so run the command again after it.
 - Copies of forgotten cards that the plugin wrote into `memory/KNOWLEDGE.md` of the workspace are taken out soon after the next start, as long as nobody changed them.
 
-The whole order: `import`, `import deletions --apply`, `memory chat-account set` for Telegram (2.4), then `recall.contextWeighting.recall: "imported"`. A backup holds all of it.
+The whole order, with the Core stopped:
+
+```bash
+plur1bus import openclaw --source <plugin home> --apply
+plur1bus import deletions --apply
+plur1bus memory chat-account show                                        # Telegram: the names in the store
+plur1bus memory chat-account set --name <name> --bot <bot id> --apply    # 2.4 says why
+plur1bus config set engine.implementation rust
+plur1bus config set engine.recall.contextWeighting.recall imported
+```
+
+The Node engine does not know the last setting and does not start with it. Each person then finds the cards of their own direct chat there again. Groups, `memory list`, `memory show` and the terminal do not show them. A backup holds all of it, but not the bot token, and the chat ids in `channels.telegram.allowlist` come back as placeholders: write them into `config.json` again before the first start. `tests/system/move-from-plugin.test.ts` goes this way from end to end.
 
 `plur1bus import verify` says whether it was done. How the engine recognises it: `docs/engine-stores.md`, "Taken over deletions".
 

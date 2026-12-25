@@ -1064,6 +1064,12 @@ jobs:
         if: matrix.engine == 'rust'
         run: node --experimental-strip-types --conditions=source --test --test-timeout=120000 tests/system/rust-job-ownership.test.ts tests/system/move-node-to-rust.test.ts tests/system/rust-dream-promotion.test.ts
         env: { PLUR1BUS_BIN: target/release/plur1bus, PLUR1BUS_TOOLS_BIN: target/release/plur1bus-tools }
+      # The commands of docs/import.md 10.8 in their order, then two people of one agent in their direct chats.
+      - name: Move from the plugin with the Rust engine
+        if: matrix.engine == 'rust'
+        run: node --experimental-strip-types --conditions=source --test --test-timeout=110000 tests/system/move-from-plugin.test.ts
+        timeout-minutes: 2
+        env: { PLUR1BUS_BIN: target/release/plur1bus, PLUR1BUS_CI_RECALL_HARD_MS: "3000" }
       # The archive of a real core, restored into the same home and into an empty one elsewhere.
       - name: Backup and restore with the Rust engine
         if: matrix.engine == 'rust'
