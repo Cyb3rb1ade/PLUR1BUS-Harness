@@ -2231,8 +2231,8 @@ workspace is open to the file tools of every chat.
   can name another directory, which is left alone. `knowledge-cache.json` has the text too and is dropped.
 - **When.** `forget` does it after its `committed` line, for one second at most, under the locks of a
   promotion, and stands whatever comes of it. The recovery pass does what is left (`copies-not-taken-out`),
-  also with Neo switched off: for deletions from before, for those a restore added, and for a file that came
-  back. It looks again once the registry or one of the files changed.
+  also with Neo switched off: for deletions from before, for those a restore or `import deletions` added, and
+  for a file that came back. It looks again once the registry or one of the files changed.
 - **A file that cannot be read** keeps no other copy back. While it is, or while `control/workspace-keys.json`
   is damaged and nothing may be changed, the pass reports it every hour, but it only looks whether that was
   put right. Then it searches again.
@@ -4228,7 +4228,7 @@ The process log gets one `engine.status.degraded` record per category and minute
 
 **Unfinished work that was begun under an earlier key** is not dropped as long as no entry says which key the agent keeps. It waits as during maintenance, and new turns go on. No attempt is counted, also not when the engine closes in the middle of one. After `workspace-key set` with that key the next start finishes it. If the agent is to keep the key of its directory, the earlier one has to be set first, because the command does not give up unfinished work (`captures-pending`); the message names it. The seven-day limit on retained text still applies.
 
-**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, `reembedding-state.json`, because a newer one could name a generation that was not copied, and `imported-deletions.json`, because a newer one could vouch for deletion records that are not in the copy. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
+**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, `reembedding-state.json`, because a newer one could name a generation that was not copied, and `imported-deletions.json`, because a newer one could vouch for deletion records that are not in the copy. For `chat-accounts.json` the place does not matter: it says nothing about the age of the data, and where an entry is missing the cards stay back. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
 
 To find a conflict the engine asks the Core for the directories of the other agents it knows, which are those the file names and those with a folder in the store or in one of its namespaces. It does so once per agent and version of the file and keeps only the good answer; if the Core does not answer, the request fails as for any other missing host answer. An agent that comes into the directory later is judged on its own request.
 
@@ -4274,7 +4274,7 @@ An import takes over the tables of a plugin store and nothing beside them. What 
 - `deletions`: for each agent, how many different `tombstoneId` the rows with `"adopted":1` in `_tombstones/<agent>.jsonl` have. There is always at least one: the move writes a row with `sourceOp: "import-receipt"` and the status `failed`, which hides nothing.
 - `verdictLines`: how many lines that are not empty `_sensitivity/verdicts.jsonl` has.
 
-**It holds** only if the file can be read, has this version, names the table, and at least as many rows and lines are there as it says. More is fine: records are only ever added. Otherwise the deletions of the table are not proved, and a reader that needs the proof refuses.
+**It holds** only if the file can be read, is this user's and open to nobody else (Unix), has this version, names the table, and at least as many rows and lines are there as it says. More is fine: records are only ever added. Otherwise the deletions of the table are not proved, and a reader that needs the proof refuses. Recall and `import verify` ask the same function (`store/imported_deletions.rs`). A proof that cannot be used is written anew by the next `import deletions --apply`.
 
 - *Backup and copy.* The records lie beside the store. Whoever copies only the store, or records from before the proof, has a proof without its rows, and it does not hold.
 - *Another import* replaces the store as a whole, and the proof goes with the old one. Taking an import back removes the store or brings the old one back with its own proof. The import for Hermes copies the whole directory, also a `control/` in it. A proof from there does not hold, because the rows it counts, at least the receipt, are not here.
@@ -4287,7 +4287,7 @@ An import takes over the tables of a plugin store and nothing beside them. What 
 - *Workspaces and persons.* The plugin names both otherwise (`workspace:v1:`, `user:v1:`), and a fixed workspace key settles only one of them. A record with the mark therefore holds for every request of the same kind (private, workspace, person) to that agent, with a fixed key or without.
 - *Verdicts.* Only `personal` and `confidential` go in, and only where they are stricter than what is there. A level that cannot be read counts as `confidential`. A `banal` is left out; it would release nothing here anyway.
 
-**Limits.** If a card is gone from every table and 7.18.4 recorded it with its speaker, the same words without that line can become a card again. Old light dreams and other things the plugin made of a forgotten card are not looked for; native recall shows none of the plugin's dreams.
+**Limits.** If a card is gone from every table and 7.18.4 recorded it with its speaker, the same words without that line can become a card again. Old light dreams and other things the plugin made of a forgotten card are not looked for; native recall shows none of the plugin's dreams. Copies the plugin promoted into `KNOWLEDGE.md` do go, with the next recovery pass ("What was promoted from the card").
 
 ### A root is known by its ID
 

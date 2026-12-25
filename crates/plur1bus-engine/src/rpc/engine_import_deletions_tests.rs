@@ -621,3 +621,6 @@ fn a_link_in_the_source_is_refused() {
     }
     assert_eq!(world.state(), "no");
 }
+
+#[path = "engine_whole_move_tests.rs"]
+mod whole_move;

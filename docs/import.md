@@ -782,6 +782,9 @@ The import takes over the tables. What was forgotten, and which cards were judge
 - In doubt a card stays forgotten: a deletion that was cut off in the plugin counts. A verdict that would release a card is left out.
 - If lines of the old store cannot be read, `--apply` refuses and says how many, because each may name something forgotten. Repair them there, or leave them out with `--skip-unreadable`.
 - Another import replaces the store, so run the command again after it.
+- Copies of forgotten cards that the plugin wrote into `memory/KNOWLEDGE.md` of the workspace are taken out soon after the next start, as long as nobody changed them.
+
+The whole order: `import`, `import deletions --apply`, `memory chat-account set` for Telegram (2.4), then `recall.contextWeighting.recall: "imported"`. A backup holds all of it.
 
 `plur1bus import verify` says whether it was done. How the engine recognises it: `docs/engine-stores.md`, "Taken over deletions".
 
