@@ -217,6 +217,8 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   Memory > Curation was being written, nothing was recorded in the Neo journals of that workspace any more. The decision
   is now finished at the next start or with the next message. If that is not possible any more, for instance because the
   message was forgotten, it is given up and the audit says so.
+- `1staid check` has a new last row `memory.neo` (Rust engine): whether the Neo journals and the open captures know
+  their store, and whether a decision was cut off or given up.
 - `backup create` no longer fails now and then with `unsafe-path` while the Core is at work. The write lock of a Neo
   workspace is left out of backups, and out of the restore of older ones.
 - `daemon stop` no longer answers "not running" for a supervisor that does not answer. It asks again until the stop

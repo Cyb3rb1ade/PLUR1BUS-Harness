@@ -21,7 +21,8 @@ pub(super) const MAX_RECORD: usize = 1024 * 1024;
 pub(super) const TARGETS: [&str; 2] = ["behavior-cards.jsonl", "memory-candidates.jsonl"];
 const AUDIT: &str = "destructive-ops.jsonl";
 const QUEUE: &str = "embedding-queue.jsonl";
-/// Beside the journals: decisions that were given up when their audit could not be reached.
+/// Beside the journals: the decisions that were given up. Their audit lies in the workspace of
+/// the caller, which cannot always be reached.
 const WITHDRAWN: &str = "withdrawn-revisions.jsonl";
 fn hash(bytes: &[u8]) -> Json {
     text(&format!("{:x}", Sha256::digest(bytes)))
@@ -327,8 +328,9 @@ pub(super) fn indices(
 
 /// Give up a prepared revision. Whatever it already wrote stays, and the audit says what is
 /// true: a decision that was entered and never carried out gets a second entry that withdraws
-/// it, one that was carried out keeps its entry or gets it now. Without `audit`, which lies in
-/// the workspace of the caller, a note beside the journals says it. Can be done again.
+/// it, one that was carried out keeps its entry or gets it now. A note beside the journals says
+/// it, too: without `audit`, which lies in the workspace of the caller, nothing else does. Can
+/// be done again.
 pub(super) fn withdraw(
     dir: &TrustedDirectory,
     audit: Option<&TrustedDirectory>,
@@ -375,14 +377,18 @@ pub(super) fn withdraw(
                 audit.append_jsonl_durable(AUDIT, &withdrawn(entry)?, MAX_RECORD)?;
             }
         }
-        _ if !revised && missing(dir, WITHDRAWN)? => {
-            let note = withdrawn(&object(vec![("operationId", operation.clone())]))?;
-            dir.append_jsonl_durable(WITHDRAWN, &note, MAX_RECORD)?;
-        }
         _ => {}
+    }
+    if !revised && missing(dir, WITHDRAWN)? {
+        let note = withdrawn(&object(vec![("operationId", operation.clone())]))?;
+        dir.append_jsonl_durable(WITHDRAWN, &note, MAX_RECORD)?;
     }
     dir.remove_file(STATE)?;
     Ok(())
+}
+/// The notes about decisions that were given up. Only looks.
+pub(super) fn withdrawn(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Vec<Json>, EngineError> {
+    journal_io::rows(dir, WITHDRAWN, cancel)
 }
 /// The complete rows of a journal. A torn last line, which its writer never finished, goes.
 fn whole_rows(

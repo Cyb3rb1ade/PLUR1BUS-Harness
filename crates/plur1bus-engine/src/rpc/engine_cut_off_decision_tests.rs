@@ -36,6 +36,18 @@ fn cut_off(world: &World, stage: &'static str, text: &str) -> String {
 fn state_file(root: &Path) -> PathBuf {
     journal(root, "native-revision-state.json")
 }
+/// What `1staid check` hears after `days`: the decisions that are open, and those given up.
+fn told(world: &World, days: i64) -> (u64, u64) {
+    let base = world.root().join("db");
+    let now = world.host.now_ms() + days * 24 * HOUR;
+    let state = crate::neo::check::check(&base, &base.join("_neo"), now).unwrap();
+    assert_eq!(
+        (&state["root"], &state["captures"]),
+        (&Value::Null, &Value::Null)
+    );
+    let count = |key: &str| state[key].as_u64().unwrap();
+    (count("cutOff"), count("givenUp"))
+}
 fn open_decision(root: &Path) -> bool {
     fs::read(state_file(root)).is_ok_and(|state| {
         let state: Value = serde_json::from_slice(&state).unwrap();
@@ -202,8 +214,13 @@ fn a_decision_about_a_message_forgotten_since_is_given_up() {
     let before = revisions(world.root(), &id);
     world.forget();
     world.stop();
+    assert_eq!(told(&world, 0), (1, 0));
     world.restart_only();
     assert!(!open_decision(world.root()));
+    // It is told for a week.
+    assert_eq!(told(&world, 0), (0, 1));
+    assert_eq!(told(&world, 7), (0, 1));
+    assert_eq!(told(&world, 8), (0, 0));
     assert!(listed(&world, &id).is_none());
     assert_eq!(revisions(world.root(), &id), before);
     let said = audit(world.root(), &id);

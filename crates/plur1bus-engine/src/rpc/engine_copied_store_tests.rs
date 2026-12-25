@@ -363,9 +363,23 @@ fn captures_wait_for_the_lost_id_of_their_open_records() {
     let id = picture.join("_capture-admissions/root-id.json");
     let saved = fs::read(&id).unwrap();
     fs::remove_file(&id).unwrap();
+    let base = world.root().join("db");
+    let state = || crate::neo::check::check(&base, &base.join("_neo"), 0).unwrap();
+    assert_eq!(
+        (&state()["root"], &state()["captures"]),
+        (&Value::Null, &Value::Null)
+    );
     put_back(&mut world, &picture);
     assert_eq!(open_captures(world.root()), 1, "it waits");
     world.engine.close(None).unwrap();
+    // The check says it from the files alone, and changes nothing.
+    assert_eq!(state()["captures"], "root-id-missing");
+    let neo = base.join("_neo/root-id.json");
+    let whole = fs::read(&neo).unwrap();
+    fs::write(&neo, b"{").unwrap();
+    assert_eq!(state()["root"], "root-id-damaged");
+    fs::write(&neo, whole).unwrap();
+    assert_eq!(state()["root"], Value::Null);
     let id = world.root().join("db/_capture-admissions/root-id.json");
     assert!(!id.exists());
     fs::write(&id, saved).unwrap();

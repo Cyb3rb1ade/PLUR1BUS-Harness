@@ -981,6 +981,11 @@ fn retains(root: &TrustedDirectory, scope: &str) -> Result<bool, StoreError> {
     }
     Ok(false)
 }
+/// Why the open captures below the store base are refused, if they are ([`root_id::fault`]).
+pub(crate) fn admission_fault(base: &TrustedDirectory) -> Option<&'static str> {
+    let root = optional(base.open_child(ROOT)).ok()??;
+    root_id::fault(&root, &RecordFiles)
+}
 /// How many unfinished captures of each agent the store at `base` retains, and how many files nobody
 /// can read. Looks only: unlike [`Admissions::inventory`] it removes nothing.
 pub(crate) fn retained_by_agent(base: &Path) -> Result<(BTreeMap<String, u64>, u64), EngineError> {
