@@ -550,8 +550,7 @@ impl CaptureJournal {
     }
     /// The age bound also holds for plans that wait for their place.
     fn expire_waiting(directory: &TrustedDirectory, now: i64) -> Result<usize, StoreError> {
-        let Some(waiting) = optional(directory.open_child(crate::neo::root_adoption::WAITING))?
-        else {
+        let Some(waiting) = optional(directory.open_child(root_adoption::WAITING))? else {
             return Ok(0);
         };
         let mut removed = 0;

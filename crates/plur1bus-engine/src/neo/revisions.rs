@@ -3,7 +3,7 @@
 //! confirmation, or ProcessEngine/Core activation is inferred by constructing this native adapter.
 use super::{
     capture_journal::CaptureJournal,
-    derived_fields::{bool_field, field, set, str_field, text},
+    derived_fields::{bool_field, field, set, text},
     revision_io as io, revision_plan as plan,
 };
 use crate::{

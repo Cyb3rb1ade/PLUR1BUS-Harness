@@ -209,7 +209,9 @@ fn admission_files(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
     {
-        if entry.file_name().to_string_lossy().starts_with('.') {
+        let name = entry.file_name();
+        // The ID of the root is no record.
+        if name.to_string_lossy().starts_with('.') || name == "root-id.json" {
             continue;
         }
         if entry.path().is_dir() {

@@ -398,9 +398,6 @@ fn object(fields: Vec<(&str, Json)>) -> Json {
             .collect(),
     )
 }
-fn text(v: &str) -> Json {
-    Json::String(JsString::from(v))
-}
 fn num(v: u64) -> Json {
     Json::Number(v.to_string())
 }

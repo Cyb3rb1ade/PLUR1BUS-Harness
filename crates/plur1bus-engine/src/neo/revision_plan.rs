@@ -4,6 +4,7 @@ use super::{
     derived_fields::{field, object, str_field, text, validate_object},
     journal_io,
     merged_order::{self, truthy},
+    ownership::Ownership,
     revision_io as io,
     revisions::{Action, RevisionRequest, RevisionResult},
     status,

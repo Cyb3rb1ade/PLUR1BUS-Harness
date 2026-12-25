@@ -72,7 +72,7 @@ pub(super) enum TopLevel {
     Leases,
     /// An owner scope's directory.
     Scope,
-    /// The ID of the root.
+    /// The ID of the root, or the lease of whoever gives it one.
     Id,
     /// A file of an earlier branch format: removed without migration.
     Earlier,
@@ -84,7 +84,7 @@ pub(super) fn classify(name: &str, directory: bool) -> TopLevel {
         TopLevel::Leases
     } else if directory && hex(name, 16) {
         TopLevel::Scope
-    } else if !directory && name == root_id::FILE {
+    } else if !directory && [root_id::FILE, root_id::LEASE_FILE].contains(&name) {
         TopLevel::Id
     } else if !directory && earlier_format(name) {
         TopLevel::Earlier
@@ -584,6 +584,9 @@ impl Admissions {
         let Some(root) = self.root()? else {
             return Ok(inventory);
         };
+        // Records from before the root had an ID get it before anyone reads them, once. A
+        // refusal is reported and leaves the records waiting.
+        let _ = self.root_id.peek(&root, &RecordFiles);
         let mut removed = false;
         for entry in std::fs::read_dir(root.path()).map_err(StoreError::from)? {
             cancel.check()?;
@@ -719,10 +722,7 @@ impl Admissions {
         let locks = root.create_child(LEASES)?;
         let _lease = kernel_lock::acquire(&locks, scope, cancel, &mut || {})?;
         let mut budget = MAX_BYTES;
-        if self
-            .structural(&dir, scope, name, cancel, &mut budget)
-            .is_ok()
-        {
+        if structural(&dir, scope, name, cancel, &mut budget).is_ok() {
             return Ok(());
         }
         cancel.check()?;

@@ -1,8 +1,9 @@
 //! Bounded C4 publication: exact pre-append fingerprints, durable appends and index refresh.
 use super::{
-    derived_fields::{field, object, str_field, text, validate_object},
+    derived_fields::{field, object, text, validate_object},
     journal_io,
     merged::{optional, Layout},
+    ownership::Ownership,
     revision_plan,
 };
 use crate::{

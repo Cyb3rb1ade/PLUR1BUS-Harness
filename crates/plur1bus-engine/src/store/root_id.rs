@@ -23,9 +23,9 @@ use std::{
 
 /// The file under the root that holds its ID.
 pub(crate) const FILE: &str = "root-id.json";
-/// The directory under the root that holds the lease of whoever gives it its ID.
-const LEASES: &str = ".leases";
-const LEASE: &str = "root-id";
+/// Beside it: the lease of whoever gives the root its ID, and its file.
+const LEASE: &str = ".root-id";
+pub(crate) const LEASE_FILE: &str = ".root-id.lock";
 const MAX_BYTES: u64 = 4096;
 /// Taking over reads and writes a few small files; another process that does it is waited for.
 const WAIT: Duration = Duration::from_secs(30);
@@ -113,9 +113,8 @@ impl RootId {
 }
 
 fn settle(root: &TrustedDirectory, files: &dyn Files) -> Result<uuid::Uuid, EngineError> {
-    let locks = root.create_child(LEASES)?;
     let wait = Cancel::never().limited_to(Instant::now() + WAIT);
-    let lease = kernel_lease::acquire(&locks, LEASE, &wait, &mut || {})?;
+    let lease = kernel_lease::acquire(root, LEASE, &wait, &mut || {})?;
     let mark = match read(root)? {
         Some(mark) if !mark.adopting => return Ok(mark.id),
         Some(mark) => mark,
@@ -135,7 +134,7 @@ fn settle(root: &TrustedDirectory, files: &dyn Files) -> Result<uuid::Uuid, Engi
     };
     if mark.adopting {
         files.adopt(root, &mark.id.to_string())?;
-        lease.check(&locks)?;
+        lease.check(root)?;
         write(
             root,
             &Mark {

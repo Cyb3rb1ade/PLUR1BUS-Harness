@@ -184,6 +184,28 @@ impl NativeNeoCaptureHook {
         }
         Ok(())
     }
+    /// The post-store step; `waited` as in [`EpisodeStore::finish_inner`].
+    fn finish(
+        &self,
+        turn: &TurnRecord,
+        context: &RequestContext,
+        waited: bool,
+        metadata: Option<&[MessageMetadata]>,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        // CaptureRuntime reports the inline fallback when deferred scheduling is unavailable.
+        // Optional narrative enrichment uses that same inline path; no job is scheduled here.
+        self.episodes.finish_inner(
+            turn,
+            context,
+            cancel,
+            self.enabled && !context.background(),
+            metadata,
+            waited,
+        )?;
+        self.settle(turn, cancel);
+        Ok(())
+    }
     /// Remove whole plans that interrupted writes left under a temporary name more than an
     /// hour ago (RE-D163); what was removed is logged with its count.
     fn remove_stale(&self, cancel: &Cancel) {
@@ -340,10 +362,10 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         turn: &TurnRecord,
         context: &RequestContext,
         options: &CaptureOptions,
-        _resuming: bool,
+        resuming: bool,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
-        self.post_store(turn, context, options, cancel)
+        self.post_store_host_turn(turn, context, options, resuming, None, cancel)
     }
 
     fn post_store(
@@ -361,21 +383,22 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         turn: &TurnRecord,
         context: &RequestContext,
         _options: &CaptureOptions,
+        resuming: bool,
+        metadata: Option<&[MessageMetadata]>,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        self.finish(turn, context, resuming, metadata, cancel)
+    }
+    fn post_store_waited_turn(
+        &self,
+        turn: &TurnRecord,
+        context: &RequestContext,
+        _options: &CaptureOptions,
         _resuming: bool,
         metadata: Option<&[MessageMetadata]>,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
-        // CaptureRuntime reports the inline fallback when deferred scheduling is unavailable.
-        // Optional narrative enrichment uses that same inline path; no job is scheduled here.
-        self.episodes.finish_inner(
-            turn,
-            context,
-            cancel,
-            self.enabled && !context.background(),
-            metadata,
-        )?;
-        self.settle(turn, cancel);
-        Ok(())
+        self.finish(turn, context, true, metadata, cancel)
     }
     fn after_capture(
         &self,

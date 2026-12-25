@@ -11,9 +11,9 @@ use crate::{
     neo::capture_journal::CaptureJournal,
     recall::score::distance_to_score,
     store::{directory::TrustedDirectory, shared_row::MemoryRecord, RowFilter, RowPatch, Store},
-    text::json::{parse_json, write_json},
+    text::json::parse_json,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 #[cfg(feature = "testkit")]
 type Observer = Arc<dyn Fn(&str) -> Result<(), EngineError> + Send + Sync>;

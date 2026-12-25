@@ -674,6 +674,21 @@ impl NeoCaptureHook for UserScopedNeo {
         self.hook
             .post_store_host_turn(turn, context, options, resuming, metadata, cancel)
     }
+    fn post_store_waited_turn(
+        &self,
+        turn: &TurnRecord,
+        context: &RequestContext,
+        options: &CaptureOptions,
+        resuming: bool,
+        metadata: Option<&[MessageMetadata]>,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        if !self.applies(turn, context)? {
+            return Err(Self::not_applicable());
+        }
+        self.hook
+            .post_store_waited_turn(turn, context, options, resuming, metadata, cancel)
+    }
     fn after_capture(
         &self,
         turn: &TurnRecord,

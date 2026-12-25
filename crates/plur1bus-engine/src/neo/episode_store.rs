@@ -121,7 +121,7 @@ impl EpisodeStore {
         metadata: &[MessageMetadata],
         cancel: &Cancel,
     ) -> Result<usize, EngineError> {
-        self.finish_inner(turn, context, cancel, true, Some(metadata))
+        self.finish_inner(turn, context, cancel, true, Some(metadata), true)
     }
 
     pub(super) fn finish(
@@ -131,9 +131,11 @@ impl EpisodeStore {
         cancel: &Cancel,
         episodes: bool,
     ) -> Result<usize, EngineError> {
-        self.finish_inner(turn, context, cancel, episodes, None)
+        // Whoever calls this kept the turn until now.
+        self.finish_inner(turn, context, cancel, episodes, None, true)
     }
 
+    /// `waited`: the turn is resumed, and its messages may have been forgotten since.
     pub(super) fn finish_inner(
         &self,
         turn: &TurnRecord,
@@ -141,6 +143,7 @@ impl EpisodeStore {
         cancel: &Cancel,
         episodes: bool,
         metadata: Option<&[MessageMetadata]>,
+        waited: bool,
     ) -> Result<usize, EngineError> {
         if turn.incognito {
             return Ok(0);
@@ -148,7 +151,7 @@ impl EpisodeStore {
         let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(300));
         if episodes {
             self.journal
-                .record_with_metadata(turn, context, None, metadata, &cancel)?;
+                .record_turn(turn, context, None, metadata, waited, &cancel)?;
         }
         let session = JsString::from(
             turn.session_key

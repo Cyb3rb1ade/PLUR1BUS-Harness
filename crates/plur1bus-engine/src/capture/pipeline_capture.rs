@@ -1260,15 +1260,14 @@ impl CapturePipeline {
             let resuming = admission.record.neo_started;
             admission.record.neo_started = true;
             admission.save(cancel)?;
+            let waited = admission.record.recovery_attempts > 0;
+            let metadata = admission.record.message_metadata.as_deref();
             match self.neo.as_ref().map_or(Ok(()), |neo| {
-                neo.post_store_host_turn(
-                    turn,
-                    context,
-                    options,
-                    resuming,
-                    admission.record.message_metadata.as_deref(),
-                    cancel,
-                )
+                if waited {
+                    neo.post_store_waited_turn(turn, context, options, resuming, metadata, cancel)
+                } else {
+                    neo.post_store_host_turn(turn, context, options, resuming, metadata, cancel)
+                }
             }) {
                 Ok(()) => {
                     admission.record.neo_done = true;

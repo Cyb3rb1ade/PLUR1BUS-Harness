@@ -323,6 +323,19 @@ impl CaptureJournal {
         metadata: Option<&[super::turn_batch::MessageMetadata]>,
         cancel: &Cancel,
     ) -> Result<JournalResult, EngineError> {
+        // A turn with a time of its own is resumed.
+        self.record_turn(turn, expected, at_ms, metadata, at_ms.is_some(), cancel)
+    }
+    /// `waited`: the turn may have been forgotten since it was said.
+    pub(super) fn record_turn(
+        &self,
+        turn: &TurnRecord,
+        expected: &RequestContext,
+        at_ms: Option<i64>,
+        metadata: Option<&[super::turn_batch::MessageMetadata]>,
+        waited: bool,
+        cancel: &Cancel,
+    ) -> Result<JournalResult, EngineError> {
         if turn.incognito {
             return Ok(JournalResult::default());
         }
@@ -389,8 +402,7 @@ impl CaptureJournal {
                 )?;
                 // A new plan starts with no attempt counted.
                 self.forget_binding_attempts(&binding);
-                // A turn that is resumed may have been forgotten since it was said.
-                self.replay(&binding, &directory, cancel, &check, at_ms.is_some())
+                self.replay(&binding, &directory, cancel, &check, waited)
             },
         )
     }

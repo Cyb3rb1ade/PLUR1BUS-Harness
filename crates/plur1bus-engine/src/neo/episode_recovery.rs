@@ -508,7 +508,7 @@ impl EpisodeStore {
             Ok(())
         };
         let forgotten = self.journal.forgotten_of_plan(&context)?;
-        if crate::neo::episode_plan::tells_forgotten(&plan, dir, &forgotten, cancel)? {
+        if episode_plan::tells_forgotten(&plan, dir, &forgotten, cancel)? {
             // The checkpoint stays before its turns. What is left of them is told when the
             // host sends them again, and stands in the journal in any case.
             original_check()?;

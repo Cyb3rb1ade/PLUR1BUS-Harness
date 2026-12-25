@@ -234,6 +234,20 @@ pub trait NeoCaptureHook: Send + Sync {
         self.post_store_recoverable(turn, context, options, resuming, cancel)
     }
 
+    /// [`Self::post_store_host_turn`] for a turn that waited in a retained record: its messages
+    /// may have been forgotten since they were said.
+    fn post_store_waited_turn(
+        &self,
+        turn: &TurnRecord,
+        context: &RequestContext,
+        options: &CaptureOptions,
+        resuming: bool,
+        metadata: Option<&[MessageMetadata]>,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        self.post_store_host_turn(turn, context, options, resuming, metadata, cancel)
+    }
+
     /// Optional queue maintenance after capture's primary work, including early-return paths.
     /// Called only after successful Neo recording; failures cannot undo already stored rows.
     fn after_capture(

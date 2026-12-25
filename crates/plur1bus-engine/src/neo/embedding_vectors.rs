@@ -1,6 +1,6 @@
 //! Exact binary append and vector-space binding for the Node sidecar layout.
 use super::{
-    derived_fields::{field, object, set, str_field, text},
+    derived_fields::{field, object, str_field, text},
     journal_io,
     merged::Layout,
     ownership::Ownership,
