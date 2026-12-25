@@ -252,6 +252,13 @@ Reasons of `plur1bus import deletions` ([`import.md`](import.md) 10.8). Messages
 | `deletions-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again; it goes on where it stopped. |
 | `engine-missing` | `E_NOT_AVAILABLE` | Set `PLUR1BUS_ENGINE_BIN` or run `plur1bus setup`. |
 
+## Tables a plugin wrote (recall and `memory`)
+
+| Reason | Error | What to do |
+|---|---|---|
+| `native-recall-origin-unverified` | `E_NOT_AVAILABLE` | The agent has a table that a plugin wrote. Only recall in a person's own direct chat reads it, with `engine.recall.contextWeighting.recall` set to `imported` ([`import.md`](import.md) 10.8). Groups, `memory list` and `memory show` stay refused. |
+| `native-recall-deletions-unverified` | `E_NOT_AVAILABLE` | Nobody has said what was forgotten in the plugin. Stop the Core and run `plur1bus import deletions --apply`. |
+
 ## Account names (`memory chat-account`)
 
 Reasons of `plur1bus memory chat-account` ([`engine-stores.md`](engine-stores.md), "Account names of a plugin"). Messages do not repeat what was given.
