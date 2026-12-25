@@ -51,8 +51,7 @@ impl CaptureJournal {
                 }
                 let (request, principal, agent) = restore_duplicate(&receipt.plan, cancel)?;
                 let binding = self.bind(&principal, &agent)?;
-                let proof: serde_json::Value = serde_json::from_str(&write_json(&binding.proof))
-                    .map_err(|_| StoreError::Corrupt)?;
+                let proof = binding.proof.receipt()?;
                 let expected = format!(
                     "native-normal-duplicate-{}.json",
                     crate::ops::interference_state::hash(

@@ -21,10 +21,12 @@ fn maintenance() -> EngineError {
         reason: "workspace-maintenance".into(),
     }
 }
-/// The operator has to act before the work can go on: maintenance, or a key file to repair.
+/// The operator has to act before the work can go on: maintenance, or a key file or the ID
+/// of a root to repair.
 fn waits_for_operator(error: &EngineError) -> bool {
     matches!(error, EngineError::NotAvailable { reason } if reason == "workspace-maintenance")
         || crate::context::workspace_keys::refusal(error).is_some()
+        || crate::store::root_id::refusal(error).is_some()
 }
 impl CaptureWorker for CapturePipeline {
     fn inventory(&self, cancel: &Cancel) -> Result<(), EngineError> {

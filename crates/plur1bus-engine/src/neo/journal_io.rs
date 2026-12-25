@@ -3,6 +3,7 @@ use super::{
     derived_fields::{object, text, validate_object},
     merged::optional,
     merged_order::field,
+    ownership::Ownership,
 };
 use crate::{
     context::RequestContext,
@@ -212,7 +213,7 @@ pub(super) struct CapturePlan {
 pub(super) fn read_plan(
     dir: &TrustedDirectory,
     name: &str,
-    proof: &Json,
+    proof: &Ownership,
     cancel: &Cancel,
 ) -> Result<Option<CapturePlan>, EngineError> {
     let Some(bytes) = bytes(dir, name, cancel)? else {
@@ -221,7 +222,7 @@ pub(super) fn read_plan(
     let value = parse_json(std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?)
         .map_err(|_| StoreError::Corrupt)?;
     validate_object(&value)?;
-    if field(&value, "ownership") != Some(proof) {
+    if field(&value, "ownership") != Some(proof.kept()) {
         return Err(StoreError::Corrupt.into());
     }
     let Some(Json::Array(groups)) = field(&value, "records") else {
@@ -253,12 +254,12 @@ pub(super) fn read_plan(
 pub(super) fn write_plan(
     dir: &TrustedDirectory,
     name: &str,
-    proof: &Json,
+    proof: &Ownership,
     plan: &[Vec<Json>],
     caller: &Json,
 ) -> Result<(), StoreError> {
     let value = object(vec![
-        ("ownership", proof.clone()),
+        ("ownership", proof.kept().clone()),
         ("caller", caller.clone()),
         (
             "records",

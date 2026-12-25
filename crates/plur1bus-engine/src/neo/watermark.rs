@@ -67,6 +67,14 @@ pub fn read_session(state: &Json, session: &JsString) -> Watermark {
         failures: count(current.and_then(|v| field(v, "failures"))),
     }
 }
+/// How far one entry of the session map is.
+pub(super) fn reached(entry: Option<&Json>) -> f64 {
+    count(entry.and_then(|v| field(v, "count")))
+}
+/// The count from before there were sessions.
+pub(super) fn total(state: &Json) -> f64 {
+    count(field(state, "lastProcessedMessageCount"))
+}
 fn valid(state: &Json, now: &JsString) -> Result<(), StoreError> {
     if !matches!(state, Json::Object(_)) || now.is_empty() {
         return Err(StoreError::InvalidInput);

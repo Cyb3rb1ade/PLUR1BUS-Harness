@@ -57,7 +57,9 @@ impl CaptureJournal {
             }
             let caller = caller::decode(field(&state, "caller")?)?;
             let binding = self.bind(&caller.principal, &caller.agent)?;
-            if field(&state, "ownership")? != &binding.proof || binding.layout.canonical != name {
+            if field(&state, "ownership")? != binding.proof.kept()
+                || binding.layout.canonical != name
+            {
                 return Err(StoreError::Corrupt.into());
             }
             let actual = self

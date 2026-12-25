@@ -234,6 +234,11 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         self.record(turn, context, at_ms, metadata, cancel)
     }
     fn inventory(&self, cancel: &Cancel) -> Result<(), EngineError> {
+        if self.enabled {
+            // Plans from before the root had an ID get their new names first. A refusal is
+            // reported and leaves all plans waiting.
+            let _ = self.episodes.settle_root();
+        }
         let (keys, unreadable, settled) = self.episodes.plan_keys(cancel)?;
         self.unreadable
             .store(unreadable, std::sync::atomic::Ordering::Release);

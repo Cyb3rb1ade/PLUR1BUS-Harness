@@ -26,6 +26,7 @@ pub(crate) mod plugin_columns;
 pub mod pool;
 /// Private A1 recall counters and query digests; callers own ACL and render admission.
 pub mod recall_stats;
+pub(crate) mod root_id;
 pub mod routes;
 pub mod row;
 pub mod schema_version;

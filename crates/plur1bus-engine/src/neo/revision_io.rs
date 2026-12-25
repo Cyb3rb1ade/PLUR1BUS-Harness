@@ -36,14 +36,12 @@ pub(super) fn strict(
 }
 pub(super) fn current(
     dir: &TrustedDirectory,
-    proof: &Json,
+    proof: &Ownership,
     ctx: &RequestContext,
     id: &JsString,
     cancel: &Cancel,
 ) -> Result<(String, Json), EngineError> {
-    let root = TrustedDirectory::open(std::path::Path::new(
-        &str_field(proof, "neoRoot")?.to_utf8_lossy(),
-    ))?;
+    let root = TrustedDirectory::open(std::path::Path::new(proof.neo_root()))?;
     let parent = root.open_child("workspaces")?;
     let legacy = Layout::for_key(&ctx.workspace_key)
         .legacy

@@ -203,7 +203,7 @@ pub(super) struct Preparation<'a> {
     pub mode: AuditMode,
     pub dir: &'a TrustedDirectory,
     pub workspace: &'a TrustedDirectory,
-    pub proof: &'a Json,
+    pub proof: &'a Ownership,
     pub caller: &'a Json,
     pub ctx: &'a RequestContext,
     pub cancel: &'a Cancel,
@@ -268,7 +268,7 @@ pub(super) fn prepare(
     };
     Ok(object(vec![
         ("version", mode.version()),
-        ("ownership", proof.clone()),
+        ("ownership", proof.kept().clone()),
         ("caller", caller.clone()),
         ("operation", text(&request.operation_id.to_string())),
         ("action", text(request.action.as_str())),
@@ -293,14 +293,14 @@ pub(super) fn prepare(
 }
 pub(super) fn validate(
     dir: &TrustedDirectory,
-    proof: &Json,
+    proof: &Ownership,
     ctx: &RequestContext,
     state: &Json,
     cancel: &Cancel,
 ) -> Result<RevisionResult, EngineError> {
     validate_object(state)?;
     let mode = audit_mode(state)?;
-    if field(state, "ownership")? != proof {
+    if field(state, "ownership")? != proof.kept() {
         return Err(StoreError::Corrupt.into());
     }
     let action =

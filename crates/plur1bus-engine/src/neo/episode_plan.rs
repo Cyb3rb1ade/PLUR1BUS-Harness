@@ -89,6 +89,21 @@ pub(super) fn verify_sources(
     }
     Ok(())
 }
+/// Whether a prepared plan tells of a message that was forgotten since.
+pub(super) fn tells_forgotten(
+    plan: &Json,
+    dir: &TrustedDirectory,
+    forgotten: &Forgotten,
+    cancel: &Cancel,
+) -> Result<bool, EngineError> {
+    let rows = sources(dir, cancel)?;
+    for source in array(plan, "sources")? {
+        if is_forgotten(forgotten, rows.get(&journal_io::id(source)?)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 fn entry(state: &Json, key: &JsString) -> Result<Json, StoreError> {
     let Some(map) = field(state, "episodeSessions") else {
         return Ok(object(vec![]));

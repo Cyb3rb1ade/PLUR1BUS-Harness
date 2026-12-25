@@ -893,7 +893,8 @@ fn failed_reason(error: &EngineError, cancelled: bool) -> String {
         }
         EngineError::NotAvailable { reason }
             if reason == "workspace-maintenance"
-                || crate::context::workspace_keys::refusal(error).is_some() =>
+                || crate::context::workspace_keys::refusal(error).is_some()
+                || crate::store::root_id::refusal(error).is_some() =>
         {
             reason.clone()
         }

@@ -411,7 +411,7 @@ impl CaptureJournal {
             Err(error) => return Err(error),
         };
         let expected = format!("native-capture-pending-{}.json", plans.digest);
-        if binding.proof != *ownership
+        if binding.proof.kept() != ownership
             || binding.layout.canonical != plans.canonical
             || binding.file != expected
         {
@@ -543,6 +543,25 @@ impl CaptureJournal {
             if let Ok(directory) = workspaces.open_child(&name) {
                 // One workspace's failure is its own; the others are still looked at.
                 removed += directory.remove_stale_temporaries(now).unwrap_or(0);
+                removed += Self::expire_waiting(&directory, now).unwrap_or(0);
+            }
+        }
+        Ok(removed)
+    }
+    /// The age bound also holds for plans that wait for their place.
+    fn expire_waiting(directory: &TrustedDirectory, now: i64) -> Result<usize, StoreError> {
+        let Some(waiting) = optional(directory.open_child(crate::neo::root_adoption::WAITING))?
+        else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for entry in fs::read_dir(waiting.path())? {
+            let Ok(name) = entry?.file_name().into_string() else {
+                continue;
+            };
+            if modified_ms(&waiting, &name).is_some_and(|at| past_age_bound(at, now)) {
+                waiting.remove_file(&name)?;
+                removed += 1;
             }
         }
         Ok(removed)
@@ -607,8 +626,8 @@ impl CaptureJournal {
     }
 }
 /// The directory under the Neo root that holds the attempt counts, one file per binding.
-const ATTEMPTS: &str = ".native-recovery-attempts";
-fn attempts_file(canonical: &str, digest: &str) -> String {
+pub(in crate::neo) const ATTEMPTS: &str = ".native-recovery-attempts";
+pub(in crate::neo) fn attempts_file(canonical: &str, digest: &str) -> String {
     format!(
         "{:x}.json",
         Sha256::digest(format!("{canonical}/{digest}").as_bytes())

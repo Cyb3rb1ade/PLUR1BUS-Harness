@@ -49,8 +49,7 @@ impl CaptureJournal {
                 let agent: AgentContext =
                     serde_json::from_value(receipt.agent).map_err(|_| StoreError::Corrupt)?;
                 let binding = self.bind(&principal, &agent)?;
-                let proof: serde_json::Value = serde_json::from_str(&write_json(&binding.proof))
-                    .map_err(|_| StoreError::Corrupt)?;
+                let proof = binding.proof.receipt()?;
                 let expected = format!(
                     "native-interference-{}.json",
                     state::hash(format!("{}:{}", binding.file, receipt.operation_id).as_bytes())

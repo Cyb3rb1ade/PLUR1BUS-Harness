@@ -157,6 +157,10 @@ impl EpisodeStore {
             narrative: self.narrative.clone(),
         })
     }
+    /// See [`CaptureJournal::settle_root`].
+    pub(in crate::neo) fn settle_root(&self) -> Result<(), EngineError> {
+        self.journal.settle_root()
+    }
     /// The bindings with prepared plans (`<workspace directory>/<binding digest>`) and the
     /// number of plan files that cannot be read or attributed. Directory entries and plan
     /// files only: no host is asked, nothing is leased (RE-D162).
@@ -379,7 +383,10 @@ impl EpisodeStore {
             }
             Ok(other) => Ok(other),
             // Like maintenance: the plans wait for the operator, and that is no attempt.
-            Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
+            Err(error)
+                if crate::context::workspace_keys::refusal(&error).is_some()
+                    || crate::store::root_id::refusal(&error).is_some() =>
+            {
                 let _ = self.journal.note_plan_attempt(plans, -1);
                 Ok(PlanOutcome::Deferred)
             }
@@ -392,7 +399,7 @@ impl EpisodeStore {
     pub(super) fn resume_episode(
         &self,
         dir: &crate::store::directory::TrustedDirectory,
-        proof: &crate::text::json::TolerantJsonValue,
+        proof: &crate::neo::ownership::Ownership,
         name: &str,
         check: &dyn Fn() -> Result<(), EngineError>,
         cancel: &Cancel,
@@ -412,6 +419,13 @@ impl EpisodeStore {
             }
             Ok(())
         };
+        let forgotten = self.journal.forgotten_of_plan(&context)?;
+        if crate::neo::episode_plan::tells_forgotten(&plan, dir, &forgotten, cancel)? {
+            // The checkpoint stays before its turns: what is left of them is told anew.
+            original_check()?;
+            episode_io::write(dir, name, proof, crate::text::json::TolerantJsonValue::Null)?;
+            return Ok(0);
+        }
         let publication = Publication {
             dir,
             proof,

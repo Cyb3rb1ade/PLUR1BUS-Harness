@@ -189,10 +189,9 @@ impl EpisodeStore {
                             )?;
                             let names = || {
                                 check()?;
-                                let workspace =
-                                    crate::store::directory::TrustedDirectory::open(Path::new(
-                                        &str_field(proof, "workspaceDirectory")?.to_utf8_lossy(),
-                                    ))?;
+                                let workspace = crate::store::directory::TrustedDirectory::open(
+                                    Path::new(proof.workspace_directory()),
+                                )?;
                                 let names = super::participant_names::resolve(
                                     &workspace,
                                     context.agent_id.as_str(),

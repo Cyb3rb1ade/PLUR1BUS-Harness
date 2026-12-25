@@ -204,16 +204,15 @@ impl NativeMerge {
                 CaptureJournal::guard_non_merge_pending(dir, cancel)?;
                 crate::ops::durable_merge_state::guard_pending(dir, cancel)?;
                 crate::ops::conflict_application_state::guard_pending(dir, cancel)?;
-                let proof_text = write_json(proof);
+                let here = proof.here();
                 if plan
                     .proof
                     .as_ref()
-                    .is_some_and(|p| p != &(proof_text.clone(), binding.into()))
+                    .is_some_and(|p| p != &(here, binding.into()))
                 {
                     return Err(StoreError::InvalidInput.into());
                 }
-                let proof: Value =
-                    serde_json::from_str(&proof_text).map_err(|_| StoreError::Corrupt)?;
+                let proof = proof.receipt()?;
                 let name = format!(
                     "native-normal-store-{}.json",
                     hash(format!("{binding}:{operation_id}").as_bytes())

@@ -231,8 +231,7 @@ impl NativeInterference {
                     return Err(StoreError::Unavailable.into());
                 }
 
-                let proof: Value =
-                    serde_json::from_str(&write_json(proof)).map_err(|_| StoreError::Corrupt)?;
+                let proof = proof.receipt()?;
 
                 let principal = serde_json::to_value(principal).map_err(|_| StoreError::Corrupt)?;
 

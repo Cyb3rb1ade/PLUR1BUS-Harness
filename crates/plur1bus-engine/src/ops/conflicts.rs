@@ -93,7 +93,7 @@ impl ConflictLedger {
         action: impl FnOnce(
             &TrustedDirectory,
             &TrustedDirectory,
-            &crate::text::json::TolerantJsonValue,
+            &crate::neo::ownership::Ownership,
             &str,
             &RequestContext,
             &dyn Fn() -> Result<(), EngineError>,

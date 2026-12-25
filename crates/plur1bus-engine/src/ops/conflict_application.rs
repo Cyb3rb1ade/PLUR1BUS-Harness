@@ -108,8 +108,7 @@ impl ConflictLedger {
                     .position(|(file, _, _)| file == &name)
                     .map(|i| inventory.remove(i));
                 let replayed = old.is_some();
-                let proof: Value =
-                    serde_json::from_str(&write_json(proof)).map_err(|_| StoreError::Corrupt)?;
+                let proof = proof.receipt()?;
                 let (mut receipt, old_bytes) = match old {
                     Some((_, receipt, bytes)) => {
                         if receipt.plan != plan.payload()

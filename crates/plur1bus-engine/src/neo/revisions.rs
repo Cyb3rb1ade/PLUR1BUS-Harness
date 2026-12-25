@@ -241,9 +241,8 @@ impl RevisionStore {
             |dir, proof, _, check| {
                 // A prepared embedding mutation must finish before its source is revised.
                 super::embedding_publication::guard_other_pending(dir, "", cancel)?;
-                let workspace = TrustedDirectory::open(std::path::Path::new(
-                    &str_field(proof, "workspaceDirectory")?.to_utf8_lossy(),
-                ))?;
+                let workspace =
+                    TrustedDirectory::open(std::path::Path::new(proof.workspace_directory()))?;
                 let old = io::state(dir, cancel)?;
                 let state = match (&old, request) {
                     (None, None) => return Ok(None),
@@ -255,7 +254,9 @@ impl RevisionStore {
                                     == Some(&text(&r.operation_id.to_string()))
                             }) =>
                     {
-                        if field(old, "ownership")? != proof || field(old, "caller")? != &caller {
+                        if field(old, "ownership")? != proof.kept()
+                            || field(old, "caller")? != &caller
+                        {
                             return Err(StoreError::InvalidInput.into());
                         }
                         if let Some(request) = request {

@@ -337,8 +337,7 @@ impl NativeMerge {
                     "sha256:{}",
                     hash(&serde_json::to_vec(&plan).map_err(|_| StoreError::Corrupt)?)
                 );
-                let proof =
-                    serde_json::from_str(&write_json(proof)).map_err(|_| StoreError::Corrupt)?;
+                let proof = proof.receipt()?;
                 let (mut receipt, mut bytes) = match old {
                     Some((_, r, b)) => {
                         if r.plan != plan || r.fingerprint != fingerprint || r.proof != proof {
