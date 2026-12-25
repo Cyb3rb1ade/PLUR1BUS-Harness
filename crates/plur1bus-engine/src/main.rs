@@ -53,6 +53,17 @@ enum Command {
         #[arg(long)]
         root: PathBuf,
     },
+    /// Move the copies of cards that dreams promoted into a workspace to the file of their person, where
+    /// the origin check would not show the card in every chat. Without --apply it reads only and prints
+    /// numbers.
+    KnowledgeToPerson {
+        /// The configured store base, beside which the deletion registries lie.
+        #[arg(long)]
+        root: PathBuf,
+        /// Move them. The old files are kept below the store base.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
         #[arg(long)]
@@ -95,6 +106,14 @@ enum Command {
         #[arg(long, hide = true)]
         test_internals: Option<String>,
     },
+}
+
+fn now_ms() -> Result<i64, (u8, String)> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .ok_or_else(|| (2, "the clock is not set".to_owned()))
 }
 
 #[derive(Subcommand)]
@@ -171,13 +190,14 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             .map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }
+        Command::KnowledgeToPerson { root, apply } => {
+            let numbers = plur1bus_engine::ops::knowledge_to_person(&root, now_ms()?, apply)
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(io::stdout().lock(), "{numbers}").map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
         Command::OriginForecast { root } => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|since| i64::try_from(since.as_millis()).ok())
-                .ok_or_else(|| (2, "the clock is not set".to_owned()))?;
-            let numbers = plur1bus_engine::recall::origin::forecast(&root, now)
+            let numbers = plur1bus_engine::recall::origin::forecast(&root, now_ms()?)
                 .map_err(|error| (2, error.to_string()))?;
             writeln!(io::stdout().lock(), "{numbers}").map_err(|error| (2, error.to_string()))?;
             return Ok(());

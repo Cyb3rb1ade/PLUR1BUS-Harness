@@ -882,6 +882,8 @@ mod duplicates;
 mod forecasts;
 #[path = "engine_handover_tests.rs"]
 mod handover;
+#[path = "engine_knowledge_move_tests.rs"]
+mod knowledge_moves;
 #[path = "engine_learned_tests.rs"]
 mod learned;
 #[path = "engine_reminder_tests.rs"]
