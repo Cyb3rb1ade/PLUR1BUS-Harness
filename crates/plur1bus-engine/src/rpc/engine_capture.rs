@@ -511,6 +511,9 @@ fn compose(
         false,
         shutdown.clone(),
     )?;
+    if let Some(keys) = &engine.keys {
+        runtime.set_key_gate(keys.gate());
+    }
     Ok(Composed {
         runtime: Arc::new(runtime),
         pipeline,

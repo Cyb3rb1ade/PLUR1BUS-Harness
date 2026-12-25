@@ -155,7 +155,7 @@ pub(super) fn compare(
 ) -> Result<RecallComparison, EngineError> {
     const POOLS: [usize; 3] = [40, 50, 100];
     caller.check()?;
-    let admitted = engine.operations.enter(&query.principal, &query.agent)?;
+    let admitted = engine.operations.look(&query.principal, &query.agent)?;
     let context = &admitted.context;
     if query.warm_only == Some(true)
         || context.origin_wire() != "user"
@@ -396,7 +396,7 @@ pub(super) fn run(
         return Ok(result);
     }
     // An admission failure is the pin's `Engine.recall` catch: invalid-query, no events.
-    let admitted = match engine.operations.enter(&query.principal, &query.agent) {
+    let admitted = match engine.operations.look(&query.principal, &query.agent) {
         Ok(admitted) => admitted,
         // An operator has to act; an empty answer would hide that (Z1).
         Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
@@ -548,8 +548,15 @@ fn serve(
     // waits for it, so a served recall still means a settled mood write.
     let cancel = control.cancel.clone();
     let pending = Mutex::new(Some(pending));
+    let keys = engine.keys.as_ref().map(|keys| keys.gate());
     let commit = || match pending.lock().ok().and_then(|mut slot| slot.take()) {
-        Some(pending) => pending.commit(&cancel).map(|_| ()),
+        Some(pending) => {
+            // The file of the mood carries the workspace key.
+            if let Some(keys) = &keys {
+                keys.before_write(&query.principal.agent_id, &cancel);
+            }
+            pending.commit(&cancel).map(|_| ())
+        }
         None => Ok(()),
     };
     std::thread::scope(|scope| {

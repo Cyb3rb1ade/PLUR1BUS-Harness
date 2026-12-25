@@ -326,6 +326,9 @@ impl Importer {
         let registry =
             TombstoneRegistry::new(&self.base, ctx.agent_id.as_str()).map_err(storage)?;
         let dry = request.dry_run == Some(true);
+        if !dry {
+            self.context.before_write(&request.agent_id);
+        }
         let explicit = request.import_run_id.as_deref();
         let now = clock();
         let mut entries = request

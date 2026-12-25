@@ -4,7 +4,7 @@ use crate::capture::shared_scope::PolicyDecision;
 use crate::neo::{
     caller,
     derived_fields::{bool_field, field, str_field},
-    ownership::marked,
+    ownership::{marked, undecided},
     revision_io, revision_plan,
     revisions::RevisionStore,
 };
@@ -196,6 +196,13 @@ impl CaptureJournal {
         let Some(workspace) = self.host.workspace_dir(agent)? else {
             return Ok(Resumed::Void(None));
         };
+        if let Ok(ownership) = field(state, "ownership") {
+            if undecided(self.host.as_ref(), &caller.principal, ownership)? {
+                return Err(EngineError::NotAvailable {
+                    reason: "workspace-maintenance".into(),
+                });
+            }
+        }
         let ctx = RequestContext::build(&caller.principal, &caller.agent, self.host.as_ref())?;
         if Layout::for_key(&ctx.workspace_key).canonical != canonical {
             return Ok(Resumed::Void(None));

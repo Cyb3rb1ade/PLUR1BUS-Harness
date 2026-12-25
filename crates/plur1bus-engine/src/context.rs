@@ -29,7 +29,7 @@ mod windows_path;
 pub(crate) mod workspace_keys;
 
 const WORKSPACE_KEY_PREFIX: &str = "workspace:v1:";
-const WORKSPACE_DIR_PREFIX: &str = "workspace-dir:v1:";
+pub(crate) const WORKSPACE_DIR_PREFIX: &str = "workspace-dir:v1:";
 const RESERVED_CHANNELS: &[&str] = &[
     "direct", "dm", "group", "channel", "main", "cron", "webchat",
 ];

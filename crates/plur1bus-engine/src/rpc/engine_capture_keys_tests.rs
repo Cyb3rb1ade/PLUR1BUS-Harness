@@ -187,15 +187,15 @@ fn retained_work_outlasts_a_damaged_key_file_and_is_stored_once_after_its_repair
 
 /// What the operator's command counts as unfinished work of the agent; it reads the files alone.
 fn waiting(root: &Path) -> (usize, usize) {
-    let of = |(found, unreadable): (BTreeMap<String, u64>, u64)| {
+    let of = |(found, unreadable): (Vec<(String, String)>, u64)| {
         assert_eq!(unreadable, 0);
-        assert!(found.keys().all(|agent| agent == "agent"), "{found:?}");
-        usize::try_from(found.get("agent").copied().unwrap_or(0)).unwrap()
+        assert!(found.iter().all(|(agent, _)| agent == "agent"), "{found:?}");
+        found.len()
     };
     let base = root.join("db");
     (
-        of(crate::capture::retained_by_agent(&base).unwrap()),
-        of(crate::neo::capture_journal::pending_by_agent(&base.join("_neo")).unwrap()),
+        of(crate::capture::retained_work(&base).unwrap()),
+        of(crate::neo::capture_journal::pending_work(&base.join("_neo")).unwrap()),
     )
 }
 
@@ -925,11 +925,12 @@ fn key_file_cost_per_call() {
             let mut found = [("no file", Vec::new(), 0), ("one entry", Vec::new(), 0)];
             for round in 0..rounds {
                 for ((_, root, engine), (_, took, loads)) in stores.iter().zip(&mut found) {
-                    LOADS.store(0, Ordering::SeqCst);
+                    let base = root.join("db");
+                    LOADS.lock().unwrap().remove(&base);
                     let started = Instant::now();
                     call(root, engine, round);
                     took.push(started.elapsed());
-                    *loads = LOADS.load(Ordering::SeqCst);
+                    *loads = LOADS.lock().unwrap().get(&base).copied().unwrap_or(0);
                 }
             }
             for (label, mut took, loads) in found {

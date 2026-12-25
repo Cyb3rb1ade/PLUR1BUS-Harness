@@ -213,7 +213,7 @@ fn after_an_import_show_names_the_old_key_and_set_fixes_it() {
     // The dream of the workspace, the reminder with the bare path and the one shared card.
     let old = key_in(&view, &home.old);
     let mut expected = json!({"private":1, "reminders":1, "shared":1, "journalLines":0,
-        "waitingConversations":0});
+        "waitingConversations":0, "unfinished":0, "sessions":0});
     expected["personalFiles"] = json!({"knowledge":0, "style":0, "skillProposals":0, "mood":0});
     assert_eq!(old["cards"], expected);
     assert_eq!(old["directory"], false);

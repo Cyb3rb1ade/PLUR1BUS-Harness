@@ -7,7 +7,10 @@ use super::{
     wal::kernel_lock,
 };
 use crate::{
-    context::RequestContext,
+    context::{
+        workspace_keys::{undecided, unrecorded},
+        RequestContext,
+    },
     contract::{Cancel, CaptureOptions, EngineError, HostServices, StoreError, TurnRecord},
     neo::turn_batch::{valid_metadata, MessageMetadata},
     store::{
@@ -231,6 +234,9 @@ pub(super) enum Assessment {
     WorkspaceChanged,
     /// The caller now resolves to another agent, owner or principal.
     CallerChanged,
+    /// Begun under a workspace key that the agent does not have now, and nothing says yet which
+    /// one it keeps: the record waits.
+    KeyUndecided,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -760,6 +766,13 @@ impl Admissions {
     /// Check one retained record against the current configuration, caller identity,
     /// workspace and policy. Errors are the host's or store's; refusals are assessments.
     pub fn assess(&self, record: &Record, cancel: &Cancel) -> Result<Assessment, EngineError> {
+        if undecided(
+            self.host.as_ref(),
+            &record.turn.agent_id,
+            &record.proof.workspace,
+        )? {
+            return Ok(Assessment::KeyUndecided);
+        }
         if record.config != self.config || record.space != self.space {
             return Ok(Assessment::ConfigChanged);
         }
@@ -785,6 +798,14 @@ impl Admissions {
             } else {
                 Assessment::Ready
             },
+        )
+    }
+    /// Whether nobody has said yet which key the agent of `record` keeps.
+    pub fn is_unrecorded(&self, record: &Record) -> bool {
+        unrecorded(
+            self.host.as_ref(),
+            &record.turn.agent_id,
+            &record.proof.workspace,
         )
     }
     /// Lease a retained record's scope and apply `change` to the record's current version.
@@ -986,10 +1007,10 @@ pub(crate) fn admission_fault(base: &TrustedDirectory) -> Option<&'static str> {
     let root = optional(base.open_child(ROOT)).ok()??;
     root_id::fault(&root, &RecordFiles)
 }
-/// How many unfinished captures of each agent the store at `base` retains, and how many files nobody
-/// can read. Looks only: unlike [`Admissions::inventory`] it removes nothing.
-pub(crate) fn retained_by_agent(base: &Path) -> Result<(BTreeMap<String, u64>, u64), EngineError> {
-    let (mut retained, mut unreadable) = (BTreeMap::new(), 0);
+/// The agent and the workspace key of each unfinished capture that the store at `base` retains, and
+/// how many files nobody can read. Looks only: unlike [`Admissions::inventory`] it removes nothing.
+pub(crate) fn retained_work(base: &Path) -> Result<(Vec<(String, String)>, u64), EngineError> {
+    let (mut retained, mut unreadable) = (Vec::new(), 0);
     let Some(base) = optional(TrustedDirectory::open(base))? else {
         return Ok((retained, 0));
     };
@@ -1005,14 +1026,22 @@ pub(crate) fn retained_by_agent(base: &Path) -> Result<(BTreeMap<String, u64>, u
         if classify(&name, directory) != TopLevel::Scope {
             continue;
         }
-        let scope = root.open_child(&name)?;
-        for entry in std::fs::read_dir(scope.path()).map_err(StoreError::from)? {
+        // A scope goes with its last record, also while this looks.
+        let scope = match root.open_child(&name) {
+            Err(_) if !root.path().join(&name).exists() => continue,
+            scope => scope?,
+        };
+        let entries = match std::fs::read_dir(scope.path()) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            entries => entries.map_err(StoreError::from)?,
+        };
+        for entry in entries {
             let entry = entry.map_err(StoreError::from)?.file_name();
             let Some(name) = entry.to_str().filter(|name| record_name(name)) else {
                 continue;
             };
             match read(&scope, name, &Cancel::never()) {
-                Ok(Some(record)) => *retained.entry(record.proof.agent).or_default() += 1,
+                Ok(Some(record)) => retained.push((record.proof.agent, record.proof.workspace)),
                 Ok(None) => {}
                 Err(_) => unreadable += 1,
             }

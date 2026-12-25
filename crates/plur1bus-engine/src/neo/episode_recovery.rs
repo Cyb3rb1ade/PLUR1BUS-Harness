@@ -363,14 +363,21 @@ impl EpisodeStore {
             Ok(made) => made,
             Err(_) => return Ok(PlanOutcome::Deferred),
         };
+        #[cfg(test)]
+        crate::capture::retained::counted::point(self.host.state_dir(), &bounds.shutdown);
         if made >= MAX_RECOVERY_ATTEMPTS {
             return Ok(PlanOutcome::Closed("recovery-exhausted"));
         }
         let outcome = (|| -> Result<PlanOutcome, EngineError> {
-            let Some((caller, _)) = &plans.caller else {
+            let Some((caller, ownership)) = &plans.caller else {
                 return Ok(PlanOutcome::Closed("workspace-identity-changed"));
             };
             let view = self.resolved(&caller.principal.agent_id, cancel, bounds)?;
+            if crate::neo::ownership::undecided(view.host.as_ref(), &caller.principal, ownership)? {
+                // The plans wait until the key is settled, and that is no attempt.
+                let _ = self.journal.note_plan_attempt(plans, -1);
+                return Ok(PlanOutcome::Deferred);
+            }
             match view.journal.assess_plans(plans, cancel)? {
                 PlanAssessment::Ready => {}
                 PlanAssessment::Revoked => {
@@ -425,7 +432,18 @@ impl EpisodeStore {
                 Ok(PlanOutcome::Deferred)
             }
             Err(error) => match classify(&error) {
-                FailureClass::Transient => Err(error),
+                FailureClass::Transient => {
+                    // The engine closes before it was clear whether the plans wait for their key.
+                    if bounds.shutdown.is_cancelled()
+                        && plans.caller.as_ref().is_some_and(|(caller, ownership)| {
+                            let host = self.host.as_ref();
+                            crate::neo::ownership::unrecorded(host, &caller.principal, ownership)
+                        })
+                    {
+                        let _ = self.journal.note_plan_attempt(plans, -1);
+                    }
+                    Err(error)
+                }
                 FailureClass::Terminal(reason) => Ok(PlanOutcome::Closed(reason)),
             },
         }

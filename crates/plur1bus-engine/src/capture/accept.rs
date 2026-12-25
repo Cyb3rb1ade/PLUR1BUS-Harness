@@ -5,13 +5,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::context::RequestContext;
+use crate::context::{workspace_keys::KeyGate, RequestContext};
 use crate::contract::{
     Cancel, CaptureHandle, CaptureInlineFeature, CaptureInlineReason, CaptureOptions,
     CaptureResult, EngineError, HostError, HostServices, PerCallDiagnostic, TurnRecord,
@@ -168,6 +168,8 @@ struct Inner {
     owners: OwnerGate,
     /// Bounds the threads that wait for a host answer: two per agent, 32 in this runtime.
     calls: Arc<HostCalls>,
+    /// What the first turn of an agent waits for.
+    keys: OnceLock<Arc<dyn KeyGate>>,
 }
 
 impl Inner {
@@ -348,7 +350,13 @@ impl CaptureRuntime {
             pass: Arc::default(),
             owners: OwnerGate::default(),
             calls: Arc::default(),
+            keys: OnceLock::new(),
         })))
+    }
+
+    /// Have the workspace key of an agent written down before its first turn is stored.
+    pub(crate) fn set_key_gate(&self, gate: Arc<dyn KeyGate>) {
+        let _ = self.0.keys.set(gate);
     }
 
     /// Start the background recovery pass once; afterwards it only checks age bounds.
@@ -677,6 +685,10 @@ fn execute(
     active_cancel: Arc<Mutex<Option<Cancel>>>,
     ticket: &AdmissionTicket,
 ) -> Result<CaptureResult, EngineError> {
+    // The rows, journals and records of the turn carry the agent's workspace key.
+    if let Some(keys) = inner.keys.get() {
+        keys.before_write(&turn.agent_id, cancel);
+    }
     // RE-D162: while retained work exists, a turn first joins the recovery of its own
     // owner's work. Its ticket is parked meanwhile, so no other turn waits behind it, and
     // its identity lookup has a deadline that ends only this turn.

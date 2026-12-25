@@ -235,9 +235,9 @@ fn what_does_not_run_yet_stops_neither_recording_nor_embedding() {
 
 /// How many captures are open.
 fn open_captures(root: &Path) -> usize {
-    let (retained, unreadable) = crate::capture::retained_by_agent(&root.join("db")).unwrap();
+    let (retained, unreadable) = crate::capture::retained_work(&root.join("db")).unwrap();
     assert_eq!(unreadable, 0);
-    usize::try_from(retained.values().sum::<u64>()).unwrap()
+    retained.len()
 }
 const OPEN: &str = "ist die Werkstatt am Hafen montags geschlossen";
 

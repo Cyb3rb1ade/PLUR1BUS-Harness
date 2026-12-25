@@ -1025,6 +1025,11 @@ fn status_reports_shared_memory_as_share_calls_find_it() {
             return;
         }
         std::fs::create_dir(&f.base).unwrap();
+        // The keys come along: without them the request would be refused before the share.
+        for keys in ["control", "_workspace-keys"] {
+            let moved = f.base.with_extension("moved").join(keys);
+            std::fs::rename(moved, f.base.join(keys)).unwrap();
+        }
         let refused = f.call("engine.memory.share", &request);
         assert!(refused.is_err(), "{refused:?}");
         let replaced = f.engine.status().shared_memory;

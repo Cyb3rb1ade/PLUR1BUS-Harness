@@ -2,7 +2,7 @@
 use super::*;
 use crate::neo::{
     caller::{self, Caller},
-    derived_fields::{field, validate_object},
+    derived_fields::{field, str_field, validate_object},
     revision_io,
 };
 use crate::text::json::parse_json;
@@ -133,12 +133,20 @@ pub(in crate::neo) enum PlanAssessment {
     /// The binding now resolves to another workspace, directory, proof or caller.
     Changed,
 }
-/// How many bindings of each agent have a prepared plan, with every plan that waits for its place,
-/// and how many files nobody can read. Looks only, and needs no host; a missing root holds nothing.
+/// An agent and the workspace key that something is bound to, once for each.
+type Bound = Vec<(String, String)>;
+fn bound(caller: &Caller, ownership: &Json) -> (String, String) {
+    let key = str_field(ownership, "workspaceIdentity");
+    let key = key.map_or_else(|_| String::new(), JsString::to_utf8_lossy);
+    (caller.principal.agent_id.to_string(), key)
+}
+/// The agent and the workspace key of each binding with a prepared plan, of every plan that waits for
+/// its place and of a decision that was cut off, and how many files nobody can read. Looks only, and
+/// needs no host; a missing root holds nothing.
 /// The root need not have an ID yet: a restored store may not have been started since.
-pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64), EngineError> {
+pub(crate) fn pending_work(neo: &Path) -> Result<(Bound, u64), EngineError> {
     let cancel = Cancel::never();
-    let (mut pending, mut unreadable) = (BTreeMap::new(), 0);
+    let (mut pending, mut unreadable) = (Vec::new(), 0);
     let root = optional(TrustedDirectory::open(neo))?;
     let workspaces = root.map(|root| optional(root.open_child("workspaces")));
     let Some(workspaces) = workspaces.transpose()?.flatten() else {
@@ -165,10 +173,9 @@ pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64
                 Err(error) => Err(error.into()),
             };
             match caller {
-                Ok(Some((binding, ((caller, _), _)))) => {
+                Ok(Some((binding, ((caller, ownership), _)))) => {
                     if bindings.insert(binding.to_owned()) {
-                        let agent = caller.principal.agent_id.to_string();
-                        *pending.entry(agent).or_default() += 1;
+                        pending.push(bound(&caller, &ownership));
                     }
                 }
                 Ok(None) => {}
@@ -179,8 +186,7 @@ pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64
         match revision_io::unfinished(&directory, &cancel) {
             Ok(Some(state)) => match field(&state, "caller").and_then(caller::decode) {
                 Ok(caller) => {
-                    let agent = caller.principal.agent_id.to_string();
-                    *pending.entry(agent).or_default() += 1;
+                    pending.push(bound(&caller, field(&state, "ownership").unwrap_or(&state)));
                 }
                 Err(_) => unreadable += 1,
             },
@@ -191,7 +197,10 @@ pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64
         let Some(waiting) = optional(directory.open_child(root_adoption::WAITING))? else {
             continue;
         };
-        for file in fs::read_dir(waiting.path()).map_err(StoreError::from)? {
+        let Some(files) = optional(fs::read_dir(waiting.path()).map_err(StoreError::from))? else {
+            continue;
+        };
+        for file in files {
             let file = file.map_err(StoreError::from)?.file_name();
             let Some(file) = file.to_str().filter(|file| file.ends_with(".json")) else {
                 continue;
@@ -202,16 +211,54 @@ pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64
                 CAPTURE
             };
             match CaptureJournal::plan_caller(&waiting, file, kind, &cancel) {
-                Ok(Some(((caller, _), _))) => {
-                    let agent = caller.principal.agent_id.to_string();
-                    *pending.entry(agent).or_default() += 1;
-                }
+                Ok(Some(((caller, ownership), _))) => pending.push(bound(&caller, &ownership)),
                 Ok(None) => {}
                 Err(_) => unreadable += 1,
             }
         }
     }
     Ok((pending, unreadable))
+}
+/// The agent and the workspace key of each session state, and how many files nobody can read.
+pub(crate) fn session_owners(neo: &Path) -> Result<(Bound, u64), EngineError> {
+    let (mut owners, mut unreadable) = (Vec::new(), 0);
+    let root = optional(TrustedDirectory::open(neo))?;
+    let workspaces = root.map(|root| optional(root.open_child("workspaces")));
+    let Some(workspaces) = workspaces.transpose()?.flatten() else {
+        return Ok((owners, 0));
+    };
+    for workspace in fs::read_dir(workspaces.path()).map_err(StoreError::from)? {
+        let workspace = workspace.map_err(StoreError::from)?;
+        let Some(name) = workspace.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !workspace.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let directory = workspaces.open_child(&name)?;
+        for file in fs::read_dir(directory.path()).map_err(StoreError::from)? {
+            let file = file.map_err(StoreError::from)?.file_name();
+            let Some(file) = file.to_str().filter(|file| {
+                file.starts_with(root_adoption::SESSIONS) && file.ends_with(".json")
+            }) else {
+                continue;
+            };
+            let owner = || -> Result<(String, String), EngineError> {
+                let bytes = journal_io::bytes(&directory, file, &Cancel::never())?;
+                let bytes = bytes.ok_or(StoreError::Corrupt)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?;
+                let value = parse_json(text).map_err(|_| StoreError::Corrupt)?;
+                let ownership = field(&value, "ownership")?;
+                let text = |key| Ok::<_, StoreError>(str_field(ownership, key)?.to_utf8_lossy());
+                Ok((text("agentId")?, text("workspaceIdentity")?))
+            };
+            match owner() {
+                Ok(owner) => owners.push(owner),
+                Err(_) => unreadable += 1,
+            }
+        }
+    }
+    Ok((owners, unreadable))
 }
 impl CaptureJournal {
     /// Read-only inventory by owner binding; nothing is bound or replayed here.

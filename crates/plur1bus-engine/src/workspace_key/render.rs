@@ -25,6 +25,8 @@ fn counted(counts: Counts) -> String {
             "conversation waiting for its episode",
             "conversations waiting for their episode",
         ),
+        (counts.open, "unfinished capture", "unfinished captures"),
+        (counts.sessions, "session state", "session states"),
     ] {
         if count > 0 {
             parts.push(format!("{count} {}", if count == 1 { one } else { many }));
