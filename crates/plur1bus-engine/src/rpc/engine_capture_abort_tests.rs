@@ -9,6 +9,7 @@
 //! Neo is off except where a test needs it: its projection memos are shared by the whole
 //! test process and hold 64 workspaces, and other tests count on finding theirs again.
 use super::*;
+use crate::capture::pipeline::{at_post_points, PostPoint};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// What the Core answers to one host call of the engine.
@@ -463,12 +464,61 @@ fn a_complete_ownerless_turn_is_captured_anew() {
     assert_eq!(texts(root), [ASSISTANT, USER]);
 }
 
-/// The caller of a turn without an owner gives up at every host call after its last row. Up to
-/// the acknowledgement the redelivery replaces the rows. From then on the turn is stored: the
+/// The caller gives up, and the capture has seen it when this returns.
+fn give_up(caller: &Cancel, attempt: &Cancel) {
+    caller.cancel();
+    // The engine passes the caller's cancellation on to the attempt on its own threads.
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !attempt.is_cancelled() {
+        assert!(std::time::Instant::now() < end, "never passed on");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The caller of a turn without an owner gives up after its last row. Up to the
+/// acknowledgement the redelivery replaces the rows. From then on the turn is stored: the
 /// rows stay and the redelivery is a duplicate, also where the caller still heard `aborted`.
 #[test]
 fn an_ownerless_turn_is_stored_once_its_rows_are_acknowledged() {
-    let (mut anew, mut unheard, mut heard) = (0, 0, 0);
+    let aborted = json!({"stored":0,"skipped":1,"reason":"aborted"});
+    let stored = json!({"stored":2,"skipped":0});
+    for (point, heard, acknowledged) in [
+        (PostPoint::Unacknowledged, &aborted, false),
+        (PostPoint::Acknowledged, &aborted, true),
+        (PostPoint::Answering, &stored, true),
+    ] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let turn = ownerless(root);
+        let (cancel, hit) = (turn.cancel.clone(), Arc::new(AtomicBool::new(false)));
+        let seen = hit.clone();
+        at_post_points(root.join("state"), move |at, attempt| {
+            if at == point && !seen.swap(true, Ordering::SeqCst) {
+                give_up(&cancel, attempt);
+            }
+        });
+        let engine = reopen(root);
+        let first = capture(&engine, turn);
+        assert!(hit.load(Ordering::SeqCst), "{point:?}: {first}");
+        assert_eq!(&first, heard, "{point:?}");
+        assert_eq!(pending_admissions(root), 0, "{point:?}");
+        let committed = snapshot(root);
+        let again = capture(&engine, ownerless(root));
+        assert_eq!(texts(root), [ASSISTANT, USER], "{point:?}");
+        if acknowledged {
+            assert_eq!(again["reason"], "duplicate-turn", "{point:?}");
+            assert_eq!(snapshot(root), committed, "{point:?}");
+        } else {
+            assert_eq!(again, stored, "{point:?}");
+        }
+    }
+}
+
+/// The same at every host call after the last row. How fast the cancellation arrives is the
+/// machine's business; whether the redelivery is a duplicate depends only on whether the
+/// capture got to its acknowledgement.
+#[test]
+fn an_ownerless_turn_is_stored_once_wherever_its_caller_gives_up() {
     for at in 1.. {
         let scratch = scratch();
         let root = scratch.path();
@@ -481,31 +531,35 @@ fn an_ownerless_turn_is_stored_once_its_rows_are_acknowledged() {
             }
             Fate::Alive
         });
+        let acknowledged = Arc::new(AtomicBool::new(false));
+        let reached = acknowledged.clone();
+        at_post_points(root.join("state"), move |point, _| {
+            if point == PostPoint::Acknowledged {
+                reached.store(true, Ordering::SeqCst);
+            }
+        });
         let engine = ProcessEngine::new(core, Some(Seam::FlatEmbedder)).unwrap();
         let first = capture(&engine, turn);
         if calls.load(Ordering::SeqCst) < at {
+            assert!(at > 1, "no host call after the last row");
             break;
         }
+        let acknowledged = acknowledged.load(Ordering::SeqCst);
         assert_eq!(pending_admissions(root), 0, "call {at}");
         let committed = snapshot(root);
         let again = capture(&engine, ownerless(root));
         assert_eq!(texts(root), [ASSISTANT, USER], "call {at}");
         let told = first == json!({"stored":2,"skipped":0});
         assert!(told || first == json!({"stored":0,"skipped":1,"reason":"aborted"}));
-        if again["reason"] == "duplicate-turn" {
+        // Nobody hears `stored` for a turn that the redelivery replaces.
+        assert!(acknowledged || !told, "call {at}: {first}");
+        if acknowledged {
+            assert_eq!(again["reason"], "duplicate-turn", "call {at}: {again}");
             assert_eq!(snapshot(root), committed, "call {at}");
-            unheard += usize::from(!told);
-            heard += usize::from(told);
         } else {
             assert_eq!(again, json!({"stored":2,"skipped":0}), "call {at}");
-            assert!(!told && unheard + heard == 0, "call {at}: {first}");
-            anew += 1;
         }
     }
-    assert!(
-        anew > 0 && unheard > 0 && heard > 0,
-        "{anew} {unheard} {heard}"
-    );
 }
 
 /// How somebody else changes the first row of a retained turn.

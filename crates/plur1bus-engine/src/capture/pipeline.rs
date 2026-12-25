@@ -35,6 +35,8 @@ use super::{batch, row_builder};
 mod capture;
 #[cfg(test)]
 pub(crate) use capture::abort_after_take_backs;
+#[cfg(test)]
+pub(crate) use capture::{at_post_points, PostPoint};
 #[path = "pipeline_ports.rs"]
 mod ports;
 #[path = "pipeline_prepare.rs"]
