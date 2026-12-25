@@ -7,6 +7,7 @@ import { auditCases } from './mac-cli-tests.mjs';
 import { selections, evaluateGate, UNGATED } from './gate.mjs';
 import { listTestFiles, selectShard } from './test-shards.mjs';
 import { windowsEngineParts } from './rust-workspace-shards.mjs';
+import { libFilters } from './windows-engine-parts.mjs';
 import { fileURLToPath } from 'node:url';
 
 // Execute the narrow boolean expression subset used at the actual job boundaries.
@@ -347,16 +348,30 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   const arm = part => new RegExp(`\n            ${part}\\)\n([\\s\\S]*?)\n              ;;`).exec(engine)[1]
     .split('\n').map(line => line.trim());
   // The isolation tests run alone, one at a time, before the rest of the library tests on the same runner.
-  assert.deepEqual(arm('lib'), [
-    'cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?',
-    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
+  assert.deepEqual(arm('lib-a'), [
+    'selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)',
+    'read -r -a half <<< "$selection"',
+    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${half[@]}" "${remainder[@]}" || status=$?',
   ]);
+  // The second half skips exactly what the first one names, and runs the isolation filters, which the first
+  // one must not name.
+  assert.deepEqual(arm('lib-b'), [
+    'selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)',
+    'read -r -a half <<< "$selection"',
+    'skips=()',
+    'for filter in "${half[@]}"; do skips+=(--skip "$filter"); done',
+    'cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?',
+    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${skips[@]}" "${remainder[@]}" || status=$?',
+  ]);
+  const isolation = [.../isolation=\(\n([\s\S]*?)\n +\)/.exec(engine)[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
+  assert.equal(isolation.length, 2);
+  assert.ok(isolation.every(name => libFilters.every(filter => !name.includes(filter))));
   assert.deepEqual(arm('integration'), [
     'selection=$(node scripts/ci/windows-engine-parts.mjs --select)',
     'read -r -a targets <<< "$selection"',
     'cargo test --locked -p plur1bus-engine "${targets[@]}" --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
   ]);
-  assert.deepEqual([...engine.matchAll(/^            (\w+)\)$/gm)].map(match => match[1]), windowsEngineParts);
+  assert.deepEqual([...engine.matchAll(/^            ([\w-]+)\)$/gm)].map(match => match[1]), windowsEngineParts);
   assert.match(engine, /echo "unknown Windows engine part: '\$ENGINE_PART'" >&2\n              exit 1\n/);
   const proof = find('Prove the Windows engine parts cover every test exactly once');
   assert.match(proof, /matrix\.part == 'integration'/);
@@ -406,7 +421,8 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   assert.match(docs, /matrix\.shard == 'doctests'/);
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine --lib -- "\$\{isolation\[@\]\}" --test-threads=1/);
-  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{half\[@\]\}" "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{skips\[@\]\}" "\$\{remainder\[@\]\}"/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine "\$\{targets\[@\]\}" --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
   assert.match(windows, /for filter in "\$\{isolation\[@\]\}"; do remainder\+=\(--skip "\$filter"\); done/);
   const redirect = find('Linux media authenticated HTTPS redirect');

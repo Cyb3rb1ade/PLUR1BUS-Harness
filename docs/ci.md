@@ -404,20 +404,24 @@ PLUR1BUS_TEST_SHARD=1/3 PLUR1BUS_TEST_SHARD_TIMINGS="$PWD/.github/ci/core-test-t
   pnpm --filter @plur1bus/core test
 ```
 
-### Windows engine shard in two parts
+### Windows engine shard in three parts
 
-The engine tests of the Windows Rust workspace leg took 18 to 27 minutes of their 30-minute step, and a runner about
-1.5 times slower than usual missed the limit with every test green. `rust-workspace-shard-os` therefore hands
-`windows-2025` its own matrix (`rust_shards_windows`), in which the engine shard is two jobs on two runners:
-`Rust workspace (windows-2025, engine lib)` and `Rust workspace (windows-2025, engine integration)`. Both keep the
-30-minute step. `lib` runs the isolation filters alone with `--test-threads=1` and then the other library tests;
-`integration` runs every binary and test target, named one by one from `cargo metadata`
-(`windows-engine-parts.mjs --select`), so a new bundle joins it without an edit. A target whose `required-features` the
-run lacks is left out, as `--tests` leaves it out, and named in the log.
-`rust-workspace-shards.mjs` fails for a testable engine target of any other kind, and the `integration` job lists what
-Cargo selects (`scripts/ci/windows-engine-parts.mjs`) and fails unless the two parts together are exactly the
-`--tests` suite. On the measured slow run each part would have taken about 16 minutes. Ubuntu and macOS keep one
-engine shard. Neither part is in `ci-gate`, as before.
+The engine tests of the Windows Rust workspace leg do not fit into one 30-minute step. `rust-workspace-shard-os`
+therefore hands `windows-2025` its own matrix (`rust_shards_windows`), in which the engine shard is three jobs on
+three runners: `Rust workspace (windows-2025, engine lib-a)`, `(windows-2025, engine lib-b)` and
+`(windows-2025, engine integration)`. Each keeps the 30-minute step.
+
+The library tests alone reached the limit (main run 51690257619: 910 of 1035 tests after 29 minutes), so they are two
+halves. `lib-a` runs the tests under `rpc::engine::capture_tests::abort::`, `rpc::engine::capture_tests::drain::` and
+`rpc::engine::recall_tests::` (`windows-engine-parts.mjs --lib-filters`); `lib-b` skips exactly those filters and runs
+the isolation filters alone, with `--test-threads=1`, before the others. A replay of the per-test times of that run on
+four test threads gives about 16 minutes for each half; unfinished tests are estimated from a faster run, so this is
+not a measurement. All of `capture_tests` on one side would have given about 22 and 13 minutes. `integration` runs
+every binary and test target, named one by one from `cargo metadata` (`windows-engine-parts.mjs --select`), so a new
+bundle joins it without an edit. A target whose `required-features` the run lacks is left out, as `--tests` leaves it
+out, and named in the log. `rust-workspace-shards.mjs` fails for a testable engine target of any other kind, and the
+`integration` job lists what Cargo selects (`scripts/ci/windows-engine-parts.mjs`) and fails unless the three parts
+together are exactly the `--tests` suite. Ubuntu and macOS keep one engine shard. No part is in `ci-gate`, as before.
 
 ### Windows timeout and timings
 
