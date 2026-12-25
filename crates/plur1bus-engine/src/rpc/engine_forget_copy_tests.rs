@@ -289,6 +289,7 @@ fn the_copy_of_an_earlier_version_goes_with_the_card() {
 fn a_file_that_cannot_be_read_keeps_no_other_copy_back() {
     type Break = fn(&Path);
     type Mend = fn(&Path, &str);
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "Unix has more of them"))]
     let mut faults: Vec<(Break, Mend)> = vec![(
         |path| fs::write(path, b"# Knowledge\n\xff\n").unwrap(),
         |path, text| fs::write(path, text).unwrap(),

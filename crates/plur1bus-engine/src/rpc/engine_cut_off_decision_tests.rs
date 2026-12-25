@@ -384,3 +384,97 @@ fn a_decision_waits_while_the_policy_cannot_be_read() {
     assert_eq!(audit(world.root(), &id), [Value::Null]);
     world.stop();
 }
+
+/// What this process has open at or below `dir`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn held_below(dir: &Path) -> Vec<PathBuf> {
+    let list = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    let entries = fs::read_dir(list).unwrap().flatten();
+    let numbers = entries.filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok());
+    let mut held: Vec<_> = numbers
+        .collect::<Vec<_>>()
+        .into_iter()
+        .filter_map(path_of)
+        .filter_map(|path| Some(path.strip_prefix(dir).ok()?.to_owned()))
+        .collect();
+    held.sort();
+    held
+}
+#[cfg(target_os = "linux")]
+fn path_of(number: i32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/self/fd/{number}")).ok()
+}
+#[cfg(target_os = "macos")]
+fn path_of(number: i32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut path = [0_u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes; a number that is closed by now only fails.
+    let found = unsafe { libc::fcntl(number, libc::F_GETPATH, path.as_mut_ptr()) };
+    let end = path.iter().position(|byte| *byte == 0)?;
+    (found != -1).then(|| std::ffi::OsStr::from_bytes(&path[..end]).into())
+}
+
+/// Windows moves no directory in which a closed engine still has something open, and a restored backup
+/// takes the place of the store by a move. Elsewhere only the open handle shows it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_closed_engine_has_nothing_of_the_store_open() {
+    type Use = fn(&World);
+    let uses: [(&str, Use); 5] = [
+        ("nothing", |_| {}),
+        ("a list", |world| drop(items(world))),
+        ("a decision", |world| {
+            let id = items(world)[0]["id"].as_str().unwrap().to_owned();
+            resolve(world, &id).unwrap();
+        }),
+        ("a decision that was cut off", |world| {
+            cut_off(world, "audit", "");
+        }),
+        ("a turn and a job", |world| world.hears("run-1")),
+    ];
+    let left: Vec<_> = uses
+        .into_iter()
+        .filter_map(|(what, act)| {
+            let world = world("Schneeballspeicher", false);
+            act(&world);
+            world.stop();
+            // What was still running when it closed may ask once more.
+            let native = &world.engine.memory.as_ref().unwrap().native;
+            assert!(!native.has_a_journal(), "{what}");
+            let held = held_below(&world.root().join("db"));
+            (!held.is_empty()).then_some((what, held))
+        })
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A decision that failed keeps no lease: what is open afterwards is what one that was carried out leaves.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_decision_that_failed_holds_no_lock() {
+    let open = |stage: Option<&'static str>| {
+        let world = world("Pfaffenhutspeicher", false);
+        match stage {
+            Some(stage) => drop(cut_off(&world, stage, "")),
+            None => {
+                let id = items(&world)[0]["id"].as_str().unwrap().to_owned();
+                resolve(&world, &id).unwrap();
+            }
+        }
+        let held = held_below(world.root());
+        world.stop();
+        held
+    };
+    let carried_out = open(None);
+    assert!(
+        !carried_out.is_empty(),
+        "the running engine has its store open"
+    );
+    for stage in STAGES {
+        assert_eq!(open(Some(stage)), carried_out, "{stage}");
+    }
+}

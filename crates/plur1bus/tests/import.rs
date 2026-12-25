@@ -2,7 +2,7 @@
 //! (`tests/fixtures/fake-import.mjs`), plus one end-to-end run of the real `packages/core/dist/import.js`
 //! (`pnpm build` first, as CI does) on a small synthetic OpenClaw state dir.
 use assert_cmd::Command;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 fn bin() -> Command {
@@ -474,9 +474,7 @@ fn deletions_forwards_to_the_engine_and_notes_what_was_applied() {
         r#"{"ok":false,"error":"E_STORAGE","reason":"source-damaged","message":"2 lines","exit":1}"#,
     );
     let refused = run(&["--against", "/old", "--apply"], 1);
-    assert_eq!(
-        (&refused["error"], &refused["reason"]),
-        (&json!("E_STORAGE"), &json!("source-damaged"))
-    );
+    assert_eq!(refused["error"], "E_STORAGE");
+    assert_eq!(refused["reason"], "source-damaged");
     assert_eq!(audited(), 1);
 }
