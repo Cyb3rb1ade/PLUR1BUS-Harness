@@ -102,6 +102,8 @@ Die Gedächtnis-Befehle außer `add` und `recall` sind in der Befehlsreferenz al
 
 `memory forget` löscht keinen Text. Die Karte wird nicht mehr verwendet. Derselbe Wortlaut wird nicht erneut gespeichert. Anders formuliert kann der Inhalt wieder gespeichert werden.
 
+Hast du mit derselben Nachricht um eine Erinnerung an einen Termin gebeten, bleibt diese Erinnerung bestehen und meldet sich noch mit ihrem Text. Sie ist eine eigene Karte, die du ebenso vergessen kannst.
+
 Stammt die Karte aus einer Nachricht, bleibt diese Nachricht im Protokoll deiner Gespräche. Ob sie noch verwendet wird, hängt von der Engine ab:
 
 - **Bisherige Engine (Voreinstellung):** Träume, Episoden und Hintergrundaufgaben können die Nachricht weiter verwenden.

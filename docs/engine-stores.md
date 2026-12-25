@@ -2110,6 +2110,10 @@ with an ID of its own: readers get it, although no card is made of it, because t
 still refuses that. Only where the wider rule holds (`open`, `wide`, no `refs.neo`) it is hidden
 like the others, because that rule goes by the text.
 
+**A reminder made from the message** is a card of its own with the same text. It stays when only the
+memory card is forgotten and comes up when it is due; forgotten by its own ID it does not. An
+appointment that vanishes silently would do more harm.
+
 **Episodes** tell of messages in other words, so they need more than a filter:
 
 - New ones, also those that wait in the post-turn queue, are told without the forgotten message.

@@ -102,6 +102,8 @@ The memory commands other than `add` and `recall` are marked experimental in the
 
 `memory forget` does not erase any text. The card is no longer used. The same wording is not stored again. Worded differently, the content can be stored again.
 
+If you asked for a reminder of an appointment in the same message, that reminder stays and still comes up with its text. It is a card of its own, which you can forget as well.
+
 If the card came from a message, that message stays in the log of your conversations. Whether it is still used depends on the engine:
 
 - **Current engine (default):** dreams, episodes and background jobs can still use the message.
