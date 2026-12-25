@@ -789,6 +789,30 @@ fn a_search_that_runs_out_of_time_writes_nothing_and_the_next_start_searches_aga
     assert!(!root.join(FINDINGS).exists());
 }
 
+/// What makes the store writes the key down as well, also when nobody has opened the agent. What only
+/// asks makes no store.
+#[test]
+fn an_import_into_a_new_store_has_its_key() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let at = root.join("workspace-agent");
+    let engine = engine(neo_host(root));
+    let import = |dry: bool| {
+        let principal = principal_in("agent", &at);
+        let call = json!({"p":principal, "a":{"origin":"system","background":false},
+            "req":{"agentId":"agent", "principal":principal, "dryRun":dry, "importRunId":"run",
+                "cards":[{"idempotencyKey":"note-1", "text":USER, "kind":"decision",
+                    "provenance":"imported", "sourceRef":"fixture:note", "createdAt":5_000}]}});
+        methods::dispatch(&engine, "engine.memory.import", &call, &Cancel::never())
+            .unwrap_or_else(|error| panic!("{}", error.reason))
+    };
+    assert_eq!(import(true)["created"], 1.0);
+    assert!(!root.join("db").exists());
+    assert_eq!(import(false)["created"], 1.0);
+    assert_eq!(entries(root), [recorded("agent", &at, &[])]);
+    assert_eq!(note(root, "agent"), Some(key_of(&at)));
+}
+
 /// The agent is opened while the search runs, and its table is being made: that is no table with
 /// something in it, and nothing that keeps the key from being written down.
 #[test]

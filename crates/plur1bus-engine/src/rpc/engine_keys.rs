@@ -143,6 +143,13 @@ impl Drop for KeyRecorder {
 struct Gate(Arc<Inner>);
 
 impl KeyGate for Gate {
+    fn before_change(&self, agent: &AgentId, cancel: &Cancel) {
+        let decided = lock(&self.0.state).decided.contains(agent.as_str());
+        if !decided && self.0.base.exists() {
+            self.before_write(agent, cancel);
+        }
+    }
+
     fn before_write(&self, agent: &AgentId, cancel: &Cancel) {
         let inner = &self.0;
         if lock(&inner.state).decided.contains(agent.as_str()) {

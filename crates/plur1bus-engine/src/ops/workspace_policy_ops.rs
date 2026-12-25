@@ -121,6 +121,7 @@ impl WorkspacePolicyOps for CallerPolicy {
         {
             return Err(error(MemoryOpErrorCode::Denied));
         }
+        self.context.before_write(&p.agent_id);
         let identity = tuple(ctx)?;
         let fields = patch
             .as_object_mut()

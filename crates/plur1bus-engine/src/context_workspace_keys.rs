@@ -108,6 +108,9 @@ pub(crate) trait KeyGate: Send + Sync {
     /// longer than half of what `cancel` leaves. Only the first write of an agent in this process
     /// waits; every later one looks into memory and reads no file.
     fn before_write(&self, agent: &AgentId, cancel: &Cancel);
+    /// [`Self::before_write`] for a change of what the store holds. Without a store there is nothing
+    /// to change, and none is made for the key alone.
+    fn before_change(&self, agent: &AgentId, cancel: &Cancel);
 }
 
 /// Where a fixed key comes from.

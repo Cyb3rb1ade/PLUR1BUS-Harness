@@ -121,7 +121,8 @@ impl OperationContext {
     pub(crate) fn set_key_gate(&self, gate: Arc<dyn KeyGate>) {
         let _ = self.key_gate.set(gate);
     }
-    /// Wait for the workspace key of `agent`, if this is its first write.
+    /// Wait for the workspace key of `agent`, if this is its first write. [`Self::enter`] does it
+    /// where there is a store; what may make one asks for it here.
     pub(crate) fn before_write(&self, agent: &AgentId) {
         if let Some(gate) = self.key_gate.get() {
             gate.before_write(agent, &Cancel::never());
@@ -230,8 +231,8 @@ impl OperationContext {
         {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
-        if writes {
-            self.before_write(&principal.agent_id);
+        if let Some(gate) = self.key_gate.get().filter(|_| writes) {
+            gate.before_change(&principal.agent_id, &Cancel::never());
         }
         let context =
             RequestContext::build(principal, agent, self.host.as_ref()).map_err(|failure| {
