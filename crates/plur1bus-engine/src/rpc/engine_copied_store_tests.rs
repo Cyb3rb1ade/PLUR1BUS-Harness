@@ -270,7 +270,10 @@ fn earlier_records(picture: &Path, root: &Path) {
     }
 }
 
-/// The restore of a backup adds the deletions that were recorded since.
+/// The restore of a backup adds the deletions that were recorded since. This backup has the
+/// journal rows of the message already: like all rows of forgotten messages they stay in the
+/// file and no reader gets them, and the capture that goes on adds none. Without them it writes
+/// none: `unfinished_work_brings_back_nothing_that_was_forgotten_before_the_move`.
 #[test]
 fn an_open_capture_of_a_message_forgotten_since_stays_forgotten() {
     let mut world = world("Eibischspeicher", false);
@@ -283,13 +286,38 @@ fn an_open_capture_of_a_message_forgotten_since_stays_forgotten() {
     world.engine.close(None).unwrap();
     // Beside the store: a restore adds to the record and never takes it back.
     assert!(world.root().join("_tombstones").is_dir());
+    let told = |base: &Path| -> Vec<(RecordKind, Value)> {
+        let partition = fs::read_dir(base.join("_neo/workspaces")).unwrap();
+        let partition = partition.flatten().next().unwrap().path();
+        let files = [
+            (RecordKind::Turns, "turn-journal.jsonl"),
+            (RecordKind::Candidates, "memory-candidates.jsonl"),
+            (RecordKind::Episodes, "episodes.jsonl"),
+        ];
+        let rows = files.into_iter().flat_map(|(kind, name)| {
+            let rows = lines(&partition.join(name)).into_iter();
+            rows.map(move |row| (kind, row))
+        });
+        rows.filter(|(_, row)| row.to_string().contains(OPEN))
+            .collect()
+    };
+    let backed_up = told(&picture);
+    assert!(!backed_up.is_empty());
     put_back(&mut world, &picture);
     assert_eq!(open_captures(world.root()), 0);
     let cards = rows(world.root(), "agent");
     assert!(cards.iter().all(|row| !row.text.contains(OPEN)));
-    assert_eq!(said(world.root(), OPEN), 0);
-    let left = fs::read_to_string(journal(world.root(), "memory-candidates.jsonl")).unwrap();
-    assert!(!left.contains(OPEN));
+    let base = world.root().join("db");
+    let left = told(&base);
+    let texts = |told: &[(RecordKind, Value)]| -> Vec<String> {
+        told.iter().map(|(_, row)| row.to_string()).collect()
+    };
+    assert_eq!(texts(&left), texts(&backed_up));
+    let forgotten = crate::neo::sources::Forgotten::read(&base, "agent").unwrap();
+    for (kind, row) in left {
+        let row = crate::text::json::parse_json(&row.to_string()).unwrap();
+        assert!(forgotten.hides(kind, &row));
+    }
     world.engine.close(None).unwrap();
 }
 

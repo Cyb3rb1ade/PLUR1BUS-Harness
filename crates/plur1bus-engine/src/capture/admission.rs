@@ -584,9 +584,6 @@ impl Admissions {
         let Some(root) = self.root()? else {
             return Ok(inventory);
         };
-        // Records from before the root had an ID get it before anyone reads them, once. A
-        // refusal is reported and leaves the records waiting.
-        let _ = self.root_id.peek(&root, &RecordFiles);
         let mut removed = false;
         for entry in std::fs::read_dir(root.path()).map_err(StoreError::from)? {
             cancel.check()?;
@@ -646,9 +643,12 @@ impl Admissions {
     /// Read one owner scope's record files with that scope's own budget and count. The
     /// flag reports files beyond the per-scope bound, left for a later attempt.
     pub fn entries(&self, scope: &str, cancel: &Cancel) -> Result<(Vec<Entry>, bool), EngineError> {
-        let Some((_root, dir)) = self.scope_dir(scope)? else {
+        let Some((root, dir)) = self.scope_dir(scope)? else {
             return Ok((Vec::new(), false));
         };
+        // Records from before the root had an ID get it before anyone reads them, once. A
+        // refusal is reported and leaves the records waiting.
+        let _ = self.root_id.peek(&root, &RecordFiles);
         let mut names = Vec::new();
         for entry in std::fs::read_dir(dir.path()).map_err(StoreError::from)? {
             cancel.check()?;

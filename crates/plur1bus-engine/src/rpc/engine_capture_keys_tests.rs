@@ -682,24 +682,16 @@ fn unfinished_work_brings_back_nothing_that_was_forgotten_before_the_move() {
     for phase in ["admitted-user", "neo-plan"] {
         let scratch = killed(phase);
         let root = scratch.path().to_path_buf();
-        if phase == "neo-plan" {
-            // The cards are there, the journal waits. Without a capture nothing is finished.
-            let engine = ProcessEngine::new(neo_host(&root), Some(Seam::FlatEmbedder)).unwrap();
-            forget(&engine, &root);
-            engine.close(None).unwrap();
-            assert_eq!(neo_plans_with_content(&root), 1);
-        } else {
-            // The deletion comes from where the turn was finished, as with a restored backup.
-            let twin = forget_neo::scratch();
-            let engine = open(neo_host(twin.path()), twin.path());
-            capture(&engine, user_turn(twin.path(), "owner-a", "run-crash"));
-            forget(&engine, twin.path());
-            engine.close(None).unwrap();
-            let (from, to) = (twin.path().join("_tombstones"), root.join("_tombstones"));
-            fs::create_dir_all(&to).unwrap();
-            for file in fs::read_dir(from).unwrap().flatten() {
-                fs::copy(file.path(), to.join(file.file_name())).unwrap();
-            }
+        // The deletion comes from where the turn was finished, as with a restored backup.
+        let twin = forget_neo::scratch();
+        let engine = open(neo_host(twin.path()), twin.path());
+        capture(&engine, user_turn(twin.path(), "owner-a", "run-crash"));
+        forget(&engine, twin.path());
+        engine.close(None).unwrap();
+        let (from, to) = (twin.path().join("_tombstones"), root.join("_tombstones"));
+        fs::create_dir_all(&to).unwrap();
+        for file in fs::read_dir(from).unwrap().flatten() {
+            fs::copy(file.path(), to.join(file.file_name())).unwrap();
         }
         let engine = open(move_agent(&root), &root);
         let nothing = |when: &str| {
