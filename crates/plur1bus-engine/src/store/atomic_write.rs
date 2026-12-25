@@ -402,7 +402,7 @@ mod tests {
             .unwrap();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(50));
                 drop(reader);
             });
             atomic_write(&path, b"new").unwrap();
