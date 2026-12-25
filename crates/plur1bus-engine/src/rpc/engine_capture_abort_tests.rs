@@ -101,10 +101,43 @@ impl DyingCore {
     }
 }
 
+/// How many rows the agent's table holds, for plans that look at every host call. A long
+/// turn makes hundreds of them: reading the table each time cost more than the capture that
+/// was watched, and counted against the capture's deadline. So the table is read again only
+/// after a commit, which adds or rewrites a version manifest.
+fn row_count(root: &Path) -> usize {
+    type Versions = Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>;
+    static SEEN: Mutex<BTreeMap<PathBuf, (Versions, usize)>> = Mutex::new(BTreeMap::new());
+    let table = root.join("db/current/agent/memories.lance/_versions");
+    // Listed before the rows are read: a commit in between is read by the next look.
+    let mut versions: Versions = fs::read_dir(table)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let file = entry.metadata().ok();
+            let length = file.as_ref().map_or(0, fs::Metadata::len);
+            let written = file.and_then(|file| file.modified().ok());
+            (entry.file_name(), length, written)
+        })
+        .collect();
+    versions.sort();
+    if let Some((seen, count)) = SEEN.lock().unwrap().get(root) {
+        if *seen == versions && !versions.is_empty() {
+            return *count;
+        }
+    }
+    let count = rows(root, "agent").len();
+    SEEN.lock()
+        .unwrap()
+        .insert(root.to_path_buf(), (versions, count));
+    count
+}
+
 /// The Core goes away once `after` rows are committed.
 fn after_rows(after: usize) -> Plan {
     Box::new(move |root| {
-        if rows(root, "agent").len() < after {
+        if row_count(root) < after {
             Fate::Alive
         } else {
             Fate::Gone
@@ -116,7 +149,7 @@ fn after_rows(after: usize) -> Plan {
 fn second_row_fails(gone: impl Fn(&Path) -> bool + Send + Sync + 'static) -> Plan {
     let failed = AtomicBool::new(false);
     Box::new(move |root| {
-        if rows(root, "agent").is_empty() {
+        if row_count(root) == 0 {
             Fate::Alive
         } else if !failed.swap(true, Ordering::SeqCst) {
             Fate::Fails(HostError::Unavailable)
@@ -303,7 +336,7 @@ fn a_turn_cancelled_after_its_last_row_reports_what_it_stored() {
     let (cancel, hit) = (turn.cancel.clone(), Arc::new(AtomicBool::new(false)));
     let seen = hit.clone();
     let core = living(host(root), root, move |root| {
-        if rows(root, "agent").len() == 2 {
+        if row_count(root) == 2 {
             seen.store(true, Ordering::SeqCst);
             cancel.cancel();
         }
@@ -443,7 +476,7 @@ fn an_ownerless_turn_is_stored_once_its_rows_are_acknowledged() {
         let (cancel, calls) = (turn.cancel.clone(), Arc::new(AtomicUsize::new(0)));
         let seen = calls.clone();
         let core = living(host(root), root, move |root| {
-            if rows(root, "agent").len() == 2 && seen.fetch_add(1, Ordering::SeqCst) + 1 == at {
+            if row_count(root) == 2 && seen.fetch_add(1, Ordering::SeqCst) + 1 == at {
                 cancel.cancel();
             }
             Fate::Alive
@@ -1136,7 +1169,7 @@ fn a_policy_revoked_between_two_rows_leaves_the_first() {
     let root = scratch.path();
     let revoked = AtomicBool::new(false);
     let core = living(host(root), root, move |root| {
-        if !rows(root, "agent").is_empty() && !revoked.swap(true, Ordering::SeqCst) {
+        if row_count(root) != 0 && !revoked.swap(true, Ordering::SeqCst) {
             revoke_for(root, &live(root));
         }
         Fate::Alive
@@ -1159,7 +1192,7 @@ fn a_policy_revoked_while_rows_are_replaced_stops_the_replacement() {
     let written = snapshot(root);
     let revoked = AtomicBool::new(false);
     core.answer(move |root| {
-        if rows(root, "agent").len() == 1 && !revoked.swap(true, Ordering::SeqCst) {
+        if row_count(root) == 1 && !revoked.swap(true, Ordering::SeqCst) {
             revoke_for(root, &live(root));
         }
         Fate::Alive
@@ -1225,7 +1258,7 @@ fn a_whole_turn_whose_replacement_fails_for_good_is_captured_anew() {
         let failed = Arc::new(AtomicBool::new(false));
         let fired = failed.clone();
         core.answer(move |root| {
-            if rows(root, "agent").is_empty()
+            if row_count(root) == 0
                 && admission_files(root)
                     .iter()
                     .any(|file| fs::read_to_string(file).is_ok_and(|r| r.contains("\"rows\":{}")))
