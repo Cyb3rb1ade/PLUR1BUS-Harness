@@ -68,10 +68,7 @@ fn former_ownership(own: &Value, workspace: &str, neo: &str) -> (Value, String) 
     let mut ownership: Value = serde_json::from_str(&head).unwrap();
     ownership["workspaceFileIdentity"] = json!("1:2");
     ownership["neoRootFileIdentity"] = json!("1:3");
-    (
-        ownership,
-        format!("{:x}", Sha256::digest(head.as_bytes())),
-    )
+    (ownership, format!("{:x}", Sha256::digest(head.as_bytes())))
 }
 fn native_files(directory: &Path) -> Vec<(String, &'static str)> {
     let mut found: Vec<_> = fs::read_dir(directory)
@@ -121,12 +118,7 @@ fn sessions(f: &Fixture) -> SessionStore {
 fn count_of(f: &Fixture, session: &str) -> Result<f64, EngineError> {
     let session = JsString::from(session);
     sessions(f)
-        .read(
-            &f.turn.principal,
-            &f.turn.agent,
-            &session,
-            &Cancel::never(),
-        )
+        .read(&f.turn.principal, &f.turn.agent, &session, &Cancel::never())
         .map(|watermark| watermark.count)
 }
 /// The conversation of the fixture, and two messages more.
