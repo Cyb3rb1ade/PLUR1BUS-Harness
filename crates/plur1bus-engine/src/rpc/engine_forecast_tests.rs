@@ -269,6 +269,7 @@ fn the_forecast_of_the_command_is_numbers_only() {
             "readIn": {"everyChat": 1, "everyDirectChat": 1, "ownChatOnly": 7, "noChat": 2},
         },
         "cardsWithoutPerson": 1,
+        "cardsUnderAccountName": 4,
         "sharedCopies": {
             "total": 4,
             "madeIn": {"directChat": 1, "group": 2, "channel": 0, "unknownChat": 1,
@@ -282,6 +283,59 @@ fn the_forecast_of_the_command_is_numbers_only() {
     });
     assert_eq!(numbers, expected, "{numbers:#}");
     assert_eq!(copies.len(), 4);
+}
+
+/// The topics of a group are one chat in the forecast as well, and what it says is what `active` shows
+/// there. It counts the direct chats under an account name as the plugin writes it, and names none.
+#[test]
+fn a_forecast_counts_a_group_with_topics_once_and_tells_account_names() {
+    const BOT: Chat = Chat {
+        account: "4711",
+        ..DIRECT
+    };
+    const PLACES: [Chat; 8] = [
+        TOPIC,
+        OTHER_TOPIC,
+        FORUM,
+        OTHER_FORUM,
+        MATRIX,
+        MATRIX_THREAD,
+        BOT,
+        TERMINAL,
+    ];
+    let scratch = scratch();
+    let root = scratch.path();
+    let (_, engine) = engine_in(root, "shadow");
+    let ids = PLACES.map(|chat| {
+        let text = format!("Orchard note of {}.", chat.key);
+        say(root, &engine, chat, PERSONS[0], &text)
+    });
+    drop(engine);
+    let table = root.join("db/current/agent");
+    let named = "'agent:agent:telegram:secret-name:direct:alpha'";
+    let numbers = |named: usize, chats: usize| {
+        let numbers = forecast(&root.join("db"), NOW).unwrap();
+        assert_eq!(numbers["cardsUnderAccountName"], named, "{numbers:#}");
+        assert_eq!(numbers["chats"], chats, "{numbers:#}");
+        assert!(!numbers.to_string().contains("secret-name"));
+    };
+    numbers(0, 5);
+    sql(&table, &ids[6], &[("sessionKey", named)]);
+    numbers(1, 5);
+
+    let predicted = predict(&root.join("db"), NOW).unwrap();
+    let (host, engine) = engine_in(root, "active");
+    let names = ids.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let mut found = Vec::new();
+    for chat in PLACES {
+        let there = asked(&host, root, chat);
+        let seen = visible(root, &engine, chat, PERSONS[0], &names);
+        let expected = predicted.cards.iter().filter(|card| card.seen_in(&there));
+        let expected = expected.map(|card| card.id.clone()).collect();
+        assert_eq!(seen, expected, "{chat:?}");
+        found.push(seen.len());
+    }
+    assert_eq!(found, [3, 3, 3, 1, 2, 2, 0, 1]);
 }
 
 /// Where no table says where its cards come from, nothing is held back, and an empty base has no cards.

@@ -540,8 +540,9 @@ impl Store {
         self.search_where(vector, limit, rem_candidate_predicate(scope, week))
     }
 
-    /// What is due of the reminders `scope` names and of those made in the chat with the key `chat`
-    /// before reminders named their person.
+    /// What is due of the reminders `scope` names and of those made before reminders named their person,
+    /// under the key `chat` or one that goes on behind it. Whether that is a thread of the chat, the
+    /// caller has to ask.
     pub(crate) fn reminders_for_recall(
         &self,
         scope: &RowFilter,
@@ -551,7 +552,8 @@ impl Store {
         let mut whose = format!("({})", scope.to_sql());
         if let Some(chat) = chat.filter(|_| self.schema.index_of("sessionKey").is_ok()) {
             let chat = super::filter::sql_string(chat);
-            whose = format!("({whose} OR ({UNNAMED_REMINDER} AND sessionKey = {chat}))");
+            let within = format!("sessionKey = {chat} OR starts_with(sessionKey, {chat} || ':')");
+            whose = format!("({whose} OR ({UNNAMED_REMINDER} AND ({within})))");
         }
         self.scan_where(
             format!(

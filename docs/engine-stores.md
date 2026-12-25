@@ -3911,7 +3911,7 @@ A configured host completion route can review up to 20 unresolved, explicitly ow
 
 Capture and reminders take the origin of a new card from the proved request alone (`recall::origin::CardOrigin`). The session key a caller sends with a turn is free text and is not read. `origin` follows the kind of chat: `dm` for a direct chat, `group` for a group or a channel, whatever the text of the turn looks like. The pinned Node capture looks for `:group:` in the session key and for group markers in the text; the Core sends `session:<id>`, so group cards were stored as `dm`. An inferred request leaves the origin empty.
 
-A table with plugin columns also gets, as far as it has them, `sessionKey` in the form `agent:<agent>:<provider>:<account>:direct:<peer>` or `agent:<agent>:<provider>:<group|channel>:<peer>`, and in `sensitivity` with source `rules` the level of the plugin's rules for the card text. The key is written only if the read check finds the same chat in it; a peer with `:thread:` in it or an account named like a chat kind, for example, leaves it empty. A level of the rules never lets a card leave its chat. A plugin's table gains no column.
+A table with plugin columns also gets, as far as it has them, `sessionKey` in the form `agent:<agent>:<provider>:<account>:direct:<peer>` or `agent:<agent>:<provider>:<group|channel>:<peer>`, and in `sensitivity` with source `rules` the level of the plugin's rules for the card text. The key is written only if the read check finds the same chat in it; a peer with `:thread:` in it or an account named like a chat kind, for example, leaves it empty. How the account of a Matrix bot is written stands under RS2-12a. A level of the rules never lets a card leave its chat. A plugin's table gains no column.
 
 The engine's own tables have three of these columns, `sessionKey`, `sensitivity` and `sensitivitySource` (RS2-7b). A new table has them from its first commit; an existing one gets them when a pool opens it for writing, private or shared, in every namespace that is written. Read-only opens and read-only namespaces change nothing. The step is one commit that changes the schema and no data file, so a large table costs what a small one does and a crash leaves all three columns or none. Of two writers one adds them and the other finds them. A table in Lance's first file format cannot take columns without data; it stays as it is, its new cards have no chat, and the log says so once per process.
 
@@ -3984,6 +3984,23 @@ Other ways out for the text of a card:
 - `memory.state` counts all cards of the person, also those that are held back. A number is no text.
 - `memory.curation.list` shows statements from the Neo turns of all chats of the person. It is not checked: the Core asks for it as the account `curation`, which is no chat either, so in `active` the list would always be empty.
 
+### Which keys are one chat (RS2-12a)
+
+A key keeps what the channel adapter or the host of the plugin wrote. Whether two keys name one chat is decided when they are read, by fixed rules for each channel (`recall::origin::channels`). So the rules hold for cards from before them, and no row is rewritten. The origin check, duplicates, proposals, merges, the chat of a Neo turn, reminders without a person and `origin-forecast` all use them. An id that does not match its pattern exactly is a chat of its own.
+
+| Channel | The chat is the id without | `channel` and `group` with one id |
+|---|---|---|
+| Telegram | `:<message_thread_id>`, digits only, behind a numeric id. Replies in a group without topics have one too | two chats |
+| Slack | `:<ts>`, as `1700000000.123456`, behind the id of a conversation | two chats: Slack does not document that its ids are unique |
+| Matrix | `:$<event>` behind a room id. The port of the server stays | one chat: the id names the server that gave it |
+| Discord | nothing. A thread has an id of its own and may be private, so it stays a chat of its own | one chat: Discord guarantees unique ids |
+| Signal | the `uuid:` in front of a peer without a number | two chats |
+| E-mail, Buzz and all others | nothing | two chats |
+
+Whoever is in a group can read all its topics, so a card from one topic comes up in the others.
+
+The account of a Matrix bot is a whole user id with colons in it, `@bot:example.org:8448`. In the key of a direct chat they are written as `%3a`, and a `%` as `%25`: `matrix:@bot%3aexample.org%3a8448:direct:<room>`. Before that such an account was refused, and cards from direct chats with a Matrix bot were stored without a chat. That cannot be made up for. An account with a colon on any other channel is still refused. The keys of all other channels are written as before.
+
 ### What the system may read, and where a dream promotes to (RS2-7g)
 
 The Core asks as origin `system` where no person asks: dreams choose cards, an import looks for a card that is there already, learning compares the card a finding is about. It asks from an account in which nobody ever said anything, so with the origin check it would find nothing. **`memory.list`, `memory.show` and `memory.stats` therefore do not apply the check to `system`**; the rights of the agent stay as they are. Recall still answers `system` with nothing, and it can neither forget, correct, share nor propose. Only the Core sets the origin, a client cannot name it. Such an answer holds cards of all chats, so none of its text may get into a chat, into a file a chat can open or into a new card. `packages/core/test/engine/system-origin.test.ts` lists every place of the Core that names `system` and fails for a new one until somebody has checked that.
@@ -4005,6 +4022,7 @@ What was promoted into the workspace before stays there and stays open to the fi
 | `cards.madeIn` | the kind of chat they name, `unknownChat`, and `beforeOriginColumns` for older ones |
 | `cards.readIn` | where they could be read: `everyChat`, `everyDirectChat` (a model judged them banal), `ownChatOnly`, `noChat` |
 | `cardsWithoutPerson` | cards that name no person |
+| `cardsUnderAccountName` | cards from a direct chat whose key has a name for the bot account where the Harness has the id of the bot, as the plugin's host writes it. No chat of the Harness is that one, also where `readIn` says `ownChatOnly`. Counted for Telegram, Discord, Slack, Signal and Matrix, whose ids have a form of their own |
 | `sharedCopies` | the same for the copies in shared tables, as an agent without the original sees them |
 | `chats` | different chats in which a card would be kept |
 | `promotedInWorkspace` | `KNOWLEDGE.md` files found, copies of cards in them, and those recall would not show in every chat (`notInEveryChat`) |

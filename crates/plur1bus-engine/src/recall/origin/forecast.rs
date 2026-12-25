@@ -9,7 +9,7 @@
 
 use super::{
     filter::{Version, Versions},
-    ChatKey, ChatKind, OriginFilter, RequestChat,
+    ChatKey, ChatKind, OriginFilter, RequestChat, RowOrigin,
 };
 use crate::{
     capture::row_defaults::schema_defaults,
@@ -48,6 +48,8 @@ pub(crate) struct Seen {
     pub made: Made,
     /// It names a person.
     pub person: bool,
+    /// It names a direct chat under a name for the account of its bot.
+    pub account_name: bool,
     /// The chats it names in which it is kept.
     pub chats: Vec<ChatKey>,
     /// It is kept in every direct chat.
@@ -224,6 +226,10 @@ fn judge(
     let mut named = BTreeMap::<ChatKey, Vec<usize>>::new();
     for (place, (at, row)) in cards.iter().enumerate() {
         let origin = own.version(*at).origin();
+        let account_name = origin
+            .as_ref()
+            .and_then(RowOrigin::certain_chat)
+            .is_some_and(ChatKey::under_account_name);
         let made = origin.map_or(Made::Before, |origin| {
             origin
                 .certain_chat()
@@ -241,6 +247,7 @@ fn judge(
             id: row.id.clone(),
             made,
             person: !row.owner_user_id.is_empty(),
+            account_name,
             chats: Vec::new(),
             direct: direct[place].keeps(),
             group: group[place].keeps(),
@@ -364,6 +371,7 @@ pub fn forecast(base: &Path, now: i64) -> Result<Value, EngineError> {
     Ok(json!({
         "cards": numbers(&prediction.cards),
         "cardsWithoutPerson": prediction.cards.iter().filter(|card| !card.person).count(),
+        "cardsUnderAccountName": prediction.cards.iter().filter(|card| card.account_name).count(),
         "sharedCopies": numbers(&prediction.copies),
         "chats": chats.len(),
         "promotedInWorkspace": {

@@ -11,15 +11,18 @@ use crate::{
 use serde_json::json;
 
 /// Channel, account, chat id, chat kind.
-type Asked = (&'static str, &'static str, &'static str, &'static str);
+pub(super) type Asked = (&'static str, &'static str, &'static str, &'static str);
 
-fn request((channel, account, id, kind): Asked, trust: &str) -> RequestContext {
+pub(super) fn request((channel, account, id, kind): Asked, trust: &str) -> RequestContext {
     let host = FakeHost::new(
         "/nowhere".into(),
         serde_json::from_value(json!({})).unwrap(),
     );
     let vocabulary = RouteVocabulary::seeded();
-    vocabulary.register("cli").unwrap();
+    // The Core registers its channels; three more are known from the start.
+    for name in ["cli", "matrix", "signal", "email", "loopback"] {
+        vocabulary.register(name).unwrap();
+    }
     let mut principal = json!({"agentId":"Main","workspace":"workspace:v1:fixture",
         "channel":channel,"accountId":account,"chat":{"id":id,"kind":kind},"trust":trust});
     if !account.is_empty() {

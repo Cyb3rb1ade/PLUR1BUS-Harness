@@ -12,6 +12,7 @@
 //! column, not a transport's text, grants a right or proves an owner. No model is called.
 //! Confidentiality levels live in `sensitivity` (RS2-2).
 
+mod channels;
 mod chat;
 mod filter;
 pub(crate) mod forecast;
@@ -41,3 +42,7 @@ mod tests;
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "a broken fixture stops the test")]
 mod stamp_tests;
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a key of the wrong form stops the test")]
+mod channel_tests;

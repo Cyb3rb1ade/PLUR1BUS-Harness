@@ -9,7 +9,7 @@ use crate::{
     ops::{context::OperationContext, write::MutationStores},
     recall::{
         acl,
-        origin::{CardOrigin, RowOrigin},
+        origin::{relation, CardOrigin, Relation, RequestChat, RowOrigin},
         tombstone_mask::TombstoneMask,
     },
     store::{OpenMode, RowFilter, RowPatch, Store},
@@ -66,6 +66,17 @@ fn stranded(store: &Store) -> Result<BTreeSet<String>, StoreError> {
         .filter(|row| !RowOrigin::from_json_row(row).certainly_direct())
         .filter_map(|row| row["id"].as_str().map(str::to_owned));
     Ok(stranded.collect())
+}
+
+/// The open reminders without a person that were made in this chat.
+fn made_in(store: &Store, chat: &RequestChat) -> Result<BTreeSet<String>, StoreError> {
+    let unnamed = store.unnamed_reminders()?;
+    let here =
+        |row: &&Value| relation(&RowOrigin::from_json_row(row), chat, None) == Relation::SameChat;
+    let ids = unnamed.iter().filter(here);
+    Ok(ids
+        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+        .collect())
 }
 
 /// How many such reminders the agents' tables below `root` hold. A table that was embedded anew has a
@@ -132,11 +143,18 @@ pub(crate) fn recall_rows(
         return Ok(reminders);
     };
     let chat = CardOrigin::of(request);
-    let chat = Some(chat.session_key()).filter(|key| !key.is_empty());
+    let rows = store.reminders_for_recall(&filter(request), chat.whole_chat().as_deref(), now)?;
+    let unnamed = rows.iter().any(|row| row.owner_user_id.is_empty());
+    let said_here = if unnamed {
+        made_in(&store, &RequestChat::from_request(request))?
+    } else {
+        BTreeSet::new()
+    };
     let mut found = vec![];
-    for row in store.reminders_for_recall(&filter(request), chat, now)? {
+    for row in rows {
         cancel.check()?;
-        if owned(&row, request) && !tombstones.masks(&row)? {
+        let here = !row.owner_user_id.is_empty() || said_here.contains(&row.id);
+        if here && owned(&row, request) && !tombstones.masks(&row)? {
             let value = json!({"id":row.id,"text":row.text,"remindAt":row.remind_at});
             if row.reminder_status == "pending" {
                 reminders.pending.push(value);
