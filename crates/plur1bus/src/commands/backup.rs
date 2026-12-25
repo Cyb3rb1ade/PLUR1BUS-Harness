@@ -338,6 +338,11 @@ fn restore_cmd(
         crate::output::say_err(&format!("plur1bus: WARNING: {w}"));
     }
     say_notices(&r.notices);
+    if r.applied {
+        say_notices(
+            &super::memory_workspace_key::after_restore(layout).map_or(vec![], |it| vec![it]),
+        );
+    }
     if r.nothing_on_record {
         crate::output::say_err(&format!(
             "plur1bus: WARNING: {}",

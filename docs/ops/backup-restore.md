@@ -259,6 +259,12 @@ aufgezeichnet wurde, trägt die Engine nicht nach.
   zurücklegen; ohne Backup hilft [`engine-stores.md`](../engine-stores.md), „A root is known by its ID“.
 * **Schreibsperre:** Die Sperre eines Neo-Arbeitsbereichs (`.neo-write.lock`) kommt nicht mehr ins Backup, und `restore`
   lässt sie aus älteren Archiven weg.
+* **Arbeitsbereichsschlüssel fehlt:** Archive älterer Versionen enthalten Daten, aber manchmal nicht, unter welchem Schlüssel
+  ihr Agent arbeitet. In einem Home mit anderem Pfad sind geteilte Karten, Erinnerungen und Journale dann unsichtbar.
+  `restore` fragt deshalb am Ende die Rust-Engine und nennt auf stderr den fertigen Befehl
+  `plur1bus memory workspace-key set …`. Führe ihn **vor dem ersten Start** des Core aus, sonst wird Neues getrennt davon
+  abgelegt. Gibt es mehrere Möglichkeiten, zeigt `plur1bus memory workspace-key show` sie. `restore` setzt nie selbst
+  etwas. Antwortet die Engine nicht binnen 20 Sekunden oder fehlt sie, gelingt das Einspielen trotzdem, mit einem Hinweis.
 * **`unsafe-path`:** `create` scheiterte gelegentlich damit, wenn während der Kopie ein Ordner verschwand, meist diese
   Sperre. Das zählt jetzt wie eine verschwundene Datei. Links und ausgetauschte Ordner lehnt `create` weiter ab.
 

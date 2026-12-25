@@ -1394,7 +1394,9 @@ pub enum BackupCmd {
     /// Verifies first, extracts into a staging directory, then swaps each unit in by rename. Whatever is replaced is kept in
     /// `<home>/backups/pre-restore-<id>/`; a failure puts the old state back. The record of what was forgotten is never
     /// replaced: what the archive has on record is added to it, so nothing forgotten comes back. An archive without
-    /// `media` leaves the media of this home as they are, and stderr says so. An archive of an earlier
+    /// `media` leaves the media of this home as they are, and stderr says so. If the archive has memories of another
+    /// directory and does not say that their agent keeps them (Rust engine, older archives), stderr names the
+    /// `memory workspace-key set` command to run before the first start of the core; nothing is set by itself. An archive of an earlier
     /// version has no such record, and the command warns if this home has none either. Defaults to a read-only plan.
     /// Applying requires `--confirm` (`--yes` is an alias). `--force` never confirms a restore or breaks writer locks.
     /// Stop the daemon (`plur1bus daemon stop`) or the `core run` process first and start no core until the restore

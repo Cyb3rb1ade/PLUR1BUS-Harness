@@ -14,7 +14,9 @@ use crate::paths::Layout;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::IsTerminal;
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// What the engine is told of the parsed command.
 fn engine_args(cmd: &WorkspaceKeyCmd) -> Vec<OsString> {
@@ -246,9 +248,184 @@ fn repair_question(plan: &Value) -> String {
     format!("repair the key file and the notes ({})?", kept.join("; "))
 }
 
+/// How long a restore waits for the answer. It reads the whole store once.
+const AFTER_RESTORE: Duration = Duration::from_secs(20);
+
+/// After a restore and before the first start: what to tell if the store has data of an agent under the key of another
+/// directory and nothing says that the agent keeps it. That is so with an archive of an earlier version in a home of
+/// another path. Only the Rust engine keeps keys. Nothing is changed here, and no answer is no error.
+pub(super) fn after_restore(layout: &Layout) -> Option<String> {
+    let config = plur1bus_config::read(&layout.config_path()).ok()?;
+    if !crate::engine_process::selected(&config).unwrap_or(false) {
+        return None;
+    }
+    let args = [
+        "workspace-key".as_ref(),
+        "show".as_ref(),
+        "--home".as_ref(),
+        layout.home.as_os_str(),
+    ];
+    let answer = crate::engine_process::one_shot(&args, Instant::now() + AFTER_RESTORE);
+    let elsewhere = (layout.home != crate::paths::default_home()).then_some(&*layout.home);
+    match answer {
+        Some(answer) if answer["ok"] == true => unkept(&answer["value"], elsewhere),
+        _ => Some(
+            "it could not be checked whether every agent keeps its workspace key. `plur1bus memory workspace-key show` says it before the first start of the core, `plur1bus 1staid check` after it"
+                .into(),
+        ),
+    }
+}
+
+/// `value` is that of `show`, `home` the one the commands have to name.
+fn unkept(value: &Value, home: Option<&Path>) -> Option<String> {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let agents = list(&value["agents"]);
+    let command =
+        |rest: String| format!("  plur1bus{} memory workspace-key {rest}", home_flag(home));
+    let damaged = matches!(value["file"].as_str(), Some("gone" | "unusable"));
+    if damaged || agents.iter().any(|agent| agent["contradicted"] == true) {
+        return Some(format!(
+            "WARNING: the workspace keys of the archive are damaged or contradict each other, and the Rust engine refuses the agents concerned. Before the first start of the core:\n{}",
+            command("repair".into())
+        ));
+    }
+    let (mut set, mut look) = (Vec::new(), Vec::new());
+    for agent in agents.iter().filter(|agent| agent["fixed"].is_null()) {
+        let Some(name) = agent["agentId"].as_str() else {
+            continue;
+        };
+        let keys = list(&agent["keys"]);
+        let (own, other): (Vec<_>, Vec<_>) = keys
+            .iter()
+            .filter(|key| holds(&key["cards"]) || key["captureOff"] == true)
+            .partition(|key| key["directory"] == true);
+        match (own.as_slice(), other.as_slice()) {
+            (_, []) => {}
+            // Whoever shares a workspace has to be named, and that is a decision.
+            ([], [key])
+                if key["workspace"]["otherAgents"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty) =>
+            {
+                let key = key["key"].as_str().unwrap_or_default();
+                set.push(command(format!("set --agent {name} --key {key}")));
+            }
+            _ => look.push(name.to_owned()),
+        }
+    }
+    if set.is_empty() && look.is_empty() {
+        return None;
+    }
+    let mut text = "WARNING: the archive has memories that were filed in another directory, and does not say that their agent keeps them. Shared cards, reminders and journals stay invisible until it does. Set that BEFORE the first start of the core, or new ones are filed apart from them".to_owned();
+    if !set.is_empty() {
+        text.push_str(&format!(":\n{}", set.join("\n")));
+    }
+    if !look.is_empty() {
+        text.push_str(&format!(
+            "\nFor {} there is more than one possibility. See which, then `set` the right one:\n{}",
+            look.join(", "),
+            command("show".into())
+        ));
+    }
+    Some(text)
+}
+
+/// Whether anything is counted.
+fn holds(counts: &Value) -> bool {
+    match counts {
+        Value::Object(fields) => fields.values().any(holds),
+        count => count.as_u64().is_some_and(|count| count > 0),
+    }
+}
+
+/// ` --home '…'` for a home that is not the usual one: without it the command would work on another store.
+fn home_flag(home: Option<&Path>) -> String {
+    home.map_or_else(String::new, |home| {
+        let home = home.to_string_lossy();
+        if cfg!(windows) {
+            format!(" --home \"{home}\"")
+        } else {
+            format!(" --home '{}'", home.replace('\'', r"'\''"))
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn under(key: &str, directory: bool, shared: u64, others: &[&str]) -> Value {
+        json!({"key": key, "directory": directory, "captureOff": false,
+            "cards": {"private": 0, "shared": shared, "personalFiles": {"mood": 0}},
+            "workspace": {"cards": shared, "otherAgents": others}})
+    }
+
+    fn told(agents: Value) -> Option<String> {
+        unkept(&json!({"file": "none", "agents": agents}), None)
+    }
+
+    #[test]
+    fn a_restore_names_the_command_for_the_one_key_with_data() {
+        let agent = |fixed: Value, keys: Value| json!({"agentId": "bernd", "fixed": fixed, "contradicted": false, "keys": keys});
+        let (new, old) = (
+            under("wk-new", true, 0, &[]),
+            under("wk-old", false, 3, &[]),
+        );
+        let text = told(json!([agent(Value::Null, json!([new, old]))])).unwrap();
+        let command = "\n  plur1bus memory workspace-key set --agent bernd --key wk-old";
+        assert!(text.ends_with(command), "{text}");
+        assert!(text.contains("BEFORE the first start") && !text.contains("show"));
+
+        // Kept, or nothing anywhere else: nothing to say.
+        let kept = json!({"key": "wk-old", "source": "recorded", "sharedWith": []});
+        assert_eq!(told(json!([agent(kept, json!([new, old]))])), None);
+        let here = under("wk-new", true, 3, &[]);
+        let empty = under("wk-old", false, 0, &[]);
+        assert_eq!(
+            told(json!([agent(Value::Null, json!([here, empty]))])),
+            None
+        );
+
+        // More than one possibility: the person looks. That is two keys, data here as well, and a workspace of several.
+        let second = under("wk-older", false, 1, &[]);
+        let common = under("wk-old", false, 3, &["clara"]);
+        for keys in [
+            json!([new, old, second]),
+            json!([here, old]),
+            json!([new, common]),
+        ] {
+            let text = told(json!([agent(Value::Null, keys)])).unwrap();
+            assert!(text.contains("For bernd there is more than one"), "{text}");
+            assert!(text.ends_with("memory workspace-key show") && !text.contains("wk-"));
+        }
+    }
+
+    #[test]
+    fn a_restore_with_damaged_keys_names_the_repair() {
+        let contradicted =
+            json!([{"agentId": "bernd", "fixed": null, "contradicted": true, "keys": []}]);
+        for value in [
+            json!({"file": "gone", "agents": []}),
+            json!({"file": "unusable", "agents": []}),
+            json!({"file": "ok", "agents": contradicted}),
+        ] {
+            let text = unkept(&value, None).unwrap();
+            assert!(
+                text.ends_with("plur1bus memory workspace-key repair"),
+                "{text}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_home_is_part_of_the_command() {
+        assert_eq!(home_flag(None), "");
+        assert_eq!(
+            home_flag(Some(Path::new("/it's here"))),
+            r" --home '/it'\''s here'"
+        );
+    }
 
     #[test]
     fn a_repair_asks_about_every_shared_workspace() {
