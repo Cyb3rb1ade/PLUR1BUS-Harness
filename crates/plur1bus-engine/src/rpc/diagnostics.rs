@@ -975,6 +975,7 @@ mod tests {
                 ],
             ),
             ("memory", &["export-incomplete", "break-glass-incomplete"]),
+            ("knowledge", &["card-without-proved-person"]),
             ("engine", &["panic"]),
             ("dependency", &["panic"]),
         ] {

@@ -310,6 +310,11 @@ impl MemoryReader {
         self.find_visible_in(sources, id, ctx, now, origin)
     }
     /// The origin and confidentiality check of one request, with the configuration as it is now.
+    ///
+    /// Listing, showing and counting for the system see every card its agent may read (RS2-7g). It asks
+    /// from no chat, and what it asks for goes into none: dreams choose cards by ID, an import looks for
+    /// what is there already. Only the Core sets `system`, a client cannot name it. A test over the
+    /// sources of the Core fails when another place there starts to. All other entries keep their rules.
     pub(super) fn origin_filter(
         &self,
         ctx: &RequestContext,
@@ -317,7 +322,12 @@ impl MemoryReader {
     ) -> Result<OriginFilter, EngineError> {
         let config = serde_json::to_value(self.context.host().config())
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
-        Ok(OriginFilter::new(ctx, surface, &config, &self.base))
+        let filter = OriginFilter::new(ctx, surface, &config, &self.base);
+        Ok(if ctx.origin_wire() == "system" {
+            filter.counting()
+        } else {
+            filter
+        })
     }
     /// Name the tables of this request to a check that is asked before any of them is searched.
     pub(super) fn name_tables(&self, filter: &OriginFilter, ctx: &RequestContext) {

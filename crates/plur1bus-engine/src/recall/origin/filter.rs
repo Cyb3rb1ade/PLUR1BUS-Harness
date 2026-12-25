@@ -272,31 +272,41 @@ const LINEAGE: usize = 64;
 pub(crate) type RequestTables = Option<Vec<Arc<Store>>>;
 
 /// A row with the id of a judged card or of its original.
-struct Version {
-    /// It lies in the table the card was read from.
-    own: bool,
+pub(super) struct Version {
+    /// The table it lies in.
+    table: Arc<Path>,
     /// Its table says where cards come from, and the row is not older than these columns.
     speaks: bool,
-    row: Value,
+    pub(super) row: Value,
 }
-type Versions = HashMap<String, Vec<Version>>;
+impl Version {
+    pub(super) fn new(table: Arc<Path>, columns: OriginColumns, row: Value) -> Self {
+        let speaks = match columns {
+            OriginColumns::Absent => false,
+            OriginColumns::Own => !chat_evidence::before_origin(&row),
+            OriginColumns::Plugin => true,
+        };
+        Self { table, speaks, row }
+    }
+
+    /// What it says about its chat, if it says anything.
+    pub(super) fn origin(&self) -> Option<RowOrigin> {
+        self.speaks.then(|| RowOrigin::from_json_row(&self.row))
+    }
+}
+/// All rows with an id, in every table of a request.
+pub(super) type Versions = HashMap<String, Vec<Version>>;
 
 fn read_versions(
     versions: &mut Versions,
     tables: &[(&Store, OriginColumns)],
-    store: &Store,
     ids: &[&str],
 ) -> Result<(), StoreError> {
     for &(table, columns) in tables {
+        let place = Arc::<Path>::from(table.location());
         for row in table.versions(ids)? {
             let id = row["id"].as_str().ok_or(StoreError::Corrupt)?.to_owned();
-            let own = table.location() == store.location();
-            let speaks = match columns {
-                OriginColumns::Absent => false,
-                OriginColumns::Own => !chat_evidence::before_origin(&row),
-                OriginColumns::Plugin => true,
-            };
-            let version = Version { own, speaks, row };
+            let version = Version::new(place.clone(), columns, row);
             versions.entry(id).or_default().push(version);
         }
     }
@@ -360,6 +370,11 @@ impl OriginFilter {
         )
     }
 
+    /// For [`super::forecast`]: how a chat would be answered where the check is applied.
+    pub(super) fn in_active(request: RequestChat, base: &Path) -> Self {
+        Self::asked_by(request, Surface::List, Mode::Active, base)
+    }
+
     fn asked_by(request: RequestChat, surface: Surface, mode: Mode, base: &Path) -> Self {
         Self {
             request,
@@ -371,6 +386,12 @@ impl OriginFilter {
             sources: OnceLock::new(),
             tables: Mutex::default(),
         }
+    }
+
+    /// The same check, but it only counts.
+    pub(crate) fn counting(mut self) -> Self {
+        self.mode = Mode::Shadow;
+        self
     }
 
     fn known(&self) -> MutexGuard<'_, HashMap<Key, Verdict>> {
@@ -590,30 +611,52 @@ impl OriginFilter {
         let own_columns = store.origin_columns_now()?;
         let mut tables = self.others(store)?;
         tables.push((store, own_columns));
+        let mut versions = Versions::new();
+        if self.reads_columns(&tables) {
+            let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
+            read_versions(&mut versions, &tables, &ids)?;
+            let originals = versions
+                .values()
+                .flatten()
+                .filter_map(|version| version.row["sourceMemoryId"].as_str())
+                .filter(|id| !id.is_empty() && !versions.contains_key(*id))
+                .map(str::to_owned)
+                .collect::<HashSet<_>>();
+            let originals = originals.iter().map(String::as_str).collect::<Vec<_>>();
+            read_versions(&mut versions, &tables, &originals)?;
+        }
+        self.decide_over(store, own_columns, &tables, &versions, rows)
+    }
+
+    /// Whether what the tables say about the origin of a card is read at all. Counting in shadow is not
+    /// worth reading the engine's own tables once more for (R-RS27-7).
+    fn reads_columns(&self, tables: &[(&Store, OriginColumns)]) -> bool {
+        tables.iter().any(|(_, columns)| match columns {
+            OriginColumns::Absent => false,
+            OriginColumns::Own => self.mode == Mode::Active,
+            OriginColumns::Plugin => true,
+        })
+    }
+
+    /// The rules themselves, over what was read: `versions` holds at least every row with the id of a
+    /// card or of its original in `tables`, one of which is `store`, the table the cards were read from.
+    pub(super) fn decide_over(
+        &self,
+        store: &Store,
+        own_columns: OriginColumns,
+        tables: &[(&Store, OriginColumns)],
+        versions: &Versions,
+        rows: &[&MemoryRow],
+    ) -> Result<Vec<Verdict>, StoreError> {
         let enforced = self.mode == Mode::Active;
-        let has = |wanted| tables.iter().any(|(_, columns)| *columns == wanted);
-        let silent = self.applies_to_silent(has(OriginColumns::Plugin));
+        let plugin = |(_, columns): &(&Store, OriginColumns)| *columns == OriginColumns::Plugin;
+        let silent = self.applies_to_silent(tables.iter().any(plugin));
         // What the `origin` of a card from before the columns says is not evidence: group cards were
         // stored as `dm` (F2).
         let unknown = |row: &MemoryRow| self.decide(row, &Value::Null, silent);
-        // Counting in shadow is not worth reading the engine's own tables once more for (R-RS27-7).
-        let own_count = has(OriginColumns::Own) && enforced;
-        if !has(OriginColumns::Plugin) && !own_count {
+        if !self.reads_columns(tables) {
             return Ok(rows.iter().map(|row| unknown(row)).collect());
         }
-
-        let mut versions = Versions::new();
-        let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
-        read_versions(&mut versions, &tables, store, &ids)?;
-        let originals = versions
-            .values()
-            .flatten()
-            .filter_map(|version| version.row["sourceMemoryId"].as_str())
-            .filter(|id| !id.is_empty() && !versions.contains_key(*id))
-            .map(str::to_owned)
-            .collect::<HashSet<_>>();
-        let originals = originals.iter().map(String::as_str).collect::<Vec<_>>();
-        read_versions(&mut versions, &tables, store, &originals)?;
 
         let mut verdicts = Vec::with_capacity(rows.len());
         let mut chains = Vec::new();
@@ -630,9 +673,9 @@ impl OriginFilter {
             };
             // The row the caller holds is gone or has another content by now: its columns are not known.
             if own_columns != OriginColumns::Absent
-                && !copies
-                    .iter()
-                    .any(|copy| copy.own && chat_evidence::same_content(&copy.row, row))
+                && !copies.iter().any(|copy| {
+                    *copy.table == *store.location() && chat_evidence::same_content(&copy.row, row)
+                })
             {
                 hear(&Value::Null);
             }

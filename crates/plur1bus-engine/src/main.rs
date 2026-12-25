@@ -46,6 +46,13 @@ enum Command {
         #[arg(long)]
         root: PathBuf,
     },
+    /// Count where the cards of a store could be read once the origin check is applied. Reads only and
+    /// prints numbers.
+    OriginForecast {
+        /// The configured store base, beside which the proposals and the deletion registries lie.
+        #[arg(long)]
+        root: PathBuf,
+    },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
         #[arg(long)]
@@ -105,6 +112,17 @@ fn run(command: Command) -> Result<(), (u8, String)> {
                 serde_json::json!({"pending":pending,"resolved":resolved})
             )
             .map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
+        Command::OriginForecast { root } => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|since| i64::try_from(since.as_millis()).ok())
+                .ok_or_else(|| (2, "the clock is not set".to_owned()))?;
+            let numbers = plur1bus_engine::recall::origin::forecast(&root, now)
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(io::stdout().lock(), "{numbers}").map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }
         Command::OwnerlessInventory { store } => {

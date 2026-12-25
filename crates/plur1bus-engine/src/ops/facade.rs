@@ -294,8 +294,22 @@ impl NativeMemory {
         a: &AgentContext,
         cancel: &Cancel,
     ) -> Result<MemoryPromotionResult, EngineError> {
+        self.promote_for(request, p, a, None, cancel)
+    }
+    /// The same, into the file of `person` where the host proved one (RS2-7g).
+    pub(crate) fn promote_for(
+        &self,
+        request: &MemoryPromoteRequest,
+        p: &Principal,
+        a: &AgentContext,
+        person: Option<&crate::jobs::authority::JobAuthority>,
+        cancel: &Cancel,
+    ) -> Result<MemoryPromotionResult, EngineError> {
         match &self.promotion {
-            Some(promotion) => promotion.run(&request.ids, p, a, cancel),
+            Some(promotion) => match person {
+                Some(person) => promotion.run_for_person(&request.ids, person, cancel),
+                None => promotion.run(&request.ids, p, a, cancel),
+            },
             // Admitted as `NativePromotion::run` admits first, then refused for the journal.
             None => {
                 cancel.check()?;

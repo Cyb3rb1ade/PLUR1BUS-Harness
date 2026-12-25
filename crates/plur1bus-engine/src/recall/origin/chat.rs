@@ -43,7 +43,7 @@ use crate::context::RequestContext;
 use crate::text::js::{js_to_lower_case, js_trim};
 
 /// What a chat key names.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ChatKind {
     /// A direct chat with one peer.
     Direct,
@@ -91,7 +91,7 @@ impl ChatKind {
 /// Two chats are the same only if kind, provider, account and peer are each equal (R-RS2-q); the key
 /// text is for traces and recorded vectors. The account is part of a direct chat only. An unknown chat
 /// has no parts, and relations never treat two of them as "the same chat".
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ChatKey {
     kind: ChatKind,
     provider: String,
@@ -231,10 +231,16 @@ impl RequestChat {
         }
     }
 
-    /// A request chat with the parts of a key, for tests of the relation alone.
-    #[cfg(test)]
+    /// The chat of a key as the one that asks, for a forecast and for tests of the relation alone.
     pub(super) fn of(chat: ChatKey) -> Self {
         Self { chat }
+    }
+
+    /// A chat of this kind in which no card was made: no provider has an empty name.
+    pub(super) fn elsewhere(kind: ChatKind) -> Self {
+        Self {
+            chat: ChatKey::compose(kind, "", "-", "-"),
+        }
     }
 
     pub(super) fn chat(&self) -> &ChatKey {

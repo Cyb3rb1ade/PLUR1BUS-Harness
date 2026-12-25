@@ -14,6 +14,7 @@
 
 mod chat;
 mod filter;
+pub(crate) mod forecast;
 mod relation;
 pub mod sensitivity;
 mod stamp;
@@ -25,6 +26,7 @@ pub use filter::OriginFilter;
 pub(crate) use filter::{
     is_foreign, places, recall_is_active, Batch, Ranked, Refused, RequestTables, Surface,
 };
+pub use forecast::forecast;
 pub(crate) use relation::elsewhere;
 pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
 pub use stamp::CardOrigin;

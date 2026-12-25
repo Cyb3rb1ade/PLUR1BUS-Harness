@@ -834,9 +834,13 @@ fn a_reminder_names_its_chat() {
 mod changes;
 #[path = "engine_duplicate_tests.rs"]
 mod duplicates;
+#[path = "engine_forecast_tests.rs"]
+mod forecasts;
 #[path = "engine_handover_tests.rs"]
 mod handover;
 #[path = "engine_learned_tests.rs"]
 mod learned;
 #[path = "engine_reminder_tests.rs"]
 mod reminders;
+#[path = "engine_system_tests.rs"]
+mod system;

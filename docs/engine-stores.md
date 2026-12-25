@@ -3858,6 +3858,34 @@ Other ways out for the text of a card:
 - `memory.state` counts all cards of the person, also those that are held back. A number is no text.
 - `memory.curation.list` shows statements from the Neo turns of all chats of the person. It is not checked: the Core asks for it as the account `curation`, which is no chat either, so in `active` the list would always be empty.
 
+### What the system may read, and where a dream promotes to (RS2-7g)
+
+The Core asks as origin `system` where no person asks: dreams choose cards, an import looks for a card that is there already, learning compares the card a finding is about. It asks from an account in which nobody ever said anything, so with the origin check it would find nothing. **`memory.list`, `memory.show` and `memory.stats` therefore do not apply the check to `system`**; the rights of the agent stay as they are. Recall still answers `system` with nothing, and it can neither forget, correct, share nor propose. Only the Core sets the origin, a client cannot name it. Such an answer holds cards of all chats, so none of its text may get into a chat, into a file a chat can open or into a new card. `packages/core/test/engine/system-origin.test.ts` lists every place of the Core that names `system` and fails for a new one until somebody has checked that.
+
+**Dreams** keep a hash, the ID and counters of the cards they list, and hand the chosen IDs to `memory.promote`. That copies their text into `memory/KNOWLEDGE.md` of the workspace. Recall checks every copy there, but the workspace is also open to the file tools of every chat. So where the check applies, `memory.promote` for `system` writes to the file of the person instead, `_knowledge/<person>/KNOWLEDGE.md` below the store base, which the file tools are denied:
+
+- It is the file, the format, the locks and the daily limit (`schicht15.maxPromotionsPerRun`) of the scheduled `knowledge-update`. Both add to it, and neither writes a card twice.
+- Recall reads it in direct chats of that person only and leaves out every copy whose card is forgotten, dead or held back in the asking chat. What a dream promotes no longer comes up in a group.
+- The Core names a terminal here, not a person. So the engine asks the host who the agent's owner is, as for `knowledge-update`, and only with the same consent. A card without a person, a card of somebody else and every card where the host names nobody is not promoted: it is answered with `scope-not-publishable`, which the dream counts as skipped and tries again the next time, and `knowledge:card-without-proved-person` is on record.
+- `recall.contextWeighting.recall`, or else `mode`, decides, because recall is what reads the copy. In `shadow` everything goes to the workspace as before. A promotion asked for as `user` always does.
+
+What was promoted into the workspace before stays there and stays open to the file tools. The file belongs to the user as well, so nothing moves or removes it.
+
+**Before the switch to `active`**, `plur1bus-engine origin-forecast --root <store base>` says what would be left. It reads only, prints numbers only and asks the check itself:
+
+| Field | Counts |
+|---|---|
+| `cards.total` | live cards of all agents, each once |
+| `cards.madeIn` | the kind of chat they name, `unknownChat`, and `beforeOriginColumns` for older ones |
+| `cards.readIn` | where they could be read: `everyChat`, `everyDirectChat` (a model judged them banal), `ownChatOnly`, `noChat` |
+| `cardsWithoutPerson` | cards that name no person |
+| `sharedCopies` | the same for the copies in shared tables, as an agent without the original sees them |
+| `chats` | different chats in which a card would be kept |
+| `promotedInWorkspace` | `KNOWLEDGE.md` files found, copies of cards in them, and those recall would not show in every chat (`notInEveryChat`) |
+| `proposalsWithoutChat`, `remindersWithoutPerson` | as the commands of that name count them |
+
+It takes all tables below the store base, also those of namespaces and generations the configuration does not read. Of the cards from `everyDirectChat` at most five come up in one answer. The workspace of a card is the directory it names; one that is not on this machine is left out.
+
 ### Origin and confidentiality of recalled cards (RS2-3)
 
 Recall, recall comparison, warm-up, `memory.list` and `memory.show` share one check, `recall::origin::OriginFilter`. It runs after lifecycle, row authorization and committed tombstones and can only take cards away. A card from the asking chat stays as it is. A card from another chat stays only if a model or a person judged it banal and neither the current rules nor an imported plugin verdict object. Such cards are ranked down (group card in a direct chat 0.85, another group 0.5, another direct chat or unknown origin 0.35) and at most five of them remain in one answer. In a group or channel, and where the asking chat is not known, a stored plugin judgment does not count, so only cards from that chat remain. In `active` a withheld card is treated as absent: recall, comparison and warm-up search on past it, in at most four rounds and up to 2000 rows (behind more withheld cards than that, cards of the asking chat can be missing), the time window of an "after the …" question opens at the nearest card the chat may read, and the decision trace does not count it. A card gets the strictest answer over all rows with its ID, live or not, in the private and shared tables of the request, and a shared copy that was judged `personal` or `confidential` holds back its original and the other copies of the same text in other chats. An imported verdict holds for every later version and shared copy of the card it names, along the predecessors and originals of all these rows; a chain that cannot be followed to its start, or is longer than 63 versions, keeps the card back while there are imported verdicts. `memory.show` answers a withheld card like an unknown ID, and `memory.stats` leaves it out. A judgment belongs to the text and summary it was made for: a correction, a patch or a write over the row clears `sensitivity` and `sensitivitySource`. A `personal` or `confidential` level that neither the rules nor a model set stays.

@@ -138,6 +138,26 @@ impl ProcessEngine {
         self.jobs.run_authorized(authority, options, cancel)
     }
 
+    /// Whether this promotion goes to the file of a person, whom only the host can prove (RS2-7g).
+    pub(super) fn promotes_for_a_person(&self, agent: &AgentContext) -> bool {
+        let config = serde_json::to_value(self.operations.host().config()).unwrap_or_default();
+        agent.origin == TurnOrigin::System
+            && crate::ops::knowledge_promotion::for_a_person("system", &config)
+    }
+
+    /// `memory.promote` into the file of `person`. Without one every card is left out.
+    pub(super) fn promote_for_person(
+        &self,
+        request: &MemoryPromoteRequest,
+        principal: &Principal,
+        agent: &AgentContext,
+        person: Option<&crate::jobs::authority::JobAuthority>,
+    ) -> Result<MemoryPromotionResult, EngineError> {
+        self.memory_ports()?
+            .native
+            .promote(request, principal, agent, person)
+    }
+
     pub(super) fn person_job_slot(
         &self,
         agent: &AgentId,
@@ -1161,7 +1181,7 @@ impl MemoryOps for ProcessEngine {
         // applies the read lock with its own request context (`enter_reading`).
         self.memory_ports()?
             .native
-            .promote(&request, principal, agent)
+            .promote(&request, principal, agent, None)
     }
 
     fn proposals(&self) -> &dyn MemoryProposalsOps {

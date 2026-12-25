@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::text::js::utf16_slice;
 use crate::{
     context::RequestContext,
+    contract::StoreError,
     embedding::{Cancel, EmbedKind, EmbeddingProvider},
     store::{directory::TrustedDirectory, Store},
 };
@@ -159,6 +160,32 @@ pub(crate) fn search_canonical_with_cancel(
         })
         .take(top_n)
         .collect()
+}
+
+/// The cards of which the `KNOWLEDGE.md` of this workspace holds a copy, by ID. `None` where there is no
+/// such file, or the workspace is not a directory of this machine.
+pub(crate) fn promoted_cards(workspace: &str) -> Result<Option<Vec<String>>, StoreError> {
+    let Some(path) = workspace.strip_prefix("workspace-dir:v1:") else {
+        return Ok(None);
+    };
+    let open = || {
+        TrustedDirectory::open(Path::new(path))?
+            .open_child("memory")?
+            .open_file("KNOWLEDGE.md")
+    };
+    let mut text = String::new();
+    match open() {
+        Ok(mut file) => file.read_to_string(&mut text)?,
+        Err(StoreError::Io {
+            kind: std::io::ErrorKind::NotFound,
+        }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let sections = parse_knowledge_md(&text);
+    let cards = sections
+        .iter()
+        .filter_map(|section| card_of(&section.heading));
+    Ok(Some(cards.map(str::to_owned).collect()))
 }
 
 /// The card a promoted section is a copy of.

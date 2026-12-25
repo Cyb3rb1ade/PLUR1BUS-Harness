@@ -283,6 +283,8 @@ Statistics and promotion requests use batches of at most 500 source ids, respect
 
 The host operation uses the existing proved agent/workspace principal and `AgentContext { origin: "system", background: false }`, matching A1's explicit host transaction contract. Here `background: false` describes that authorized transaction; the enclosing sweep may originate from cron. Model calls never receive this context. Engine ACL, lifecycle, source scope and promotion caps remain authoritative.
 
+With the Rust engine and `recall.contextWeighting` at `active`, promoted cards go to the knowledge file of the agent's owner instead of `memory/KNOWLEDGE.md` of the workspace. Cards of other persons and cards without a person are answered `skipped/scope-not-publishable` and stay shortlisted. See `docs/engine-stores.md`, "What the system may read, and where a dream promotes to".
+
 ## Diary path and web reader (A5, 2026-10-20)
 
 The engine owns `<agent workspace>/DREAMS.md`. The scheduler status and `dreams.diary` read that same file; the older

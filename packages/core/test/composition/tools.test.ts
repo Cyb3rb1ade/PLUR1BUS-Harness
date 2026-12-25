@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { composeTools, ToolAdapterError, type ToolCompositionOptions } from "../../src/composition/tools.ts";
 import { RegistryError, type ToolDef, type ToolRegistry, type ToolRunContext } from "../../src/tools/registry.ts";
 import { CallBudgetExceededError, createCallBudget } from "../../src/budget/index.ts";
@@ -10,6 +10,7 @@ import { firstPartyDiscovery } from "../../src/toolcall/first-party-metadata.ts"
 import { OutputStore, MediaError } from "../../../media/src/index.ts";
 import { makePng } from "../../../media/test/adapters-fixtures.ts";
 import type { ChatRequest } from "../../src/session/provider.ts";
+import { layout as homeLayout } from "../../src/paths.ts";
 import { useTempDirs } from "./helpers.ts";
 
 const tmp = useTempDirs("p1b-tools-comp-");
@@ -189,6 +190,26 @@ describe("composition/tools composeTools: file tools stay inside their roots", (
       assert.equal(c?.flags?.denyListHit, true, p);
       await assert.rejects(() => get(r, "file.read").execute({ path: p }, run()), ToolAdapterError, p);
     }
+  });
+
+  // RS2-7g: the engine puts what a dream promotes there and no longer into the workspace, because of this difference.
+  it("the knowledge file of the workspace is open to the file tools, the one of a person is not", async () => {
+    const l = layout(); const paths = homeLayout(l.home);
+    const workspace = paths.workspaceDir("a1"), person = join(paths.lancedb, "_knowledge", "0".repeat(64));
+    for (const dir of [join(workspace, "memory"), person]) { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "KNOWLEDGE.md"), "promoted-marker"); }
+    symlinkSync(person, join(workspace, "person"));
+    const r = await composeTools({ home: l.home, roots: [{ id: "a1", path: workspace }], audit: noAudit, grants: noGrants }, turn());
+    const read = get(r, "file.read");
+    assert.match(JSON.stringify(await read.execute({ path: "memory/KNOWLEDGE.md" }, run())), /promoted-marker/);
+    const file = join(person, "KNOWLEDGE.md");
+    for (const path of [file, relative(workspace, file), "person/KNOWLEDGE.md"]) {
+      assert.equal((await read.classify!({ path }))?.flags?.denyListHit, true, path);
+      for (const name of ["file.read", "file.stat"]) await assert.rejects(async () => get(r, name).execute({ path }, run()), ToolAdapterError, `${name} ${path}`);
+      await assert.rejects(async () => get(r, "file.write").execute({ path, content: "x" }, run()), ToolAdapterError, path);
+    }
+    for (const path of [person, paths.lancedb, "person"]) await assert.rejects(async () => get(r, "file.list").execute({ path }, run()), ToolAdapterError, path);
+    await assert.rejects(async () => get(r, "exec.run").classify!({ program: "cat", args: ["KNOWLEDGE.md"], cwd: person }), /deny-listed/);
+    assert.equal(readFileSync(file, "utf8"), "promoted-marker");
   });
 
   it("a custom deny entry is honoured and listed beside the built-in ones", async () => {
