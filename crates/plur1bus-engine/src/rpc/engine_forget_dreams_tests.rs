@@ -430,3 +430,6 @@ fn a_forgotten_dream_takes_only_what_was_made_of_it() {
     assert!(!world.sees(&dream));
     world.engine.close(None).unwrap();
 }
+
+#[path = "engine_forget_diary_tests.rs"]
+mod diary;

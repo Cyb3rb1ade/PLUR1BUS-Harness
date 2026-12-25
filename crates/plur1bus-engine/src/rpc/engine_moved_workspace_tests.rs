@@ -398,9 +398,35 @@ impl Moved {
     }
 }
 
-/// KNOWN-GAP Z5: the plugin's reminder names no workspace in `workspaceId` and no agent, so it is
-/// a readable card but never a due reminder, moved or not. Delivery asks for the same fields
-/// (`jobs/reminder_dispatch.rs`, `filter`).
+/// A plugin reminder that names no person but its direct chat comes up in that chat, for whoever
+/// is there, and only with the key of the directory it says. After a move that is the fixed key.
+#[test]
+fn a_plugin_reminder_without_a_person_comes_up_in_its_chat() {
+    for (moved, count) in [(Move::None, 1), (Move::Unrecorded, 0), (Move::Fixed, 1)] {
+        for person in [Person::Harness, Person::Linked] {
+            let installation = installation(moved);
+            let table = installation.fixture.base.join(AGENT);
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let connection = lancedb::connect(table.to_str().unwrap());
+                let connection = connection.execute().await.unwrap();
+                let memories = connection.open_table("memories").execute().await.unwrap();
+                let reminder = format!("id = '{}'", card_id(plugin_7293::REMINDER));
+                let update = memories.update().only_if(reminder);
+                let update = update.column("ownerUserId", "''");
+                update.execute().await.unwrap();
+            });
+            installation.host.set_now_ms(NOW + 40 * 86_400_000);
+            let due = installation.due_reminders(person);
+            let found = due.matches("Water the fixture garden.").count();
+            assert_eq!(found, count, "{moved:?} {due}");
+        }
+    }
+}
+
+/// KNOWN-GAP Z5: the plugin's reminder that names a person names no workspace in `workspaceId` and
+/// no agent, so it is a readable card but never a due reminder, moved or not. Delivery asks for the
+/// same fields (`jobs/reminder_dispatch.rs`, `filter`).
 #[test]
 fn the_plugins_reminder_never_falls_due() {
     for moved in [Move::None, Move::Unrecorded, Move::Fixed] {

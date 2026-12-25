@@ -109,6 +109,27 @@ pub(crate) fn with_light_result<T>(
     })
 }
 
+/// Whether every message that a light dream names is still there for its person.
+pub(crate) fn light_stands(
+    journal: &CaptureJournal,
+    authority: &JobAuthority,
+    record: &serde_json::Value,
+    cancel: &Cancel,
+    check: &dyn Fn() -> Result<(), EngineError>,
+) -> Result<bool, EngineError> {
+    let (principal, agent) = authority.caller();
+    let ctx = authority.request();
+    journal.with_sources(principal, agent, ctx, cancel, check, |sources, _| {
+        let there: std::collections::HashSet<_> = sources
+            .rows(RecordKind::Turns)?
+            .iter()
+            .map(|row| Ok(journal_io::id(row)?.to_utf8_lossy()))
+            .collect::<Result<_, StoreError>>()?;
+        let mut names = record["sourceTurnIds"].as_array().into_iter().flatten();
+        Ok(names.all(|id| id.as_str().is_some_and(|id| there.contains(id))))
+    })
+}
+
 pub(crate) fn with_rem_store<T>(
     journal: &CaptureJournal,
     authority: &JobAuthority,

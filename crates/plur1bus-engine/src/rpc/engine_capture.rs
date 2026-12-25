@@ -464,7 +464,8 @@ fn compose(
     // nothing; its prepared plans are inventoried with the admissions below.
     let mut neo = None;
     let neo_root = engine_warm::neo_root(&raw["neo"], base);
-    let missing = MissingRefs::new(base.to_owned(), neo_root.clone(), pools.clone());
+    let missing = MissingRefs::new(base.to_owned(), neo_root.clone(), pools.clone())
+        .with_diaries(host.clone());
     if config["neo"]["enabled"] == false {
         // Neo is switched off: nothing of Neo is written or resumed, and no Neo state is
         // created. A plan that an earlier run with Neo left prepared still holds turn

@@ -131,6 +131,24 @@ fn is_of_run(row: Option<&Json>, turn: &TurnRecord) -> bool {
     let run = turn.run_id.as_deref().filter(|run| !run.is_empty());
     row.is_some_and(|row| run.is_none_or(|run| turn_batch::of_run(row, run)))
 }
+/// Those of `ids` that an episode of this person tells. The session state says so, too, but it
+/// begins anew when its file is lost or the agent works in another directory. The ID of a message
+/// is made with its session, so such an episode is one of the same session.
+fn in_episodes(episodes: &[Json], ids: &[JsString], ctx: &RequestContext) -> Vec<JsString> {
+    let mut found = HashSet::new();
+    if !ids.is_empty() {
+        for episode in episodes.iter().filter(|row| journal_io::owned(row, ctx)) {
+            if let Some(Json::Array(told)) = field(episode, "memoryIds") {
+                found.extend(told.iter().filter_map(|id| match id {
+                    Json::String(id) => Some(id),
+                    _ => None,
+                }));
+            }
+        }
+    }
+    let ids = ids.iter().filter(|id| found.contains(id));
+    ids.cloned().collect()
+}
 /// How often an episode is told anew because a message in it was forgotten meanwhile.
 pub(super) const ATTEMPTS: usize = 3;
 
@@ -195,7 +213,6 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
     let mut open = field(&previous, "openEpisode")
         .filter(|v| !matches!(v, Json::Null))
         .cloned();
-    let told: HashSet<_> = known.iter().collect();
     let existing = journal_io::rows(dir, "episodes.jsonl", cancel)?;
     let mut withdrawn = false;
     if let Some(state) = open.as_mut() {
@@ -252,15 +269,22 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
         }),
         cancel,
     )?;
-    let mut required = Vec::new();
-    let mut actual = Vec::new();
-    let mut nothing_new = true;
+    let mut new = Vec::new();
+    let told: HashSet<_> = known.iter().collect();
     for selected in selected {
         let id = journal_io::id(&selected)?;
-        if told.contains(&id) || !is_of_run(rows.get(&id), turn) {
-            continue;
+        if !told.contains(&id) && is_of_run(rows.get(&id), turn) {
+            new.push(id);
         }
-        nothing_new = false;
+    }
+    let recorded = in_episodes(&existing, &new, ctx);
+    // In front, where the cap cuts: they are older than what the state still knows.
+    let known = postprocessing::merge_episoded_ids(&recorded, std::slice::from_ref(&known), 2000.);
+    new.retain(|id| !recorded.contains(id));
+    let nothing_new = new.is_empty();
+    let mut required = Vec::new();
+    let mut actual = Vec::new();
+    for id in new {
         let row = source(&rows, &id, ctx)?;
         if is_forgotten(&forgotten, Some(row)) {
             continue;

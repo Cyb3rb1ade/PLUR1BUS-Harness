@@ -2156,10 +2156,25 @@ sharing, promotion and the jobs. No row is changed, so without the tombstone a d
   give no card ID, and recall does not serve its dream cards in the first place.
 - **How long it takes.** 40 to 95 ms with 5,000 records (21 MB, optimized build), so `forget` waits.
 - **While a dream is made.** Its card is written under the mutation gate that `forget` holds, after the
-  sources were asked for again. The diary has no such protection yet.
+  sources were asked for again.
 
-The diary, persona lines and the notes of `proactive-check` (`proactive.json`) made before the
-deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
+**The diary** (`DREAMS.md`, of the person and in the workspace) tells the same as the card, so the
+entry goes with it (`jobs::dream_diary::take_out`). The Core reads that file itself, so this is the
+one place where text is replaced and not only hidden: `Eintrag entfernt` stands there instead of the
+narrative and its fingerprint. The date stays, and the run, so that a repeated run does not write the
+entry again. The narrative is still in `dream-diary.jsonl`, like the messages in their journals.
+
+- **Only what the engine wrote.** An entry is touched if date, narrative and footer still read as they
+  were written, in any time zone and with either kind of line break. Every other byte of the file
+  stays. An entry that somebody changed stays as it is (`changed-entries-kept`).
+- **When.** `forget` does it after its `committed` line, for one second at most, and stands whatever
+  comes of it. The recovery pass looks after each agent whose registry or diary changed since it last
+  did, so also after a restore, which keeps `_tombstones` and brings the workspace back.
+- **While a dream is made.** The entry of a light dream is written before its card. If a message is
+  forgotten in between, the job takes the entry back.
+- The file is replaced as a whole, under the lease of the diary, and never through a link.
+
+Persona lines and the notes of `proactive-check` (`proactive.json`) made before the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
 
 Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
 written again. `neo/sources_tests.rs` lists every file that reads the journals directly, with the
@@ -4039,7 +4054,7 @@ A key contains a path and often the name of a person. Messages, the JSON documen
 
 **Capture switched off** (`control/workspace-policy.json`) is filed under the key. The Node engine does not know the fixed keys and files it under the directory. For an agent that keeps its key in another directory, off under either of the two is off, and switching sets both.
 
-**What still hangs on the real directory.** Mood and Neo session state are bound to key and directory and begin anew after a move; the old files stay. A retained capture or Neo plan from the old directory is dropped, so stop the Core with nothing pending before moving. Turns are not doubled, because their ids hang on the key. Which turns were already told as an episode is session state, though: if the very same words are said again in the same session after a move, a second episode is made of them.
+**What still hangs on the real directory.** Mood and Neo session state are bound to key and directory and begin anew after a move; the old files stay. A retained capture or Neo plan from the old directory is dropped, so stop the Core with nothing pending before moving. Turns are not doubled, because their ids hang on the key. Nor are they told twice: which turns an episode tells is session state, but where that begins anew, after a move or because its file is lost, the episodes themselves are asked. If the very same words are said again in the same session, no second episode is made of them. An episode that was open before the move does not go on; what is said next begins another one.
 
 **Changing to the Node engine and back.** While key and directory are the same, both engines file alike. After a move the Node engine files shared cards, journals and reminders under the directory, and this engine does not see them. It says so at the next opening of the agent (`cards-under-the-directory`) and joins nothing.
 

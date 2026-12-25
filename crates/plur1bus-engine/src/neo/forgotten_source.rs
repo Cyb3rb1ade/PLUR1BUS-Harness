@@ -16,14 +16,15 @@
 use super::{
     acl,
     derived_fields::slice,
-    forgotten_dreams::{made_in, taken, Cause, Dreams},
+    forgotten_dreams::{made_in, taken, told, Cause, Dreams},
     journal_io,
     merged::{optional, Layout},
     merged_order::{field, string},
 };
 use crate::{
     capture::pipeline::strip_media_leading,
-    contract::{Cancel, EngineError, MemoryRow},
+    contract::{Cancel, EngineError, HostServices, MemoryRow, StoreError},
+    jobs::dream_diary::{self, TakenOut},
     store::{
         directory::TrustedDirectory,
         tombstone::{content_fingerprint, normalize_content_for_fingerprint},
@@ -37,7 +38,8 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     cell::OnceCell,
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
+    fs,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -206,6 +208,36 @@ impl ForgottenSources {
         let dreams = dreams().or_else(|_| dreams()).ok();
         found.dreams = dreams;
         found.refs(found.how(), &sources(cards))
+    }
+
+    /// Take what the dreams with these cards told out of the diaries. Their records keep it.
+    pub(crate) fn clear_diaries(
+        &self,
+        host: &dyn HostServices,
+        cards: &HashSet<String>,
+        cancel: &Cancel,
+    ) -> Result<TakenOut, EngineError> {
+        let root = optional(TrustedDirectory::open(&self.root))?
+            .map(|root| optional(root.open_child("workspaces")))
+            .transpose()?
+            .flatten();
+        let Some(workspaces) = root.filter(|_| !cards.is_empty()) else {
+            return Ok(TakenOut::default());
+        };
+        let (mut dreams, mut unread) = (Vec::new(), None);
+        for entry in fs::read_dir(workspaces.path()).map_err(StoreError::from)? {
+            let entry = entry.map_err(StoreError::from)?;
+            if let (Ok(name), true) = (entry.file_name().into_string(), entry.path().is_dir()) {
+                let read = workspaces.open_child(&name).map_err(EngineError::from);
+                match read.and_then(|dir| told(&dir, cards, cancel)) {
+                    Ok(mut more) => dreams.append(&mut more),
+                    // The others do not wait for this one.
+                    Err(error) => unread = Some(error),
+                }
+            }
+        }
+        let done = dream_diary::take_out(host, &dreams, cancel)?;
+        unread.map_or(Ok(done), Err)
     }
 
     fn find(

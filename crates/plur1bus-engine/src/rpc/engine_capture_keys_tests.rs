@@ -77,13 +77,21 @@ fn turn_ids(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The turns every episode is made of, episode by episode.
+/// The turns every episode is made of, episode by episode. An open episode that goes on has a row
+/// for each time it grew; the last one counts.
 fn episode_turns(root: &Path) -> Vec<String> {
-    journal_rows(root)
+    let rows = journal_rows(root)
         .into_iter()
         .filter(|(_, name, _)| name == "episodes.jsonl")
-        .flat_map(|(_, _, rows)| rows)
-        .flat_map(|row| row["memoryIds"].as_array().unwrap().clone())
+        .flat_map(|(_, _, rows)| rows);
+    let last: BTreeMap<_, _> = rows
+        .map(|row| {
+            let turns = row["memoryIds"].as_array().unwrap().clone();
+            (row["id"].as_str().unwrap().to_owned(), turns)
+        })
+        .collect();
+    last.into_values()
+        .flatten()
         .map(|id| id.as_str().unwrap().to_owned())
         .collect()
 }
@@ -549,12 +557,12 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
     assert_eq!(run(true), run(false));
 }
 
-/// KNOWN-GAP: which turns a session has told as an episode is part of the state that begins anew.
-/// If the very same words are said again in the same session after a move, the turns are stored
-/// once as before, but a second episode is made of them. Without a move there is one.
+/// Which turns a session has told as an episode is part of the state that begins anew. If the very
+/// same words are said again in the same session after a move, the turns are stored once as before,
+/// and no second episode is made of them: another run wrote them.
 #[test]
-fn the_same_words_again_after_a_move_make_a_second_episode() {
-    for (moves, episodes) in [(false, 1), (true, 2)] {
+fn the_same_words_again_after_a_move_make_no_second_episode() {
+    for moves in [false, true] {
         let scratch =
             tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let root = scratch.path();
@@ -571,7 +579,65 @@ fn the_same_words_again_after_a_move_make_a_second_episode() {
         assert_eq!(capture(&engine, again)["stored"], 2);
         assert_eq!(turn_ids(root).len(), 2, "moves={moves}");
         let told = episode_turns(root);
-        assert_eq!((unique(&told), told.len()), (2, 2 * episodes), "{told:?}");
+        assert_eq!((unique(&told), told.len()), (2, 2), "{told:?}");
+    }
+}
+
+/// A host that names no run and sends the whole conversation each time: only the session state and
+/// the episodes themselves say what was told. When the state begins anew, after a move or because
+/// its file is lost, the episodes do.
+#[test]
+fn what_an_episode_tells_is_not_told_again_when_the_session_state_begins_anew() {
+    for (moves, lost) in [(false, false), (true, false), (false, true)] {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = scratch.path();
+        let conversation = |more: &[&str]| {
+            let mut value = user_turn_value(root, "owner-a", "run");
+            value.as_object_mut().unwrap().remove("runId");
+            let messages = value["messages"].as_array_mut().unwrap();
+            for (index, text) in more.iter().enumerate() {
+                let role = if index % 2 == 0 { "user" } else { "assistant" };
+                messages.push(json!({"role":role, "content":text}));
+            }
+            let turn: TurnRecord = serde_json::from_value(value).unwrap();
+            assert!(turn.run_id.is_none());
+            turn
+        };
+        let engine = open(neo_host(root), root);
+        capture(&engine, conversation(&[]));
+        engine.close(None).unwrap();
+        assert_eq!(episode_turns(root).len(), 2);
+        if lost {
+            let mut gone = 0;
+            for workspace in fs::read_dir(root.join("db/_neo/workspaces")).unwrap() {
+                let workspace = workspace.unwrap().path();
+                for (name, _) in listing(&workspace, "native-hook-state-") {
+                    fs::remove_file(workspace.join(name)).unwrap();
+                    gone += 1;
+                }
+            }
+            assert_eq!(gone, 1);
+        }
+        let more = [
+            "Please also remember that the spare labels are in the blue drawer.",
+            "Noted, the spare labels are in the blue drawer.",
+        ];
+        let (host, turn) = if moves {
+            (
+                move_agent(root),
+                from_new_directory(root, conversation(&more)),
+            )
+        } else {
+            (neo_host(root), conversation(&more))
+        };
+        let engine = open(host, root);
+        capture(&engine, turn);
+        let turns = turn_ids(root);
+        assert_eq!((turns.len(), unique(&turns)), (4, 4), "{moves} {lost}");
+        let told = episode_turns(root);
+        let case = format!("moves={moves} lost={lost}: {told:?}");
+        assert_eq!((told.len(), unique(&told)), (4, 4), "{case}");
     }
 }
 
@@ -597,10 +663,19 @@ fn unfinished_work_of_the_old_directory_is_dropped_and_never_doubled() {
     }
 }
 
-/// A reminder files by the bare path. After a move the path in the key counts, so the same
-/// request is not stored a second time.
+/// A reminder is recognised by the path in the key, and it names the key like a card. After a move
+/// the same request is not stored a second time, and it comes up once for the person who made it.
+/// The same holds for one from before reminders named their person: it says the bare directory and
+/// its direct chat, whether that directory is still there or not.
 #[test]
-fn a_reminder_is_recognised_after_a_move() {
+fn a_reminder_is_recognised_and_comes_up_after_a_move() {
+    for (unnamed, gone) in [(false, false), (true, false), (true, true)] {
+        reminder_after_a_move(unnamed, gone);
+    }
+}
+
+fn reminder_after_a_move(unnamed: bool, gone: bool) {
+    let case = format!("unnamed={unnamed} gone={gone}");
     let text = "Bitte Testbericht in 2 Minuten prüfen.";
     let reminder = |root: &Path, run: &str| {
         let mut turn = user_turn(root, "owner-a", run);
@@ -617,14 +692,59 @@ fn a_reminder_is_recognised_after_a_move() {
             .map(|row| row.workspace_key)
             .collect::<Vec<_>>()
     };
-    let old = root.join("workspace-agent").display().to_string();
+    let old = root.join("workspace-agent");
     let engine = open(neo_host(root), root);
     capture(&engine, reminder(root, "run-1"));
-    assert_eq!(reminders(), std::slice::from_ref(&old));
+    assert_eq!(reminders(), [key_of(&old)], "{case}");
     engine.close(None).unwrap();
-    let engine = open(move_agent(root), root);
-    capture(&engine, from_new_directory(root, reminder(root, "run-2")));
-    assert_eq!(reminders(), [old]);
+    let again = from_new_directory(root, reminder(root, "run-2"));
+    let mut filed = key_of(&old);
+    if unnamed {
+        filed = old.display().to_string();
+        forget_the_person(&root.join("db/current/agent"), &filed);
+    }
+    let host = move_agent(root);
+    if gone {
+        fs::remove_dir_all(&old).unwrap();
+    }
+    let engine = open(host.clone(), root);
+    capture(&engine, again.clone());
+    assert_eq!(reminders(), [filed], "{case}");
+
+    let due = || {
+        let call = json!({"query":{"query":"Testbericht", "principal":again.principal,
+            "agent":{"origin":"user","background":false}}, "options":{"reranker":"off"}});
+        let out = methods::dispatch(&engine, "engine.recall", &call, &Cancel::never()).unwrap();
+        let blocks = out["blocks"].as_array().unwrap();
+        let block = blocks.iter().find(|block| block["name"] == "reminder");
+        block.map_or(0, |block| {
+            block["text"]
+                .as_str()
+                .unwrap()
+                .matches("Testbericht")
+                .count()
+        })
+    };
+    assert_eq!(due(), 0, "{case}: not yet");
+    host.set_now_ms(host.now_ms() + 180_000);
+    assert_eq!(due(), 1, "{case}");
+    assert_eq!(due(), 0, "{case}: once");
+}
+
+/// Make the reminder in the table at `table` one that an earlier version wrote in `directory`.
+fn forget_the_person(table: &Path, directory: &str) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let connection = lancedb::connect(table.to_str().unwrap());
+        let connection = connection.execute().await.unwrap();
+        let memories = connection.open_table("memories").execute().await.unwrap();
+        let mut update = memories.update().only_if("memoryKind = 'reminder'");
+        for column in ["agentId", "ownerUserId", "workspaceId"] {
+            update = update.column(column, "''");
+        }
+        let update = update.column("workspaceKey", format!("'{directory}'"));
+        update.execute().await.unwrap();
+    });
 }
 
 /// `cargo test -p plur1bus-engine --lib -- --ignored --nocapture key_file_cost_per_call`
