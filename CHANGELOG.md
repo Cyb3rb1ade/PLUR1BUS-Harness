@@ -197,6 +197,13 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   is `plur1bus.backup/2`; older archives can still be restored, with a warning if neither they nor the home know what was
   forgotten. An older `plur1bus` refuses new archives (`unsupported-format`): update it first. A damaged record refuses
   `create`, `verify` and `restore` with the new reason `tombstones-damaged` (`docs/ops/backup-restore.md`).
+- **Neo goes on after a restore (Rust engine).** A restored, copied or moved store was refused by its own Neo files:
+  messages became cards, but journals, episodes and embeddings stood still without a word, and a capture that was open
+  was dropped. The store is now recognised by a random ID that is copied with it. Files from before are taken over at
+  the first start, also in a store that stands still since an earlier restore. Messages that were not recorded meanwhile
+  are not added later. An engine from before this version does not see the new files.
+- `backup create` no longer fails now and then with `unsafe-path` while the Core is at work. The write lock of a Neo
+  workspace is left out of backups, and out of the restore of older ones.
 - `daemon stop` no longer answers "not running" for a supervisor that does not answer. It asks again until the stop
   budget is over, then fails with `E_LOCKED` (exit 3, `supervisor-unresponsive`). `uninstall` removes nothing,
   `service uninstall` and `update` change nothing in that case; an update rollback waits until the daemon has stopped.

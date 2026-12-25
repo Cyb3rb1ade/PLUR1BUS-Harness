@@ -20,11 +20,13 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `conflict-log.jsonl`, `conflict-resolved.jsonl`, `memory-candidates.jsonl`, `destructive-ops.jsonl` | `store::ledger`, `store::ledger_types` | Typed records through tolerant JSON; a lone UTF-16 surrogate stays an escaped surrogate when serialized. |
 | `behavior-cards.jsonl`, `retrieval-ledger.jsonl`, `reply-outcomes.jsonl`, `reconsolidation-events.jsonl`, `reaction-ledger.jsonl` | `store::ledger`, `store::ledger_types` | Node JSONL record shapes. |
 | `run-state.json`, `snapshot.json`, `.emotional-state.json`, `semantic-lens-index.json`, `hook-state.json`, re-embedding state | `store::state_file` | Tolerant JSON load and atomic replace. Invalid state remains a distinct failure; only an absent file returns no state. |
-| `workspaces/<canonical>/native-hook-state-<binding-sha256>.json` | `neo::session_store` | Native S2 checkpoint extension (RE-D60): exact ownership proof plus `agentEnd` session state. Principal/physical-workspace-bound, with held filesystem identities checked inside the envelope. Replacement/restore identity changes require explicit rebinding; they never silently reset progress. 4 MiB maximum, atomic fsync/replace. Never adopts ownerless Node `hook-state.json` implicitly. |
-| `workspaces/<canonical>/native-capture-pending-<binding-sha256>.json` | `neo::capture_journal` | Native frozen capture plan (RE-D62): physical root/workspace identities and canonical principal proof, plus the exact five journal batches. Atomic fsync before record writes; empty settled plan after journals and both indices are durable. Recovery reauthorizes the original principal; restore/replacement requires explicit rebinding. 64 MiB and 50,000 planned records maximum. |
-| `workspaces/<canonical>/native-episode-pending-<binding-sha256>.json` | `neo::episode_store` | RE-D64 frozen episode rows, source/predecessor digests, session key and exact previous/next checkpoint. Same physical ownership proof as capture. Empty settlement only after durable episode publication and checkpoint commit; pending work is never evicted. |
+| `workspaces/<canonical>/native-hook-state-<binding-sha256>.json` | `neo::session_store` | Native S2 checkpoint extension (RE-D60): exact ownership proof plus `agentEnd` session state. Bound to agent, person, workspace key and the ID of the root ("A root is known by its ID"); a checkpoint of another root or key is refused, never begun anew. 4 MiB maximum, atomic fsync/replace. Never adopts ownerless Node `hook-state.json` implicitly. |
+| `workspaces/<canonical>/native-capture-pending-<binding-sha256>.json` | `neo::capture_journal` | Native frozen capture plan (RE-D62): proof of agent, person, workspace key and root ID, plus the exact five journal batches. Atomic fsync before record writes; empty settled plan after journals and both indices are durable. Recovery reauthorizes the original principal; the copy of a whole root goes on ("A root is known by its ID"). 64 MiB and 50,000 planned records maximum. |
+| `workspaces/<canonical>/native-episode-pending-<binding-sha256>.json` | `neo::episode_store` | RE-D64 frozen episode rows, source/predecessor digests, session key and exact previous/next checkpoint. Same ownership proof as capture. Empty settlement only after durable episode publication and checkpoint commit; pending work is never evicted. |
 | `workspaces/<canonical>/native-embedding-pending-<binding-sha256>.json` | `neo::embedding_drain` | RE-D66 original caller, exact old/new queue and source revisions, vector manifest and binary prefix SHA256/suffix. Retained until durable publication and index refresh; recovered without provider inference. |
-| `workspaces/<canonical>/native-vector-space.json` | `neo::embedding_drain` | Private physical-workspace/model identity binding for the shared Node Float32 sidecar. Nonempty unbound legacy files require explicit migration; dimension alone does not establish model compatibility. |
+| `workspaces/<canonical>/native-vector-space.json` | `neo::embedding_drain` | Which workspace key, root ID and model the shared Node Float32 sidecar belongs to. Nonempty unbound legacy files require explicit migration; dimension alone does not establish model compatibility. |
+| `_neo/root-id.json`, `_capture-admissions/root-id.json` | `store::root_id` | `{version, id, adopting}`: the random ID (UUID v4) of the root, private (`0600`), written with a full sync before any file names it. `.leases/root-id.lock` beside it is held while a root gets its ID. |
+| `workspaces/<canonical>/.native-waiting-plans/<binding-sha256>.<earlier-sha256>.json` | `neo::root_adoption` | Open capture plans from before the ID that wait for the place of the one before them. Gone after the first replay; the seven-day bound applies. |
 | `workspaces/<canonical>/.native-capture-leases/workspace.lock` | shared native kernel lease | Persistent kernel-held workspace lease plus the actual Node `.neo-write.lock`. Caller cancellation and a 300-second ceiling bound a call; every mutation rechecks both leases, physical identity, current host mapping and capture policy. |
 | `workspaces/<canonical>/.native-capture-leases/embedding-drain.lock` | `neo::embedding_drain` | Persistent kernel-held lease of the one embedding drain that works on the workspace, held while its provider works and always taken before `workspace.lock`. Only drains take it; a capture's drain that finds it held ends without waiting, the job waits up to the Neo budget (20 s by default). The file holds nothing, and the lease ends with its process. |
 | `workspaces/<canonical>/.native-hook-leases/<state-file>.lock` | shared native kernel lease | Persistent inode; kernel-held exclusive lock, cancellation while waiting, no TTL takeover or unlink on release. Process death releases ownership. |
@@ -793,7 +795,7 @@ separate from this per-plan identity restoration.
 EpisodeStore's low-level `open` itself remains read-only. Recovery inventories only committed
 `native-capture-pending-<sha256>.json` and `native-episode-pending-<sha256>.json` files. Each
 active file must match the original caller's canonical workspace directory, logical filename,
-physical ownership proof and current policy. The full read-only inventory precedes replay;
+ownership proof and current policy. The full read-only inventory precedes replay;
 links, corrupt/unrestorable identities and misplaced active plans fail closed. Uncommitted
 atomic-write temporary siblings are neither read as plans nor deleted.
 
@@ -920,7 +922,7 @@ other drain up to the Neo budget and is otherwise recorded as `skipped/already_r
 `CapturePipeline` retains each admitted original TurnRecord, Principal, AgentContext and
 CaptureOptions in a private `_capture-admissions/<sha256>.json` envelope before Neo or Lance
 work. The plan binds the effective config, vector-space identity, original caller, canonical
-workspace and physical workspace/admission directory. Its batch clock does not move on retry.
+workspace and the ID of the admission root ("A root is known by its ID"). Its batch clock does not move on retry.
 The Node-compatible `_capture-turns` row-ID WAL remains unchanged; its turn lease is always
 acquired before the admission lease. Another authorized chat with the same Node replay key
 cannot borrow the original capture's pending input or rollback rows.
@@ -2443,8 +2445,8 @@ against the current state:
   write saves the admission first.
 - Another capture-semantic configuration (the projection in RE-D162) or vector
   space: closed (`config-changed`); the library cannot prove the remaining steps
-  idempotent under a new configuration. Another workspace or root identity: closed
-  (`workspace-identity-changed`), never written into another workspace. Another
+  idempotent under a new configuration. A record of another admission root: closed
+  (`workspace-identity-changed`), never written into another store. Another
   caller resolution: closed (`caller-changed`).
 
 Failures are terminal unless they are on an explicit transient list
@@ -4100,8 +4102,24 @@ A key contains a path and often the name of a person. Messages, the JSON documen
 
 **Capture switched off** (`control/workspace-policy.json`) is filed under the key. The Node engine does not know the fixed keys and files it under the directory. For an agent that keeps its key in another directory, off under either of the two is off, and switching sets both.
 
-**What still hangs on the real directory.** Mood and Neo session state are bound to key and directory and begin anew after a move; the old files stay. A retained capture or Neo plan from the old directory is dropped, so stop the Core with nothing pending before moving. Turns are not doubled, because their ids hang on the key. Nor are they told twice: which turns an episode tells is session state, but where that begins anew, after a move or because its file is lost, the episodes themselves are asked. If the very same words are said again in the same session, no second episode is made of them. An episode that was open before the move does not go on; what is said next begins another one.
+**What still hangs on the real directory.** Mood is bound to key and directory and begins anew after a move; the old file stays. Neo session state, retained captures and prepared Neo plans hang on the key and the ID of their root and go on ("A root is known by its ID"), also an episode that was open. Turns are not doubled, because their ids hang on the key. Nor are they told twice: which turns an episode tells is session state, but where that begins anew because its file is lost, the episodes themselves are asked. If the very same words are said again in the same session, no second episode is made of them.
 
 **Changing to the Node engine and back.** While key and directory are the same, both engines file alike. After a move the Node engine files shared cards, journals and reminders under the directory, and this engine does not see them. It says so at the next opening of the agent (`cards-under-the-directory`) and joins nothing.
 
 **The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. So do not give an agent the key of a plugin's workspace before the lock is lifted.
+
+### A root is known by its ID
+
+Plans, checkpoints and open captures are only good for the store they were written in. They used to say so with the path, the device and the inode of the workspace and of the root. A backup that is restored, a copy on a new disk and a moved home have others. Then Neo refused its own files for good: turns were stored as cards, but no journal line, no episode and no embedding was written any more, and nobody was told. A capture that was open when the backup was made was dropped.
+
+**Now** each of the two roots, `_neo` and `_capture-admissions`, has a random ID in `root-id.json`. A file names the agent, the person, the workspace key and that ID. The ID is copied with the root, so a copy goes on where the original stopped. `workspaces/` out of another root has another ID and is refused as before. The file name hashes agent, person and key without the ID, so that a file of another root is found and refused, not overlooked.
+
+**Within a process nothing changes.** The held directories are still compared by device and inode at every step. A directory that is replaced under a running operation is refused.
+
+**Files from before the ID** are taken over once, when a root gets its ID: at the start, or before the first write. The owner in the file, its name and its directory have to fit together. Files of one owner from several paths become one: of each session the furthest checkpoint, every open capture plan one after the other, and of the open episode and embedding plans the one that fits the files as they are. What another one would have written is derived again (`earlier-plan-superseded`). A file that cannot be read or does not fit stays where it is (`earlier-file-left`); if it is the caller's own checkpoint, the session is refused instead of beginning at zero. New files are written before the old ones go, and `adopting` stays true until all are done, so a takeover that is cut off is finished under the same ID. Once a root has an ID, no file without one is taken over. An old backup replaces the whole root, has no ID, and is taken over anew.
+
+**A lost or damaged ID** refuses all work on that root and is reported (`root-id`: `root-id-missing`, `root-id-damaged`). The engine never writes a new one beside files that name another, because that would cut them off. Open plans and captures wait, and no attempt is counted. To repair it, stop the Core and put `root-id.json` back from the backup. Without one the ID stands in every file that names it, as `neoRootId` or `rootId`: write `{"version":1,"id":"<that ID>","adopting":false}` with mode `0600`.
+
+**What was forgotten meanwhile stays forgotten.** A plan or a capture that waited asks the tombstones before it writes, also those that a restore added. Journal rows of a forgotten message and their queue entries are left out; an episode or embedding plan that has one is given up and derived again without it.
+
+**Not covered.** The directory of an agent may be deleted and made anew under the same path; its old checkpoint then goes on, like its cards and journals, which hang on the key as well. Two copies of one home have the same ID, which does no harm while each runs for itself. A version of the engine from before the ID does not see the new files: it begins its sessions at zero and does not embed. What it writes is not taken over afterwards. The receipt of a job-ledger migration still names inodes; it only exists while the migration runs and is in no backup. Merges, inserts, duplicates, interferences and confirmed conflicts are not connected to the running engine. A receipt of theirs from before the ID is skipped and keeps nobody waiting; what they need before they are connected stands at `NativeMerge`, `NativeInterference` and `ConflictLedger`.

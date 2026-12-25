@@ -189,6 +189,22 @@ den aktuellen Cache nicht; nach erfolgreichem Austausch liegt der bisherige Cach
    der Befehl benötigt die aktuelle und die Ziel-Schema-Version als `--from` und `--to`. Die ersetzten Dateien
    bleiben im genannten `pre-restore`-Verzeichnis.
 
+### Neo nach einem Restore (Rust-Engine)
+
+Journale, Episoden, Einbettungen und Aufnahmen, die beim Backup noch offen waren, laufen nach dem Einspielen weiter, auch
+in einem anderen Heim. Die Engine erkennt den Store an einer Zufalls-ID, die mitkopiert wird (`root-id.json` in `_neo` und
+in `_capture-admissions`), nicht mehr am Ort auf der Platte. Ein Backup von vor dieser ID wird beim ersten Start
+übernommen, ebenso ein Store, in dem Neo seit einem früheren Restore stillsteht. Was in der Zwischenzeit nicht
+aufgezeichnet wurde, trägt die Engine nicht nach.
+
+* **ID verloren oder beschädigt:** Die Engine legt keine neue an, sondern lehnt die Arbeit an diesem Store ab
+  (`root-id-missing`, `root-id-damaged` im Log). Offenes wartet. Core stoppen und `root-id.json` aus dem Backup
+  zurücklegen; ohne Backup hilft [`engine-stores.md`](../engine-stores.md), „A root is known by its ID“.
+* **Schreibsperre:** Die Sperre eines Neo-Arbeitsbereichs (`.neo-write.lock`) kommt nicht mehr ins Backup, und `restore`
+  lässt sie aus älteren Archiven weg.
+* **`unsafe-path`:** `create` scheiterte gelegentlich damit, wenn während der Kopie ein Ordner verschwand, meist diese
+  Sperre. Das zählt jetzt wie eine verschwundene Datei. Links und ausgetauschte Ordner lehnt `create` weiter ab.
+
 ### Vergessene Erinnerungen nach einem Restore
 
 Die Tombstone-Registry (`<home>/state/_tombstones/<agent>.jsonl`, Geschwister des Stores) hält fest, was vergessen wurde.
