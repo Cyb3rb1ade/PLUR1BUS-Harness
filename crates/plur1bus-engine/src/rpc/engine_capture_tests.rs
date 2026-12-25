@@ -151,6 +151,14 @@ fn a_first_capture_stays_within_three_full_syncs() {
 /// (RE-D162): opening returns after the inventory, recovery runs behind it.
 fn recovery_settled(engine: &ProcessEngine) {
     assert!(engine.capture.recovered_for_test(Duration::from_secs(180)));
+    keys_settled(engine);
+}
+
+/// Wait until the keys of the agents seen so far are written down (Z2), which happens in the
+/// background and only once per agent.
+fn keys_settled(engine: &ProcessEngine) {
+    let keys = engine.keys.as_ref().unwrap();
+    assert!(keys.settled(Duration::from_secs(60)));
 }
 
 #[path = "engine_publication_recovery_tests.rs"]
@@ -182,6 +190,9 @@ mod grown;
 
 #[path = "engine_capture_keys_tests.rs"]
 mod keys;
+
+#[path = "engine_capture_record_tests.rs"]
+mod record;
 
 /// Every file below the admission root: top-level files and the files inside each owner
 /// scope's directory (RE-D162). Lease files are left out.

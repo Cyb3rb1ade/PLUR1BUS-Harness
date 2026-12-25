@@ -274,6 +274,8 @@ fn reads_and_memory_operations_say_why_they_refuse() {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let root = scratch.path();
     let engine = open(neo_host(root), root);
+    // The file is written by hand here.
+    engine.keys.as_ref().unwrap().hold(true);
     let user = serde_json::to_value(user_turn(root, "owner-a", "run-1")).unwrap();
     assert_eq!(
         capture(&engine, serde_json::from_value(user.clone()).unwrap())["stored"],
@@ -582,6 +584,7 @@ fn key_file_cost_per_call() {
             );
         }
         let engine = open(neo_host(&root), &root);
+        engine.keys.as_ref().unwrap().hold(!with_file);
         capture(&engine, user_turn(&root, "owner-a", "run-0"));
         (scratch, root, engine)
     });

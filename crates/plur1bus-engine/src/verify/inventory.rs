@@ -165,6 +165,19 @@ fn agents(base: &Path, suffix: &str, layout: &'static str, out: &mut Vec<Found>)
     }
 }
 
+/// The tables of `root` that can hold rows of `agent`: its own, in every namespace and
+/// generation, and the shared workspace pools (`true`), with the name of their directory.
+pub(crate) fn tables_of(root: &Path, agent: &str) -> Vec<(PathBuf, bool)> {
+    partitions(root)
+        .into_iter()
+        .filter_map(|found| match found.kind {
+            "agent" if found.agent_id.as_deref() == Some(agent) => Some((found.path, false)),
+            "shared-workspace" => Some((found.path, true)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn partitions(root: &Path) -> Vec<Found> {
     let mut out = Vec::new();
     agents(root, "", "flat", &mut out);
@@ -317,8 +330,9 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
 }
 
 fn unrecognised(root: &Path, stores: &[StoreEntry]) -> Vec<String> {
-    const KNOWN: [&str; 9] = [
+    const KNOWN: [&str; 10] = [
         "_neo",
+        "_workspace-keys",
         "_media",
         "_semantic-lens",
         "_schema.json",
