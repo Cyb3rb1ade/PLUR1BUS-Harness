@@ -140,6 +140,25 @@ impl From<EngineError> for WireError {
                 let reason = crate::store::lance::MERGE_BINDING_MISMATCH;
                 Self::application("E_NOT_AVAILABLE", reason, reason)
             }
+            // The key file refuses until an operator repairs it (Z1).
+            EngineError::NotAvailable { reason }
+                if reason == crate::context::workspace_keys::UNUSABLE =>
+            {
+                Self::application(
+                    "E_NOT_AVAILABLE",
+                    crate::context::workspace_keys::UNUSABLE,
+                    "the file of fixed workspace keys cannot be used",
+                )
+            }
+            EngineError::NotAvailable { reason }
+                if reason == crate::context::workspace_keys::CONFLICT =>
+            {
+                Self::application(
+                    "E_NOT_AVAILABLE",
+                    crate::context::workspace_keys::CONFLICT,
+                    "a fixed workspace key is the workspace of another agent",
+                )
+            }
             EngineError::NotAvailable { reason } => Self::application(
                 "E_NOT_AVAILABLE",
                 match reason.as_str() {

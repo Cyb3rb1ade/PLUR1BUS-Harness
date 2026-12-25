@@ -649,6 +649,10 @@ impl HostServices for RpcHost {
         self.config.clone()
     }
 
+    fn store_base(&self) -> Option<PathBuf> {
+        crate::contract::configured_base(&self.config)
+    }
+
     fn workspace_dir(&self, agent: &AgentId) -> Result<Option<PathBuf>, HostError> {
         let response = self.call("host.workspaceDir", json!({ "agentId": agent }), None)?;
         match response.get("path") {

@@ -974,6 +974,20 @@ mod tests {
                     "other",
                 ],
             ),
+            (
+                "workspace-keys",
+                &[
+                    "file-gone",
+                    "untrusted-file",
+                    "unreadable",
+                    "damaged",
+                    "unknown-version",
+                    "agent-listed-twice",
+                    "sharing-not-declared",
+                    "store-not-listed",
+                    "key-of-another-agent",
+                ],
+            ),
             ("engine", &["panic"]),
             ("dependency", &["panic"]),
         ] {

@@ -63,6 +63,7 @@ pub use channels::ChannelRegistry;
 pub use embedding::EmbeddingService;
 pub use engine::Engine;
 pub use errors::{EmbedError, EngineError, ErrorId, HostError, MemoryOpError, StoreError};
+pub(crate) use host::configured_base;
 pub use host::{
     AddressRules, CanonicalIdentityPathCallback, Decision, EgressGate, HostServices,
     IpcAddressCallback, LlmPort, PlatformCapabilities, Scheme, SecretPort, SecretValue,

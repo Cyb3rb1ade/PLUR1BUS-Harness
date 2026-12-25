@@ -51,13 +51,20 @@ pub(super) fn run(
         return result(&control, Value::Null, false);
     }
 
-    let Ok(admitted) = engine.operations.enter(&query.principal, &query.agent) else {
-        control.checkpoint(false);
-        return result(
-            &control,
-            json!({"reason":"invalid-query","capability":"recall"}),
-            false,
-        );
+    let admitted = match engine.operations.enter(&query.principal, &query.agent) {
+        Ok(admitted) => admitted,
+        // An operator has to act; an empty answer would hide that (Z1).
+        Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
+            return Err(error);
+        }
+        Err(_) => {
+            control.checkpoint(false);
+            return result(
+                &control,
+                json!({"reason":"invalid-query","capability":"recall"}),
+                false,
+            );
+        }
     };
     control.timer.record("entry", control.timer.elapsed_ms());
     super::engine_recall::await_drains(&raw, base, &admitted.context, &mut control);
