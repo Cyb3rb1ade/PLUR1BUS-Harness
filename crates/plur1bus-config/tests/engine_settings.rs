@@ -163,6 +163,9 @@ fn a_value_out_of_a_fixed_list_stays() {
 #[test]
 fn a_text_stays_only_in_its_form() {
     let fingerprint = format!("embedding:v1:sha256:{}", "0123456789abcdef".repeat(4));
+    let commit = "0123456789abcdef0123".repeat(2);
+    // A hash of a length no revision has could be a key.
+    let unknown = "0123456789abcdef".repeat(3);
     let texts = texts();
     // The same answer in every field of this form.
     let kept = |shape: Shape, value: &str| {
@@ -182,7 +185,7 @@ fn a_text_stays_only_in_its_form() {
         (
             Shape::Language,
             vec!["de", "en-GB"],
-            vec!["", "de; see me", "/home/somebody"],
+            vec!["de; see me", "/home/somebody"],
         ),
         (
             Shape::TimeZone,
@@ -215,7 +218,37 @@ fn a_text_stays_only_in_its_form() {
                 "C:/Users/somebody/model",
                 "C:\\Users\\somebody\\model",
                 "home/somebody/models/one",
-                "",
+            ],
+        ),
+        (
+            Shape::Label,
+            vec!["q8", "float32", "l2", "none"],
+            vec!["of somebody", "a/b", "-a"],
+        ),
+        (
+            Shape::Revision,
+            vec![commit.as_str(), "v2", "2026-01-01", "release_1.2"],
+            vec!["refs/heads/somebody", "a b", unknown.as_str()],
+        ),
+        (
+            Shape::Prefix,
+            vec!["query: ", "query:", "title: none | text: "],
+            vec!["for somebody: ", "query: somebody "],
+        ),
+        (
+            Shape::PrefixScheme,
+            vec![
+                "none",
+                r#"["query: ","passage: ","mean",512]"#,
+                r#"["","","",null]"#,
+                r#"["task: search result | query: ","title: none | text: ","mean",null]"#,
+            ],
+            vec![
+                "for somebody",
+                r#"["for somebody: ","passage: ","mean",null]"#,
+                r#"["query: ","passage: ","of somebody",null]"#,
+                r#"["query: ","passage: ","mean","somebody"]"#,
+                r#"["query: ","passage: ","mean",null,"somebody"]"#,
             ],
         ),
         (
@@ -227,6 +260,7 @@ fn a_text_stays_only_in_its_form() {
         for text in good {
             assert!(kept(shape, text), "{shape:?} {text}");
         }
+        assert_eq!(kept(shape, ""), shape != Shape::Place, "{shape:?}");
         for text in bad.into_iter().chain([key.as_str()]) {
             assert!(!kept(shape, text), "{shape:?} {text}");
         }

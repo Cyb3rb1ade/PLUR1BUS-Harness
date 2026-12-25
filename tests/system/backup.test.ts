@@ -297,7 +297,9 @@ describe("M8 — backup and restore against a real core", () => {
       selectEngineIn(h);
       allowSlowRecall(h);
       const before = config(h);
-      before.engine = { ...before.engine, ...settings, duplicateThreshold: 1.01 };
+      const space = { revision: "v2", dtype: "float32", normalization: "l2", prefixScheme: '["query: ","passage: ","mean",512]' };
+      const local = { ...before.engine.embedding?.local, revision: "614241f622f53c4eeff9890bdc4f31cfecc418b3", queryPrefix: "query: ", passagePrefix: "passage: " };
+      before.engine = { ...before.engine, ...settings, duplicateThreshold: 1.01, embedding: { ...before.engine.embedding, ...space, local } };
       writeFileSync(join(h, "config.json"), JSON.stringify(before));
       core = await startCore(h);
       for (const f of FACTS) assert.equal(cli(h, ["memory", "add", "--agent", "bernd", "--session", "s1", f]).stored, 1);
