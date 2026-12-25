@@ -511,6 +511,14 @@ impl CaptureJournal {
         plans: &PendingPlans,
         change: i64,
     ) -> Result<u32, EngineError> {
+        let before = self.write_plan_attempt(plans, change);
+        // A count that was to go down and stays brings the bound closer.
+        if change <= 0 && before.is_err() {
+            attempt_count_kept();
+        }
+        before
+    }
+    fn write_plan_attempt(&self, plans: &PendingPlans, change: i64) -> Result<u32, EngineError> {
         let dir = self.root.create_child(ATTEMPTS)?;
         let name = attempts_file(&plans.canonical, &plans.digest);
         let plan = plans.identity();
@@ -555,17 +563,24 @@ impl CaptureJournal {
     /// it was counted for. Creates nothing; a failure leaves a count that no other plan takes
     /// for its own ([`Self::note_plan_attempt`]).
     pub(in crate::neo) fn forget_attempts(&self, canonical: &str, digest: &str) {
-        let Ok(Some(dir)) = optional(self.root.open_child(ATTEMPTS)) else {
-            return;
+        let dir = match optional(self.root.open_child(ATTEMPTS)) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return,
+            Err(_) => return attempt_count_kept(),
         };
         match dir.remove_file(&attempts_file(canonical, digest)) {
             Ok(())
             | Err(StoreError::Io {
                 kind: std::io::ErrorKind::NotFound,
             }) => {}
-            Err(_) => log::warn!("neo: a recovery attempt count could not be cleared"),
+            Err(_) => attempt_count_kept(),
         }
     }
+}
+/// The file of a count belongs to the binding, not to one plan: a count that stays is
+/// inherited by the binding's next plan, which is discarded once the bound is reached.
+fn attempt_count_kept() {
+    crate::rpc::diagnostics::degraded("neo", "attempt-count-not-cleared");
 }
 /// The directory under the Neo root that holds the attempt counts, one file per binding.
 const ATTEMPTS: &str = ".native-recovery-attempts";
@@ -721,5 +736,34 @@ mod tests {
         let (other, journal) = self::journal();
         journal.forget_attempts(&plans.canonical, &plans.digest);
         assert!(!other.path().join(ATTEMPTS).exists());
+    }
+
+    #[test]
+    fn a_count_that_cannot_be_cleared_is_reported() {
+        use crate::rpc::diagnostics::reported;
+        let (root, journal) = journal();
+        let plans = PendingPlans {
+            canonical: "workspace".into(),
+            digest: "e".repeat(64),
+            files: Vec::new(),
+            caller: None,
+            written_ms: None,
+        };
+        assert_eq!(journal.note_plan_attempt(&plans, 1).unwrap(), 0);
+        reported::take();
+        journal.forget_attempts(&plans.canonical, &plans.digest);
+        journal.note_plan_attempt(&plans, 0).unwrap();
+        assert!(reported::take().is_empty());
+        // A directory where the count belongs cannot be removed as a file.
+        journal.note_plan_attempt(&plans, 1).unwrap();
+        let file = root
+            .path()
+            .join(ATTEMPTS)
+            .join(attempts_file(&plans.canonical, &plans.digest));
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        journal.forget_attempts(&plans.canonical, &plans.digest);
+        assert!(journal.note_plan_attempt(&plans, 0).is_err());
+        assert_eq!(reported::take(), [("neo", "attempt-count-not-cleared"); 2]);
     }
 }

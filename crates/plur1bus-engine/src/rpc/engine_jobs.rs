@@ -454,7 +454,7 @@ impl ProcessJobs {
             Ok(registry) => Arc::new(registry),
             Err(_) => {
                 self.invalid.store(true, Ordering::Release);
-                log::warn!("jobs: the jobs root cannot be bound");
+                crate::rpc::diagnostics::degraded("jobs", "root-not-bound");
                 return Err(unavailable(COMPOSITION_INVALID));
             }
         };
@@ -554,7 +554,7 @@ impl ProcessJobs {
         match error {
             error @ EngineError::Invalid { .. } => error,
             _ => {
-                log::warn!("jobs: session start incomplete");
+                crate::rpc::diagnostics::degraded("jobs", "session-start-incomplete");
                 unavailable(RECOVERY_INCOMPLETE)
             }
         }

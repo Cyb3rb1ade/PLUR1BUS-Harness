@@ -34,7 +34,7 @@ impl DeferredDynamicsQueue {
                 if let Some(lane) = state.lanes.iter_mut().find(|lane| lane.key == key) {
                     lane.timer = None;
                 }
-                log::warn!("deferred-dynamics: timer-unavailable count=1");
+                crate::rpc::diagnostics::degraded("deferred-dynamics", "timer-unavailable");
             }
         }
     }
@@ -68,7 +68,7 @@ impl DeferredDynamicsQueue {
                     Self::restore_job(state, &key, job);
                 }
                 self.0.changed.notify_all();
-                log::warn!("deferred-dynamics: worker-unavailable count=1");
+                crate::rpc::diagnostics::degraded("deferred-dynamics", "worker-unavailable");
                 false
             }
         }
@@ -92,7 +92,7 @@ impl DeferredDynamicsQueue {
             let mut state = lock(&self.0.state);
             if failed {
                 state.failures = state.failures.saturating_add(1);
-                log::warn!("deferred-dynamics: job-failed count=1");
+                crate::rpc::diagnostics::degraded("deferred-dynamics", "job-failed");
             }
             let Some(lane) = state.lanes.iter_mut().find(|lane| lane.key == key) else {
                 return;

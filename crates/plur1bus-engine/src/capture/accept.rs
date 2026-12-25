@@ -212,16 +212,16 @@ impl Pass {
 /// One step of the recovery pass. A panic in it ends that step only (RE-D163): it is
 /// logged, the first pass still counts as finished and the next sweep still runs. No key
 /// stays in flight, because an attempt's key returns when its own thread ends.
-fn guarded(step: &str, run: impl FnOnce()) {
+fn guarded(reason: &'static str, run: impl FnOnce()) {
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err() {
-        log::error!("capture: the recovery pass panicked in its {step}; the pass goes on");
+        crate::rpc::diagnostics::degraded("capture", reason);
     }
 }
 
 fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
     let mut swept_at = None;
     if let Some(inner) = inner.upgrade() {
-        guarded("first pass", || {
+        guarded("recovery-first-pass-panicked", || {
             inner.worker.clone().recover_retained(&inner.steps());
         });
         // The first pass applied the age bounds too.
@@ -256,7 +256,7 @@ fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
         let now = inner.host.now_ms();
         let due = swept_at.is_none_or(|at| now < at || now - at >= EXPIRY_SWEEP_MS);
         if due {
-            guarded("sweep", || {
+            guarded("recovery-sweep-panicked", || {
                 inner.worker.clone().expire_retained(&inner.steps());
             });
             swept_at = Some(now);
@@ -491,6 +491,7 @@ impl CaptureRuntime {
                         &ticket,
                     )
                     .unwrap_or_else(|error| {
+                        note_failed(&error, caller.is_cancelled());
                         let reason = failed_reason(&error, caller.is_cancelled());
                         counts(0, 1, Some(&reason))
                     });
@@ -504,6 +505,7 @@ impl CaptureRuntime {
                 // are accepted as before.
                 Err(_) => {
                     let failed = EngineError::Host(HostError::Unavailable);
+                    note_failed(&failed, false);
                     let result = counts(0, 1, Some(&error_description(&failed)));
                     let _ = unstarted.send(with_diagnostic(result, &fallback, self.0.scheduled));
                 }
@@ -644,7 +646,26 @@ fn unanswered(inner: &Inner, cancel: &Cancel) -> CaptureResult {
         return counts(0, 1, Some("engine-closed"));
     }
     let failed = EngineError::Host(HostError::Unavailable);
+    note_failed(&failed, false);
     counts(0, 1, Some(&error_description(&failed)))
+}
+
+/// Report a capture that ends without its turn having reached a worker, which would have
+/// reported it. A cut-off turn is delivered again, and a policy or maintenance refusal is
+/// intended; neither is a failure.
+fn note_failed(error: &EngineError, cancelled: bool) {
+    let intended = matches!(
+        error,
+        EngineError::NotAvailable { reason }
+            if reason == "workspace-policy-disabled" || reason == "workspace-maintenance"
+    );
+    if !intended && !failure::interrupted(error, cancelled) {
+        StandardCaptureLog.record(SafeCaptureLog::from_error(
+            CaptureLogStage::CapturePipeline,
+            error,
+            1,
+        ));
+    }
 }
 
 fn execute(

@@ -18,7 +18,8 @@ test("Rust background jobs admit the CLI owner and each consenting person in sep
   const cfg = defaults();
   cfg.agents.alpha = {};
   cfg.engine = { implementation: "rust", duplicateThreshold: 1.01, reranker: { enabled: false },
-    merging: { enabled: true }, schicht15: { enabled: true } };
+    merging: { enabled: true }, schicht15: { enabled: true },
+    dailyConsolidation: { enabled: true } };
   writeFileSync(join(root, "config.json"), JSON.stringify(cfg));
   const engine = spawn(engineBin(), ["serve", "--home", root, "--test-internals", "flat-embedder"], {
     env: coreEnv(), stdio: ["ignore", "pipe", "inherit"],
