@@ -281,9 +281,8 @@ fn an_open_capture_of_a_message_forgotten_since_stays_forgotten() {
     let card = card(world.root(), "owner-a", |row| row.text.contains(OPEN));
     world.forget_card(&card.id);
     world.engine.close(None).unwrap();
-    let deletions = picture.join("_tombstones");
-    let _ = fs::remove_dir_all(&deletions);
-    all_of(&world.root().join("db/_tombstones"), &deletions);
+    // Beside the store: a restore adds to the record and never takes it back.
+    assert!(world.root().join("_tombstones").is_dir());
     put_back(&mut world, &picture);
     assert_eq!(open_captures(world.root()), 0);
     let cards = rows(world.root(), "agent");

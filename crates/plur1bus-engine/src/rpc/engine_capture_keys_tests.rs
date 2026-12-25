@@ -450,9 +450,9 @@ fn listing(directory: &Path, prefix: &str) -> Vec<(String, Vec<u8>)> {
     found
 }
 
-/// Mood and session state also hang on the real directory and begin anew after a move. The
-/// journals go on where they were: the same turn adds nothing, and a new one adds what it adds
-/// to an agent that stayed.
+/// Mood also hangs on the real directory and begins anew after a move. The journals and the
+/// session state go on where they were: the same turn adds nothing, and a new one adds what it
+/// adds to an agent that stayed.
 #[test]
 fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
     let run = |moves: bool| {
@@ -528,18 +528,19 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
                 assert_eq!(at, folder, "one folder for the one key");
                 (name, rows.len())
             })
-            // A session that begins anew may end its episodes elsewhere.
+            // Where an episode ends is no matter of this test.
             .filter(|(name, _)| name != "episodes.jsonl")
             .collect();
+        let state = states();
+        assert_eq!(state.len(), 1, "the session goes on");
+        assert_eq!(state[0].0, first_state[0].0);
+        assert_ne!(state[0].1, first_state[0].1);
 
         if moves {
             assert_eq!(listing(&old, ".emotional-state"), mood, "left as it was");
             let new = listing(&root.join("workspace-new"), ".emotional-state");
             assert_eq!(new.len(), 1);
             assert_ne!(new[0].0, mood[0].0);
-            let states = states();
-            assert_eq!(states.len(), 2);
-            assert!(states.contains(&first_state[0]), "left as it was");
         }
 
         // Another agent, the same person: none of it.
@@ -557,9 +558,8 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
     assert_eq!(run(true), run(false));
 }
 
-/// Which turns a session has told as an episode is part of the state that begins anew. If the very
-/// same words are said again in the same session after a move, the turns are stored once as before,
-/// and no second episode is made of them: another run wrote them.
+/// If the very same words are said again in the same session after a move, the turns are stored
+/// once as before, and no second episode is made of them: another run wrote them.
 #[test]
 fn the_same_words_again_after_a_move_make_no_second_episode() {
     for moves in [false, true] {
@@ -584,8 +584,8 @@ fn the_same_words_again_after_a_move_make_no_second_episode() {
 }
 
 /// A host that names no run and sends the whole conversation each time: only the session state and
-/// the episodes themselves say what was told. When the state begins anew, after a move or because
-/// its file is lost, the episodes do.
+/// the episodes themselves say what was told. When the state begins anew because its file is
+/// lost, the episodes do.
 #[test]
 fn what_an_episode_tells_is_not_told_again_when_the_session_state_begins_anew() {
     for (moves, lost) in [(false, false), (true, false), (false, true)] {
@@ -641,10 +641,10 @@ fn what_an_episode_tells_is_not_told_again_when_the_session_state_begins_anew() 
     }
 }
 
-/// Unfinished work names the real directory. After a move it is dropped, not taken over, and
-/// the turn is stored once when it comes again.
+/// Unfinished work names the key and the ID of the store, not the directory. After a move it
+/// is finished, and the turn is not stored again when it comes again.
 #[test]
-fn unfinished_work_of_the_old_directory_is_dropped_and_never_doubled() {
+fn unfinished_work_is_finished_after_a_move_and_never_doubled() {
     for phase in ["admitted-user", "neo-plan"] {
         let scratch = killed(phase);
         let root = scratch.path().to_path_buf();
@@ -652,13 +652,69 @@ fn unfinished_work_of_the_old_directory_is_dropped_and_never_doubled() {
         assert_eq!(admissions_with_content(&root), 0, "{phase}");
         assert_eq!(neo_plans_with_content(&root), 0, "{phase}");
         assert_eq!(capture_state(&engine), None, "{phase}");
+        assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
+        assert_eq!(turn_ids(&root).len(), 2, "{phase}");
+        // The likely case: the work is finished at the start, then the same turn comes again.
         let again = || from_new_directory(&root, user_turn(&root, "owner-a", "run-crash"));
         capture(&engine, again());
         assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
+        assert_eq!(turn_ids(&root).len(), 2, "{phase}");
         assert_eq!(capture(&engine, again())["reason"], "duplicate-turn");
         assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
         let ids = turn_ids(&root);
         assert_eq!(unique(&ids), ids.len(), "{phase}: {ids:?}");
+        engine.close(None).unwrap();
+    }
+}
+
+/// What was forgotten before the move is not brought back by the work that waited, nor by the
+/// same turn when it comes again.
+#[test]
+fn unfinished_work_brings_back_nothing_that_was_forgotten_before_the_move() {
+    let forget = |engine: &ProcessEngine, root: &Path| {
+        let cards = rows(root, "agent");
+        assert_eq!(cards.len(), 2);
+        for card in cards {
+            let request = json!({"id":card.id});
+            forget_neo::call(engine, root, "owner-a", "engine.memory.forget", request);
+        }
+    };
+    for phase in ["admitted-user", "neo-plan"] {
+        let scratch = killed(phase);
+        let root = scratch.path().to_path_buf();
+        if phase == "neo-plan" {
+            // The cards are there, the journal waits. Without a capture nothing is finished.
+            let engine = ProcessEngine::new(neo_host(&root), Some(Seam::FlatEmbedder)).unwrap();
+            forget(&engine, &root);
+            engine.close(None).unwrap();
+            assert_eq!(neo_plans_with_content(&root), 1);
+        } else {
+            // The deletion comes from where the turn was finished, as with a restored backup.
+            let twin = forget_neo::scratch();
+            let engine = open(neo_host(twin.path()), twin.path());
+            capture(&engine, user_turn(twin.path(), "owner-a", "run-crash"));
+            forget(&engine, twin.path());
+            engine.close(None).unwrap();
+            let (from, to) = (twin.path().join("_tombstones"), root.join("_tombstones"));
+            fs::create_dir_all(&to).unwrap();
+            for file in fs::read_dir(from).unwrap().flatten() {
+                fs::copy(file.path(), to.join(file.file_name())).unwrap();
+            }
+        }
+        let engine = open(move_agent(&root), &root);
+        let nothing = |when: &str| {
+            assert_eq!(admissions_with_content(&root), 0, "{phase} {when}");
+            assert_eq!(neo_plans_with_content(&root), 0, "{phase} {when}");
+            let cards = rows(&root, "agent");
+            let left = cards.iter().filter(|row| row.status != "deleted").count();
+            assert_eq!(left, 0, "{phase} {when}");
+            assert_eq!(turn_ids(&root).len(), 0, "{phase} {when}");
+        };
+        nothing("after the start");
+        let again = from_new_directory(&root, user_turn(&root, "owner-a", "run-crash"));
+        capture(&engine, again);
+        let cards = rows(&root, "agent");
+        assert!(cards.iter().all(|row| row.status == "deleted"), "{phase}");
         engine.close(None).unwrap();
     }
 }
