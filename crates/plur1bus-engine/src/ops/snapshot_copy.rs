@@ -20,7 +20,8 @@ const TABLE_TRIES: usize = 3;
 /// copied finds its key here; the file is written before its notes, so a copied note finds its
 /// entry. The other files in `control/` keep their place before the data: a copy may switch capture
 /// back on, name a new generation of the tables or vouch for imported deletion records only
-/// together with data that is not older.
+/// together with data that is not older. `chat-accounts.json` could stand anywhere: it says nothing
+/// about the age of the data, and without an entry the cards of a chat stay back.
 const LAST: [&str; 2] = ["store/_workspace-keys", "store/control/workspace-keys.json"];
 const TABLE_ORDER: [&str; 4] = ["data", "_indices", "_deletions", "_transactions"];
 

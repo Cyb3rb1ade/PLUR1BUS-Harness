@@ -76,6 +76,10 @@ This document contains the help content for the `plur1bus` command-line program.
 * [`plur1bus memory workspace-key set`↴](#plur1bus-memory-workspace-key-set)
 * [`plur1bus memory workspace-key clear`↴](#plur1bus-memory-workspace-key-clear)
 * [`plur1bus memory workspace-key repair`↴](#plur1bus-memory-workspace-key-repair)
+* [`plur1bus memory chat-account`↴](#plur1bus-memory-chat-account)
+* [`plur1bus memory chat-account show`↴](#plur1bus-memory-chat-account-show)
+* [`plur1bus memory chat-account set`↴](#plur1bus-memory-chat-account-set)
+* [`plur1bus memory chat-account clear`↴](#plur1bus-memory-chat-account-clear)
 * [`plur1bus session`↴](#plur1bus-session)
 * [`plur1bus session list`↴](#plur1bus-session-list)
 * [`plur1bus session show`↴](#plur1bus-session-show)
@@ -937,6 +941,7 @@ Memory: add and recall through the core
 * `export-text` — [experimental] Export memories formatted for portable text import
 * `reembed` — [experimental] Re-embed the store into a new embedding model: plan, run, status, abort (M2)
 * `workspace-key` — [experimental] The workspace key an agent keeps when its directory changes: show, set, clear, repair (offline)
+* `chat-account` — [experimental] Which Telegram bot an account name from an imported store stands for: show, set, clear (offline)
 
 
 
@@ -1395,6 +1400,61 @@ The engine writes each key down twice: in the key file and in a note per agent. 
 
 * `--dry-run` — only show what would change
 * `--yes` — skip the confirmation prompt (required outside a terminal)
+
+
+
+## `plur1bus memory chat-account`
+
+[experimental] Which Telegram bot an account name from an imported store stands for: show, set, clear (offline)
+
+**Usage:** `plur1bus memory chat-account <COMMAND>`
+
+###### **Subcommands:**
+
+* `show` — [experimental] Show the account names in the direct chats of the store and what each stands for; changes nothing
+* `set` — [experimental] Say that a name stands for a bot, so that the cards of its direct chats can come up there
+* `clear` — [experimental] Take an assignment back; without `--name` all of them, also from a damaged file
+
+
+
+## `plur1bus memory chat-account show`
+
+[experimental] Show the account names in the direct chats of the store and what each stands for; changes nothing
+
+Prints names, bot ids and numbers, no person and no card. A bot it suggests is a hint: only you know whether the old installation used that one.
+
+**Usage:** `plur1bus memory chat-account show`
+
+
+
+## `plur1bus memory chat-account set`
+
+[experimental] Say that a name stands for a bot, so that the cards of its direct chats can come up there
+
+Shows what would change; `--apply` does it and needs a stopped core. Each person still sees only what came from their own direct chat. It counts where `recall.contextWeighting.recall` is `imported`.
+
+**Usage:** `plur1bus memory chat-account set [OPTIONS] --name <NAME> --bot <BOT_ID>`
+
+###### **Options:**
+
+* `--name <NAME>` — the account name, as `show` lists it
+* `--bot <BOT_ID>` — the id of the bot: the number before the colon of its token, never the token itself
+* `--apply` — write it; without this only the preview
+
+
+
+## `plur1bus memory chat-account clear`
+
+[experimental] Take an assignment back; without `--name` all of them, also from a damaged file
+
+Shows what would change; `--apply` does it and needs a stopped core.
+
+**Usage:** `plur1bus memory chat-account clear [OPTIONS]`
+
+###### **Options:**
+
+* `--name <NAME>` — only this account name
+* `--apply` — write it; without this only the preview
 
 
 
@@ -4729,6 +4789,8 @@ Examples:
 
 `import verify` checks the memory stores without changing them: rows by status, embedding identity, columns, deletion records and the companion data an import leaves behind. `--report` and `--against` compare the counts; a difference or an unusable store ends with exit code 1.
 
+`import deletions` comes after an import that took over a store, with the core stopped: what was forgotten there stays forgotten here, and what was judged private stays private. It shows what it would do; `--apply` does it. The old store is only read.
+
 **Usage:** `plur1bus import [OPTIONS] <SOURCE_TYPE>`
 
 Examples:
@@ -4749,6 +4811,8 @@ Examples:
     SSH identity, connection, host-key trust and supervised-run operations
   - `verify`:
     Read-only check of the memory stores, with a count comparison after an import
+  - `deletions`:
+    Take over what the old store knows of forgotten and of private cards, after an import of its tables
 
 
 ###### **Options:**
@@ -4795,10 +4859,11 @@ Examples:
 * `--abort-run <RUN_ID>` — Abort an SSH maintenance run through the supervisor
 * `--runs` — List supervised import runs
 * `--rollback-run <RUN_ID>` — Preflight a supervised rollback; --apply dispatches it after a fresh ticket
-* `--store <DIR>` — `verify`: the store tree to check (default: <home>/state/lancedb)
+* `--store <DIR>` — `verify`, `deletions`: the store tree to check or to complete (default: <home>/state/lancedb)
 * `--report <FILE>` — `verify`: report.json of an applied import run, to compare the row counts with
-* `--against <DIR>` — `verify`: the store the import read from (the plugin's baseDbPath), to compare the active rows
+* `--against <DIR>` — The store the import read from (the plugin's baseDbPath). `verify` compares the active rows; `deletions` reads from it (default: the one of the last import)
 * `--workspace <DIR>` — `verify`: an agent workspace whose episode and learning files to list (repeatable)
+* `--skip-unreadable` — `deletions`: go on although lines of the old store cannot be read; they are left out and counted
 
 
 

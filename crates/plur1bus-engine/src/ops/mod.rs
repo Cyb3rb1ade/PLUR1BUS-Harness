@@ -1,5 +1,7 @@
 //! Foreground memory operations, sharing, import and administration.
 mod archive;
+/// Which bot an account name of a plugin stands for, as a person says it.
+pub mod chat_accounts;
 pub mod context;
 pub mod correction;
 mod correction_dynamics;
@@ -8,6 +10,8 @@ pub mod curation;
 /// Common native composition of the unchanged memory contract.
 pub mod facade;
 pub mod import;
+/// Deletions and verdicts of a plugin store after an import of its tables.
+pub mod import_deletions;
 pub mod import_ledger;
 pub mod import_lock;
 pub mod import_primitives;
@@ -35,6 +39,7 @@ pub mod unimport_ledger;
 pub mod write;
 
 mod knowledge_move;
+pub(crate) mod promoted_copy;
 pub use knowledge_move::{knowledge_to_person, knowledge_to_person_forecast};
 #[cfg(test)]
 pub(crate) use knowledge_move::{move_copies, Workspace};

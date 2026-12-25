@@ -121,6 +121,22 @@ pub fn content_fingerprint(text: &str) -> String {
     )
 }
 
+/// The field that marks a record a move brought from a plugin store (`ops/import_deletions.rs`).
+pub(crate) const ADOPTED: &str = "adopted";
+/// Whether a move brought this record.
+pub(crate) fn adopted(row: &TolerantJsonValue) -> bool {
+    matches!(property(row, ADOPTED), Some(TolerantJsonValue::Number(mark)) if mark == "1")
+}
+/// The words of a group message without the line the plugin puts before them: `Anna in „Verein“: `,
+/// `„Anna“: ` or `In „Verein“: ` (7.29.3 `lib/group-speaker-context.js`). `None` for any other text.
+pub(crate) fn without_speaker(text: &str) -> Option<&str> {
+    let (prefix, words) = text.split_once(": ")?;
+    let (lead, quoted) = prefix.strip_suffix('“')?.rsplit_once('„')?;
+    let speaker = lead.is_empty() || lead == "In " || lead.ends_with(" in ");
+    let short = prefix.chars().count() <= 300 && !prefix.contains('\n');
+    (speaker && short && !quoted.is_empty() && !quoted.contains('“')).then_some(words)
+}
+
 /// Validate Node's schema, principal and registry-agent binding while retaining unknown fields.
 pub fn is_valid_tombstone(value: &TolerantJsonValue, expected_agent: Option<&str>) -> bool {
     let version = match property(value, "schemaVersion") {
@@ -190,6 +206,9 @@ pub fn tombstone_blocks_capture(value: &TolerantJsonValue, context: TombstoneCon
     };
     match scope.as_str() {
         "agent-private" => context_scope == "agent-private",
+        // The plugin names workspaces and persons otherwise than the Harness, and nobody can say for
+        // certain which is which. A record from there holds for the agent, whoever asks.
+        "workspace" | "user" if adopted(value) => scope == context_scope,
         "workspace" => {
             let workspace = value_or(value, "workspaceId", &value_or(value, "workspaceKey", ""));
             context_scope == "workspace"
@@ -491,6 +510,18 @@ impl TombstoneRegistry {
         Ok(self.file.clone())
     }
 
+    /// [`Self::append_all`], on the disk when it returns.
+    pub(crate) fn append_durable(
+        &self,
+        tombstones: &[TolerantJsonValue],
+    ) -> Result<(), StoreError> {
+        let path = self.append_all(tombstones)?;
+        let file = OpenOptions::new().append(true).open(&path);
+        file.and_then(|file| file.sync_all()).map_err(io_error)?;
+        let directory = path.parent().ok_or(StoreError::InvalidInput)?;
+        super::directory::TrustedDirectory::open(directory)?.sync_entries()
+    }
+
     fn valid_rows(&self, repair: bool) -> Result<Vec<TolerantJsonValue>, StoreError> {
         let result = self.read(repair)?;
         if result.corrupt_lines > 0 {
@@ -575,8 +606,7 @@ impl TombstoneRegistry {
     /// rows that carry `"adopted":1`.
     pub(crate) fn adopted(&self) -> Result<usize, StoreError> {
         let rows = self.read(false)?.tombstones;
-        let adopted = |row: &&TolerantJsonValue| matches!(property(row, "adopted"), Some(TolerantJsonValue::Number(number)) if number == "1");
-        let ids = rows.iter().filter(adopted);
+        let ids = rows.iter().filter(|row| adopted(row));
         Ok(ids
             .filter_map(|row| string(row, "tombstoneId"))
             .collect::<BTreeSet<_>>()
@@ -632,9 +662,13 @@ impl TombstoneRegistry {
             return Ok(None);
         }
         let fingerprint = content_fingerprint(text);
+        // Plugin 7.29.3 records a group message without the line that names its speaker.
+        let words = without_speaker(text).map(content_fingerprint);
         Ok(self.valid_rows(repair)?.into_iter().find(|row| {
+            let print = string(row, "contentFingerprint");
             string(row, "status").as_deref() == Some("committed")
-                && string(row, "contentFingerprint").as_deref() == Some(fingerprint.as_str())
+                && (print.as_deref() == Some(fingerprint.as_str())
+                    || (words.is_some() && print == words && adopted(row)))
                 && tombstone_blocks_capture(row, context)
         }))
     }

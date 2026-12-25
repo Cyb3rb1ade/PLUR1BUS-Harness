@@ -276,6 +276,8 @@ Examples:
     /// [experimental] Import from OpenClaw/Hermes: read-only --detect and the --skills import now; the full import is M7
     ///
     /// `import verify` checks the memory stores without changing them: rows by status, embedding identity, columns, deletion records and the companion data an import leaves behind. `--report` and `--against` compare the counts; a difference or an unusable store ends with exit code 1.
+    ///
+    /// `import deletions` comes after an import that took over a store, with the core stopped: what was forgotten there stays forgotten here, and what was judged private stays private. It shows what it would do; `--apply` does it. The old store is only read.
     Import(ImportArgs),
     /// [experimental] Remove the installation (service, daemon, binary, runtime); the data stays unless --purge
     ///
@@ -439,18 +441,21 @@ pub struct ImportArgs {
     /// Preflight a supervised rollback; --apply dispatches it after a fresh ticket
     #[arg(long, value_name = "RUN_ID")]
     pub rollback_run: Option<String>,
-    /// `verify`: the store tree to check (default: <home>/state/lancedb)
+    /// `verify`, `deletions`: the store tree to check or to complete (default: <home>/state/lancedb)
     #[arg(long, value_name = "DIR")]
     pub store: Option<PathBuf>,
     /// `verify`: report.json of an applied import run, to compare the row counts with
     #[arg(long, value_name = "FILE")]
     pub report: Option<PathBuf>,
-    /// `verify`: the store the import read from (the plugin's baseDbPath), to compare the active rows
+    /// The store the import read from (the plugin's baseDbPath). `verify` compares the active rows; `deletions` reads from it (default: the one of the last import)
     #[arg(long, value_name = "DIR")]
     pub against: Option<PathBuf>,
     /// `verify`: an agent workspace whose episode and learning files to list (repeatable)
     #[arg(long = "workspace", value_name = "DIR")]
     pub workspaces: Vec<PathBuf>,
+    /// `deletions`: go on although lines of the old store cannot be read; they are left out and counted
+    #[arg(long)]
+    pub skip_unreadable: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -462,6 +467,8 @@ pub enum ImportSource {
     Ssh,
     /// Read-only check of the memory stores, with a count comparison after an import
     Verify,
+    /// Take over what the old store knows of forgotten and of private cards, after an import of its tables
+    Deletions,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -812,6 +819,47 @@ pub enum MemoryCmd {
     WorkspaceKey {
         #[command(subcommand)]
         sub: WorkspaceKeyCmd,
+    },
+    /// [experimental] Which Telegram bot an account name from an imported store stands for: show, set, clear (offline)
+    ChatAccount {
+        #[command(subcommand)]
+        sub: ChatAccountCmd,
+    },
+}
+
+/// `memory chat-account`: reads and changes one file of the store without a core. No card is changed.
+#[derive(Subcommand, Debug)]
+pub enum ChatAccountCmd {
+    /// [experimental] Show the account names in the direct chats of the store and what each stands for; changes nothing
+    ///
+    /// Prints names, bot ids and numbers, no person and no card. A bot it suggests is a hint: only you know whether the
+    /// old installation used that one.
+    Show,
+    /// [experimental] Say that a name stands for a bot, so that the cards of its direct chats can come up there
+    ///
+    /// Shows what would change; `--apply` does it and needs a stopped core. Each person still sees only what came from
+    /// their own direct chat. It counts where `recall.contextWeighting.recall` is `imported`.
+    Set {
+        /// the account name, as `show` lists it
+        #[arg(long)]
+        name: String,
+        /// the id of the bot: the number before the colon of its token, never the token itself
+        #[arg(long, value_name = "BOT_ID")]
+        bot: String,
+        /// write it; without this only the preview
+        #[arg(long)]
+        apply: bool,
+    },
+    /// [experimental] Take an assignment back; without `--name` all of them, also from a damaged file
+    ///
+    /// Shows what would change; `--apply` does it and needs a stopped core.
+    Clear {
+        /// only this account name
+        #[arg(long)]
+        name: Option<String>,
+        /// write it; without this only the preview
+        #[arg(long)]
+        apply: bool,
     },
 }
 

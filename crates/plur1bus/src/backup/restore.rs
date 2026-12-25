@@ -942,6 +942,54 @@ mod tests {
         );
     }
 
+    /// The proof counts the records beside the store (`docs/engine-stores.md`, "Taken over deletions"). An archive
+    /// brings both, also the record of a move that hides nothing, and the verdicts with them.
+    #[test]
+    fn a_restore_brings_back_what_a_move_from_a_plugin_took_over() {
+        const PROOF: &str = "control/imported-deletions.json";
+        const VERDICTS: &str = "_sensitivity/verdicts.jsonl";
+        let line = |id: &str, status: &str| {
+            let mut row: serde_json::Value = serde_json::from_str(REGISTRY_LINE).unwrap();
+            row["tombstoneId"] = id.into();
+            row["status"] = status.into();
+            row["adopted"] = 1.into();
+            format!("{row}\n")
+        };
+        let taken = format!("{}{}", line("receipt", "failed"), line("one", "committed"));
+        let d = tempfile::tempdir().unwrap();
+        let src = Layout::new(d.path().join("src"));
+        let mut snapshot = create::testkit::staged(&src, b"BACKED-UP-DB", false);
+        for (name, contents) in [(PROOF, "the proof"), (VERDICTS, "the verdicts")] {
+            let path = snapshot.dir.join("store").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            let (sha256, bytes) = super::super::archive::hash_file(&path).unwrap();
+            snapshot.files.push(SnapFile {
+                path: format!("store/{name}"),
+                bytes,
+                sha256,
+            });
+        }
+        fs::write(with_registry(&src).join("bernd.jsonl"), &taken).unwrap();
+        let out = d.path().join("backup.tar.gz");
+        create::create(&src, &out, &snapshot).unwrap();
+        // Into an empty home, and into one with a record of its own.
+        for own in [false, true] {
+            let dst = Layout::new(d.path().join(format!("dst-{own}")));
+            if own {
+                with_registry(&dst);
+            }
+            assert!(apply(&dst, &out, None).unwrap().applied);
+            let store = dst.state().join("lancedb");
+            for (name, contents) in [(PROOF, "the proof"), (VERDICTS, "the verdicts")] {
+                assert_eq!(fs::read_to_string(store.join(name)).unwrap(), contents);
+            }
+            let kept = fs::read_to_string(dst.state().join("_tombstones/bernd.jsonl")).unwrap();
+            let before = if own { REGISTRY_LINE } else { "" };
+            assert_eq!(kept, format!("{before}{taken}"));
+        }
+    }
+
     #[test]
     fn a_restore_keeps_the_tombstone_registry_and_leaves_the_reapply_marker() {
         let d = tempfile::tempdir().unwrap();

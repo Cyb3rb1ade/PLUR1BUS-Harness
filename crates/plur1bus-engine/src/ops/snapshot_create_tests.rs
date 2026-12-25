@@ -167,6 +167,31 @@ fn the_pins_base_rules_apply_against_both_roots() {
     assert!(!out.exists());
 }
 
+/// What a move from a plugin took over is in a backup: the proof and the verdicts in the store. The records beside it
+/// are the archive's own part (`backup`, `_tombstones`).
+#[test]
+fn a_snapshot_has_the_proof_and_the_verdicts_of_a_move_from_a_plugin() {
+    let temp = temp();
+    let (state, base) = state(temp.path());
+    let files = [
+        "control/imported-deletions.json",
+        "_sensitivity/verdicts.jsonl",
+    ];
+    for name in files {
+        let path = base.join(name);
+        private(path.parent().unwrap());
+        fs::write(path, name).unwrap();
+    }
+    let out = state.join("memory/.snapshots");
+    let roots = SnapshotRoots::new(&state);
+    let made = prepare(&roots, make_request(&state, &base, &out)).unwrap();
+    let report = made.execute(&Cancel::never()).unwrap();
+    for name in files {
+        let copied = fs::read_to_string(report.dir.join("store").join(name));
+        assert_eq!(copied.unwrap(), name);
+    }
+}
+
 #[test]
 fn create_publishes_once_and_names_collisions_as_the_pin() {
     let temp = temp();

@@ -233,6 +233,41 @@ Reasons of `plur1bus memory workspace-key` ([`import.md`](import.md) 2.4.1). Mes
 | `config-unusable` | `E_CONFIG_INVALID` | `plur1bus 1staid check` says what is wrong with `config.json`. |
 | `engine-missing` | `E_NOT_AVAILABLE` | Set `PLUR1BUS_ENGINE_BIN` or run `plur1bus setup`. |
 
+## Taking over deletions (`import deletions`)
+
+Reasons of `plur1bus import deletions` ([`import.md`](import.md) 10.8). Messages name files of the store, never a path or a word of a card. After every reason that starts with `source-` nothing was changed.
+
+| Reason | Error | What to do |
+|---|---|---|
+| `source-unknown` | `E_NOT_FOUND` | No import took over a store in this home. Name the old store with `--against`. |
+| `source-root-missing`, `store-root-missing` | `E_NOT_FOUND` | The old store, or the store of this home, is not there. Check `--against` and `--store`. |
+| `source-is-target` | `E_INVALID_PARAMS` | Both stores share a directory. Name the store the import read from. |
+| `source-has-no-such-table` | `E_INVALID_PARAMS` | The old store has none of the imported tables. Name the store the import read from. |
+| `source-untrusted` | `E_INVALID_PARAMS` | A file of the old store is a link or no ordinary file. |
+| `source-too-large` | `E_STORAGE` | A file of the old store is larger than 64 MiB. |
+| `source-unreadable` | `E_STORAGE` | A file of the old store cannot be read. Check its rights. |
+| `source-damaged` | `E_STORAGE` | Some lines cannot be read; each may name something forgotten or private. Repair them, or leave them out with `--skip-unreadable`. |
+| `verdicts-too-large` | `E_STORAGE` | The verdicts of both stores together are larger than 64 MiB. Nothing was changed. |
+| `target-damaged`, `target-untrusted`, `target-busy`, `io` | `E_STORAGE` | The store of this home cannot be read or written. The change may be half done; run the same command again when it can. |
+| `deletions-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again; it goes on where it stopped. |
+| `engine-missing` | `E_NOT_AVAILABLE` | Set `PLUR1BUS_ENGINE_BIN` or run `plur1bus setup`. |
+
+## Account names (`memory chat-account`)
+
+Reasons of `plur1bus memory chat-account` ([`engine-stores.md`](engine-stores.md), "Account names of a plugin"). Messages do not repeat what was given.
+
+| Reason | Error | What to do |
+|---|---|---|
+| `chat-account-not-found` | `E_NOT_FOUND` | No direct chat of the store is under that name. `show` lists the names. |
+| `chat-account-invalid-name` | `E_INVALID_PARAMS` | That cannot be an account name, or it is a number and stands for a bot by itself. |
+| `chat-account-invalid-bot` | `E_INVALID_PARAMS` | Give the number before the colon of the bot token, never the token. |
+| `chat-accounts-unusable` | `E_CONFLICT` | The file is damaged. Take it away with `clear --apply`, then set the names again. |
+| `chat-accounts-not-written` | `E_STORAGE` | Check space and rights, then run the same command again. |
+| `store-unreadable` | `E_STORAGE` | `plur1bus import verify` says which part of the store cannot be read. |
+| `core-running` | `E_LOCKED` | `--apply` needs a stopped core (`plur1bus daemon stop`). |
+| `chat-account-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again. |
+| `config-unusable`, `engine-missing` | `E_CONFIG_INVALID`, `E_NOT_AVAILABLE` | As for `memory workspace-key`. |
+
 ## Stopping the daemon (`daemon stop`, `daemon restart`)
 
 | Reason | Error | Exit | Meaning |

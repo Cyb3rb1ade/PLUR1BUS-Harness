@@ -505,3 +505,6 @@ fn a_damaged_key_file_stops_the_command() {
     assert!(error.contains("workspace-key repair"), "{error}");
     assert!(f.everything() == before);
 }
+
+#[path = "engine_forget_copy_tests.rs"]
+mod forgotten_copies;

@@ -40,9 +40,13 @@
 //! else. The `session:<id>` a Harness turn carries names no chat and is not stored; what a new card stores
 //! is [`super::CardOrigin`].
 
-use super::channels;
+use super::{
+    accounts::{self, ChatAccounts},
+    channels,
+};
 use crate::context::RequestContext;
 use crate::text::js::{js_to_lower_case, js_trim};
+use std::collections::BTreeSet;
 
 /// What a chat key names.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -214,6 +218,22 @@ impl ChatKey {
             && channels::is_account_name(&self.place.provider, &self.place.account)
     }
 
+    /// The account of a direct chat with a person on the channel whose names can stand for a bot: such a
+    /// name, or the id of the bot itself.
+    pub(crate) fn assignable_account(&self) -> Option<&str> {
+        let Place {
+            kind,
+            provider,
+            account,
+            peer,
+        } = &self.place;
+        (*kind == ChatKind::Direct
+            && provider == accounts::CHANNEL
+            && channels::is_user(provider, peer)
+            && (accounts::is_name(account) || accounts::is_bot(account)))
+        .then_some(account)
+    }
+
     /// The kind of chat.
     #[must_use]
     pub fn kind(&self) -> ChatKind {
@@ -256,6 +276,8 @@ impl ChatKey {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RequestChat {
     chat: ChatKey,
+    /// The names a plugin gave the bot of this direct chat ([`Self::also_under`]).
+    account_names: BTreeSet<String>,
 }
 
 impl RequestChat {
@@ -266,9 +288,7 @@ impl RequestChat {
     /// colons, because it is known how to write them.
     #[must_use]
     pub fn from_request(request: &RequestContext) -> Self {
-        let unknown = Self {
-            chat: ChatKey::unknown(),
-        };
+        let unknown = Self::of(ChatKey::unknown());
         let kind = ChatKind::proved(request);
         if kind == ChatKind::Unknown {
             return unknown;
@@ -289,21 +309,37 @@ impl RequestChat {
             None if kind == ChatKind::Direct => return unknown,
             None => "".into(),
         };
-        Self {
-            chat: ChatKey::compose(kind, &provider, &account, &peer),
-        }
+        Self::of(ChatKey::compose(kind, &provider, &account, &peer))
     }
 
     /// The chat of a key as the one that asks, for a forecast and for tests of the relation alone.
     pub(super) fn of(chat: ChatKey) -> Self {
-        Self { chat }
+        Self {
+            chat,
+            account_names: BTreeSet::new(),
+        }
+    }
+
+    /// Let this chat also be the one a plugin wrote under a name for the same bot (RS2-12c). Only a
+    /// direct chat of the one channel has such names.
+    pub(super) fn also_under(&mut self, accounts: &ChatAccounts) {
+        let place = &self.chat.place;
+        if place.kind == ChatKind::Direct && place.provider == accounts::CHANNEL {
+            self.account_names = accounts.names_of(&place.account);
+        }
+    }
+
+    /// Whether `card` names this chat with a name of its bot. The person it is with has to be the same,
+    /// and has to be given by the id the channel gives.
+    pub(super) fn is_named_in(&self, card: &ChatKey) -> bool {
+        self.account_names.contains(&card.place.account)
+            && card.same_direct_peer(&self.chat)
+            && channels::is_user(&card.place.provider, &card.place.peer)
     }
 
     /// A chat of this kind in which no card was made: no provider has an empty name.
     pub(super) fn elsewhere(kind: ChatKind) -> Self {
-        Self {
-            chat: ChatKey::compose(kind, "", "-", "-"),
-        }
+        Self::of(ChatKey::compose(kind, "", "-", "-"))
     }
 
     pub(super) fn chat(&self) -> &ChatKey {

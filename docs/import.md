@@ -103,7 +103,7 @@ Row fields were not individually enumerated from source in this pass (only the t
 
 Auftrag §4.2: "**PLUR1BUS-Stores vollständig** übernehmen … Übernahme ohne Re-Embedding, wenn die Embedding-Identität erhalten bleibt; sonst geführte Re-Embedding-Migration."
 
-**State today.** The table is the target, not the behaviour. The importer copies the LanceDB partitions of agents and shared pools in the flat layout (§8, §10). It copies nothing else: not the journals or the embedding cache, not `.adaptive-learning/`, not the tombstone registries (`_tombstones/`), not `_proposals/`, `_neo/`, `_media/`, `_semantic-lens/`, not `memory/episodes/`, no audit log, no Obsidian vault and no `runs.json`. Partitions in a namespaced or generation layout are skipped (`layout-unsupported`). Keep the source installation; `plur1bus import verify` (§10.7) lists what is left behind.
+**State today.** The table is the target, not the behaviour. The importer copies the LanceDB partitions of agents and shared pools in the flat layout (§8, §10). It copies nothing else: not the journals or the embedding cache, not `.adaptive-learning/`, not the tombstone registries (`_tombstones/`; they come with `plur1bus import deletions`, 10.8), not `_proposals/`, `_neo/`, `_media/`, `_semantic-lens/`, not `memory/episodes/`, no audit log, no Obsidian vault and no `runs.json`. Partitions in a namespaced or generation layout are skipped (`layout-unsupported`). Keep the source installation; `plur1bus import verify` (§10.7) lists what is left behind.
 
 | Artefact | Location (relative to `~/.openclaw` unless noted) | Source | Take-over rule |
 |---|---|---|---|
@@ -111,7 +111,8 @@ Auftrag §4.2: "**PLUR1BUS-Stores vollständig** übernehmen … Übernahme ohne
 | Shared pools (`workspace`, `user` partitions) | `.plur1bus-shared/` under the workspace, populated only by `/share` | plur1bus-crons-embedding-portability.md §1 (`rem-dream` gap note: "shared workspace/user partitions read only `.plur1bus-shared/`") | Same take-over rule; each pool carries its own embedding identity independently (auftrag §6.2: "wählbar pro Agent/Store") |
 | Journals / embedding cache | SQLite-backed embedding cache, columns `key_hash, provider, model, dimensions, scope_id, cache_version, text_hash, vector, debug_text, created_at, accessed_at, expires_at` | `lib/embedding-cache.js:57-58,216,485` @ `89148f9`, per plur1bus-crons-embedding-portability.md §2 | **Not copied today.** Target: copy verbatim; cache keys already include `dimensions`, so a mismatched-identity cache entry simply misses rather than corrupts anything — no migration needed for the cache itself, only for the vector store it accelerates |
 | `.adaptive-learning/` (includes `acl-audit.jsonl`) | under the agent workspace | `lib/acl-middleware.js:183-215` @ `89148f9` (audit log path) | **Not copied today.** Target: copy verbatim (audit history); not re-interpreted by the importer |
-| Tombstones | referenced by the `/forget` archive-first mechanism (auftrag §5: "`/forget` archive-first") — exact on-disk shape not opened in this pass | not independently confirmed this pass | **Not copied today.** Target: copy verbatim, unread by the importer; flagged in §7 as needing a direct schema check before the importer's test fixtures assert on tombstone content |
+| Tombstones | `_tombstones/<agent>.jsonl` beside the store, one JSON object per line; older installations also have some inside it | `lib/tombstone.js` @ 7.29.3 | Not copied by the import itself. `plur1bus import deletions` takes them over afterwards (10.8) |
+| Sensitivity verdicts | `_sensitivity/verdicts.jsonl` in the store | `lib/sensitivity-queue.js` @ 7.29.3 | As the tombstones (10.8) |
 | Audit logs | `.adaptive-learning/acl-audit.jsonl` (ACL denials) and the separate destructive-op log via `appendDestructiveOpLog` (`lib/sql-safety.js:192`, body not read — plur1bus-crons-embedding-portability.md §3 Gaps) | `89148f9` | **Not copied today.** Target: copy verbatim; report only counts, never entries (report format, §5.6) |
 | Obsidian vault | Vault directory referenced by `lib/obsidian-bridge.js`, `lib/obsidian/*` @ `89148f9` (paths not independently opened this pass) | plur1bus-crons-embedding-portability.md §4 (symlink-refusal citations touch `lib/obsidian/archive-rotation.js:68-75`, `lib/obsidian-bridge.js:1102,1120`) | **Not copied today.** Target: copy verbatim as a directory tree; the importer does not re-render or re-index it — PLUR1BUS's own vault watcher (`registerService`, per openclaw-layout-dreaming-ui.md §4) picks it up once the agent is running under the harness |
 | `runs.json` | per-agent, `completed[runKey]` entries for rem-dream/reflection/compaction plus a 20-hour bootstrap-throttle marker | `lib/neo-arch.js:1916-1925` @ `89148f9`, per plur1bus-crons-embedding-portability.md §1 | **Not copied today.** Target: copy verbatim so the harness's re-provisioned feature crons see prior completion state and don't immediately re-run everything; **do not** copy the OpenClaw-plugin-version bootstrap marker itself, since the harness's provisioning path has a different identity and must run its own first-time reconciliation |
@@ -162,9 +163,11 @@ The store import copies the tables unchanged (§2.3). It does not read, link, tr
 | reminder | storing agent, bare directory path, `user:v1:` or nothing | yes as a card; it never falls due as a reminder | no |
 | dream narrative | by the dream's partition | no, for none of the three partitions | no |
 
-"Allows" is the access rule alone. The Rust engine today refuses recall, listing and show on every table with plugin columns from 7.21.2 on (`native-recall-origin-unverified`), before that rule is asked. `recall.contextWeighting.recall: "imported"` opens recall alone, in a proved direct chat and for the cards of that chat, once the deletion records were taken over (`docs/engine-stores.md`, "Recall from tables a plugin wrote"). What the Node engine serves from an imported 7.29.3 table has not been measured. Measured in `crates/plur1bus-engine/src/rpc/engine_moved_workspace_tests.rs` on synthetic data; the job column with the decay of `consolidate-daily`. A shared pool lies in a folder named by the hash of its key, so after the move the old workspace pool is not opened at all.
+"Allows" is the access rule alone. The Rust engine today refuses recall, listing and show on every table with plugin columns from 7.21.2 on (`native-recall-origin-unverified`), before that rule is asked. `recall.contextWeighting.recall: "imported"` opens recall alone, in a proved direct chat and for the cards of that chat, once the deletion records were taken over (10.8; `docs/engine-stores.md`, "Recall from tables a plugin wrote"). What the Node engine serves from an imported 7.29.3 table has not been measured. Measured in `crates/plur1bus-engine/src/rpc/engine_moved_workspace_tests.rs` on synthetic data; the job column with the decay of `consolidate-daily`. A shared pool lies in a folder named by the hash of its key, so after the move the old workspace pool is not opened at all.
 
 **Capture switched off.** The switch is filed under the workspace key, and a missing entry means enabled. After an import it is therefore on again. A later change of the workspace directory does not turn it on: the Rust engine has written the key down by then.
+
+**Telegram direct chats.** The plugin's host writes them under the name of the bot account, not under the bot. `plur1bus memory chat-account show` lists the names, and `set` says which bot of the Harness each stands for (`docs/engine-stores.md`, "Account names of a plugin"). Until then these cards do not come up in the chat of their person.
 
 **Identity links.** `plur1bus identity link` joins a channel identity to a person; recall then asks for the person's `user:v2:` and the linked `user:v1:`. `import backfill` (§10.6) rewrites `user:v1:` to `user:v2:` on active `scope = user` cards in an agent's table. It does not reach the person's shared pool or reminders.
 
@@ -750,7 +753,9 @@ Per agent and shared pool it reports:
 - the grown form of a table: baseline columns that an older plugin version appended to it. The engine reads and writes such a table. Where `halfLifeDays` was appended, it holds whole days only: a fraction is rounded to the nearest day, at least 1, and the engine logs that once per table and process. A fraction for any other such column fails with `store-fractional-value` and changes nothing. A table that lacks columns the current plugin appends is refused; `import verify` then says to open the store once for writing with that plugin;
 - known and unknown columns. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`), unless `imported` opens it for direct chats.
 
-For the tree it reports the deletion records per agent and an inventory of the companion data that the import **does not take over**: tombstones, proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`.
+For the tree it reports the deletion records per agent and an inventory of the companion data that the import **does not take over**: tombstones, sensitivity verdicts, proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`.
+
+For a store with plugin tables it also says whether the tombstones and the verdicts of the old store are taken over (10.8), as `deletionsTakenOver`: `yes`, `no`, or `incomplete` if they were once and not all of it is here now, with the tables nothing is said about.
 
 `--report` compares the physical rows of each partition with those recorded by the import run, plus the memory cards the run imported. `report.json` records no active rows, so `--against <source store>` is needed to compare them, and **the active rows are what decides the acceptance**. A partition is a deviation when a count differs, when it is missing, was not taken over (`skipped`, `re-embedding-migration`), or is in the source but not in the report. Run the check right after the import: rows the harness writes later are counted as differences.
 
@@ -761,6 +766,36 @@ A link in the given path is resolved; links inside the tree are not followed. St
 | 0 | Every table is usable and every compared count matches. |
 | 1 | A count differs (`verdict: mismatch`), a table is unusable or none was found (`verdict: failed`), or a given path does not exist (`store-root-missing`, `source-root-missing`, `workspace-missing`, `report-missing`), or the check ended without a result (`verify-crashed`). |
 | 2 | Refused: `report-unreadable`, `report-not-applied` (a dry run), `report-without-stores`, `flag-not-applicable`, `engine-missing`. |
+
+### 10.8 Forgotten and private cards (`import deletions`)
+
+```bash
+plur1bus import deletions                              # show what would be taken over
+plur1bus import deletions --apply                      # do it, with the Core stopped
+plur1bus import deletions --against <plugin baseDbPath> --apply
+```
+
+The import takes over the tables. What was forgotten, and which cards were judged private, the plugin keeps in files beside them. Run this command after every import that took over a store, before the first start if possible. It reads from the store the last import read from, or from the one given with `--against`, and never changes it.
+
+- Without `--apply` nothing is written; the numbers say what would come over. `--json` prints `import.deletions/1`.
+- What the Harness has on record stays. A second run adds nothing, and after an interruption the same command goes on.
+- In doubt a card stays forgotten: a deletion that was cut off in the plugin counts. A verdict that would release a card is left out.
+- If lines of the old store cannot be read, `--apply` refuses and says how many, because each may name something forgotten. Repair them there, or leave them out with `--skip-unreadable`.
+- Another import replaces the store, so run the command again after it.
+- Copies of forgotten cards that the plugin wrote into `memory/KNOWLEDGE.md` of the workspace are taken out soon after the next start, as long as nobody changed them.
+
+The whole order: `import`, `import deletions --apply`, `memory chat-account set` for Telegram (2.4), then `recall.contextWeighting.recall: "imported"`. A backup holds all of it.
+
+`plur1bus import verify` says whether it was done. How the engine recognises it: `docs/engine-stores.md`, "Taken over deletions".
+
+| Reason | Meaning |
+|---|---|
+| `source-unknown` | No import took over a store in this home: name it with `--against`. |
+| `source-root-missing`, `source-has-no-such-table`, `source-is-target` | The directory does not exist, has none of the imported tables, or belongs to the Harness store. |
+| `source-damaged` | Lines cannot be read; see above. |
+| `source-untrusted`, `source-unreadable`, `source-too-large` | A file is a link, cannot be read, or is larger than 64 MiB. |
+| `target-damaged`, `target-busy`, `target-untrusted`, `io`, `verdicts-too-large` | The records of the Harness store cannot be read or written. |
+| `core-running` | Stop the Core first (`plur1bus daemon stop`). |
 
 
 ---

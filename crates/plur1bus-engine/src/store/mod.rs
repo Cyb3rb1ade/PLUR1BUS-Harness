@@ -1,6 +1,7 @@
 //! Node-compatible persisted memory stores.
 pub mod atomic_write;
 pub mod checkpoint;
+pub(crate) mod control_file;
 pub mod directory;
 pub(crate) mod dream_ledger;
 /// RS1b: one full sync per capture instead of one per step (R-CAP-1).

@@ -192,6 +192,11 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **Forgetting a memory also takes its copy out of `KNOWLEDGE.md` (Rust engine).** Dreams copy important cards into the
+  `KNOWLEDGE.md` of the workspace, or into that of their person. Recall no longer used the copy of a forgotten card, but
+  every chat could still read it with the file tools. Now it goes with the card, also for what was forgotten earlier and
+  after a restore. Your own notes below a copy stay, and so does a copy you changed.
+
 - **A morning or evening review with only some settings no longer stops the memory (Rust engine).** With, for example, only
   `engine.morningReview.cron` set, the engine started and then refused every new card with `invalid-input`.
 
@@ -221,6 +226,10 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   was dropped. The store is now recognised by a random ID that is copied with it. Files from before are taken over at
   the first start, also in a store that stands still since an earlier restore. Messages that were not recorded meanwhile
   are not added later. An engine from before this version does not see the new files.
+- **Forgotten stays forgotten after an import.** `plur1bus import deletions` takes over what the old plugin store knows
+  of forgotten and of private cards; the import itself takes over the tables only. It shows what it would do, `--apply`
+  does it, and the old store is only read. In doubt a card stays forgotten or private. `import verify` says whether it
+  was done.
 - **A decision that was cut off no longer stops Neo (Rust engine).** If the engine ended while a decision under
   Memory > Curation was being written, nothing was recorded in the Neo journals of that workspace any more. The decision
   is now finished at the next start or with the next message. If that is not possible any more, for instance because the

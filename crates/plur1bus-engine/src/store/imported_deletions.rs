@@ -18,14 +18,18 @@
 //! beside the store and can be left behind when it is copied, so the numbers are compared with what is
 //! there. The import replaces the store as a whole, `control/` with it, and so begins without the file.
 //!
-//! The engine only reads it. Whatever is wrong with it counts as no word.
-use super::{directory::TrustedDirectory, tombstone::TombstoneRegistry, Store};
+//! The engine only reads it. Whatever is wrong with it counts as no word. `import verify` asks here as
+//! well, so it cannot say yes to a store that recall refuses.
+use super::{
+    control_file::{self, text},
+    directory::TrustedDirectory,
+    tombstone::TombstoneRegistry,
+    Store,
+};
 use crate::contract::StoreError;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    fs::File,
-    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::SystemTime,
@@ -33,28 +37,43 @@ use std::{
 
 /// Why recall refuses a table without it.
 pub(crate) const UNVERIFIED: &str = "native-recall-deletions-unverified";
-const NAME: &str = "imported-deletions.json";
+/// The record, in `control/` of the store.
+pub(crate) const NAME: &str = "imported-deletions.json";
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_VERDICT_BYTES: u64 = 64 * 1024 * 1024;
 /// Stores whose answer is remembered. A process has one.
 const REMEMBERED: usize = 8;
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Record {
-    schema_version: u32,
-    #[serde(rename = "at")]
-    _at: u64,
-    tables: BTreeSet<String>,
-    deletions: Vec<Deletions>,
-    verdict_lines: usize,
+pub(crate) struct Record {
+    pub(crate) schema_version: u32,
+    pub(crate) at: u64,
+    /// Directories of tables, as in the flat layout, with `/`.
+    pub(crate) tables: BTreeSet<String>,
+    pub(crate) deletions: Vec<Deletions>,
+    /// How many lines the file with the verdicts has at least.
+    pub(crate) verdict_lines: usize,
 }
 
-#[derive(Deserialize)]
+/// How many deletions of one agent were taken over: different `tombstoneId` in rows with the mark.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Deletions {
-    agent_id: String,
-    rows: usize,
+pub(crate) struct Deletions {
+    pub(crate) agent_id: String,
+    pub(crate) rows: usize,
+}
+
+/// The record of this store, `None` without one.
+pub(crate) fn record(base: &Path) -> Result<Option<Record>, StoreError> {
+    let Some(content) = control_file::read(base, NAME, MAX_BYTES)? else {
+        return Ok(None);
+    };
+    let record: Record = serde_json::from_str(&content).map_err(|_| StoreError::Corrupt)?;
+    if record.schema_version != 1 {
+        return Err(StoreError::Corrupt);
+    }
+    Ok(Some(record))
 }
 
 /// A file as it was when it was read: when it was written and how long it is.
@@ -109,31 +128,8 @@ fn tables(base: &Path) -> Result<Arc<BTreeSet<String>>, StoreError> {
 fn look(base: &Path) -> Result<Known, StoreError> {
     let path = base.join("control").join(NAME);
     let mut files = vec![(path.clone(), stamp(&path))];
-    let directory = TrustedDirectory::open(base)?;
-    let file = directory.open_child("control")?.open_file(NAME)?;
-    of_this_user(&file)?;
-    let record: Record =
-        serde_json::from_str(&text(file, MAX_BYTES)?).map_err(|_| StoreError::Corrupt)?;
-    if record.schema_version != 1 {
-        return Err(StoreError::Corrupt);
-    }
-    let mut complete = true;
-    for agent in &record.deletions {
-        let registry = TombstoneRegistry::new(base, &agent.agent_id)?;
-        files.push((registry.path().to_owned(), stamp(registry.path())));
-        complete &= registry.adopted()? >= agent.rows;
-    }
-    if record.verdict_lines > 0 {
-        let path = base.join("_sensitivity/verdicts.jsonl");
-        files.push((path.clone(), stamp(&path)));
-        let verdicts = directory
-            .open_child("_sensitivity")?
-            .open_file("verdicts.jsonl")?;
-        let verdicts = text(verdicts, MAX_VERDICT_BYTES)?;
-        let lines = verdicts.lines().filter(|line| !line.trim().is_empty());
-        complete &= lines.count() >= record.verdict_lines;
-    }
-    let tables = if complete {
+    let record = record(base)?.ok_or(StoreError::Corrupt)?;
+    let tables = if is_there(base, &record, &mut files)? {
         record.tables
     } else {
         BTreeSet::new()
@@ -145,34 +141,41 @@ fn look(base: &Path) -> Result<Known, StoreError> {
     })
 }
 
+/// Whether everything the record counts is there. `files` gets what was read for it.
+fn is_there(
+    base: &Path,
+    record: &Record,
+    files: &mut Vec<(PathBuf, Stamp)>,
+) -> Result<bool, StoreError> {
+    let mut complete = true;
+    for agent in &record.deletions {
+        let registry = TombstoneRegistry::new(base, &agent.agent_id)?;
+        files.push((registry.path().to_owned(), stamp(registry.path())));
+        complete &= registry.adopted()? >= agent.rows;
+    }
+    if record.verdict_lines > 0 {
+        let path = base.join("_sensitivity/verdicts.jsonl");
+        files.push((path.clone(), stamp(&path)));
+        let verdicts = TrustedDirectory::open(base)?
+            .open_child("_sensitivity")?
+            .open_file("verdicts.jsonl")?;
+        let verdicts = text(verdicts, MAX_VERDICT_BYTES)?;
+        let lines = verdicts.lines().filter(|line| !line.trim().is_empty());
+        complete &= lines.count() >= record.verdict_lines;
+    }
+    Ok(complete)
+}
+
+/// The tables the record names and whether all it counts is there; `None` without a record.
+pub(crate) fn said(base: &Path) -> Result<Option<(BTreeSet<String>, bool)>, StoreError> {
+    let Some(record) = record(base)? else {
+        return Ok(None);
+    };
+    let whole = is_there(base, &record, &mut Vec::new())?;
+    Ok(Some((record.tables, whole)))
+}
+
 fn stamp(path: &Path) -> Stamp {
     let file = std::fs::symlink_metadata(path).ok()?;
     Some((file.modified().ok()?, file.len()))
-}
-
-fn text(file: File, limit: u64) -> Result<String, StoreError> {
-    let mut content = String::new();
-    file.take(limit + 1).read_to_string(&mut content)?;
-    if content.len() as u64 > limit {
-        return Err(StoreError::Corrupt);
-    }
-    Ok(content)
-}
-
-/// Written by this user and open to nobody else, as the file of the workspace keys beside it.
-#[cfg(unix)]
-fn of_this_user(file: &File) -> Result<(), StoreError> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata()?;
-    // SAFETY: geteuid has no preconditions and does not fail.
-    let user = unsafe { libc::geteuid() };
-    if metadata.uid() != user || metadata.mode() & 0o077 != 0 {
-        return Err(StoreError::UntrustedPath);
-    }
-    Ok(())
-}
-#[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps, reason = "Unix checks owner and mode here")]
-fn of_this_user(_: &File) -> Result<(), StoreError> {
-    Ok(())
 }

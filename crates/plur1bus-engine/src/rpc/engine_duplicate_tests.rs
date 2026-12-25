@@ -302,6 +302,43 @@ fn what_is_said_beside_an_imported_card_can_be_recalled() {
     assert!(!recalled.contains(&row.id), "{recalled}");
 }
 
+/// RS2-12c: a card under a name for this bot is of this chat once a person has said so. Before that,
+/// what is said again is stored, because recall would not find the card.
+#[test]
+fn what_an_assigned_name_said_is_not_stored_twice() {
+    const BOT: Chat = Chat {
+        account: "100001",
+        id: "7001",
+        key: "agent:agent:telegram:100001:direct:7001",
+        ..DIRECT
+    };
+    for assigned in [false, true] {
+        let scratch = scratch();
+        let root = scratch.path();
+        plugin_table(root, &PLUGIN);
+        let host = core(root, "shadow");
+        let mut config = serde_json::to_value(host.config()).unwrap();
+        config["recall"]["contextWeighting"] = json!({"recall":"imported"});
+        host.set_config(serde_json::from_value(config).unwrap());
+        let engine = telling(&host);
+        assert_eq!(say(root, &engine, BOT, "first"), stored_once());
+        let card = rows(root, "agent").into_iter().find(|row| row.text == SAID);
+        let key = "'agent:agent:telegram:old-name:direct:7001'";
+        let table = root.join("db/current/agent");
+        forecasts::sql(&table, &card.unwrap().id, &[("sessionKey", key)]);
+        drop(engine);
+        let engine = telling(&host);
+        if assigned {
+            let accounts = json!({"schemaVersion":1,"accounts":[{"channel":"telegram",
+                "name":"old-name","botId":"100001","recordedAt":1}]});
+            let path = root.join("db/control/chat-accounts.json");
+            crate::store::state_file::StateFile::store(&path, &accounts).unwrap();
+        }
+        let expected = if assigned { skipped() } else { stored_once() };
+        assert_eq!(say(root, &engine, BOT, "again"), expected, "{assigned}");
+    }
+}
+
 /// The check cannot answer: the text is stored rather than lost.
 #[test]
 fn in_active_a_check_that_fails_loses_nothing() {

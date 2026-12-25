@@ -12,6 +12,7 @@
 //! column, not a transport's text, grants a right or proves an owner. No model is called.
 //! Confidentiality levels live in `sensitivity` (RS2-2).
 
+pub(crate) mod accounts;
 mod channels;
 mod chat;
 mod filter;
