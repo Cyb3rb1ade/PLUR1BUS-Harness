@@ -799,6 +799,8 @@ fn commit_locked(
             .items
             .get(&name)
             .filter(|p| p.id == staged.record.id && p.package_sha256 == rec.sha256)
+            // Without its folder the package is installed again.
+            .filter(|p| has_code(layout, p))
         {
             // An `enable` it skips shows as `state: "installed"`; the CLI says so (the supervisor's stderr is a log).
             let on = enabled_now(layout, &cfg, &name, kind);
@@ -889,6 +891,15 @@ fn commit_locked(
             }
         };
         let replaced = prev.is_some();
+        // A folder that was gone is there again, and the switch was on all the time.
+        let same = prev
+            .as_ref()
+            .is_some_and(|p| p.package_sha256 == record.package_sha256);
+        let state_name = if same && enabled_now(layout, &host.config(), &name, kind) {
+            "enabled"
+        } else {
+            state_name
+        };
 
         let detail = json!({
             "id": record.id, "version": record.version, "kind": kind, "sha256": record.package_sha256,
@@ -933,8 +944,10 @@ pub(crate) fn check_mcp_destination(
         if version.package_sha256 != record.package_sha256 {
             return Err(ExtError::new("E_CONFLICT", "version-conflict", "this immutable MCP version already contains different package bytes; publish a new version"));
         }
-        // Reactivating retained code never repairs it silently from the inspected package.
-        if !super::overlays::rehash(layout, record).ok {
+        // Reactivating retained code never repairs it silently from the inspected package. Where there is none, there is
+        // nothing to repair.
+        let there = fs::symlink_metadata(super::record::active_code_dir(layout, record)).is_ok();
+        if there && !super::overlays::rehash(layout, record).ok {
             return Err(ExtError::new(
                 "E_NOT_AVAILABLE",
                 "tampered",
@@ -949,6 +962,12 @@ pub(crate) fn check_mcp_destination(
         ));
     }
     Ok(())
+}
+
+/// Whether the folder with the code of a recorded item is there.
+pub(crate) fn has_code(layout: &Layout, record: &ItemRecord) -> bool {
+    let dir = super::record::active_code_dir(layout, record);
+    fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
 }
 
 /// What the steps read.
@@ -1043,7 +1062,10 @@ pub(crate) fn run_steps(
     }
 
     // code: a replaced item's code goes into the trash first (X1-R19), then the new code into place.
-    if let Some(old) = c.prev.filter(|_| !is_mcp) {
+    // The same package once more, because its code was gone: there is nothing to put into the trash.
+    let gone =
+        |old: &ItemRecord| old.package_sha256 == record.package_sha256 && !has_code(layout, old);
+    if let Some(old) = c.prev.filter(|old| !is_mcp && !gone(old)) {
         let tdir = new_trash_entry(c, old, &now, rb)?;
         let code = tdir.join("code");
         if is_skill || is_mcp || is_bundle {

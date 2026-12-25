@@ -3347,3 +3347,73 @@ fn cancellation_of_one_live_parser_reaps_it_and_allows_the_next_operation() {
     .unwrap();
     assert!(record::record_path(&l, &id).is_file());
 }
+
+/// An item whose folder is gone is not installed, whatever its record says: the same package brings the folder back. The
+/// switch stays as it was, and nothing goes into the trash.
+#[test]
+fn installing_the_same_package_again_brings_a_missing_folder_back() {
+    let key = test_key("gone");
+    let _g = env_with(&key);
+    for (name, folder, package) in [
+        (
+            "demo-skill",
+            "skills/demo-skill",
+            skill_pkg("demo-skill", None),
+        ),
+        (
+            "docs",
+            "mcp/docs/1.0.0",
+            mcp_pkg_v("docs", "1.0.0", true, &key),
+        ),
+        ("mod-a", "modules/mod-a", module_pkg("mod-a", None)),
+    ] {
+        let (d, l) = home();
+        populate(&l);
+        let ack = opts(&["unsigned", "capabilities"], Some(Agents::All));
+        install(d.path(), &l, "one.p1x", &package, &ack).unwrap();
+        let before = guarded(&l);
+        let enabled = config(&l);
+        fs::remove_dir_all(l.home.join(folder)).unwrap();
+        let again = opts(&["unsigned"], None);
+        let v = install(d.path(), &l, "one.p1x", &package, &again).unwrap();
+        assert_eq!(v["state"], "enabled", "{name}: {v}");
+        assert!(l.home.join(folder).is_dir(), "{name}");
+        assert_eq!(config(&l), enabled, "{name}");
+        assert!(!l.extensions().join("trash").exists(), "{name}");
+        assert_eq!(guarded(&l).len(), before.len(), "{name}");
+        // And once more there is nothing to do.
+        let (whole, audit) = (guarded(&l), audit_lines(&l).len());
+        let v = install(d.path(), &l, "one.p1x", &package, &again).unwrap();
+        assert_eq!(v["replaced"], false, "{name}");
+        assert_eq!(guarded(&l), whole, "{name}");
+        assert_eq!(audit_lines(&l).len(), audit, "{name}");
+    }
+}
+
+/// The same with a member of a bundle, and nothing else than a missing folder is repaired.
+#[test]
+fn installing_a_bundle_again_brings_a_missing_member_back() {
+    let key = test_key("gone-member");
+    let _g = env_with(&key);
+    let (d, l) = home();
+    populate(&l);
+    let bundle = bundle_pkg(
+        "1.0.0",
+        &[
+            ("docs", false, mcp_pkg_v("docs", "1.0.0", false, &key)),
+            ("guide", false, skill_pkg_v("guide", "1.0.0", None)),
+        ],
+        None,
+    );
+    let ack = opts(&["unsigned"], None);
+    install(d.path(), &l, "all.p1x", &bundle, &ack).unwrap();
+    fs::remove_dir_all(l.home.join("mcp/docs")).unwrap();
+    install(d.path(), &l, "all.p1x", &bundle, &ack).unwrap();
+    assert!(l.home.join("mcp/docs/1.0.0/p1x.json").is_file());
+    assert!(l.skills().join("guide/SKILL.md").is_file());
+
+    fs::write(l.home.join("mcp/docs/1.0.0/p1x.json"), "{}").unwrap();
+    install(d.path(), &l, "all.p1x", &bundle, &ack).unwrap();
+    let changed = fs::read(l.home.join("mcp/docs/1.0.0/p1x.json")).unwrap();
+    assert_eq!(changed, b"{}", "changed code is not repaired in silence");
+}
