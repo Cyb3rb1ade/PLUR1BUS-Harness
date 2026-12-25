@@ -271,12 +271,24 @@ fn the_latest_revision_decides_for_the_earlier_ones() {
     assert_eq!(rows, kept);
 }
 
+/// A source text up to the test module in it. One in a file of its own is only named there.
+fn without_test_module(text: &str) -> &str {
+    const TEST: &str = "\n#[cfg(test)]\n";
+    let module = text.match_indices(TEST).find(|(at, _)| {
+        let mut after = text[at + TEST.len()..].lines();
+        after
+            .find(|line| !line.starts_with('#') && !line.starts_with(')'))
+            .is_some_and(|line| line.starts_with("mod ") && line.ends_with('{'))
+    });
+    module.map_or(text, |(at, _)| &text[..at])
+}
+
 /// The files that read the journals without [`Sources`] or a reader that knows the deletions,
-/// and why each may; with the number of places where a file does other things too. A new place is a decision: whoever uses what a message says
-/// belongs behind [`Sources`].
+/// and why each may; with the number of places where a file does other things too. A new place
+/// is a decision: whoever uses what a message says belongs behind [`Sources`].
 #[test]
 fn every_raw_read_of_the_journals_has_a_reason() {
-    const RAW: [&str; 10] = [
+    const RAW: [&str; 11] = [
         "journal_io::rows(",
         "journal_io::shared_rows(",
         "journal_io::parse_rows(",
@@ -287,6 +299,8 @@ fn every_raw_read_of_the_journals_has_a_reason() {
         "with_operation_reader(",
         "Forgotten::none()",
         ".raw(Raw::",
+        // Another policy would know of no deletions unless it says so.
+        "CapturePolicy for ",
     ];
     // Compared with, capped, moved, repaired or indexed. A row that was left out here would be
     // written a second time, or lost.
@@ -295,8 +309,8 @@ fn every_raw_read_of_the_journals_has_a_reason() {
     let expected: [(&str, Option<usize>, &str); 29] = [
         (
             "capture/shared_scope.rs",
-            Some(1),
-            "a policy without a record",
+            Some(2),
+            "the policy that reads the record, and the answer of one without",
         ),
         ("neo/append_cap.rs", None, WRITER),
         ("neo/append_cap_io.rs", None, WRITER),
@@ -367,7 +381,7 @@ fn every_raw_read_of_the_journals_has_a_reason() {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
-            let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+            let code = without_test_module(&text);
             let count: usize = RAW.iter().map(|call| code.matches(call).count()).sum();
             if count > 0 {
                 let name = name.replace('\\', "/");

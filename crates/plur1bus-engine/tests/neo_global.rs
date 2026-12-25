@@ -442,7 +442,19 @@ fn a_forgotten_message_is_not_found() {
         (found.from_index, found.unique, found.eligible)
     };
     assert_eq!(found(Forgotten::none()), (false, 2, 2));
-    forget("turn_one");
+    // A window is filled with what may be read: the newest row, or the one before it.
+    let newest = |forgotten| {
+        let reader = MetadataReader::open(root.path(), "workspace", forgotten).unwrap();
+        let rows = reader
+            .read_metadata(RecordKind::Candidates, 1, &ctx)
+            .unwrap();
+        let rows: Vec<_> = rows.iter().map(write_json).collect();
+        rows.join("\n")
+    };
+    assert!(newest(Forgotten::none()).contains("mem_two"));
+    forget("turn_two");
+    let left = newest(Forgotten::read(&base, "alpha").unwrap());
+    assert!(left.contains("mem_one") && !left.contains("mem_two"));
     assert_eq!(
         found(Forgotten::read(&base, "alpha").unwrap()),
         (false, 1, 1)

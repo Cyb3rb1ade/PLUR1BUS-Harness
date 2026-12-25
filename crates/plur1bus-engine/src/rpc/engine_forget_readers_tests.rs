@@ -3,7 +3,7 @@
 //! Each run is made twice. Without the deletion the readers use the message, or the test
 //! would not see it.
 use super::{
-    forget_neo::{call, card, journal, lines, say, scratch},
+    forget_neo::{call, card, journal, lines, long, say, scratch},
     *,
 };
 use crate::{
@@ -21,8 +21,10 @@ use std::{collections::BTreeMap, sync::Mutex};
 type Marker = &'static str;
 const HOUR: i64 = 3_600_000;
 
+/// Long enough to be stored in pieces. The word stands at the beginning.
 fn message(marker: Marker) -> String {
-    format!("Ja genau, danke. Der {marker} ist immer blau, und der Schlüssel liegt im Regal.")
+    let rest = long("archive");
+    format!("Ja genau, danke. Der {marker} ist immer blau, der Schlüssel liegt im Regal.\n\n{rest}")
 }
 
 /// How a job meets what a person said.
@@ -157,8 +159,10 @@ fn world(marker: Marker, forgotten: bool) -> World {
         capture(&engine, say(root, "owner-a", run, said));
     }
     if forgotten {
-        let card = card(root, "owner-a", |row| row.text.contains(marker));
-        assert_eq!(card.text, message);
+        // The card is the last piece, which does not have the word: all of the message goes.
+        let card = card(root, "owner-a", |row| {
+            row.text.contains("number 12") && !row.text.contains(marker)
+        });
         call(
             &engine,
             root,
