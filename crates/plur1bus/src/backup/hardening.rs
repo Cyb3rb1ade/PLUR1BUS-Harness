@@ -668,6 +668,89 @@ fn marked_config_literals_are_removed_from_the_archive_and_only_their_keys_are_r
     }
 }
 
+/// The archive of a home with these settings of the engine.
+fn archive_with(d: &Path, engine: &serde_json::Value) -> Result<std::path::PathBuf, String> {
+    let layout = Layout::new(d.join("source"));
+    let snap = testkit::staged(&layout, b"database bytes", false);
+    let config = serde_json::json!({"schemaVersion":1,"engine":engine});
+    put(&layout.home, "config.json", config.to_string().as_bytes());
+    let archive = d.join("config.tar.gz");
+    create(&layout, &archive, &snap)
+        .map(|_| archive)
+        .map_err(|error| error.to_string())
+}
+
+/// Settings only the engine's own schema knows are no secrets if it says so, and then the archive has them.
+#[test]
+fn settings_of_the_engine_stay_in_the_archive() {
+    let engine = serde_json::json!({
+        "language":"de", "timezone":"Europe/Berlin", "captureChunkingMode":"geteilt",
+        "chatModels":{"alpha":"provider/org/name:free"},
+        "namespaces":{"activeWriteNamespace":"garden","activeRecallNamespaces":["garden","old"]},
+        "emotion":{"tier":"t1"}, "neo":{"mode":"augment"},
+        "reembedding":{"activeGeneration":"second","dimensions":384,
+            "fingerprintId":format!("embedding:v1:sha256:{}", "0123456789abcdef".repeat(4))},
+        "morningReview":{"cron":"0 7 * * *","timezone":"Europe/Berlin"},
+        "recall":{"scoreScale":"legacy","contextWeighting":{"mode":"active","show":"shadow"}}
+    });
+    let d = tempfile::tempdir().unwrap();
+    let archive = archive_with(d.path(), &engine).unwrap();
+    let archived: serde_json::Value = serde_json::from_str(&archived_config(&archive)).unwrap();
+    assert_eq!(archived["engine"], engine);
+    let note = verify(&archive).unwrap().secrets.note;
+    assert_eq!(
+        super::manifest::redacted_config_keys(&note).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+/// What could tell of a person or a computer is replaced as before, a value nobody expects there as well, and the
+/// archive names the settings. That the engine does not start with them is no reason to have no backup.
+#[test]
+fn other_settings_of_the_engine_are_replaced_and_named() {
+    let engine = serde_json::json!({
+        "timezone":"Europe/Berlin", "healthWatch":{"gatewayLogDir":"/home/somebody/logs"},
+        "reranker":{"model":"https://somebody.example.test/model"},
+        "recall":{"contextWeighting":{"mode":"what somebody typed"}},
+        "security":{"allowedUserIds":["4711"]}
+    });
+    let d = tempfile::tempdir().unwrap();
+    let archive = archive_with(d.path(), &engine).unwrap();
+    let text = archived_config(&archive);
+    for hidden in ["somebody", "4711"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+    assert!(text.contains("Europe/Berlin"), "{text}");
+    let note = verify(&archive).unwrap().secrets.note;
+    assert_eq!(
+        super::manifest::redacted_config_keys(&note).unwrap(),
+        [
+            "engine.healthWatch.gatewayLogDir",
+            "engine.recall.contextWeighting.mode",
+            "engine.reranker.model",
+            "engine.security.allowedUserIds.0"
+        ]
+    );
+}
+
+/// With another namespace in its place the engine would start and put cards where nobody finds them.
+#[test]
+fn a_namespace_that_cannot_stay_makes_no_archive() {
+    for value in ["a name/with a slash", PLACEHOLDER] {
+        for engine in [
+            serde_json::json!({"namespaces":{"activeWriteNamespace":value}}),
+            serde_json::json!({"namespaces":{"legacyReadOnlyNamespaces":["one",value]}}),
+            serde_json::json!({"reembedding":{"activeGeneration":value}}),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let error = archive_with(d.path(), &engine).unwrap_err();
+            assert!(error.starts_with("config-not-restorable"), "{error}");
+            assert!(!error.contains(value), "{error}");
+            assert!(!d.path().join("config.tar.gz").exists());
+        }
+    }
+}
+
 #[test]
 fn secret_reference_only_configuration_round_trips_byte_for_byte() {
     let d = tempfile::tempdir().unwrap();

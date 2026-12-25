@@ -38,7 +38,7 @@ placeholders are references. See [reference safety](secrets.md#reference-names-a
 | `1staid bundle` | Project config, register declared values before cleaning every other text, retain pattern backstops and rescan refusal. |
 | Agent export `config.json` and companion files | Project the agent config; shared registered config values and store canaries protect files and memories. |
 | Channel config views and write results | Preserve safe reference names, existing object keys and presence facts; mask literals and URL credentials. |
-| Regular backup/restore | Preserve reference data, replace literals/URL parts, record names and report required re-entry; see [backup/restore](ops/backup-restore.md). |
+| Regular backup/restore | Preserve reference data and the engine settings its own schema tells to be no secret, replace other literals/URL parts, record names and report required re-entry; see [backup/restore](ops/backup-restore.md). |
 | Portable encrypted backup | Keep its separate documented behavior; see [portable backups](portable-backup.md). |
 
 The JSON-type guarantee above applies to public configuration views. Regular archives deliberately replace literal

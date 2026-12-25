@@ -192,6 +192,14 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **A backup keeps the settings of the engine.** `backup create` took every text the shared configuration schema does not
+  know for a secret, also a mode, a time zone or a namespace of the engine. After a restore the Rust engine did not start,
+  or it started with a placeholder as its namespace and did not find the cards. Values from fixed lists, language, time
+  zones, schedules, model names, namespaces and the active generation now stay; paths, ids and free text are replaced as
+  before. `backup create` and `backup restore` name each replaced engine setting with the command that sets it again,
+  also for older archives, and the Rust engine refuses to start while a placeholder is left. `backup create` fails with
+  `config-not-restorable` rather than archive another namespace.
+
 - **What was forgotten stays forgotten on a new computer.** `backup create` now archives the record of what was forgotten
   and the private dream diaries. `backup restore` never replaces that record, it adds what is missing. The archive format
   is `plur1bus.backup/2`; older archives can still be restored, with a warning if neither they nor the home know what was
