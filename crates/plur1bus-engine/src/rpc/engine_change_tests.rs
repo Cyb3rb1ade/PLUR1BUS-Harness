@@ -177,6 +177,39 @@ fn a_card_that_cannot_be_judged_is_not_called_missing() {
     }
 }
 
+/// The imported verdicts are read for a card that would leave its chat, and a file that cannot be read is
+/// reported. The report comes for a missing card as well, so it does not tell that there is one.
+#[test]
+fn a_report_does_not_tell_a_withheld_card_from_a_missing_one() {
+    let (scratch, engine) = setup(&json!({"mode":"active"}));
+    let root = scratch.path();
+    let card = say(root, &engine, DIRECT, SAID);
+    let copy = share(root, &engine, DIRECT, &card, "user");
+    let mut pools = fs::read_dir(root.join("db/.plur1bus-shared/users")).unwrap();
+    let pool = pools.next().unwrap().unwrap().path();
+    for (table, id) in [(root.join("db/current/agent"), &card), (pool, &copy)] {
+        let judged = [("sensitivity", "banal"), ("sensitivitySource", "llm")];
+        learned::sql_in(&table, id, &judged);
+    }
+    fs::create_dir_all(root.join("db/_sensitivity/verdicts.jsonl")).unwrap();
+    let ask = |how: &str, id: &str| {
+        reported::take();
+        let refused = if how == "propose" {
+            propose(&engine, root, TERMINAL, id).unwrap_err()
+        } else {
+            change(&engine, root, TERMINAL, how, id).unwrap_err()
+        };
+        (refused, reported::take())
+    };
+    for how in ["forget", "correct", "share", "propose"] {
+        let missing = ask(how, MISSING);
+        assert_eq!(missing.1, [("recall", "imported-verdicts-unreadable")]);
+        for id in [&card, &copy] {
+            assert_eq!(ask(how, id), missing, "{how}");
+        }
+    }
+}
+
 /// A request of the agent `other`, which the same person talks to.
 fn other(root: &Path, chat: Chat, more: &Value) -> Value {
     let mut request = asks(root, chat, more);
