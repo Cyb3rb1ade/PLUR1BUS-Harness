@@ -281,6 +281,7 @@ pub fn check_staging_dir(layout: &Layout, snap: &Snapshot) -> Result<PathBuf, Ba
 }
 
 /// Builds an ordinary archive excluding API accounts; staged directories are removed on every path.
+#[cfg(test)]
 pub fn create(layout: &Layout, out: &Path, snap: &Snapshot) -> Result<CreateReport, BackupError> {
     create_with_opts(layout, out, snap, CreateOpts::default())
 }
