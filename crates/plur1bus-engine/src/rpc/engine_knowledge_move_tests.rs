@@ -358,7 +358,7 @@ fn a_full_file_of_a_person_takes_no_more() {
 }
 
 /// A card whose rows name two persons, one the Harness does not know, and one shared from another agent
-/// are nobody's for sure.
+/// are nobody's for sure, and neither is a card that leaves out who stored it or where.
 #[test]
 fn a_copy_moves_only_to_a_certain_person() {
     let known = format!("'{}'", harness_user_principal(ME));
@@ -367,7 +367,9 @@ fn a_copy_moves_only_to_a_certain_person() {
         ("ownerUserId", known.as_str(), 1),
         ("ownerUserId", earlier.as_str(), 0),
         ("storedBy", "'other'", 0),
+        ("storedBy", "''", 0),
         ("workspaceId", "'workspace:v1:elsewhere'", 0),
+        ("workspaceId", "''", 0),
     ] {
         let (f, ids) = garden(&[(DIRECT, ME, DIRECT_CARD)]);
         f.sql(&ids[0], &[(column, value)]);
