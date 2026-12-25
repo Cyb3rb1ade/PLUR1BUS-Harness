@@ -71,6 +71,38 @@ pub enum CaptureErrorCode {
     InvalidInput,
 }
 
+impl CaptureLogStage {
+    /// The serialized name, as a fixed category.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::BatchEmbedding => "batch-embedding",
+            Self::LateCaptureSettlement => "late-capture-settlement",
+            Self::ReplayState => "replay-state",
+            Self::PostTurnQueue => "post-turn-queue",
+            Self::CaptureWorker => "capture-worker",
+            Self::NeoCapture => "neo-capture",
+            Self::CapturePipeline => "capture-pipeline",
+        }
+    }
+}
+
+impl CaptureErrorCode {
+    /// The serialized name, as a fixed category.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+            Self::StoreFailure => "store-failure",
+            Self::EmbeddingFailure => "embedding-failure",
+            Self::Denied => "denied",
+            Self::InvalidResponse => "invalid-response",
+            Self::HostFailure => "host-failure",
+            Self::MemoryOperationFailure => "memory-operation-failure",
+            Self::Unavailable => "unavailable",
+            Self::InvalidInput => "invalid-input",
+        }
+    }
+}
+
 /// The complete allowed capture-log payload: no field can carry a free-text body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,15 +165,50 @@ pub trait CaptureLogSink: Send + Sync {
     fn record(&self, entry: SafeCaptureLog);
 }
 
-/// Production sink using the engine's existing logging dependency.
+/// Production sink: the engine's content-free process diagnostics.
 #[derive(Default)]
 pub struct StandardCaptureLog;
 
 impl CaptureLogSink for StandardCaptureLog {
     fn record(&self, entry: SafeCaptureLog) {
-        // Every serialized value is a closed enum or counter (controller CA-R2).
-        if let Ok(record) = serde_json::to_string(&entry) {
-            log::warn!(target: "plur1bus_engine::capture", "{record}");
+        // Only closed enum names leave (controller CA-R2). The event has no field for the
+        // class, which the code determines, nor for the count; repeats are counted there.
+        crate::rpc::diagnostics::capture_failed(entry.stage.as_str(), entry.code.as_str());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a broken fixture stops the test")]
+    use super::*;
+
+    #[test]
+    fn the_fixed_names_are_the_serialized_ones() {
+        use CaptureErrorCode as C;
+        use CaptureLogStage as S;
+        for stage in [
+            S::BatchEmbedding,
+            S::LateCaptureSettlement,
+            S::ReplayState,
+            S::PostTurnQueue,
+            S::CaptureWorker,
+            S::NeoCapture,
+            S::CapturePipeline,
+        ] {
+            assert_eq!(serde_json::to_value(stage).unwrap(), stage.as_str());
+        }
+        for code in [
+            C::Cancelled,
+            C::StoreFailure,
+            C::EmbeddingFailure,
+            C::Denied,
+            C::InvalidResponse,
+            C::HostFailure,
+            C::MemoryOperationFailure,
+            C::Unavailable,
+            C::InvalidInput,
+        ] {
+            assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());
         }
     }
 }

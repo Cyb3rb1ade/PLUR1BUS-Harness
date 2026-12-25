@@ -101,6 +101,8 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             return Ok(());
         }
     };
+    // From here on the process serves: a panic is reported by category, never with its text.
+    diagnostics::install_panic_hook();
     let allow = std::env::var_os("PLUR1BUS_ALLOW_TEST_INTERNALS").as_deref()
         == Some(std::ffi::OsStr::new("1"));
     let seam = if let Some(variant) = test_internals {
@@ -224,6 +226,10 @@ fn main() -> ExitCode {
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, message)) => {
+            // A refused start may have queued records; give them a short, bounded time.
+            if diagnostics::initialized() {
+                diagnostics::flush(std::time::Duration::from_millis(25));
+            }
             // An initialized diagnostic writer may be blocked on stderr after
             // the shutdown deadline. Early startup refusals retain the human
             // fallback; runtime failures already have structured diagnostics.

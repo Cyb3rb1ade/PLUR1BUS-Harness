@@ -261,20 +261,41 @@ fn concurrent_writers_and_checkpoint_cas_do_not_duplicate_or_skip_episodes() {
         fs::read(native_file(&f.directory, "native-hook-state-")).unwrap()
     );
 }
+/// Two people say the same in one session. The second one's episode is a new one, names only
+/// their own messages, and leaves the first one's journal and episode as they are.
 #[test]
 fn a_different_principal_never_inherits_or_continues_an_episode() {
     let mut f = setup();
     f.journal
         .process(&f.turn, &f.context, &Cancel::never())
         .unwrap();
-    f.turn = turn(f.root.path(), "two");
-    f.context = RequestContext::build(&f.turn.principal, &f.turn.agent, f.host.as_ref()).unwrap();
-    // Stable turn IDs collide in this shared physical workspace. Foreign sources are refused.
-    assert!(f
-        .journal
-        .process(&f.turn, &f.context, &Cancel::never())
-        .is_err());
-    assert_eq!(rows(&f.directory, "episodes.jsonl").len(), 1);
+    let files = ["turn-journal.jsonl", "episodes.jsonl"];
+    let first = files.map(|name| fs::read(f.directory.join(name)).unwrap());
+    let one = std::mem::replace(&mut f.turn, turn(f.root.path(), "two"));
+    let two = RequestContext::build(&f.turn.principal, &f.turn.agent, f.host.as_ref()).unwrap();
+    let one_context = std::mem::replace(&mut f.context, two);
+    let process = |turn, context| f.journal.process(turn, context, &Cancel::never()).unwrap();
+    assert_eq!(process(&f.turn, &f.context), 1);
+    for (name, first) in files.iter().zip(&first) {
+        assert!(fs::read(f.directory.join(name)).unwrap().starts_with(first));
+    }
+    assert_eq!(process(&f.turn, &f.context), 0);
+    assert_eq!(process(&one, &one_context), 0);
+    let turns = rows(&f.directory, "turn-journal.jsonl");
+    let episodes = rows(&f.directory, "episodes.jsonl");
+    assert_eq!((turns.len(), episodes.len()), (10, 2));
+    assert_ne!(episodes[0]["id"], episodes[1]["id"]);
+    assert!(!episodes[1]["continued"].as_bool().unwrap_or(false));
+    for (episode, context) in episodes.iter().zip([&one_context, &f.context]) {
+        assert_eq!(episode["ownerUserId"], context.owner_user_id);
+        let own: Vec<_> = turns
+            .iter()
+            .filter(|row| row["ownerUserId"] == context.owner_user_id)
+            .map(|row| row["id"].clone())
+            .collect();
+        assert_eq!(own.len(), 5);
+        assert_eq!(episode["memoryIds"], json!(own));
+    }
 }
 #[cfg(unix)]
 #[test]

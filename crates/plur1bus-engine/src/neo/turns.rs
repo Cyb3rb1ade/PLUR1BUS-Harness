@@ -272,6 +272,11 @@ pub fn stable_turn_id(
         ],
     )
 }
+/// The ID of a message whose [`stable_turn_id`] is that of another person's row: the same hash
+/// with the person in it. Two people can say the same in one session.
+pub(super) fn own_turn_id(shared: &JsString, owner: &str) -> JsString {
+    stable_id("turn", vec![Json::String(shared.clone()), text(owner)])
+}
 pub(super) fn stable_id(prefix: &str, parts: Vec<Json>) -> JsString {
     let mut fields = vec![text("neo-stable-id-v1"), text(prefix)];
     fields.extend(parts);

@@ -997,3 +997,34 @@ fn warm_up_and_comparison_wait_for_the_drain_too() {
         engine.close(None).unwrap();
     }
 }
+
+/// The card of a message with a media marker does not hold the marker, its Neo turn does. The
+/// drain knows the deleted text all the same.
+#[test]
+fn a_deleted_card_with_a_media_marker_gets_no_neo_vector() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(drain_host(root));
+    let mut turn = about(root, "agent", "owner-a", "marked");
+    let said = "The marked reply says the lighthouse is painted red.";
+    turn.messages[1].content = format!("<!-- media-output-id: 0a1b2c3d-4e5f -->\n{said}");
+    let handed = Arc::new(AtomicUsize::new(0));
+    let seen = handed.clone();
+    let _hook = EmbedHook::on(said, move |by, _| {
+        seen.fetch_add(usize::from(by == Handed::Drain), SeqCst);
+    });
+    drain_lane::gate(&base(root), Some(false));
+    assert_eq!(capture(&engine, turn.clone())["stored"], 2);
+    let caller = serde_json::to_value(&turn).unwrap();
+    let card = rows(root, "agent")
+        .into_iter()
+        .find(|card| card.text == said)
+        .unwrap();
+    let request = json!({"id":card.id,"p":caller["principal"],"a":caller["agent"]});
+    methods::dispatch(&engine, "engine.memory.forget", &request, &Cancel::never()).unwrap();
+    drain_lane::gate(&base(root), None);
+    drained(root);
+    assert_eq!(handed.load(SeqCst), 0);
+    assert!(pending(root).is_empty(), "{:?}", queue(root));
+    engine.close(None).unwrap();
+}
