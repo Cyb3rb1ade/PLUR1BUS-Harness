@@ -552,35 +552,37 @@ fn key_file_cost_per_call() {
         "principal":principal, "agent":{"origin":"user","background":false}},
         "options":{"reranker":"off"}});
     let own = key_of(&root.join("workspace-agent"));
-    for label in ["no file", "one entry", "no file", "one entry"] {
-        if label == "no file" {
-            let _ = fs::remove_file(key_file(root));
-        } else {
-            write_keys(root, &[("agent", &own, &[])]);
-        }
+    // The two are taken in turns: a store that grows or is compacted meanwhile moves both.
+    let stamp = Instant::now();
+    for block in 0..4 {
         let measure = |what: &str, rounds: u32, call: &dyn Fn(u32)| {
-            call(u32::MAX);
-            LOADS.store(0, Ordering::SeqCst);
-            let mut took: Vec<_> = (0..rounds)
-                .map(|round| {
-                    let started = Instant::now();
-                    call(round);
-                    started.elapsed()
-                })
-                .collect();
-            took.sort();
-            let loads = LOADS.load(Ordering::SeqCst) / rounds as usize;
-            eprintln!(
-                "{label}, {what}: median {:?}, {loads} contexts",
-                took[took.len() / 2]
-            );
+            let (mut took, mut loads) = ([Vec::new(), Vec::new()], 0);
+            for round in 0..rounds {
+                let with_file = usize::from(round % 2 == 1);
+                if with_file == 1 {
+                    write_keys(root, &[("agent", &own, &[])]);
+                } else {
+                    let _ = fs::remove_file(key_file(root));
+                }
+                LOADS.store(0, Ordering::SeqCst);
+                let started = Instant::now();
+                call(round);
+                took[with_file].push(started.elapsed());
+                loads = LOADS.load(Ordering::SeqCst);
+            }
+            for (label, took) in ["no file", "one entry"].iter().zip(&mut took) {
+                took.sort();
+                eprintln!(
+                    "block {block}, {what}, {label}: median {:?}, {loads} contexts",
+                    took[took.len() / 2]
+                );
+            }
         };
-        measure("recall", 60, &|_| {
+        measure("recall", 80, &|_| {
             methods::dispatch(&engine, "engine.recall", &recall, &Cancel::never()).unwrap();
         });
-        let stamp = Instant::now();
         measure("capture", 20, &|round| {
-            let run = format!("run-{round}-{:?}", stamp);
+            let run = format!("run-{block}-{round}-{stamp:?}");
             capture(&engine, user_turn(root, "owner-a", &run));
         });
     }
