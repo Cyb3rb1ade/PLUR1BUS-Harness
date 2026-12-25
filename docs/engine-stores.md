@@ -2024,7 +2024,7 @@ left, so `forget` looks for the turn while it still has the text, before it writ
 | Field | Holds |
 |---|---|
 | `v` | `1` |
-| `match` | `run`: found, and the turn names the run of the card. `text`: found by role and text. `none`: looked for and not found. `open`: a journal could not be read, so nobody knows |
+| `match` | `run`: found, and the turn names the run of the card. `text`: found by role and text. `none`: looked for and not found. `open`: a journal could not be read, so nobody knows. `wide`: looked for later, and not certain enough (below) |
 | `turns` | `{"id", "extent": "message"}` for each turn. A reader that does not know an extent withholds the whole message |
 | `derived` | IDs of the behavior cards of these turns. They name only the reaction they came from; memory candidates (`sourceTurnIds`), reactions (`turnId`) and episodes (`memoryIds`) name the turn |
 | `sources` | `{"runId", "role", "messageKey"}`: how to recognize a turn that reaches the journal only later, because its Neo step was put off. `messageKey` is the fingerprint of the first 100 UTF-16 units of the message |
@@ -2062,8 +2062,33 @@ drain get nothing of them. Nothing is removed: the rows stay in the journals.
   `open` name no message. For these a wider rule holds: a message is hidden if its whole text is
   the forgotten one, and with `open` also if it begins like the message of the card. A person or
   role that the tombstone names is respected; one it does not name excludes nobody, so the
-  assistant's literal repetition goes too. **This rule is temporary.** Once the missing references
-  are made up for (A3-4), such tombstones name their message, and the rule has to be removed then.
+  assistant's literal repetition goes too. The rule stands in until the message is found, and
+  stays where it is not certain (`wide`).
+
+**References found later** (`neo::forgotten_later`, `ops::tombstone_refs`). After the start and
+then every hour the recovery pass looks for the messages of such tombstones, also with Neo
+switched off:
+
+- With the card, which stays in its table, the search is the one of `forget`. Without it there is
+  only the fingerprint: all messages with that text are meant if they are of one person, the
+  tombstone's if it names one. Between two persons nobody is guessed.
+- What is found never hides less than the wider rule did, with one exception: if the run of the
+  card led to the message, a repetition of it is back. Otherwise, if a row would come back, the
+  turns that were found are named and the rule stays: `match` is `wide`. The same if nothing was
+  found, so a message that reaches the journal later is still hidden by its text.
+- Once is enough: whatever comes of it is on record. A run looks at the size and the time of each
+  registry and reads only those that changed. A journal that cannot be read is waited for, and
+  nothing is written about the messages that could be in it
+  (`engine.status.degraded`, `neo`: `forgotten-messages-not-all-named`). Before the first
+  message is in a journal nothing is searched, because a journal can still be moved here.
+- Written in parts, at most 50 deletions or what is done after ten seconds.
+
+The result is one more line of the same deletion: same `tombstoneId`, the new `refs.neo`,
+`"status": "attempted"` and `"purpose": "refs"`, after the `committed` line, which stays. **A
+line `attempted` after `committed` is therefore no interrupted deletion.** A second `committed`
+line would be counted by the Node plugin (`memory.state`, `reapply-tombstones`); it takes this
+one for an attempt and goes by the line before. S5 leaves an attempt alone if its card has a
+`committed` line. Who reads the registry must not judge a deletion by its last line alone.
 
 **Episodes** tell of messages in other words, so they need more than a filter:
 
@@ -2756,6 +2781,7 @@ another owner wait here because of this owner's retained work.
 | Pass, binding attempt, workspace lookup (`EpisodeStore::resolved`; helper thread `neo-recovery`) | host | Neo budget; one of the agent's two places | no; asked before any lease |
 | Binding attempt under workspace lease and `.neo-write.lock` (assessment, replay), also `discard_plans` | policy file, file system; no host callback | Neo budget | same workspace, one Neo write step: as at the pin, which has the same write lock |
 | Sweep (`expire_retained`, hourly by the host's clock) | per pending scope its expire-only attempt, per expired binding its discard; directory listings for temporary files | per key its budget plus one second | no; holds nothing between keys |
+| Pass and sweep, messages of earlier deletions (`ops::tombstone_refs`), after the bindings | journal reads; the registry's lock for one append per part | shutdown | no; no lease and no gate while it searches |
 | Turn, place for an identity lookup (`HostCalls::begin`, on the turn's own thread) | one of the agent's two places, one of the runtime's 32 | caller, at most min(`captureTimeoutMs`, ten seconds) since the turn began to ask; the ticket is parked after one second at the latest | same agent: at most two lookups of an agent are out at a time, whoever its owners are; the agent's order is held for one second at most |
 | Turn before admission (`accept::execute`, ticket parked): identity lookup | host | caller, at most `captureTimeoutMs`; one of the agent's two places | no |
 | Turn before admission: its own scope's and binding's attempt (`recover_owner`), Neo binding lookup (`neo-identity`) | the attempt in flight; host | the key's budget; Neo budget; caller; shutdown | no |

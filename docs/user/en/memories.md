@@ -105,7 +105,7 @@ The memory commands other than `add` and `recall` are marked experimental in the
 If the card came from a message, that message stays in the log of your conversations. Whether it is still used depends on the engine:
 
 - **Current engine (default):** dreams, episodes and background jobs can still use the message.
-- **New engine (`engine.implementation: rust`):** new dreams, episodes and background jobs no longer use it, also when the card was only a piece of it. An episode is the summary of a conversation. If the message was in one, that episode stays hidden until it is built again without the message. For cards that you forgot with an older version or with the current engine, this holds only if the card had the whole message.
+- **New engine (`engine.implementation: rust`):** new dreams, episodes and background jobs no longer use it, also when the card was only a piece of it. An episode is the summary of a conversation. If the message was in one, that episode stays hidden until it is built again without the message. For cards that you forgot with an older version or with the current engine, the new engine looks for the message in the background after it starts. If the card was only a piece of it, this holds from then on, and only if the message is found.
 
 This stays:
 

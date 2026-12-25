@@ -105,7 +105,7 @@ Die Gedächtnis-Befehle außer `add` und `recall` sind in der Befehlsreferenz al
 Stammt die Karte aus einer Nachricht, bleibt diese Nachricht im Protokoll deiner Gespräche. Ob sie noch verwendet wird, hängt von der Engine ab:
 
 - **Bisherige Engine (Voreinstellung):** Träume, Episoden und Hintergrundaufgaben können die Nachricht weiter verwenden.
-- **Neue Engine (`engine.implementation: rust`):** Neue Träume, Episoden und Hintergrundaufgaben verwenden sie nicht mehr, auch wenn die Karte nur ein Stück davon war. Eine Episode ist die Zusammenfassung eines Gesprächs. Kam die Nachricht in einer vor, bleibt diese Episode verborgen, bis sie ohne die Nachricht neu gebaut wird. Bei Karten, die du mit einer älteren Version oder mit der bisherigen Engine vergessen hast, gilt das nur, wenn die Karte die ganze Nachricht enthielt.
+- **Neue Engine (`engine.implementation: rust`):** Neue Träume, Episoden und Hintergrundaufgaben verwenden sie nicht mehr, auch wenn die Karte nur ein Stück davon war. Eine Episode ist die Zusammenfassung eines Gesprächs. Kam die Nachricht in einer vor, bleibt diese Episode verborgen, bis sie ohne die Nachricht neu gebaut wird. Bei Karten, die du mit einer älteren Version oder mit der bisherigen Engine vergessen hast, sucht die neue Engine die Nachricht nach dem Start im Hintergrund. War die Karte nur ein Stück davon, gilt es erst ab dann, und nur, wenn die Nachricht gefunden wird.
 
 Das bleibt:
 
