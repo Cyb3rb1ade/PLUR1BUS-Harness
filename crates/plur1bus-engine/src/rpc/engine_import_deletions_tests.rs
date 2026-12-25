@@ -74,6 +74,22 @@ fn record(number: u32, words: &str, more: &Value) -> Value {
     row
 }
 
+/// The Harness in this home, which recalls the cards of the plugin in their own chat.
+fn engine_in(home: &Path) -> (ProcessEngine, Arc<FakeHost>) {
+    let host = Arc::new(FakeHost::new(
+        home.join("state"),
+        serde_json::from_value(json!({
+            "baseDbPath":home.join("state/lancedb"), "neo":{"enabled":true},
+            "recall":{"contextWeighting":{"recall":"imported"}},
+        }))
+        .unwrap(),
+    ));
+    host.set_now_ms(NOW);
+    host.set_workspace(&AGENT.parse().unwrap(), home.join("workspace"));
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    (engine, host)
+}
+
 impl World {
     fn new() -> Self {
         let scratch =
@@ -178,14 +194,7 @@ impl World {
         file.lines().count()
     }
     fn engine(&self) -> ProcessEngine {
-        let host = Arc::new(FakeHost::new(
-            self.scratch.path().join("home/state"),
-            serde_json::from_value(json!({"baseDbPath":self.store(),"neo":{"enabled":true}}))
-                .unwrap(),
-        ));
-        host.set_now_ms(NOW);
-        host.set_workspace(&AGENT.parse().unwrap(), self.workspace.clone());
-        ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap()
+        engine_in(&self.scratch.path().join("home")).0
     }
     /// Whether the card is shown once the read lock is lifted.
     fn served(&self, number: u32) -> bool {
@@ -492,6 +501,16 @@ fn the_proof_holds_only_with_the_records_it_counts() {
     assert_eq!(world.state(), "incomplete");
     fs::remove_file(&note).unwrap();
     assert_eq!(world.state(), "no");
+    // Rights for others, which recall does not accept: the command writes it anew.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        world.takes_over();
+        fs::set_permissions(&note, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(world.state(), "incomplete");
+        world.takes_over();
+        assert_eq!(world.state(), "yes");
+    }
 }
 
 /// An import replaces the store as a whole, and the proof goes with the old one, although the records

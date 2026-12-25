@@ -9,15 +9,16 @@
 //! adds nothing. In doubt something stays forgotten or private: a deletion that was cut off in the plugin
 //! counts as done, and a verdict that would release a card is left behind.
 //!
-//! Last of all comes the proof ([`NOTE`]) by which the engine knows that the deletions of a table are
-//! here. `docs/engine-stores.md`, "Taken over deletions", describes it for whoever reads it. It lies in
-//! the store, which an import replaces as a whole, so no proof outlives its import. The records lie beside
-//! the store; the proof counts them, so it proves nothing where they are missing.
+//! Last of all comes the proof ([`imported_deletions::Record`]) by which the engine knows that the
+//! deletions of a table are here. `docs/engine-stores.md`, "Taken over deletions", describes it for whoever
+//! reads it. It lies in the store, which an import replaces as a whole, so no proof outlives its import. The
+//! records lie beside the store; the proof counts them, so it proves nothing where they are missing.
 
 use crate::{
     contract::StoreError,
     store::{
         directory::TrustedDirectory,
+        imported_deletions::{self, Deletions, Record, NAME as NOTE},
         paths::secure_dir,
         state_file::store_serialized,
         tombstone::{
@@ -32,7 +33,6 @@ use crate::{
     },
     verify::inventory,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -45,8 +45,6 @@ use std::{
 
 /// Schema id of the `--json` document.
 pub const SCHEMA: &str = "import.deletions/1";
-/// The proof, in `control/` of the store.
-const NOTE: &str = "imported-deletions.json";
 const REGISTRIES: &str = "_tombstones";
 const SENSITIVITY: &str = "_sensitivity";
 const VERDICTS: &str = "verdicts.jsonl";
@@ -126,26 +124,6 @@ fn unreadable_source(what: &str, error: &StoreError) -> Failure {
             format!("{what} of the source cannot be read; nothing was changed"),
         ),
     }
-}
-
-/// The proof, as it is written.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Note {
-    schema_version: u32,
-    at: i64,
-    /// Directories of tables relative to the store, as in the flat layout, with `/`.
-    tables: BTreeSet<String>,
-    deletions: Vec<Taken>,
-    /// How many lines the file with the verdicts has at least.
-    verdict_lines: usize,
-}
-/// How many deletions of one agent were taken over: different `tombstoneId` in rows with the mark.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Taken {
-    agent_id: String,
-    rows: usize,
 }
 
 fn property<'a>(row: &'a Json, key: &str) -> Option<&'a Json> {
@@ -503,7 +481,7 @@ struct Plan {
     rows: BTreeMap<String, Vec<Json>>,
     /// The whole new file with the verdicts, if it changes, and how many lines are new.
     verdicts: Option<(String, usize)>,
-    note: Note,
+    note: Record,
     /// The proof is there already.
     proved: bool,
 }
@@ -534,7 +512,7 @@ impl Plan {
         let mut deletions = Vec::new();
         for (agent, add) in &rows {
             let before = counted(root, agent).map_err(target("a record of what was forgotten"))?;
-            deletions.push(Taken {
+            deletions.push(Deletions {
                 agent_id: agent.clone(),
                 rows: before + add.len(),
             });
@@ -566,19 +544,20 @@ impl Plan {
                 "the verdicts of both stores together are larger than 64 MiB; nothing was changed",
             ));
         }
-        let note = Note {
+        let note = Record {
             schema_version: 1,
-            at: request.now_ms,
+            at: u64::try_from(request.now_ms).unwrap_or_default(),
             tables: tables.clone(),
             deletions,
             verdict_lines: full_lines(&verdicts).count(),
         };
-        let before = read_note(root).ok().flatten();
+        // One that cannot be used is written anew.
+        let before = imported_deletions::record(root).ok().flatten();
         Ok(Self {
             rows,
             verdicts: (added > 0).then_some((verdicts, added)),
             proved: before.is_some_and(|before| {
-                Note {
+                Record {
                     at: note.at,
                     ..before
                 } == note
@@ -622,21 +601,6 @@ pub(crate) type Step<'a> = &'a dyn Fn(&str) -> Result<(), Failure>;
 fn counted(root: &Path, agent: &str) -> Result<usize, StoreError> {
     TombstoneRegistry::new(root, agent)?.adopted()
 }
-fn read_note(root: &Path) -> Result<Option<Note>, StoreError> {
-    let Some(control) = child(root, "control")? else {
-        return Ok(None);
-    };
-    let content = match read(&control, NOTE) {
-        Ok(content) => content,
-        Err(error) if missing(&error) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let note: Note = serde_json::from_str(&content).map_err(|_| StoreError::Corrupt)?;
-    if note.schema_version != 1 {
-        return Err(StoreError::Corrupt);
-    }
-    Ok(Some(note))
-}
 
 /// Whether the deletions and verdicts of the plugin tables in this store are taken over, for
 /// `import verify`: `none-needed`, `yes`, `no`, or `incomplete` where the proof is there and what it
@@ -649,22 +613,11 @@ pub(crate) fn state(root: &Path, plugin_tables: &[PathBuf]) -> (&'static str, Ve
     if plugin.is_empty() {
         return ("none-needed", Vec::new());
     }
-    let whole = |note: &Note| -> Result<bool, StoreError> {
-        for taken in &note.deletions {
-            if counted(root, &taken.agent_id)? < taken.rows {
-                return Ok(false);
-            }
-        }
-        let verdicts = existing_verdicts(root).map_err(|_| StoreError::Unavailable)?;
-        Ok(full_lines(&verdicts).count() >= note.verdict_lines)
-    };
-    let (state, named) = match read_note(root) {
+    let (state, named) = match imported_deletions::said(root) {
         Ok(None) => ("no", BTreeSet::new()),
         Err(_) => ("incomplete", BTreeSet::new()),
-        Ok(Some(note)) => match whole(&note) {
-            Ok(true) if plugin.is_subset(&note.tables) => ("yes", note.tables),
-            _ => ("incomplete", note.tables),
-        },
+        Ok(Some((named, true))) if plugin.is_subset(&named) => ("yes", named),
+        Ok(Some((named, _))) => ("incomplete", named),
     };
     (state, plugin.difference(&named).cloned().collect())
 }
