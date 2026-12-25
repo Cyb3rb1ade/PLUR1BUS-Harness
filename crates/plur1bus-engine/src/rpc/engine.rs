@@ -837,6 +837,9 @@ impl Engine for ProcessEngine {
             .unwrap_or(Duration::from_secs(30))
             .saturating_sub(started.elapsed());
         let memory_drained = self.operations.close_within(left);
+        if let Some(memory) = &self.memory {
+            memory.native.close();
+        }
         let stores_closed = self.live_stores.close();
         self.subscribers
             .lock()
