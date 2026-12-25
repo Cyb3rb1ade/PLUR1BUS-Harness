@@ -319,7 +319,7 @@ so on) would stay pending on a PR that skips it; migrate to the aggregate `ci-ga
 | `core-unit-shard-windows`, `core-unit-windows` | Not gated; only under the full-platform policy. Core on `windows-2025` in the three measured Ubuntu shards (`core unit shard i/3 (windows-2025)`) plus their exact-partition check |
 | `web-browser-macos` | Not gated (since 2026-10-28). Runs for proceed + web + macos and reports its own check |
 | `web-browser` | Gated. Aggregate over `web-browser-build` and the four `web-browser shard i/4` jobs plus the exact-partition check |
-| `system` | Advisory. Runs the existing stack tests, cold recall, extension fixture tests and kill soak with Node on Linux and macOS. The macOS leg follows the full-platform policy. The Linux Rust leg selects the same suites with `PLUR1BUS_ENGINE_IMPL=rust`, builds the engine in release mode first and has 75 minutes instead of 30 (the engine build alone takes more than 24 minutes without a build cache) |
+| `system` | Advisory. Runs the existing stack tests, cold recall, extension fixture tests and kill soak with Node on Linux and macOS. The macOS leg follows the full-platform policy. The Linux Rust leg selects the same suites with `PLUR1BUS_ENGINE_IMPL=rust`, builds the engine in release mode first and has 75 minutes instead of 30 (the engine build alone takes more than 24 minutes without a build cache). It also runs the suites only the Rust engine can pass, and `tests/system/backup.test.ts`: a real backup restored into the same home and into an empty one elsewhere. A failure of this leg does not fail the run (`continue-on-error`), so look at the job itself |
 | `engine-parity` | Advisory on Ubuntu for Rust, Core, parity scenarios and engine pin changes. Runs both engines offline with deterministic seams and uploads the result table even on a mismatch. Move it into `ci-gate` only after two weeks of green runs on `main` and every PR, with the gate contract updated in the same change. |
 | `engine-hop-budget` | Advisory on Ubuntu and Windows for Rust changes. Runs the real transport measurement with the flat embedder and uploads per-platform status, recall and hop timings. |
 | `service` | Not gated. Service manager tests; existing systemd-unavailable handling remains documented in the workflow; the macOS and Windows legs follow the full-platform policy |
@@ -404,23 +404,25 @@ PLUR1BUS_TEST_SHARD=1/3 PLUR1BUS_TEST_SHARD_TIMINGS="$PWD/.github/ci/core-test-t
   pnpm --filter @plur1bus/core test
 ```
 
-### Windows engine shard in three parts
+### Windows engine shard in four parts
 
 The engine tests of the Windows Rust workspace leg do not fit into one 30-minute step. `rust-workspace-shard-os`
-therefore hands `windows-2025` its own matrix (`rust_shards_windows`), in which the engine shard is three jobs on
-three runners: `Rust workspace (windows-2025, engine lib-a)`, `(windows-2025, engine lib-b)` and
-`(windows-2025, engine integration)`. Each keeps the 30-minute step.
+therefore hands `windows-2025` its own matrix (`rust_shards_windows`), in which the engine shard is four jobs on
+four runners: `Rust workspace (windows-2025, engine lib-a)`, `(windows-2025, engine lib-b)`,
+`(windows-2025, engine lib-c)` and `(windows-2025, engine integration)`. Each keeps the 30-minute step.
 
-The library tests alone reached the limit (main run 51690257619: 910 of 1035 tests after 29 minutes), so they are two
-halves. `lib-a` runs the tests under `rpc::engine::capture_tests::abort::`, `rpc::engine::capture_tests::drain::` and
-`rpc::engine::recall_tests::` (`windows-engine-parts.mjs --lib-filters`); `lib-b` skips exactly those filters and runs
-the isolation filters alone, with `--test-threads=1`, before the others. A replay of the per-test times of that run on
-four test threads gives about 16 minutes for each half; unfinished tests are estimated from a faster run, so this is
-not a measurement. All of `capture_tests` on one side would have given about 22 and 13 minutes. `integration` runs
+The library tests alone reached the limit, first as one job (main run 51690257619: 910 of 1035 tests after 29 minutes)
+and then as one of two (run 51752782599: 717 of 950 tests after 30 minutes), so they are three parts. `lib-a` runs the
+tests under `rpc::engine::capture_tests::abort::`, `::drain::` and `::record::`, `lib-c` those under
+`rpc::engine::capture_tests::forget_` and `rpc::engine::recall_tests::` (`windows-engine-parts.mjs --lib-filters <part>`).
+`lib-b` skips exactly the filters of both, so a new test lands there by itself, and runs the isolation filters alone,
+with `--test-threads=1`, before the others. The log times of run 51752782599 add up to about 19 minutes for `lib-a` and
+`lib-b` and 20 for `lib-c`. That was a slow runner: the same tests took it 1.6 times as long as the one of run
+51746140486. What it did not reach is estimated from that faster run, so this is not a measurement. `integration` runs
 every binary and test target, named one by one from `cargo metadata` (`windows-engine-parts.mjs --select`), so a new
 bundle joins it without an edit. A target whose `required-features` the run lacks is left out, as `--tests` leaves it
 out, and named in the log. `rust-workspace-shards.mjs` fails for a testable engine target of any other kind, and the
-`integration` job lists what Cargo selects (`scripts/ci/windows-engine-parts.mjs`) and fails unless the three parts
+`integration` job lists what Cargo selects (`scripts/ci/windows-engine-parts.mjs`) and fails unless the four parts
 together are exactly the `--tests` suite. Ubuntu and macOS keep one engine shard. No part is in `ci-gate`, as before.
 
 ### Windows timeout and timings

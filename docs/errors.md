@@ -216,7 +216,7 @@ Reasons of `plur1bus memory workspace-key` ([`import.md`](import.md) 2.4.1). Mes
 
 | Reason | Code | What to do |
 |---|---|---|
-| `core-running` | `E_LOCKED` | `set` and `clear` need a stopped Core: `plur1bus daemon stop`. |
+| `core-running` | `E_LOCKED` | `set`, `clear` and `repair` need a stopped Core: `plur1bus daemon stop`. |
 | `captures-pending` | `E_CONFLICT` | Start the Core, let it finish the captures, stop it and repeat the command. |
 | `workspace-key-not-found` | `E_NOT_FOUND` | Take an id that `show` lists for the agent, or name the agent that has the key with `--share-with`. |
 | `agent-unknown` | `E_AGENT_UNKNOWN` | Neither the configuration nor the store has this agent. |
@@ -224,7 +224,9 @@ Reasons of `plur1bus memory workspace-key` ([`import.md`](import.md) 2.4.1). Mes
 | `other-key-fixed` | `E_CONFLICT` | An agent named with `--share-with` keeps another key. `clear` it first. |
 | `workspace-key-contradicted` | `E_CONFLICT` | File and note name different keys. Set one of the two, or `clear` the agent. |
 | `workspace-pool-locked` | `E_CONFLICT` | A plugin wrote the shared cards; the engine does not read them yet, and the agent would lose recall. |
-| `workspace-keys-gone`, `workspace-keys-unusable` | `E_CONFLICT` | Put `control/workspace-keys.json` back from a backup. |
+| `workspace-keys-gone`, `workspace-keys-unusable` | `E_CONFLICT` | `plur1bus memory workspace-key repair` builds the file from the notes. |
+| `workspace-keys-contradicted` | `E_CONFLICT` | `repair` found that file and notes name different keys. Look at `repair --from file --dry-run` and `repair --from notes --dry-run`, then choose. |
+| `workspace-keys-unreadable` | `E_CONFLICT` | `repair` has nothing to go by: with `--from file` the file cannot be read, otherwise neither file nor note can. Put `control/workspace-keys.json` and `_workspace-keys/` back from a backup. Without one, move both out of the store; the engine then looks for the keys as on a first start. |
 | `workspace-keys-changed` | `E_CONFLICT` | The store changed since the preview. Run the command again. |
 | `workspace-keys-not-written`, `workspace-key-crashed` | `E_STORAGE`, `E_INTERNAL` | The change may be half done. Check space and rights and run the same command again. |
 | `store-unreadable` | `E_STORAGE` | `plur1bus import verify` names the part that cannot be read. |

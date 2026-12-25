@@ -2,6 +2,8 @@
 //! engine it replaces the file first and writes the notes then; interrupted in between, the agent is
 //! refused until the same command has run again.
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::store::directory::TrustedDirectory;
 
@@ -115,13 +117,7 @@ impl KeyFile {
         entries.retain(|entry| entry.workspace_key == key || !agents.contains(&entry.agent_id));
         for agent in agents {
             if !entries.iter().any(|entry| entry.agent_id == *agent) {
-                entries.push(Entry {
-                    agent_id: agent.clone(),
-                    workspace_key: key.to_owned(),
-                    source: Source::Import,
-                    recorded_at: u64::try_from(now_ms).unwrap_or(0).clamp(1, MAX_TIME_MS),
-                    shared_with: Vec::new(),
-                });
+                entries.push(given(agent, key, now_ms));
             }
         }
         declare_sharing(&mut entries);
@@ -140,15 +136,21 @@ impl KeyFile {
         self.0.agents.is_empty()
     }
 
+    /// Everyone with an entry.
+    pub(crate) fn agents(&self) -> BTreeSet<String> {
+        let entries = self.0.agents.iter();
+        entries.map(|entry| entry.agent_id.clone()).collect()
+    }
+
     pub(crate) fn same_entries(&self, other: &Self) -> bool {
         self.0.agents == other.0.agents
     }
 
-    /// Replace the file, unless it says this already, and then bring the notes of `agents` in line
-    /// with it. The caller holds the lock of the file.
-    pub(crate) fn store(&self, before: &Self, agents: &BTreeSet<String>) -> Result<(), StoreError> {
+    /// Replace the file if `rewrite` says so, and then bring the notes of `agents` in line with it.
+    /// The caller holds the lock of the file.
+    pub(crate) fn store(&self, rewrite: bool, agents: &BTreeSet<String>) -> Result<(), StoreError> {
         let base = &self.0.base;
-        if !self.same_entries(before) {
+        if rewrite {
             let document = Document {
                 schema_version: SCHEMA_VERSION,
                 agents: self.0.agents.clone(),
@@ -171,6 +173,163 @@ impl KeyFile {
         }
         Ok(())
     }
+}
+
+/// Which of the two a repair believes where they contradict each other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Believe {
+    /// `control/workspace-keys.json`.
+    File,
+    /// `_workspace-keys/`.
+    Notes,
+}
+
+/// What is left of the file and the notes.
+pub(crate) struct Remains {
+    base: PathBuf,
+    /// The entries, if the text of the file can be read and is valid. The engine may still refuse
+    /// the file, for its rights or its owner.
+    entries: Option<Vec<Entry>>,
+    /// The engine uses the file as it is.
+    pub usable: bool,
+    /// By agent the key in its note, `None` if nobody can read it.
+    pub notes: BTreeMap<String, Option<String>>,
+}
+
+/// An agent about whom the file and its note say different things. `None`: no entry, no note.
+pub(crate) struct Dispute {
+    pub agent: String,
+    pub file: Option<String>,
+    pub note: Option<String>,
+}
+
+impl Remains {
+    /// # Errors
+    /// The directory of the notes cannot be read.
+    pub(crate) fn read(base: &Path) -> Result<Self, EngineError> {
+        let path = base.join(FILE);
+        let text = |path: &Path| {
+            let kind = fs::symlink_metadata(path).ok()?;
+            (kind.is_file() && kind.len() <= MAX_BYTES).then_some(())?;
+            fs::read(path).ok()
+        };
+        let mut notes = BTreeMap::new();
+        for agent in noted_agents(base)? {
+            let key = noted(base, &agent).ok().flatten();
+            let valid =
+                |key: &String| normalize_workspace_target(key, "workspace key").as_ref() == Ok(key);
+            notes.insert(agent, key.filter(valid));
+        }
+        Ok(Self {
+            base: base.to_owned(),
+            entries: text(&path).and_then(|bytes| parse(&bytes).ok()),
+            usable: read(&path).and_then(|bytes| parse(&bytes)).is_ok(),
+            notes,
+        })
+    }
+
+    /// There is neither a file nor a note, as before a first start.
+    pub(crate) fn is_nothing(&self) -> bool {
+        self.notes.is_empty()
+            && fs::symlink_metadata(self.base.join(FILE))
+                .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+    }
+
+    /// The text of the file can be read.
+    pub(crate) fn has_file(&self) -> bool {
+        self.entries.is_some()
+    }
+
+    pub(crate) fn has_note(&self) -> bool {
+        self.notes.values().any(Option::is_some)
+    }
+
+    pub(crate) fn file(&self) -> Option<KeyFile> {
+        let entries = self.entries.clone()?;
+        Some(KeyFile::of(&self.base, entries))
+    }
+
+    /// Where a choice is needed. A file the engine does not use proves nothing by itself, so there
+    /// an entry without a note counts as well.
+    pub(crate) fn disputes(&self) -> Vec<Dispute> {
+        let Some(entries) = &self.entries else {
+            return Vec::new();
+        };
+        let mut agents: BTreeSet<_> = self.notes.keys().cloned().collect();
+        agents.extend(entries.iter().map(|entry| entry.agent_id.clone()));
+        let disputes = agents.into_iter().filter_map(|agent| {
+            let entry = entries.iter().find(|entry| entry.agent_id == agent);
+            let file = entry.map(|entry| entry.workspace_key.clone());
+            let note = match (self.notes.get(&agent), &file) {
+                (Some(Some(note)), file) if file.as_ref() != Some(note) => Some(note.clone()),
+                (None, Some(_)) if !self.usable => None,
+                _ => return None,
+            };
+            Some(Dispute { agent, file, note })
+        });
+        disputes.collect()
+    }
+
+    /// The agents whose key nobody can tell: a note that cannot be read, and no entry.
+    pub(crate) fn unknown(&self, repaired: &KeyFile) -> BTreeSet<String> {
+        let unread = self.notes.iter().filter(|(_, key)| key.is_none());
+        unread
+            .map(|(agent, _)| agent.clone())
+            .filter(|agent| repaired.0.entry(agent).is_none())
+            .collect()
+    }
+
+    /// The entries as they shall be. A key that comes from a note alone counts as given by the
+    /// operator who repairs: the note does not say more, and that is the stricter of the two.
+    pub(crate) fn repaired(&self, believe: Believe, now_ms: i64) -> KeyFile {
+        let mut entries = self.entries.clone().unwrap_or_default();
+        if believe == Believe::Notes {
+            let noted = |entry: &Entry| self.notes.get(&entry.agent_id);
+            entries.retain(|entry| match noted(entry) {
+                Some(Some(key)) => *key == entry.workspace_key,
+                Some(None) => true,
+                None => self.usable,
+            });
+            for (agent, key) in &self.notes {
+                let known = entries.iter().any(|entry| entry.agent_id == *agent);
+                if let Some(key) = key.as_ref().filter(|_| !known) {
+                    entries.push(given(agent, key, now_ms));
+                }
+            }
+        }
+        declare_sharing(&mut entries);
+        KeyFile::of(&self.base, entries)
+    }
+}
+
+/// An entry an operator answers for.
+fn given(agent: &str, key: &str, now_ms: i64) -> Entry {
+    Entry {
+        agent_id: agent.to_owned(),
+        workspace_key: key.to_owned(),
+        source: Source::Import,
+        recorded_at: u64::try_from(now_ms).unwrap_or(0).clamp(1, MAX_TIME_MS),
+        shared_with: Vec::new(),
+    }
+}
+
+/// The agents with a note, readable or not.
+fn noted_agents(base: &Path) -> Result<Vec<String>, EngineError> {
+    let entries = match fs::read_dir(base.join(NOTES)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(StoreError::from)?,
+    };
+    let mut agents = Vec::new();
+    for entry in entries {
+        let name = entry.map_err(StoreError::from)?.file_name();
+        let agent = name.to_str().and_then(|name| name.strip_suffix(".json"));
+        agents.extend(
+            agent
+                .filter(|agent| is_safe_agent_id(agent))
+                .map(str::to_owned),
+        );
+    }
+    Ok(agents)
 }
 
 /// The key of the directory `agent` works in, if it has one.

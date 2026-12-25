@@ -7,7 +7,7 @@ import { auditCases } from './mac-cli-tests.mjs';
 import { selections, evaluateGate, UNGATED } from './gate.mjs';
 import { listTestFiles, selectShard } from './test-shards.mjs';
 import { windowsEngineParts } from './rust-workspace-shards.mjs';
-import { libFilters } from './windows-engine-parts.mjs';
+import { filtersOf } from './windows-engine-parts.mjs';
 import { fileURLToPath } from 'node:url';
 
 // Execute the narrow boolean expression subset used at the actual job boundaries.
@@ -208,9 +208,16 @@ test('the advisory Rust engine runs the same Linux system suites as Node', () =>
   assert.match(system, /if: matrix\.engine == 'rust'\n +run: cargo build --locked --release -p plur1bus-engine/);
   const runs = system.split(/(?=^      - )/m).filter(step =>
     /^      - (?:run|name):/m.test(step) && /node .*tests\/(?:system|e2e)\//.test(step));
-  const [ownership] = runs.filter(step => step.includes('tests/system/rust-job-ownership.test.ts'));
-  assert.match(ownership ?? '', /if: matrix\.engine == 'rust'/);
-  const shared = runs.filter(step => step !== ownership);
+  const native = ['rust-job-ownership', 'backup'].map(suite => {
+    const steps = runs.filter(step => step.includes(`tests/system/${suite}.test.ts`));
+    assert.equal(steps.length, 1, suite);
+    assert.match(steps[0], /if: matrix\.engine == 'rust'/);
+    return steps[0];
+  });
+  // A test that takes longer than the step may would end without a name in the log.
+  assert.match(native[1], /--test-timeout=600000 tests\/system\/backup\.test\.ts\n        timeout-minutes: 10\n/);
+  assert.match(native[1], /PLUR1BUS_CI_RECALL_HARD_MS: "3000"/);
+  const shared = runs.filter(step => !native.includes(step));
   assert.equal(shared.length, 4);
   assert.ok(shared.some(step => step.includes('tests/system/flip1-1-shadow.test.ts')));
   for (const step of shared) assert.doesNotMatch(step, /matrix\.engine/, step);
@@ -345,33 +352,33 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   }
   const engine = find('Test the native engine on Windows');
   assert.match(engine, /^          ENGINE_PART: \$\{\{ matrix\.part \}\}$/m);
-  const arm = part => new RegExp(`\n            ${part}\\)\n([\\s\\S]*?)\n              ;;`).exec(engine)[1]
+  const arm = part => new RegExp(`\n            ${part.replace('|', '\\|')}\\)\n([\\s\\S]*?)\n              ;;`).exec(engine)[1]
     .split('\n').map(line => line.trim());
   // The isolation tests run alone, one at a time, before the rest of the library tests on the same runner.
-  assert.deepEqual(arm('lib-a'), [
-    'selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)',
-    'read -r -a half <<< "$selection"',
-    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${half[@]}" "${remainder[@]}" || status=$?',
+  assert.deepEqual(arm('lib-a|lib-c'), [
+    'selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters "$ENGINE_PART")',
+    'read -r -a filters <<< "$selection"',
+    'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${filters[@]}" "${remainder[@]}" || status=$?',
   ]);
-  // The second half skips exactly what the first one names, and runs the isolation filters, which the first
-  // one must not name.
+  // `lib-b` skips exactly what the other two name, and runs the isolation filters, which these must not name.
   assert.deepEqual(arm('lib-b'), [
-    'selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)',
-    'read -r -a half <<< "$selection"',
+    'selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters lib-b)',
+    'read -r -a filters <<< "$selection"',
     'skips=()',
-    'for filter in "${half[@]}"; do skips+=(--skip "$filter"); done',
+    'for filter in "${filters[@]}"; do skips+=(--skip "$filter"); done',
     'cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?',
     'cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${skips[@]}" "${remainder[@]}" || status=$?',
   ]);
   const isolation = [.../isolation=\(\n([\s\S]*?)\n +\)/.exec(engine)[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
   assert.equal(isolation.length, 2);
-  assert.ok(isolation.every(name => libFilters.every(filter => !name.includes(filter))));
+  assert.ok(isolation.every(name => filtersOf('lib-b').every(filter => !name.includes(filter))));
   assert.deepEqual(arm('integration'), [
     'selection=$(node scripts/ci/windows-engine-parts.mjs --select)',
     'read -r -a targets <<< "$selection"',
     'cargo test --locked -p plur1bus-engine "${targets[@]}" --no-fail-fast --timings -- "${remainder[@]}" || status=$?',
   ]);
-  assert.deepEqual([...engine.matchAll(/^            ([\w-]+)\)$/gm)].map(match => match[1]), windowsEngineParts);
+  assert.deepEqual([...engine.matchAll(/^            ([\w|-]+)\)$/gm)].flatMap(match => match[1].split('|')).sort(),
+    [...windowsEngineParts].sort());
   assert.match(engine, /echo "unknown Windows engine part: '\$ENGINE_PART'" >&2\n              exit 1\n/);
   const proof = find('Prove the Windows engine parts cover every test exactly once');
   assert.match(proof, /matrix\.part == 'integration'/);
@@ -421,7 +428,7 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   assert.match(docs, /matrix\.shard == 'doctests'/);
   assert.match(docs, /cargo test --locked --workspace --doc\b/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine --lib -- "\$\{isolation\[@\]\}" --test-threads=1/);
-  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{half\[@\]\}" "\$\{remainder\[@\]\}"/);
+  assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{filters\[@\]\}" "\$\{remainder\[@\]\}"/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "\$\{skips\[@\]\}" "\$\{remainder\[@\]\}"/);
   assert.match(windows, /cargo test --locked -p plur1bus-engine "\$\{targets\[@\]\}" --no-fail-fast --timings -- "\$\{remainder\[@\]\}"/);
   assert.match(windows, /for filter in "\$\{isolation\[@\]\}"; do remainder\+=\(--skip "\$filter"\); done/);

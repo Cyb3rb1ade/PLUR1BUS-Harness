@@ -150,6 +150,17 @@ fn what_is_forgotten_does_not_come_back_on_a_new_computer() {
     world.engine.close(None).unwrap();
 }
 
+/// A registry with these lines in a file of its own. The engine only ever adds to a registry, so it reads one
+/// again if its time or its length changed. A test that writes another text of the same length over it can be
+/// answered from the old one, where the clock of the files is coarse.
+fn registry_of(scratch: &Path, lines: &str) -> TombstoneRegistry {
+    let home = tempfile::tempdir_in(scratch).unwrap().keep();
+    let registry = TombstoneRegistry::new(&home.join("db"), "agent").unwrap();
+    fs::create_dir(registry.path().parent().unwrap()).unwrap();
+    fs::write(registry.path(), lines).unwrap();
+    registry
+}
+
 /// The line of one deletion, and what it names.
 fn line(status: &str, turns: &[&str]) -> String {
     let id = "00000001-0000-4000-8000-000000000000";
@@ -171,10 +182,8 @@ fn line(status: &str, turns: &[&str]) -> String {
 #[test]
 fn a_merged_registry_hides_what_either_did() {
     let scratch = scratch();
-    let registry = TombstoneRegistry::new(&scratch.path().join("db"), "agent").unwrap();
-    fs::create_dir(registry.path().parent().unwrap()).unwrap();
     let hides = |lines: &str| -> BTreeSet<String> {
-        fs::write(registry.path(), lines).unwrap();
+        let registry = registry_of(scratch.path(), lines);
         let rows = registry.read(false).unwrap();
         assert_eq!(rows.corrupt_lines, 0, "{lines}");
         let latest = blocking(&rows.tombstones).first().map(|(_, row)| {
@@ -225,12 +234,10 @@ fn a_merged_registry_hides_what_either_did() {
 #[test]
 fn a_line_is_read_or_refused_as_the_cli_expects_it() {
     let scratch = scratch();
-    let registry = TombstoneRegistry::new(&scratch.path().join("db"), "agent").unwrap();
-    fs::create_dir(registry.path().parent().unwrap()).unwrap();
     let cases = include_str!("../../tests/fixtures/tombstones/lines.jsonl");
     for case in cases.lines() {
         let case: Value = serde_json::from_str(case).unwrap();
-        fs::write(registry.path(), case["text"].as_str().unwrap()).unwrap();
+        let registry = registry_of(scratch.path(), case["text"].as_str().unwrap());
         let rows = registry.read(false).unwrap();
         let is = match (rows.torn_tail, rows.corrupt_lines) {
             (true, 1) => "interrupted",

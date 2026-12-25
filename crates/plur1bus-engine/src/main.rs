@@ -53,6 +53,17 @@ enum Command {
         #[arg(long)]
         root: PathBuf,
     },
+    /// Move the copies of cards that dreams promoted into a workspace to the file of their person, where
+    /// the origin check would not show the card in every chat. Without --apply it reads only and prints
+    /// numbers.
+    KnowledgeToPerson {
+        /// The configured store base, beside which the deletion registries lie.
+        #[arg(long)]
+        root: PathBuf,
+        /// Move them. The old files are kept below the store base.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
         #[arg(long)]
@@ -64,8 +75,8 @@ enum Command {
         #[arg(long = "workspace")]
         workspaces: Vec<PathBuf>,
     },
-    /// Show, set or clear the workspace key an agent keeps (called by the CLI, which holds the
-    /// locks of the home); prints one JSON envelope line.
+    /// Show, set, clear, repair or check the workspace keys agents keep (called by the CLI, which
+    /// holds the locks of the home); prints one JSON envelope line.
     #[command(hide = true)]
     WorkspaceKey {
         #[command(subcommand)]
@@ -97,6 +108,14 @@ enum Command {
     },
 }
 
+fn now_ms() -> Result<i64, (u8, String)> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .ok_or_else(|| (2, "the clock is not set".to_owned()))
+}
+
 #[derive(Subcommand)]
 enum KeyAction {
     /// Say what is fixed and what the store holds.
@@ -118,6 +137,19 @@ enum KeyAction {
         #[arg(long)]
         agent: String,
     },
+    /// Bring the key file and the notes in line again.
+    Repair {
+        #[arg(long)]
+        from: Option<KeySource>,
+    },
+    /// Say in what state the keys are, without a look at the cards.
+    Check,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KeySource {
+    File,
+    Notes,
 }
 
 fn run(command: Command) -> Result<(), (u8, String)> {
@@ -158,13 +190,14 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             .map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }
+        Command::KnowledgeToPerson { root, apply } => {
+            let numbers = plur1bus_engine::ops::knowledge_to_person(&root, now_ms()?, apply)
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(io::stdout().lock(), "{numbers}").map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
         Command::OriginForecast { root } => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|since| i64::try_from(since.as_millis()).ok())
-                .ok_or_else(|| (2, "the clock is not set".to_owned()))?;
-            let numbers = plur1bus_engine::recall::origin::forecast(&root, now)
+            let numbers = plur1bus_engine::recall::origin::forecast(&root, now_ms()?)
                 .map_err(|error| (2, error.to_string()))?;
             writeln!(io::stdout().lock(), "{numbers}").map_err(|error| (2, error.to_string()))?;
             return Ok(());
@@ -333,7 +366,7 @@ fn main() -> ExitCode {
             backup,
             paths,
         } => {
-            use plur1bus_engine::workspace_key::{Action, Apply, Request};
+            use plur1bus_engine::workspace_key::{Action, Apply, Believe, Request};
             let action = match action {
                 KeyAction::Show { agent } => Action::Show { agent },
                 KeyAction::Set {
@@ -346,6 +379,13 @@ fn main() -> ExitCode {
                     share_with,
                 },
                 KeyAction::Clear { agent } => Action::Clear { agent },
+                KeyAction::Repair { from } => Action::Repair {
+                    from: from.map(|from| match from {
+                        KeySource::File => Believe::File,
+                        KeySource::Notes => Believe::Notes,
+                    }),
+                },
+                KeyAction::Check => Action::Check,
             };
             let Some(home) = home else {
                 let _ = writeln!(io::stderr().lock(), "plur1bus-engine: --home is missing");

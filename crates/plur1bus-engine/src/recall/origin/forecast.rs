@@ -26,7 +26,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{hash_map::Entry, BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -50,6 +50,7 @@ pub(crate) struct Seen {
     pub person: bool,
     /// It names a direct chat under a name for the account of its bot.
     pub account_name: bool,
+    pub whose: Whose,
     /// The chats it names in which it is kept.
     pub chats: Vec<ChatKey>,
     /// It is kept in every direct chat.
@@ -58,8 +59,19 @@ pub(crate) struct Seen {
     pub group: bool,
 }
 
+/// Whose card it is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Whose {
+    /// The agent whose table it lies in.
+    pub agent: String,
+    pub person: String,
+    pub workspace: String,
+    /// It is this agent's private card in this workspace, and every row with its ID says the same.
+    pub alone: bool,
+}
+
 impl Seen {
-    fn everywhere(&self) -> bool {
+    pub(crate) fn everywhere(&self) -> bool {
         self.direct && self.group
     }
 
@@ -248,6 +260,15 @@ fn judge(
             made,
             person: !row.owner_user_id.is_empty(),
             account_name,
+            whose: Whose {
+                agent: own.name.clone(),
+                person: row.owner_user_id.clone(),
+                workspace: row.workspace_key.clone(),
+                alone: row.scope == "agent-private"
+                    && row.agent_id == own.name
+                    && row.stored_by == own.name
+                    && row.workspace_id == row.workspace_key,
+            },
             chats: Vec::new(),
             direct: direct[place].keeps(),
             group: group[place].keeps(),
@@ -291,7 +312,7 @@ pub(crate) fn predict(base: &Path, now: i64) -> Result<Prediction, StoreError> {
     let mask = TombstoneMask::new(base);
     let mut prediction = Prediction::default();
     let mut workspaces = BTreeSet::new();
-    let mut counted = HashSet::new();
+    let mut counted = HashMap::new();
     for own in &private {
         let theirs = private.iter().filter(|table| table.name == own.name);
         let theirs = theirs.collect::<Vec<_>>();
@@ -308,8 +329,15 @@ pub(crate) fn predict(base: &Path, now: i64) -> Result<Prediction, StoreError> {
             );
             for seen in judge(base, &tables, own, &cards)? {
                 // A card can lie in two namespaces, and in a generation beside them.
-                if counted.insert((own.name.clone(), seen.id.clone())) {
-                    prediction.cards.push(seen);
+                match counted.entry((own.name.clone(), seen.id.clone())) {
+                    Entry::Vacant(place) => {
+                        place.insert(prediction.cards.len());
+                        prediction.cards.push(seen);
+                    }
+                    Entry::Occupied(place) => {
+                        let first = &mut prediction.cards[*place.get()].whose;
+                        first.alone &= *first == seen.whose;
+                    }
                 }
             }
             workspaces.insert(workspace);

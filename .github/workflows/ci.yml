@@ -1064,6 +1064,12 @@ jobs:
         if: matrix.engine == 'rust'
         run: node --experimental-strip-types --conditions=source --test --test-timeout=120000 tests/system/rust-job-ownership.test.ts tests/system/move-node-to-rust.test.ts tests/system/rust-dream-promotion.test.ts
         env: { PLUR1BUS_BIN: target/release/plur1bus, PLUR1BUS_TOOLS_BIN: target/release/plur1bus-tools }
+      # The archive of a real core, restored into the same home and into an empty one elsewhere.
+      - name: Backup and restore with the Rust engine
+        if: matrix.engine == 'rust'
+        run: node --experimental-strip-types --conditions=source --test --test-timeout=600000 tests/system/backup.test.ts
+        timeout-minutes: 10
+        env: { PLUR1BUS_BIN: target/release/plur1bus, PLUR1BUS_TOOLS_BIN: target/release/plur1bus-tools, PLUR1BUS_CI_RECALL_HARD_MS: "3000" }
       # H3-R22: the same acceptance with a cold flat embedder (the first 2 query embeddings of each core process take
       # 350 ms, one at a time), so a recall that does not wait for the model warm-up overruns the 600 ms hard budget.
       - name: two-session recall (cold flat embedder)
