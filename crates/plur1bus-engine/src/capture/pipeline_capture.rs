@@ -386,6 +386,8 @@ impl CapturePipeline {
                 return Ok(false);
             }
         };
+        #[cfg(test)]
+        crate::capture::retained::counted::point(self.host.state_dir(), &steps.shutdown);
         let outcome = (|| -> Result<Option<&'static str>, EngineError> {
             if made >= MAX_RECOVERY_ATTEMPTS {
                 return Ok(Some("recovery-exhausted"));
@@ -409,7 +411,10 @@ impl CapturePipeline {
             Ok(Some(reason)) => reason,
             Err(error) => match failure::classify(&error) {
                 FailureClass::Transient => {
-                    if !own || waits_for_operator(&error) {
+                    // The engine closes before it was clear whether the record waits for its key.
+                    let cut_off =
+                        || steps.shutdown.is_cancelled() && self.admissions.is_unrecorded(record);
+                    if !own || waits_for_operator(&error) || cut_off() {
                         // No attempt of the owner's: give the counted one back, also when
                         // this delivery's budget has just run out.
                         let _ = self.admissions.revert_attempt(record, &acknowledge());

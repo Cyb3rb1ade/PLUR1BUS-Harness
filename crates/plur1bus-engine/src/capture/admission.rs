@@ -7,7 +7,10 @@ use super::{
     wal::kernel_lock,
 };
 use crate::{
-    context::{workspace_keys::undecided, RequestContext},
+    context::{
+        workspace_keys::{undecided, unrecorded},
+        RequestContext,
+    },
     contract::{Cancel, CaptureOptions, EngineError, HostServices, StoreError, TurnRecord},
     neo::turn_batch::{valid_metadata, MessageMetadata},
     store::{
@@ -795,6 +798,14 @@ impl Admissions {
             } else {
                 Assessment::Ready
             },
+        )
+    }
+    /// Whether nobody has said yet which key the agent of `record` keeps.
+    pub fn is_unrecorded(&self, record: &Record) -> bool {
+        unrecorded(
+            self.host.as_ref(),
+            &record.turn.agent_id,
+            &record.proof.workspace,
         )
     }
     /// Lease a retained record's scope and apply `change` to the record's current version.

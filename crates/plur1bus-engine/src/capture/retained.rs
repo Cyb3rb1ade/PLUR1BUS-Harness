@@ -475,6 +475,33 @@ pub(crate) fn bounded<T: Send + 'static>(
     }
 }
 
+/// Where a recovery attempt was just counted, for tests that close the engine exactly there.
+#[cfg(test)]
+pub(crate) mod counted {
+    use super::{Arc, Cancel, Mutex, PoisonError};
+    use std::path::{Path, PathBuf};
+
+    type Hook = Arc<dyn Fn(&Cancel) + Send + Sync>;
+    /// By state directory: tests that recover side by side share this process.
+    static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+    /// Run `hook` at every counted attempt of the host at `state`, with the token that ends all
+    /// recovery.
+    pub(crate) fn at(state: PathBuf, hook: impl Fn(&Cancel) + Send + Sync + 'static) {
+        let mut hooks = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        hooks.push((state, Arc::new(hook)));
+    }
+    pub(crate) fn point(state: &Path, shutdown: &Cancel) {
+        let hooks = HOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let hook = hooks.iter().find(|(of, _)| of == state);
+        let hook = hook.map(|(_, hook)| hook.clone());
+        drop(hooks);
+        if let Some(hook) = hook {
+            hook(shutdown);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, reason = "test assertions")]
