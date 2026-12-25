@@ -353,6 +353,123 @@ fn somebody_has_decided_about_every_text() {
     }
 }
 
+/// Where the schema leaves room for members it does not describe, and what is known to be there: `=` stays, `-` is
+/// replaced. A text in an undescribed member is replaced unless `KEPT_BESIDE` names it, and no test can find such a
+/// member by itself. So each open place is on this list, and a new one turns the test red: look then what the code
+/// reads there.
+const OPEN: &[(&str, &[&str])] = &[
+    ("logs.otlp", &[]),
+    ("modules.*", &["- anything"]),
+    ("oauth", &["- anything"]),
+    (
+        "providers.*",
+        &[
+            "= billingPath",
+            "= defaultModel",
+            "= models.*",
+            "= strategy",
+            "- anything",
+        ],
+    ),
+    ("providers.*.entries.*", &[]),
+    ("providers.*.profile", &["= billing_path"]),
+    ("providers.*.profile.redirect", &[]),
+    ("providers.*.profile.refresh", &[]),
+    (
+        "providers.mcp",
+        &["= allowedCommands.*", "= inlineCodeCommands.*"],
+    ),
+    (
+        "providers.mcp.servers.*",
+        &["= scope.agentId", "= scope.kind", "= trust"],
+    ),
+    (
+        "providers.mcp.servers.*.transport",
+        &["= cwd", "= fromHost.*"],
+    ),
+    ("providers.media", &[]),
+    ("providers.media.adapters.*", &[]),
+    ("voice.local.catalogOverride", &["= vad", "- anything"]),
+];
+
+/// The objects that may have members the schema does not describe. Those it calls public stay as they are.
+fn open_places() -> Vec<String> {
+    fn walk(root: &Value, node: &Value, path: &[String], out: &mut Vec<String>) {
+        let node = resolved(root, node);
+        let object = node["type"] == "object" || node["properties"].is_object();
+        let more = node.get("additionalProperties");
+        if object
+            && more.is_none_or(|more| *more == json!(true))
+            && node["x-unknown-members"] != "public"
+        {
+            out.push(path.join("."));
+        }
+        let mut child = |name: &str, node: &Value| {
+            walk(root, node, &[path, &[name.to_owned()]].concat(), out);
+        };
+        for (name, node) in node["properties"].as_object().into_iter().flatten() {
+            if !(path.is_empty() && name == "engine") {
+                child(name, node);
+            }
+        }
+        for name in ["items", "additionalProperties"] {
+            if node[name].is_object() {
+                child("*", &node[name]);
+            }
+        }
+        for way in ["oneOf", "anyOf"] {
+            for branch in node[way].as_array().into_iter().flatten() {
+                walk(root, branch, path, out);
+            }
+        }
+    }
+    let root = schema();
+    let mut out = Vec::new();
+    walk(&root, &root, &[], &mut out);
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[test]
+fn every_open_place_is_known_with_what_is_in_it() {
+    let known: Vec<_> = OPEN.iter().map(|(place, _)| place.to_string()).collect();
+    assert_eq!(open_places(), known, "an open place nobody has looked at");
+    for (place, members) in OPEN {
+        for member in *members {
+            let (stays, name) = member.split_at(2);
+            let steps: Vec<_> = place.split('.').chain(name.split('.')).collect();
+            // `*` is a place in a list below these, and any name elsewhere.
+            let config =
+                steps
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .fold(json!("probe"), |below, (at, step)| {
+                        let list = at > 0
+                            && [
+                                "entries",
+                                "servers",
+                                "adapters",
+                                "models",
+                                "fromHost",
+                                "allowedCommands",
+                                "inlineCodeCommands",
+                            ]
+                            .contains(&steps[at - 1]);
+                        match *step {
+                            "*" if list => json!([below]),
+                            "*" => json!({ "probe": below }),
+                            name => json!({ name: below }),
+                        }
+                    });
+            let (after, keys) = archived(&config);
+            assert_eq!(after == config, stays == "= ", "{place} {member}: {after}");
+            assert_eq!(keys.is_empty(), stays == "= ", "{place} {member}: {keys:?}");
+        }
+    }
+}
+
 /// Whatever is replaced, the copy is as valid as the configuration was: nothing keeps the harness from starting.
 #[test]
 fn no_placeholder_makes_a_configuration_invalid() {

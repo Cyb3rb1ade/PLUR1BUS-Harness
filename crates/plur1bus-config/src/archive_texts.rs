@@ -13,7 +13,7 @@ use super::{
 };
 use serde_json::Value;
 use std::path::Path;
-use Shape::{Id, Label, Model, SecretName};
+use Shape::{Id, Label, Model, Program, SecretName};
 
 /// The fields whose text stays, one by one. `*` is a name or a place in a list.
 pub const KEPT_BESIDE: &[(&str, Shape)] = &[
@@ -27,6 +27,15 @@ pub const KEPT_BESIDE: &[(&str, Shape)] = &[
     ("providers.*.models.*", Model),
     ("providers.*.profile.billing_path", Label),
     ("providers.*.strategy", Label),
+    // The same with MCP servers somebody entered by hand. What they may start is no secret, and a restore does not take
+    // it over from another computer.
+    ("providers.mcp.allowedCommands.*", Program),
+    ("providers.mcp.inlineCodeCommands.*", Program),
+    ("providers.mcp.servers.*.scope.agentId", Id),
+    ("providers.mcp.servers.*.scope.kind", Label),
+    ("providers.mcp.servers.*.transport.cwd", Program),
+    ("providers.mcp.servers.*.transport.fromHost.*", Id),
+    ("providers.mcp.servers.*.trust", Label),
     ("providers.openaiVoice.billing_path", Label),
     ("providers.openaiVoice.kind", Label),
     ("providers.openaiVoice.region", Label),

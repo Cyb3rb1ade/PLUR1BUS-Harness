@@ -257,6 +257,28 @@ den aktuellen Cache nicht; nach erfolgreichem Austausch liegt der bisherige Cach
    der Befehl benötigt die aktuelle und die Ziel-Schema-Version als `--from` und `--to`. Die ersetzten Dateien
    bleiben im genannten `pre-restore`-Verzeichnis.
 
+### Freigaben gelten nur hier
+
+Ein Archiv ist nicht signiert. Was es über Freigaben sagt, zählt deshalb nicht; entscheidend ist, was in dem Home, in das
+du einspielst, schon erlaubt war, jetzt oder vor einem früheren Restore (`pre-restore-<id>/`).
+
+| Im Archiv | Nach dem Einspielen |
+|---|---|
+| Modul oder Kanal, hier schon erlaubt und derselbe Code | unverändert |
+| Modul oder Kanal, das mit dieser Version ausgeliefert wird | an, in der Fassung dieser Version |
+| jedes andere Modul, jeder andere Kanal aus einer Erweiterung | da, aber aus |
+| MCP-Server | Es bleiben die, die hier installiert sind. Fehlende installierst du neu; die Pakete liegen im Archiv |
+| Befehle und Vertrauen für selbst eingetragene MCP-Server (`providers.mcp.allowedCommands`, `trust`) | wie hier, nicht wie im Archiv |
+| Skills | unverändert; ihre Skripte brauchen weiterhin eine Freigabe |
+
+Eingebaute Kanäle wie Telegram gehören zum Harness und laufen weiter. Im selben Home mit demselben Stand ändert sich
+nichts. Sonst nennt `restore`, auch beim Probelauf, was aus ist, mit den Befehlen: `plur1bus plugin enable <name>`, für
+MCP-Server vorher `plur1bus plugin install '<home>/extensions/cache/<sha256>.p1x'`. Sieh dir jede Erweiterung an, bevor
+du sie einschaltest.
+
+Kann `extensions/state.json` hier nicht gelesen werden, gilt nichts als erlaubt; `restore` nennt den Grund und läuft
+durch. Angefangene Installationen aus einem Archiv werden nicht fortgesetzt.
+
 ### Auf einem anderen Rechner
 
 Der Secret-Store ist in keinem gewöhnlichen Archiv. `restore` nennt am Ende, was fehlt, mit dem Befehl dazu, auch beim

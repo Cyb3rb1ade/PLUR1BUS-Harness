@@ -4,6 +4,8 @@
 //! `module.watch`/`module.state` and `1staid check modules.state`, and stopped before the core. The core is
 //! `tests/fixtures/fake-core.mjs`; the module is the built fixture (`PLUR1BUS_FIXTURE_MODULE`, default
 //! `packages/module-fixture/dist`, built by `pnpm build`). Durations are scaled by 0.02 unless a test says otherwise.
+#[path = "common/archive.rs"]
+mod archive;
 mod common;
 
 use common::{assert_valid, client, start_with_core, wait_until, Supervisor};
@@ -1042,4 +1044,50 @@ fn a_spawned_module_reporting_another_name_is_fatal_manifest_invalid() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(child(&status(&mut c), "fixture").unwrap()["restarts"], 0);
     stop(&mut s, &mut c, 5000);
+}
+
+/// The real supervisor after a real restore: a module that is new in this home does not start before somebody switches
+/// it on, and in the home it comes from it runs on.
+#[test]
+fn a_restored_module_starts_only_where_it_was_allowed() {
+    let old = Home::new();
+    old.install("fixture", json!({}));
+    old.config(1000, json!({}));
+    let archive = old.home.join("../archive.tar.gz");
+    archive::of(&old.home, &["modules"], &archive);
+    let cli = |home: &Path, args: &[&str]| {
+        let out = Command::new(assert_cmd::cargo::cargo_bin("plur1bus"))
+            .arg("--home")
+            .arg(home)
+            .args(args)
+            .env("PLUR1BUS_ALLOW_TEST_INTERNALS", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let file = archive.to_str().unwrap();
+    let new = Home::new();
+    let told = cli(&new.home, &["backup", "restore", "--yes", file]);
+    assert!(told.contains("plur1bus plugin enable fixture"), "{told}");
+    let told = cli(&old.home, &["backup", "restore", "--yes", file]);
+    assert!(!told.contains("switched off"), "{told}");
+
+    for (home, runs) in [(&new, false), (&old, true)] {
+        let mut supervisor = home.start(&[]);
+        let mut c = client(&home.home);
+        let expected = if runs { "ready" } else { "stopped" };
+        wait_for(&mut c, "fixture", expected, |m| state(m) == expected);
+        if !runs {
+            wait_for(&mut c, "core", "ready", |m| state(m) == "ready");
+            let st = status(&mut c);
+            let fixture = child(&st, "fixture").unwrap();
+            assert_eq!(fixture["process"]["reason"], "disabled", "{st}");
+            assert!(home.log_index("fixture spawned", |_| true).is_none());
+            cli(&home.home, &["plugin", "enable", "fixture", "--yes"]);
+            wait_for(&mut c, "fixture", "ready", |m| state(m) == "ready");
+        }
+        stop(&mut supervisor, &mut c, 5000);
+    }
 }

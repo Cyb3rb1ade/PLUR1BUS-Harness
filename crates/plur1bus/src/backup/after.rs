@@ -169,6 +169,7 @@ pub fn notices(
         ));
     }
     let mut commands = settings(&report.redacted_config_keys);
+    commands.extend(super::approved::notices(&report.allowed, home));
     // It belongs before the first start, and the secrets after it.
     let elsewhere = elsewhere(report, home);
     let some = !commands.is_empty() || !elsewhere.is_empty();

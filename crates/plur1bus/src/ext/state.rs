@@ -150,7 +150,7 @@ fn validator() -> &'static jsonschema::Validator {
 /// Reads `state.json`. A missing file is the empty state. A file written by a newer harness is refused before its
 /// content is looked at (an old binary must never rewrite a newer file); anything the schema rejects is an error that
 /// names the file and every violation.
-pub(super) fn read_metadata(p: &ExtPaths) -> Result<ExtState, String> {
+pub(crate) fn read_metadata(p: &ExtPaths) -> Result<ExtState, String> {
     let text = match std::fs::read_to_string(&p.state) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ExtState::default()),

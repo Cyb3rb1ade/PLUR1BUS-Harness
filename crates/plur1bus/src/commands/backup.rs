@@ -289,7 +289,10 @@ fn restore_cmd(
             layout,
             "backup.restore",
             file,
-            json!({ "units": r.units.len(), "preRestore": r.pre_restore }),
+            json!({
+                "units": r.units.len(), "preRestore": r.pre_restore,
+                "switchedOff": r.allowed.off.iter().map(|it| &it.name).collect::<Vec<_>>(),
+            }),
         );
     }
     for w in &r.retention_warnings {

@@ -220,6 +220,12 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   as `data/ext` and `mcp`. `uninstall --purge` names it before it deletes, and stops with the new reason `media-not-saved`
   if media could not be read. Too little room is refused with `insufficient-disk` before anything large is written.
 
+- **What an archive allows does not count in another home.** Modules and channels of extensions come back from `backup restore`
+  switched off unless this home allowed the same code before; those that ship with the harness stay on. MCP servers are those of
+  this home, and so is what servers entered by hand may start. The restore names each with the command to switch it on or to
+  install it from the package in the archive. In the same home nothing changes. `plugin install` of a package whose folder is gone
+  now installs it again; before, it said that all was well.
+
 - **A restored home starts, and the restore says what is still to do.** `backup create` replaced the ids of chats and people in
   `channels.telegram.allowlist`, `userAllowlist` and `engine.security` as if they were secrets, and nothing started with the
   placeholders. They now stay in the archive, those of other people too. From older archives `backup restore` takes the
