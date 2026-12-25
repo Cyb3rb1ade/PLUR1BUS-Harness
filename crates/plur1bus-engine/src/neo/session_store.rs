@@ -95,6 +95,9 @@ impl SessionStore {
         } else {
             self.root_id.peek(&self.root, &NeoFiles)?
         };
+        if root_id.is_some() {
+            self.root_id.stays(&workspace)?;
+        }
         let proof = Ownership::of(&ctx, &workspace, &self.root, root_id.as_deref())?;
         Ok(Binding {
             workspace,

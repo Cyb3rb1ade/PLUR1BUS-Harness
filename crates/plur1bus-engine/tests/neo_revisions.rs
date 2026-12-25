@@ -7,6 +7,9 @@ mod curation_writer;
 #[path = "support/neo_revision_edges.rs"]
 mod edges;
 #[cfg(feature = "testkit")]
+#[path = "support/neo_former.rs"]
+mod former;
+#[cfg(feature = "testkit")]
 #[path = "support/neo_revision_startup.rs"]
 mod startup;
 #[path = "recall_support.rs"]

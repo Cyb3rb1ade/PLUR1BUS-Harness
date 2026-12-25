@@ -255,14 +255,13 @@ fn a_restored_root_finishes_the_revision_that_was_cut_off() {
         let f = prepared();
         let state = f.directory.join("native-revision-state.json");
         if before {
-            let mut value: serde_json::Value =
-                serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
-            let own = value["ownership"].clone();
-            value["ownership"] = json!({"version":1,"agentId":own["agentId"],
-                "ownerUserId":own["ownerUserId"],"workspaceIdentity":own["workspaceIdentity"],
-                "workspaceDirectory":f.workspace,"neoRoot":f._root.path().join("neo"),
-                "workspaceFileIdentity":"1:2","neoRootFileIdentity":"1:3"});
-            fs::write(&state, value.to_string()).unwrap();
+            let (workspace, neo) = (&f.workspace, f._root.path().join("neo"));
+            let (file, _) = former::former_file(
+                &fs::read_to_string(&state).unwrap(),
+                workspace.to_str().unwrap(),
+                neo.to_str().unwrap(),
+            );
+            fs::write(&state, file).unwrap();
             fs::remove_file(f._root.path().join("neo/root-id.json")).unwrap();
         }
         restored(&f);

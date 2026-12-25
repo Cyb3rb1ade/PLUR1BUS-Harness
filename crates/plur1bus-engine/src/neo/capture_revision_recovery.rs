@@ -3,6 +3,7 @@ use super::*;
 use crate::neo::{
     caller,
     derived_fields::{bool_field, field},
+    ownership::marked,
     revision_io, revision_plan,
 };
 
@@ -50,6 +51,12 @@ impl CaptureJournal {
             }
             if bool_field(&state, "complete")? {
                 continue;
+            }
+            let mut state = state;
+            if !marked(field(&state, "ownership")?) {
+                // From before the root had an ID: it is taken over with the root, once.
+                self.adopt_files()?;
+                state = revision_io::state(&dir, cancel)?.ok_or(StoreError::Corrupt)?;
             }
             transaction::guard_automatic_pending(&dir, cancel)?;
             if callers.len() == 512 {

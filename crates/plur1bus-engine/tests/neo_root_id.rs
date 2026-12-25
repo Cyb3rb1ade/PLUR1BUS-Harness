@@ -29,7 +29,7 @@ mod fixtures;
 use fixtures::*;
 #[path = "support/neo_former.rs"]
 mod former;
-use former::former_ownership;
+use former::{former_file, former_ownership};
 
 const KINDS: [&str; 4] = [
     "native-capture-pending-",
@@ -73,15 +73,9 @@ fn native_files(directory: &Path) -> Vec<(String, &'static str)> {
 fn as_before(f: &Fixture, workspace: &str, neo: &str) {
     for (name, kind) in native_files(&f.directory) {
         let path = f.directory.join(&name);
-        let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        let (ownership, digest) = former_ownership(&value["ownership"], workspace, neo);
-        value["ownership"] = ownership;
+        let (file, digest) = former_file(&fs::read_to_string(&path).unwrap(), workspace, neo);
         fs::remove_file(&path).unwrap();
-        fs::write(
-            f.directory.join(format!("{kind}{digest}.json")),
-            value.to_string(),
-        )
-        .unwrap();
+        fs::write(f.directory.join(format!("{kind}{digest}.json")), file).unwrap();
     }
     fs::remove_file(id_file(f)).unwrap();
 }

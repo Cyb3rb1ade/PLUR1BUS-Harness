@@ -120,7 +120,7 @@ impl World {
 
 #[test]
 fn a_restored_store_records_and_embeds_on() {
-    for (marker, before) in [("Elsbeerspeicher", false), ("Berberitzenspeicher", true)] {
+    for (marker, before) in [("Elsbeerspeicher", false), ("Schlehdornspeicher", true)] {
         let mut world = world(marker, false);
         world.hears("run-0");
         let embedded = vectors(world.root());

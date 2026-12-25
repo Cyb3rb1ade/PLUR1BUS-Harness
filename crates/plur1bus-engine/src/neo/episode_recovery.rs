@@ -92,6 +92,8 @@ impl EpisodeStore {
     /// This does not replay the independent Lance capture WAL or invent episodes.
     pub fn recover_pending(&self, cancel: &Cancel) -> Result<RecoveryReport, EngineError> {
         let bounds = Bounds::new(cancel.clone());
+        // A refusal is reported, and the plans wait.
+        let _ = self.journal.adopt_files();
         let inventory = self.journal.recovery_plans(cancel)?;
         let mut report = RecoveryReport {
             bindings: inventory.plans.len(),

@@ -201,6 +201,7 @@ impl CaptureJournal {
         workspace.assert_unchanged()?;
         // Only now, for a caller who may write: the root may get its ID here.
         let root_id = self.root_id.settle(&self.root, &NeoFiles)?;
+        self.root_id.stays(&workspace)?;
         let proof = Ownership::of(&ctx, &workspace, &self.root, Some(&root_id))?;
         Ok(Binding {
             layout: Layout::for_key(&ctx.workspace_key),
@@ -653,9 +654,14 @@ impl CaptureJournal {
             error => error,
         })
     }
-    /// Give a root with files from before it had an ID one; a root without such files is left
-    /// as it is.
+    /// Give the root its ID, and its files from before that. Done when the engine starts, so no
+    /// capture waits for the syncs.
     pub(in crate::neo) fn settle_root(&self) -> Result<(), EngineError> {
+        self.root.assert_unchanged()?;
+        self.root_id.settle(&self.root, &NeoFiles).map(drop)
+    }
+    /// Only the second half of [`Self::settle_root`]: a root without files stays as it is.
+    pub(in crate::neo) fn adopt_files(&self) -> Result<(), EngineError> {
         self.root.assert_unchanged()?;
         self.root_id.peek(&self.root, &NeoFiles).map(drop)
     }

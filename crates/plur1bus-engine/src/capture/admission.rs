@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Open records per owner scope (agent and owner); other owners never count (RE-D159).
@@ -141,7 +141,7 @@ struct Proof {
 }
 /// The directories an admission holds on to while its process lives. They are not part of
 /// what a restart, or a copy of the store, has to find again.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Place {
     workspace: Option<(PathBuf, (u64, u64))>,
     root: (u64, u64),
@@ -245,6 +245,9 @@ pub(super) struct Admissions {
     policy: Arc<dyn CapturePolicy>,
     config: String,
     space: String,
+    /// Where the records of this process were begun, by scope and name: within the process a
+    /// directory that was replaced is another one.
+    places: Mutex<BTreeMap<(String, String), Place>>,
 }
 pub(super) struct Admission<'a> {
     owner: &'a Admissions,
@@ -319,6 +322,7 @@ impl Admissions {
             // under the earlier whole-configuration digest is closed once.
             config: semantic_digest(config)?,
             space,
+            places: Mutex::default(),
         })
     }
     /// The caller's identity, without the workspace policy.
@@ -406,6 +410,24 @@ impl Admissions {
             scope_of(&record.proof.agent, &record.proof.owner)?,
             record_file(&record.proof.agent, &record.key)?,
         ))
+    }
+    /// Note where a record is begun. One that is retained has to be begun where this process
+    /// began it.
+    fn begun(&self, scope: &str, name: &str, place: &Place, fresh: bool) -> Result<(), StoreError> {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (scope.to_owned(), name.to_owned());
+        if !fresh && places.get(&key).is_some_and(|before| before != place) {
+            return Err(StoreError::Corrupt);
+        }
+        places.insert(key, place.clone());
+        Ok(())
+    }
+    /// The record is gone.
+    fn ended(&self, record: &Record) {
+        if let Ok(key) = Self::place(record) {
+            let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+            places.remove(&key);
+        }
     }
     /// The admission root, if it exists.
     fn root(&self) -> Result<Option<TrustedDirectory>, EngineError> {
@@ -538,6 +560,7 @@ impl Admissions {
         let directory = root.create_child(&scope)?;
         let previous = read(&directory, &name, cancel)?;
         let fresh = previous.is_none();
+        self.begun(&scope, &name, &place, fresh)?;
         let record = previous.unwrap_or(expected.clone());
         if record.proof != expected.proof
             || record.config != expected.config
@@ -791,7 +814,9 @@ impl Admissions {
         self.with_record(record, cancel, |dir, name, current| match current {
             Some(_) => Ok(dir.remove_file(name)?),
             None => Ok(()),
-        })
+        })?;
+        self.ended(record);
+        Ok(())
     }
     /// Take back an attempt counted for an attempt that maintenance prevented.
     pub fn revert_attempt(&self, record: &Record, cancel: &Cancel) -> Result<(), EngineError> {
@@ -1054,6 +1079,7 @@ impl Admission<'_> {
             }) => {}
             Err(error) => return Err(error.into()),
         }
+        self.owner.ended(&self.record);
         self.closed.set(true);
         Ok(())
     }

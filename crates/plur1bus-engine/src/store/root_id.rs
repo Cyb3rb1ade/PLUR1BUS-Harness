@@ -16,8 +16,10 @@ use super::{
 use crate::contract::{Cancel, EngineError, StoreError};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     io::Read,
-    sync::{Arc, OnceLock},
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -79,17 +81,40 @@ fn refuse(reason: &'static str) -> EngineError {
     }
 }
 
-/// The ID of one root, read once per opened root.
+/// The device and inode of a directory, by its path.
+type Seen = BTreeMap<PathBuf, (u64, u64)>;
+/// The ID of one root, read once per opened root, and what its store saw since it was opened.
 #[derive(Clone, Default)]
-pub(crate) struct RootId(Arc<OnceLock<String>>);
+pub(crate) struct RootId {
+    id: Arc<OnceLock<String>>,
+    workspaces: Arc<Mutex<Seen>>,
+}
 impl RootId {
+    /// Refuse a workspace that was replaced under the running store. Across a restart the
+    /// directory may be another one; within one process nobody restored it for this store.
+    pub(crate) fn stays(&self, workspace: &TrustedDirectory) -> Result<(), StoreError> {
+        let identity = workspace.identity_parts();
+        let mut seen = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(before) = seen.get(workspace.path()) {
+            return if *before == identity {
+                Ok(())
+            } else {
+                Err(StoreError::Corrupt)
+            };
+        }
+        seen.insert(workspace.path().to_owned(), identity);
+        Ok(())
+    }
     /// The ID; the root gets one if it has none yet.
     pub(crate) fn settle(
         &self,
         root: &TrustedDirectory,
         files: &dyn Files,
     ) -> Result<String, EngineError> {
-        if let Some(id) = self.0.get() {
+        if let Some(id) = self.id.get() {
             return Ok(id.clone());
         }
         let id = match read(root)? {
@@ -97,7 +122,7 @@ impl RootId {
             // Whole syncs, also inside a capture: no file may name an ID that a crash takes back.
             _ => durability::undeferred(|| settle(root, files))?,
         };
-        Ok(self.0.get_or_init(|| id.to_string()).clone())
+        Ok(self.id.get_or_init(|| id.to_string()).clone())
     }
     /// For a reader that creates nothing: `None` while no file under the root names one.
     pub(crate) fn peek(
@@ -105,7 +130,8 @@ impl RootId {
         root: &TrustedDirectory,
         files: &dyn Files,
     ) -> Result<Option<String>, EngineError> {
-        if self.0.get().is_none() && read(root)?.is_none() && files.holds(root)? == Holds::Nothing {
+        if self.id.get().is_none() && read(root)?.is_none() && files.holds(root)? == Holds::Nothing
+        {
             return Ok(None);
         }
         self.settle(root, files).map(Some)

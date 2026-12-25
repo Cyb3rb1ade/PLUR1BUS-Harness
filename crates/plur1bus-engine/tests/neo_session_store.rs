@@ -500,18 +500,22 @@ fn replacing_a_workspace_at_the_same_path_keeps_the_checkpoint_of_its_key() {
         let p = principal("alpha", "one", &workspace);
         let store = SessionStore::open(root.path(), host.clone()).unwrap();
         advance(&store, &p, 0, 12).unwrap();
-        (workspace, state_file(&directory(root.path(), &p, &host)), p)
+        let state = state_file(&directory(root.path(), &p, &host));
+        (workspace, state, p, store)
     });
-    let (workspace, state, p) = first;
+    let (workspace, state, p, running) = first;
     host.set_workspace("alpha", workspace.clone());
     fs::rename(&workspace, root.path().join("old-workspace")).unwrap();
     fs::create_dir(&workspace).unwrap();
-    let store = SessionStore::open(root.path(), host.clone()).unwrap();
     let count = |store: &SessionStore| {
         store
             .read(&p, &agent(), &key, &Cancel::never())
             .map(|watermark| watermark.count)
     };
+    // Under a running store it is refused as ever.
+    assert!(count(&running).is_err());
+    assert!(advance(&running, &p, 0, 2).is_err());
+    let store = SessionStore::open(root.path(), host.clone()).unwrap();
     assert_eq!(count(&store).unwrap(), 12.);
     assert!(advance(&store, &p, 12, 14).unwrap().applied);
     assert_eq!(count(&store).unwrap(), 14.);

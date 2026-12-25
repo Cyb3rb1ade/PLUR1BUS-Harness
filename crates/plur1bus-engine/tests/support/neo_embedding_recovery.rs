@@ -1,5 +1,9 @@
 //! Prepared publications preserve original caller grants and exact old/new file states.
 use super::*;
+use plur1bus_engine::text::{
+    js::JsString,
+    json::{parse_json, write_json, TolerantJsonValue as Json},
+};
 pub(super) struct Interrupt {
     pub directory: PathBuf,
     pub stop: AtomicBool,
@@ -238,6 +242,48 @@ fn another_principal_cannot_append_behind_an_unfinished_shared_vector_prefix() {
     assert_eq!(fs::read(f.directory.join("vectors.0.f32")).unwrap(), vector);
 }
 
+/// The value at `path`.
+fn at<'a>(value: &'a mut Json, path: &[&str]) -> &'a mut Json {
+    path.iter().fold(value, |value, key| match value {
+        Json::Object(fields) => {
+            let key = JsString::from(*key);
+            &mut fields.iter_mut().find(|(name, _)| *name == key).unwrap().1
+        }
+        _ => panic!("{key}"),
+    })
+}
+/// `plan` from before the root had an ID, for the directories `/a` or `/b`.
+fn earlier_plan(plan: &str, dir: &str, stale: bool) -> (String, String) {
+    let (file, digest) = former::former_file(plan, dir, dir);
+    let mut file = parse_json(&file).unwrap();
+    let ownership = at(&mut file, &["ownership"]).clone();
+    let Json::Object(space) = at(&mut file, &["plan", "vectors", "space"]) else {
+        panic!("a plan without a vector space");
+    };
+    let before = space.len();
+    space.retain(|(name, _)| *name != JsString::from("neoRootId"));
+    assert_eq!(space.len(), before - 1);
+    let Json::Object(own) = ownership else {
+        panic!("a plan without an owner");
+    };
+    let paths = [
+        "workspaceDirectory",
+        "neoRoot",
+        "workspaceFileIdentity",
+        "neoRootFileIdentity",
+    ]
+    .map(JsString::from);
+    space.extend(own.into_iter().filter(|(name, _)| paths.contains(name)));
+    *at(&mut file, &["plan", "vectors", "space", "version"]) = Json::Number("1".into());
+    if stale {
+        // Made for a vector file that went on since.
+        let after = at(&mut file, &["plan", "vectors", "manifest"]).clone();
+        *at(&mut file, &["plan", "vectors", "oldManifest"]) = after;
+        *at(&mut file, &["plan", "vectors", "manifest", "entries"]) = Json::Object(Vec::new());
+    }
+    (write_json(&file), digest)
+}
+
 /// Two plans from before the root had an ID, of one owner at two paths. One that fits the vector
 /// file goes on without asking the provider again. What no plan covers is still in the queue.
 #[test]
@@ -246,40 +292,19 @@ fn nothing_is_left_unembedded_when_several_open_plans_meet() {
         let (f, policy, _) = prepare("prepared");
         policy.stop.store(false, Ordering::SeqCst);
         let path = native_file(&f.directory, "native-embedding-pending-");
-        let plan: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let plan = fs::read_to_string(&path).unwrap();
         fs::remove_file(path).unwrap();
-        for (at, stale) in [("/a", !fits), ("/b", true)] {
-            let mut plan = plan.clone();
-            let (ownership, digest) = former::former_ownership(&plan["ownership"], at, at);
-            let mut space = plan["plan"]["vectors"]["space"].clone();
-            space.as_object_mut().unwrap().remove("neoRootId").unwrap();
-            space["version"] = json!(1);
-            for key in [
-                "workspaceDirectory",
-                "neoRoot",
-                "workspaceFileIdentity",
-                "neoRootFileIdentity",
-            ] {
-                space[key] = ownership[key].clone();
-            }
-            plan["ownership"] = ownership;
-            plan["plan"]["vectors"]["space"] = space;
-            if stale {
-                // Made for a vector file that went on since.
-                let after = plan["plan"]["vectors"]["manifest"].clone();
-                plan["plan"]["vectors"]["oldManifest"] = after.clone();
-                plan["plan"]["vectors"]["manifest"]["entries"] = json!({});
-            }
+        for (dir, stale) in [("/a", !fits), ("/b", true)] {
+            let (plan, digest) = earlier_plan(&plan, dir, stale);
             let file = format!("native-embedding-pending-{digest}.json");
-            fs::write(f.directory.join(file), plan.to_string()).unwrap();
+            fs::write(f.directory.join(file), plan).unwrap();
         }
         let checkpoint = native_file(&f.directory, "native-hook-state-");
-        let mut state: Value = serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
-        let (ownership, digest) = former::former_ownership(&state["ownership"], "/a", "/a");
-        state["ownership"] = ownership;
+        let state = fs::read_to_string(&checkpoint).unwrap();
+        let (state, digest) = former::former_file(&state, "/a", "/a");
         fs::remove_file(checkpoint).unwrap();
         let file = format!("native-hook-state-{digest}.json");
-        fs::write(f.directory.join(file), state.to_string()).unwrap();
+        fs::write(f.directory.join(file), state).unwrap();
         fs::remove_file(native_file(&f.directory, "native-capture-pending-")).unwrap();
         fs::remove_file(native_file(&f.directory, "native-episode-pending-")).unwrap();
         fs::remove_file(f.root.path().join("root-id.json")).unwrap();
