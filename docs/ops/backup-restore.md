@@ -269,12 +269,15 @@ du einspielst, schon erlaubt war, jetzt oder vor einem früheren Restore (`pre-r
 | jedes andere Modul, jeder andere Kanal aus einer Erweiterung | da, aber aus |
 | MCP-Server | Es bleiben die, die hier installiert sind. Fehlende installierst du neu; die Pakete liegen im Archiv |
 | Befehle und Vertrauen für selbst eingetragene MCP-Server (`providers.mcp.allowedCommands`, `trust`) | wie hier, nicht wie im Archiv |
+| Selbst eingetragener MCP-Server mit einem Programm (`stdio`), hier unter demselben Namen mit demselben Programm bekannt | Er startet, was er hier startet: Argumente, Umgebung und Ordner sind die von hier |
+| dasselbe, hier nicht bekannt | Ist das Programm hier nicht erlaubt, bleibt der Eintrag stehen und startet nicht. Ist es erlaubt oder ein Pfad, kommt der Eintrag nicht mit |
+| Andere Einstellungen, die ein Programm nennen: `auth.openai.federated`, `providers.openaiVoice.federated`, `media.adapters.coreml.binary`, `containers.image` | wie hier, als Ganzes; hier nicht gesetzt: nicht übernommen |
 | Skills | unverändert; ihre Skripte brauchen weiterhin eine Freigabe |
 
 Eingebaute Kanäle wie Telegram gehören zum Harness und laufen weiter. Im selben Home mit demselben Stand ändert sich
 nichts. Sonst nennt `restore`, auch beim Probelauf, was aus ist, mit den Befehlen: `plur1bus plugin enable <name>`, für
 MCP-Server vorher `plur1bus plugin install '<home>/extensions/cache/<sha256>.p1x'`. Sieh dir jede Erweiterung an, bevor
-du sie einschaltest.
+du sie einschaltest. Was aus der Konfiguration nicht mitkommt, steht ebenfalls da, mit Namen und Grund.
 
 Kann `extensions/state.json` hier nicht gelesen werden, gilt nichts als erlaubt; `restore` nennt den Grund und läuft
 durch. Angefangene Installationen aus einem Archiv werden nicht fortgesetzt.

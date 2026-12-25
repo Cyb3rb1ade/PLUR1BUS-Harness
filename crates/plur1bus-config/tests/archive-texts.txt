@@ -58,7 +58,7 @@ agents.*.persona stays
 agents.*.skills.blocked.* stays
 agents.*.skills.pinned.* stays
 auth.openai.federated.args.* secret
-auth.openai.federated.command stays
+auth.openai.federated.command program
 auth.openai.federated.environment.* secret
 auth.openai.federated.file name
 channels.buzz.privateKeySecret name
@@ -108,7 +108,7 @@ channels.telegram.webhook.url address
 collaboration.teams.closedPaths.* stays
 collaboration.teams.deployBranches.* stays
 containers.bindAddress stays
-containers.image stays
+containers.image program
 containers.stateVolume stays
 core.webHandoffBaseUrl address
 decision.classProfiles.frontier stays
@@ -137,7 +137,7 @@ import.ssh.connections.*.user stays
 logs.otlp.endpoint address
 logs.otlp.headers.* secret
 mcp.servers.*.agents.* name
-media.adapters.coreml.binary stays
+media.adapters.coreml.binary program
 media.adapters.coreml.model stays
 media.adapters.coreml.modelsDir stays
 media.adapters.coreml.scheduler stays
@@ -238,7 +238,7 @@ providers.*.wireFormat stays
 providers.mcp.servers.*.authSecret name
 providers.mcp.servers.*.name stays
 providers.mcp.servers.*.transport.args.* secret
-providers.mcp.servers.*.transport.command stays
+providers.mcp.servers.*.transport.command program
 providers.mcp.servers.*.transport.env.* secret
 providers.mcp.servers.*.transport.headers.* secret
 providers.mcp.servers.*.transport.type stays

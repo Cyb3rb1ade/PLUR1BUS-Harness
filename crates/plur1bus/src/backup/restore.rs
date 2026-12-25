@@ -490,7 +490,7 @@ pub fn restore(
     if opts.dry_run {
         let incoming = Incoming::listed(&manifest, extensions.as_deref(), archived);
         report.allowed = approved::decide(layout, incoming).report;
-        approved::settle_commands(
+        approved::settle_keys(
             layout,
             &mut report.redacted_config_keys,
             &mut report.allowed,
@@ -576,7 +576,7 @@ pub fn restore(
     report.redacted_config_keys.extend(opened);
     report.redacted_config_keys.sort_unstable();
     report.redacted_config_keys.dedup();
-    approved::settle_commands(layout, &mut report.redacted_config_keys, &mut allowed);
+    approved::settle_keys(layout, &mut report.redacted_config_keys, &mut allowed);
     report.allowed = allowed;
     report.approvals = super::after::has_approvals(home);
     report.pre_restore = pre.exists().then(|| pre.display().to_string());

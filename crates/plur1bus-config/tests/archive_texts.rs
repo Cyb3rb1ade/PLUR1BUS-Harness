@@ -293,6 +293,10 @@ fn at<'a>(config: &'a Value, steps: &[String]) -> Option<&'a Value> {
         })
 }
 
+fn is_program(path: &str) -> bool {
+    cfg::PROGRAMS.iter().any(|(program, _)| *program == path)
+}
+
 /// What becomes of a text at this place.
 fn decision(text: &Text) -> &'static str {
     let left = |value: &str| {
@@ -310,6 +314,9 @@ fn decision(text: &Text) -> &'static str {
     }
     let key = key();
     if left(&key).as_deref() == Some(&key) {
+        if is_program(&text.path) {
+            return "program";
+        }
         "stays"
     } else {
         "name"
@@ -323,6 +330,8 @@ fn decision(text: &Text) -> &'static str {
 /// - `name`: the name of a secret, or an id. It stays unless it looks like a pasted key.
 /// - `address`: a URL. It stays without what logs in.
 /// - `secret`: a placeholder stands there. The schema has to say so with `x-sensitive`.
+/// - `program`: the harness starts what it names: a program, a script, a library, an image. It stays in the archive, but
+///   a restore does not take it over from there. `PROGRAMS` has to name it.
 #[test]
 fn somebody_has_decided_about_every_text() {
     let decided: BTreeMap<_, _> = include_str!("archive-texts.txt")
@@ -366,6 +375,7 @@ const OPEN: &[(&str, &[&str])] = &[
         &[
             "= billingPath",
             "= defaultModel",
+            "- federated.command",
             "= models.*",
             "= strategy",
             "- anything",
@@ -391,6 +401,27 @@ const OPEN: &[(&str, &[&str])] = &[
     ("providers.media.adapters.*", &[]),
     ("voice.local.catalogOverride", &["= vad", "- anything"]),
 ];
+
+/// A program is marked in the list of texts, or it is one of the members above.
+#[test]
+fn every_program_is_on_one_of_the_lists() {
+    let texts = include_str!("archive-texts.txt");
+    let same = |place: String, program: &str| {
+        let (place, program): (Vec<_>, Vec<_>) =
+            (place.split('.').collect(), program.split('.').collect());
+        let mut both = place.iter().zip(&program);
+        place.len() == program.len() && both.all(|(one, other)| *one == "*" || one == other)
+    };
+    for (program, setting) in cfg::PROGRAMS {
+        let marked = texts.lines().any(|it| it == format!("{program} program"));
+        let member = OPEN.iter().any(|(place, members)| {
+            let mut members = members.iter();
+            members.any(|member| same(format!("{place}.{}", &member[2..]), program))
+        });
+        assert!(marked || member, "{program}");
+        assert!(program.starts_with(setting), "{program}");
+    }
+}
 
 /// The objects that may have members the schema does not describe. Those it calls public stay as they are.
 fn open_places() -> Vec<String> {

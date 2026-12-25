@@ -42,6 +42,35 @@ pub const KEPT_BESIDE: &[(&str, Shape)] = &[
     ("providers.openaiVoice.secretRef", SecretName),
 ];
 
+/// The settings that name a program, a script or an image to start, and the setting each of them belongs to. A restore
+/// takes none of them from an archive: that setting counts as it is in the home, as a whole, because the arguments and
+/// the environment decide as much as the program. Marked `program` in `tests/archive-texts.txt`.
+pub const PROGRAMS: &[(&str, &str)] = &[
+    ("auth.openai.federated.command", "auth.openai.federated"),
+    ("containers.image", "containers.image"),
+    (
+        "media.adapters.coreml.binary",
+        "media.adapters.coreml.binary",
+    ),
+    (
+        "providers.mcp.allowedCommands.*",
+        "providers.mcp.allowedCommands",
+    ),
+    (
+        "providers.mcp.inlineCodeCommands.*",
+        "providers.mcp.inlineCodeCommands",
+    ),
+    (
+        "providers.mcp.servers.*.transport.command",
+        "providers.mcp.servers",
+    ),
+    // The schema does not describe this member.
+    (
+        "providers.openaiVoice.federated.command",
+        "providers.openaiVoice.federated",
+    ),
+];
+
 /// The voice catalog of a person. It stays whole, or goes whole if one of its texts looks like a secret: the core does
 /// not start with half of one.
 const CATALOG: &str = "voice.local.catalogOverride";

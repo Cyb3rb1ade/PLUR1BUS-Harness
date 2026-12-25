@@ -4,7 +4,9 @@
 //! about permissions counts for nothing here. The rule is in [`Place::allows`] and nowhere else: a module or channel
 //! runs after a restore as before if this home let exactly this code run, now or before an earlier restore, or if it
 //! ships with this version. Everything else comes back switched off. The code of MCP servers is in no archive, so their
-//! records are always those of this home. Skills are texts, and their scripts have their own approval.
+//! records are always those of this home. Skills are texts, and their scripts have their own approval. What the
+//! configuration of an archive wants to start counts only as far as this home has it too ([`servers_by_hand`],
+//! [`programs`]).
 //!
 //! The same decision is made from the archive alone (`--dry-run`) and from the unpacked files, right before the swap.
 use super::manifest::{Kind, Manifest, Unit};
@@ -245,8 +247,25 @@ pub struct Report {
     pub untrusted: Vec<String>,
     /// Commands the archive allows and this home does not. `None` stands for one the archive does not have.
     pub commands: Vec<(&'static str, Vec<Option<String>>)>,
+    /// Settings that name a program, which this home does not have: they did not come back. With the program.
+    pub programs: Vec<(&'static str, Option<String>)>,
+    /// MCP servers entered by hand that did not come back, because what they start could run here.
+    pub unknown: Vec<String>,
+    /// Settings that are now as they were here, or gone. What the archive did not have of them is of no interest.
+    settled: Vec<&'static str>,
+    /// What became of the MCP servers entered by hand, in the order of the archive.
+    by_hand: Vec<ByHand>,
     /// Why nothing counted as allowed.
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ByHand {
+    /// As in the archive, apart from the trust.
+    Theirs,
+    /// It starts what it starts here.
+    Ours,
+    Gone,
 }
 
 /// What becomes of the unpacked files.
@@ -449,6 +468,7 @@ pub fn decide(layout: &Layout, incoming: Incoming) -> Decision {
             }
         }
         servers_by_hand(after, here.config.as_ref(), &mut report);
+        programs(after, here.config.as_ref(), &mut report);
     }
 
     if !report.off.is_empty() || !report.missing.is_empty() || !report.left_out.is_empty() {
@@ -501,7 +521,23 @@ fn servers_by_hand(config: &mut Value, here: Option<&Value>, report: &mut Report
     let known = here.and_then(|here| here.pointer("/providers/mcp/servers"));
     let known = known.and_then(Value::as_array).cloned().unwrap_or_default();
     let servers = config.pointer_mut("/providers/mcp/servers");
-    for server in servers.and_then(Value::as_array_mut).into_iter().flatten() {
+    let Some(servers) = servers.and_then(Value::as_array_mut) else {
+        return;
+    };
+    let allowed = commands_in(here, COMMAND_LISTS[0]);
+    servers.retain_mut(|server| {
+        let fate = what_it_starts(server, &known, &allowed);
+        report.by_hand.push(fate);
+        if fate == ByHand::Gone {
+            let name = server["name"].as_str().unwrap_or_default();
+            report.unknown.push(name.to_owned());
+        }
+        fate != ByHand::Gone
+    });
+    if report.by_hand.iter().all(|fate| *fate == ByHand::Theirs) {
+        report.by_hand.clear();
+    }
+    for server in servers {
         if !matches!(server.get("trust"), None | Some(Value::Null))
             && server["trust"] != "untrusted"
         {
@@ -517,6 +553,75 @@ fn servers_by_hand(config: &mut Value, here: Option<&Value>, report: &mut Report
     }
 }
 
+/// An allowed command is a program and says nothing about its arguments, its environment or its folder. So a server of
+/// the archive starts what the same server starts here, name and program. One that is not known here stays only if the
+/// core refuses its program: a plain name that this home does not allow. Paths it does allow by itself, as soon as an
+/// extension needs them.
+fn what_it_starts(server: &mut Value, known: &[Value], allowed: &[String]) -> ByHand {
+    if server["transport"]["type"] == "http" {
+        return ByHand::Theirs;
+    }
+    let command = server["transport"]["command"].as_str();
+    let mut same: Vec<_> = known
+        .iter()
+        .filter(|here| {
+            here["transport"]["type"] == "stdio"
+                && here["name"] == server["name"]
+                && command.is_some()
+                && here["transport"]["command"].as_str() == command
+        })
+        .collect();
+    // The same name can be there once for all agents and once for one of them.
+    same.sort_by_key(|here| here["scope"] != server["scope"]);
+    if let Some(here) = same.first() {
+        if server["transport"] == here["transport"] {
+            return ByHand::Theirs;
+        }
+        server["transport"] = here["transport"].clone();
+        return ByHand::Ours;
+    }
+    let refused = command.is_some_and(|command| {
+        !command.contains(['/', '\\', ':']) && !allowed.iter().any(|it| it == command)
+    });
+    if refused {
+        ByHand::Theirs
+    } else {
+        ByHand::Gone
+    }
+}
+
+/// Other settings that name a program. Each counts as it is here, whole, or not at all.
+fn programs(config: &mut Value, here: Option<&Value>, report: &mut Report) {
+    for (program, setting) in plur1bus_config::PROGRAMS {
+        if setting.starts_with("providers.mcp.") {
+            continue;
+        }
+        let pointer = |key: &str| format!("/{}", key.replace('.', "/"));
+        let named = match config.pointer(&pointer(program)) {
+            None | Some(Value::Null) => continue,
+            Some(named) => named.as_str().map(str::to_owned),
+        };
+        let ours = here.and_then(|here| here.pointer(&pointer(setting)));
+        let ours = ours.filter(|ours| !ours.is_null() && **ours != json!({}));
+        if ours.is_some() && ours == config.pointer(&pointer(setting)) {
+            continue;
+        }
+        report.settled.push(setting);
+        let names: Vec<_> = setting.split('.').collect();
+        if let Some(ours) = ours {
+            put(config, &names, ours.clone());
+            continue;
+        }
+        if let Some((last, above)) = names.split_last() {
+            let above: String = above.iter().map(|name| format!("/{name}")).collect();
+            let above = config.pointer_mut(&above).and_then(Value::as_object_mut);
+            above.map(|above| above.remove(*last));
+        }
+        let named = named.filter(|it| it != plur1bus_config::BACKUP_PLACEHOLDER);
+        report.programs.push((setting, named));
+    }
+}
+
 /// The same program or address under the same name, and as much trusted. An archive does not have the passwords.
 fn same_server(here: &Value, archived: &Value) -> bool {
     let address = |server: &Value| {
@@ -529,9 +634,41 @@ fn same_server(here: &Value, archived: &Value) -> bool {
         && address(here) == address(archived)
 }
 
-/// Commands that an archive does not have are no secrets to enter again. Takes them off `keys` and says so in `report`,
-/// unless this home has its own.
-pub fn settle_commands(layout: &Layout, keys: &mut Vec<String>, report: &mut Report) {
+/// `keys` are the settings of which the archive has no text. Commands are no secrets to enter again: takes them off and
+/// says so in `report`, unless this home has its own. Takes off as well what is as it was here, or gone, and gives the
+/// servers behind one that is gone their new place.
+pub fn settle_keys(layout: &Layout, keys: &mut Vec<String>, report: &mut Report) {
+    keys.retain(|key| {
+        let mut settled = report.settled.iter();
+        !settled.any(|setting| {
+            let below = key.strip_prefix(setting);
+            below.is_some_and(|below| below.is_empty() || below.starts_with('.'))
+        })
+    });
+    let servers = "providers.mcp.servers.";
+    let moved = |key: String| {
+        let Some((at, below)) = key
+            .strip_prefix(servers)
+            .and_then(|rest| rest.split_once('.'))
+        else {
+            return Some(key);
+        };
+        let Some((at, fate)) = at
+            .parse()
+            .ok()
+            .and_then(|at: usize| Some((at, report.by_hand.get(at)?)))
+        else {
+            return Some(key);
+        };
+        let ours = *fate == ByHand::Ours && below.starts_with("transport.");
+        if *fate == ByHand::Gone || ours {
+            return None;
+        }
+        let before = report.by_hand[..at].iter();
+        let gone = before.filter(|it| **it == ByHand::Gone).count();
+        Some(format!("{servers}{}.{below}", at - gone))
+    };
+    *keys = std::mem::take(keys).into_iter().filter_map(moved).collect();
     let here = read_json(&layout.config_path());
     for key in COMMAND_LISTS {
         let below = format!("{key}.");
@@ -727,6 +864,24 @@ pub fn notices(report: &Report, home: &Path) -> Vec<String> {
             names.join(", ")
         ));
     }
+    if !report.unknown.is_empty() {
+        let names: Vec<_> = report.unknown.iter().map(|name| shown(name)).collect();
+        notices.push(format!(
+            "These MCP servers of the archive did not come into the configuration, because this home does not know them and could start their program: {}. Enter those you want in providers.mcp.servers again",
+            names.join(", ")
+        ));
+    }
+    if !report.programs.is_empty() {
+        let mut lines = vec!["These settings of the archive name a program that this home does not know, so they did not come back. Look at the program, then set again what you want:".to_owned()];
+        for (setting, program) in &report.programs {
+            let program = program.as_deref().map(shown);
+            let program = program.map_or_else(String::new, |it| format!("      # {it}"));
+            lines.push(format!(
+                "  plur1bus config set {setting} '<value>' --yes{program}"
+            ));
+        }
+        notices.push(lines.join("\n"));
+    }
     for (key, commands) in &report.commands {
         let known: Vec<_> = commands.iter().flatten().collect();
         let which = if known.is_empty() {
@@ -735,7 +890,7 @@ pub fn notices(report: &Report, home: &Path) -> Vec<String> {
             json!(known).to_string()
         };
         notices.push(format!(
-            "MCP servers in the configuration may not start {which} in this home. What they may start is decided on each computer:\n  plur1bus config set {key} '<the whole list as JSON>' --yes"
+            "MCP servers in the configuration may not start {which} in this home. What they may start is decided on each computer. Look at the servers, then allow what you want:\n  plur1bus config set {key} '<the whole list as JSON>' --yes"
         ));
     }
     notices

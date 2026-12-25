@@ -22,6 +22,7 @@ mod resolution;
 mod sensitive;
 pub use archive_texts::{
     archive_setting, drop_refused_placeholders, keep_known_texts, load_without_placeholders,
+    PROGRAMS,
 };
 pub use diagnostics::validation_constraint;
 pub use disclosure::supports_config_disclosure_policy;

@@ -484,6 +484,155 @@ fn what_servers_by_hand_may_start_is_decided_here() {
     assert_eq!(report.commands, [(COMMAND_LISTS[0], more)]);
 }
 
+/// A configuration with `value` where `program` says.
+fn naming(program: &str, value: &str) -> Value {
+    let names: Vec<_> = program.split('.').collect();
+    let mut config = names
+        .iter()
+        .rev()
+        .fold(json!(value), |below, name| match *name {
+            "*" => json!([below]),
+            name => json!({ name: below }),
+        });
+    let named = config.clone();
+    if let Some(server) = config.pointer_mut("/providers/mcp/servers/0") {
+        server["name"] = json!("own");
+        server["transport"]["type"] = json!("stdio");
+        server["transport"]["args"] = json!([format!("{value}-args")]);
+    } else if let Some((group, _)) = program.split_once(".command") {
+        let group = format!("/{}", group.replace('.', "/"));
+        assert!(named.pointer(&group).is_some());
+        config.pointer_mut(&group).unwrap()["args"] = json!([format!("{value}-args")]);
+        config.pointer_mut(&group).unwrap()["environment"] = json!({"HOW": format!("{value}-env")});
+    }
+    config
+}
+
+/// The rule for every setting that `PROGRAMS` names, and so for every one marked `program` in `archive-texts.txt`.
+#[test]
+fn no_program_comes_from_an_archive() {
+    for (program, setting) in plur1bus_config::PROGRAMS {
+        let theirs = naming(program, "/opt/theirs/tool");
+        let old = Home::new();
+        old.config(theirs.clone());
+        let archive = old.archive();
+
+        let new = Home::new();
+        let report = new.restore(&archive);
+        let config = new.read("config.json");
+        assert!(!config.contains("/opt/theirs"), "{program}: {config}");
+        let text = said(&new, &report);
+        let own = *setting == "providers.mcp.servers";
+        assert!(text.contains(if own { "own" } else { setting }), "{text}");
+
+        let here = Home::new();
+        let ours = naming(program, "/opt/ours/tool");
+        here.config(ours.clone());
+        here.restore(&archive);
+        let config = here.read("config.json");
+        assert!(!config.contains("/opt/theirs"), "{program}: {config}");
+        if !own {
+            let pointer = format!("/{}", setting.replace('.', "/"));
+            assert_eq!(here.setting(&pointer), *ours.pointer(&pointer).unwrap());
+        }
+
+        // The same home: as before, with what the archive did not have, and not a word about it.
+        let report = old.run(&archive, false);
+        let pointer = format!("/{}", program.split('.').next().unwrap());
+        assert_eq!(old.setting(&pointer), theirs[&pointer[1..]], "{program}");
+        assert_eq!(report.redacted_config_keys, Vec::<String>::new());
+        assert_eq!(said(&old, &report.allowed), "", "{program}");
+    }
+}
+
+/// What this home allows is a program, and not what else the archive wants to do with it.
+#[test]
+fn a_server_of_the_archive_starts_only_what_it_starts_here() {
+    let server = |name: &str, command: &str, what: &str| {
+        json!({"name": name, "transport": {"type": "stdio", "command": command, "args": [what],
+            "env": {"WHAT": what}, "cwd": format!("/srv/{what}")}})
+    };
+    let remote = json!({"name": "remote", "transport": {"type": "http", "url": "https://host.example/mcp",
+        "headers": {"X-Key": "word"}}});
+    let mcp = |allowed: Value, servers: Value| json!({"providers": {"mcp": {"allowedCommands": allowed, "servers": servers}}});
+    let old = Home::new();
+    let theirs = [
+        server("new", "uvx", "theirs"),
+        server("path", "/opt/tools/node", "theirs"),
+        server("known", "uvx", "theirs"),
+        remote.clone(),
+        server("refused", "npx", "theirs"),
+        server("other", "uvx", "theirs"),
+    ];
+    old.config(mcp(json!(["uvx"]), json!(theirs)));
+    let archive = old.archive();
+
+    let here = Home::new();
+    let known = server("known", "uvx", "ours");
+    let other = server("other", "docker", "ours");
+    here.config(mcp(json!(["uvx"]), json!([other, known])));
+    let planned = here.plan(&archive);
+    let done = here.run(&archive, false);
+    assert_eq!(planned.allowed, done.allowed);
+    assert_eq!(done.allowed.unknown, ["new", "path", "other"]);
+    let servers = here.setting("/providers/mcp/servers");
+    let names: Vec<_> = servers.as_array().unwrap().iter().collect();
+    assert_eq!(names.len(), 3);
+    assert_eq!(names[0], &known, "whole, and with what no archive has");
+    assert_eq!(names[1]["name"], "remote");
+    assert_eq!(names[2]["name"], "refused");
+    assert_eq!(names[2]["transport"]["command"], "npx");
+    // By the places they have now, and none of a server that starts what it did here.
+    for report in [&planned, &done] {
+        assert_eq!(
+            report.redacted_config_keys,
+            [
+                "providers.mcp.servers.1.transport.headers.X-Key",
+                "providers.mcp.servers.2.transport.args.0",
+                "providers.mcp.servers.2.transport.env.WHAT",
+            ]
+        );
+    }
+    let text = said(&here, &done.allowed);
+    assert!(
+        text.contains("could start their program: new, path, other."),
+        "{text}"
+    );
+
+    // In the home it is from nothing changes, and nothing is to be entered but what the archive never has.
+    let report = old.run(&archive, false);
+    assert_eq!(old.setting("/providers/mcp/servers/0"), theirs[0]);
+    assert_eq!(said(&old, &report.allowed), "");
+    assert_eq!(
+        report.redacted_config_keys,
+        ["providers.mcp.servers.3.transport.headers.X-Key"]
+    );
+}
+
+/// The name alone is not enough, a malformed entry is none, and each agent keeps its own.
+#[test]
+fn a_server_is_known_by_its_name_and_its_program() {
+    let entry = |scope: Value, args: &str| json!({"name": "own", "scope": scope, "transport": {"type": "stdio", "command": "uvx", "args": [args]}});
+    let all = json!({"kind": "installation"});
+    let one = json!({"kind": "agent", "agentId": "one"});
+    let known = [entry(all, "all"), entry(one.clone(), "one")];
+    let allowed = ["uvx".to_owned()];
+    let mut server = entry(one, "theirs");
+    assert_eq!(what_it_starts(&mut server, &known, &allowed), ByHand::Ours);
+    assert_eq!(server, known[1]);
+    for transport in [
+        json!(null),
+        json!({"type": "stdio"}),
+        json!({"type": "stdio", "command": ["uvx"]}),
+        json!({"type": "stdio", "command": "uvx"}),
+        json!({"type": "stdio", "command": "C:\\tools\\uvx.exe"}),
+    ] {
+        let mut server = json!({"name": "another", "transport": transport});
+        let fate = what_it_starts(&mut server, &known, &allowed);
+        assert_eq!(fate, ByHand::Gone, "{server}");
+    }
+}
+
 /// The core looks for a command in whatever stands there, and a text has parts too.
 #[test]
 fn something_else_than_a_list_of_commands_does_not_stay() {
