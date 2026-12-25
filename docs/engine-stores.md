@@ -2154,7 +2154,7 @@ sharing, promotion and the jobs. No row is changed, so without the tombstone a d
 - **Earlier deletions**, and those that could not read the dreams, have no `dreams`. The recovery pass
   adds it like the message, once; an empty list means that somebody looked. Records of the Node plugin
   give no card ID, and recall does not serve its dream cards in the first place.
-- **How long it takes.** 45 to 95 ms with 5,000 records (21 MB, optimized build), so `forget` waits.
+- **How long it takes.** 40 to 95 ms with 5,000 records (21 MB, optimized build), so `forget` waits.
 - **While a dream is made.** Its card is written under the mutation gate that `forget` holds, after the
   sources were asked for again. The diary has no such protection yet.
 

@@ -174,10 +174,10 @@ fn what_stays(rust: Result<bool, &'static str>, already_forgotten: bool) -> &'st
         }
         Ok(true) => {
             "The text is not erased. If the card came from a message, that message stays in the \
-             conversation log, but dreams, episodes and background jobs no longer use it, and \
-             earlier dreams made from it are hidden. Other cards and messages that say the same \
-             are still used. Some of what was made from it before stays too: the diary, lines \
-             the agent learned about its tone, and notes on recurring topics."
+             conversation log, but new dreams, episodes and background jobs no longer use it, \
+             and earlier dreams made from it are hidden. Other cards and messages that say the \
+             same are still used. What was made from it before stays too, apart from the dreams: \
+             the diary, lines the agent learned about its tone, and notes on recurring topics."
         }
         Ok(false) | Err(_) => {
             "The text is not erased. If the card came from a message, that message stays in the \

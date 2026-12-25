@@ -1572,6 +1572,7 @@ fn memory_forget_human_output_prints_bare_id_without_json_quotes() {
         "The text is not erased.",
         "no longer use it",
         "still used",
+        "earlier dreams made from it are hidden",
         "What was made from it before stays too",
     ] {
         assert!(s.contains(said), "{said}: {s}");
