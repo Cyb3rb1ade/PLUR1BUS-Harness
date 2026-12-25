@@ -75,6 +75,7 @@ This document contains the help content for the `plur1bus` command-line program.
 * [`plur1bus memory workspace-key show`↴](#plur1bus-memory-workspace-key-show)
 * [`plur1bus memory workspace-key set`↴](#plur1bus-memory-workspace-key-set)
 * [`plur1bus memory workspace-key clear`↴](#plur1bus-memory-workspace-key-clear)
+* [`plur1bus memory workspace-key repair`↴](#plur1bus-memory-workspace-key-repair)
 * [`plur1bus session`↴](#plur1bus-session)
 * [`plur1bus session list`↴](#plur1bus-session-list)
 * [`plur1bus session show`↴](#plur1bus-session-show)
@@ -935,7 +936,7 @@ Memory: add and recall through the core
 * `import-text` — [experimental] Import memories from any chat assistant export by prompt
 * `export-text` — [experimental] Export memories formatted for portable text import
 * `reembed` — [experimental] Re-embed the store into a new embedding model: plan, run, status, abort (M2)
-* `workspace-key` — [experimental] The workspace key an agent keeps when its directory changes: show, set, clear (offline)
+* `workspace-key` — [experimental] The workspace key an agent keeps when its directory changes: show, set, clear, repair (offline)
 
 
 
@@ -1313,7 +1314,7 @@ Recall relevant memory blocks through the core (stable, ADR-016 §4)
 
 ## `plur1bus memory workspace-key`
 
-[experimental] The workspace key an agent keeps when its directory changes: show, set, clear (offline)
+[experimental] The workspace key an agent keeps when its directory changes: show, set, clear, repair (offline)
 
 **Usage:** `plur1bus memory workspace-key <COMMAND>`
 
@@ -1322,6 +1323,7 @@ Recall relevant memory blocks through the core (stable, ADR-016 §4)
 * `show` — [experimental] Show which key each agent keeps and what the store holds under which key; changes nothing
 * `set` — [experimental] Let an agent keep a key that `show` found; needs a stopped core
 * `clear` — [experimental] Take the key of an agent back; needs a stopped core
+* `repair` — [experimental] Put a lost or damaged key file right again; needs a stopped core
 
 
 
@@ -1368,6 +1370,29 @@ The agent then has the key of its directory, and at its next start the engine lo
 ###### **Options:**
 
 * `--agent <AGENT>`
+* `--dry-run` — only show what would change
+* `--yes` — skip the confirmation prompt (required outside a terminal)
+
+
+
+## `plur1bus memory workspace-key repair`
+
+[experimental] Put a lost or damaged key file right again; needs a stopped core
+
+The engine writes each key down twice: in the key file and in a note per agent. This rebuilds one from the other. Where the two contradict each other, `--from` says whom to believe. Shows first who keeps which key and who shares one, then asks; a script (or `--json`) needs `--yes`. If it is interrupted, run it again.
+
+**Usage:** `plur1bus memory workspace-key repair [OPTIONS]`
+
+###### **Options:**
+
+* `--from <FROM>` — whom to believe where the key file and the notes contradict each other
+
+  Possible values:
+  - `file`:
+    `control/workspace-keys.json`
+  - `notes`:
+    `_workspace-keys/`, one note per agent
+
 * `--dry-run` — only show what would change
 * `--yes` — skip the confirmation prompt (required outside a terminal)
 

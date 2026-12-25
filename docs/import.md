@@ -181,7 +181,9 @@ With the old key, the workspace's shared cards are found and served again, as if
 3. `plur1bus memory workspace-key set --agent <agent> --key <id>`. It shows what becomes visible and what no longer is, and asks. Agents that shared a workspace in the old installation are named together: `--share-with <other agent>`, once for each. All of them see the shared cards of that workspace.
 4. Start the Core. `show` now names the key as kept.
 
-If the Core has run already, stop it and do the same. Unfinished captures of the agent have to be done first; the command says so. If the agent has something under both keys, choose the one that holds more: private cards stay readable under either, while shared cards, Neo journals, reminders and the upkeep of private cards follow the key. Nothing is rewritten or deleted, and the way back is printed (`clear`, or `set` with the former key).
+If the Core has run already, stop it and do the same. Unfinished captures of the agent have to be done first; the command says so. If the agent has something under both keys, choose the one that holds more: private cards stay readable under either, while shared cards, Neo journals, reminders and the upkeep of private cards follow the key. So do the files the agent keeps for each person (knowledge, style, skill proposals, mood): `set` says how many of them are no longer read. Nothing is rewritten or deleted, and the way back is printed (`clear`, or `set` with the former key).
+
+If the key file is lost or damaged later, the engine refuses these agents. `plur1bus memory workspace-key repair` rebuilds it from the notes beside it; `plur1bus 1staid check` says when that is needed.
 
 What it does not change: while the read lock on plugin tables stands (`native-recall-origin-unverified`), these agents are refused recall before and after. The Node engine does not know the file. Capture that was switched off in the plugin is not taken over and has to be switched off again.
 

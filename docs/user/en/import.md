@@ -176,11 +176,18 @@ before the first start**:
 3. Start the Core.
 
 If the Core has worked already, stop it and do the same. If an agent has something in both workspaces, choose the one that
-holds more. Private cards stay readable either way. No card is changed or deleted. The way back is
+holds more. Private cards stay readable either way. What the agent keeps in files about single persons (knowledge, style,
+skill proposals, mood) counts for one workspace only. The command says beforehand how many of these files it will no longer
+read. No card and no file is changed or deleted. The way back is
 `plur1bus memory workspace-key clear --agent <agent>`; the output also names the command that fits.
 
 If the command reports unfinished captures, start the Core and let it finish them, at the latest with the next message of
 that person. Then stop it and repeat the command. If it was interrupted, run the same command again.
+
+If `plur1bus 1staid check` later says that the key file is gone or cannot be used, stop the Core and run
+`plur1bus memory workspace-key repair`. It rebuilds the file from the notes beside it and shows first which agent keeps
+which workspace and who shares it. If file and notes contradict each other, say with `--from file` or `--from notes` which
+one counts; `--dry-run` shows what would come of it.
 
 If automatic capture was switched off in the old installation, the import does not take that over. Switch it off again.
 

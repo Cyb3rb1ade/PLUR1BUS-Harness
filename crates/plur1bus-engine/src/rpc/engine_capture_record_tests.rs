@@ -6,6 +6,7 @@ use super::*;
 
 const KEYS: &str = "db/control/workspace-keys.json";
 const NOTES: &str = "db/_workspace-keys";
+const FINDINGS: &str = "db/control/workspace-keys-findings.json";
 
 fn scratch() -> tempfile::TempDir {
     tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
@@ -48,6 +49,24 @@ fn entries(root: &Path) -> Vec<(String, String, String, Vec<String>)> {
                     .map(text)
                     .collect(),
             )
+        })
+        .collect()
+}
+
+/// What `1staid check` is told, as `(agent, category)`. There is nothing else in the file but when.
+fn findings(root: &Path) -> Vec<(String, String)> {
+    let Ok(text) = fs::read_to_string(root.join(FINDINGS)) else {
+        return Vec::new();
+    };
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["schemaVersion"], 1);
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let findings = value["findings"].as_array().unwrap().iter();
+    findings
+        .map(|found| {
+            assert_eq!(found.as_object().unwrap().len(), 3, "{found}");
+            assert!(found["at"].as_u64().unwrap() > 0);
+            (text(&found["agentId"]), text(&found["category"]))
         })
         .collect()
 }
@@ -459,6 +478,8 @@ fn a_store_that_moved_before_is_not_written_down() {
             ["earlier-key-found"],
             "{trace}"
         );
+        let found = ("agent".into(), "earlier-key-found".into());
+        assert_eq!(findings(root), [found], "{trace}");
         assert!(entries(root).is_empty(), "{trace}");
         assert_eq!(note(root, "agent"), None);
         assert_eq!(recall(&second, "agent", &new), Ok(()), "{trace}");
@@ -554,6 +575,10 @@ fn a_search_that_runs_out_of_time_writes_nothing_and_the_next_start_searches_aga
     first.open(&"agent".parse().unwrap()).unwrap();
     keys_settled(&first);
     assert_eq!(recorder(&first).reports(), ["search-incomplete"]);
+    assert_eq!(
+        findings(root),
+        [("agent".into(), "search-incomplete".into())]
+    );
     assert!(entries(root).is_empty());
     assert_eq!(capture(&first, turn_in("agent", &at, "run-2"))["stored"], 2);
     drop(first);
@@ -561,6 +586,35 @@ fn a_search_that_runs_out_of_time_writes_nothing_and_the_next_start_searches_aga
     second.open(&"agent".parse().unwrap()).unwrap();
     keys_settled(&second);
     assert_eq!(entries(root), [recorded("agent", &at, &[])]);
+    // Put right, and no longer said.
+    assert!(!root.join(FINDINGS).exists());
+}
+
+/// No request looks at the findings: whatever is in their place, everything goes on, and the next
+/// time there is something to say it is replaced.
+#[test]
+fn damaged_findings_hold_nobody_up() {
+    let old = json!({"schemaVersion":7, "findings":"of a later version"}).to_string();
+    // `None`: something that cannot be replaced either.
+    for text in [Some("{"), Some(""), Some(old.as_str()), None] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let at = root.join("workspace-agent");
+        let path = root.join(FINDINGS);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        match text {
+            Some(text) => fs::write(&path, text).unwrap(),
+            None => fs::create_dir_all(path.join("in the way")).unwrap(),
+        }
+        let engine = engine(neo_host(root));
+        let result = capture(&engine, turn_in("agent", &at, "run-1"));
+        assert_eq!(result["stored"], 2, "{text:?}: {result}");
+        assert_eq!(recall(&engine, "agent", &at), Ok(()));
+        keys_settled(&engine);
+        assert_eq!(entries(root), [recorded("agent", &at, &[])]);
+        assert!(recorder(&engine).reports().is_empty(), "{text:?}");
+        assert_eq!(path.exists(), text.is_none(), "{text:?}");
+    }
 }
 
 /// Without a place to write everything goes on as without the file, and it is said.
@@ -815,6 +869,8 @@ fn cards_under_the_new_directory_are_reported() {
     third.open(&"agent".parse().unwrap()).unwrap();
     keys_settled(&third);
     assert_eq!(recorder(&third).reports(), ["cards-under-the-directory"]);
+    let found = ("agent".into(), "cards-under-the-directory".into());
+    assert_eq!(findings(root), [found]);
     assert_eq!(recall(&third, "agent", &new), Ok(()));
     assert_eq!(fs::read(root.join(KEYS)).unwrap(), before);
 }

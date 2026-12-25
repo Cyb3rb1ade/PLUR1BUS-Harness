@@ -1,13 +1,13 @@
 // Real-Core archive policy keeps API accounts opt-in and preserves destination credentials when they were omitted.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
-import { CI_RECALL_HARD_MS, ENGINE_IMPL, REAL, cli, engineBin, home, logWarnings, selectEngineIn, startCore, stopCore, waitFor, type RunningCore } from "./helpers.ts";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { BIN, CI_RECALL_HARD_MS, ENGINE_IMPL, REAL, cli, coreEnv, engineBin, home, logWarnings, selectEngineIn, startCore, stopCore, waitFor, type RunningCore } from "./helpers.ts";
 import { defaults, validate } from "../../packages/config-schema/src/index.ts";
 import { AccountStore } from "../../packages/api/src/account-store.ts";
 
@@ -199,9 +199,6 @@ describe("M8 — backup and restore against a real core", () => {
   // directory it first worked in. A restore elsewhere has to bring that key along, or what is filed under it is lost.
   for (const mode of [null, "active"]) it(`a restore into an empty home elsewhere keeps the workspace key, its note and a person's knowledge file${mode ? `, with the origin check ${mode}` : ""}`, {
     skip: ENGINE_IMPL !== "rust" || REAL, timeout: 300_000,
-    // KNOWN BUG: the backup replaces settings that only the engine's own schema knows, so the engine does not start after
-    // the restore. The branch claude/backup-engine-settings fixes it and takes this mark away.
-    todo: mode !== null && "the backup replaces engine.recall.contextWeighting.mode (claude/backup-engine-settings)",
   }, async () => {
     const h = home(), other = home(), archive = join(other, "snap.tar.gz");
     const store = (root: string, ...path: string[]) => join(root, "state", "lancedb", ...path);
@@ -267,7 +264,111 @@ describe("M8 — backup and restore against a real core", () => {
       for (const root of [h, other]) rmSync(root, { recursive: true, force: true });
     }
   });
+  // The harness schema knows none of these settings. The backup once took each for a secret and replaced it, and the engine
+  // did not start after a restore, or started and kept its cards somewhere else.
+  it("the settings of the engine come back as they were, and an archive that lost one says how to set it again", {
+    skip: ENGINE_IMPL !== "rust" || REAL, timeout: 300_000,
+  }, async () => {
+    const h = home(), other = home(), later = home(), archive = join(h, "snap.tar.gz"), old = join(h, "old.tar.gz");
+    const model = "provider/org/name:free", timezone = "Europe/Berlin", cron = "0 3 * * *";
+    // Whole: with a part of it the engine takes no card, because its defaults then differ between the two places of a review.
+    const review = { enabled: false, cron, timezone, delivery: "announce", session: "isolated", applyMode: "manual", status: "pending_setup" };
+    const settings = {
+      language: "de", timezone, captureChunkingMode: "geteilt", chatModels: { bernd: model },
+      namespaces: { activeWriteNamespace: "garden", activeRecallNamespaces: ["garden"], legacyReadOnlyNamespaces: ["shed"] },
+      recall: { scoreScale: "legacy", contextWeighting: { mode: "active" } }, neo: { mode: "augment" },
+      emotion: { tier: "t1", t3: { model } }, llmRouter: { defaultModel: model, agentModels: { bernd: { merging: model } } },
+      afterthought: { timezone }, styleDirective: { timezone }, dreaming: { frequency: cron, timezone },
+      morningReview: { ...review, writeReviewBundle: true }, eveningReview: review, personaVoice: { cron, timezone },
+      obsidianBridge: { morningReview: { ...review, writeReviewBundle: true }, eveningReview: review },
+      skillMiner: { cron, timezone, model }, criticalPush: { model }, captureChunkingJev: { model }, schicht15: { model },
+      reranker: { model, fallbackModel: model, local: { model } },
+    };
+    const config = (root: string) => JSON.parse(readFileSync(join(root, "config.json"), "utf8"));
+    const cards = (root: string) => cli(root, ["memory", "list", "--agent", "bernd"]).items.map((i: any) => i.id as string).sort();
+    // The notice goes to stderr, which `cli` keeps only of a command that fails.
+    const restore = (root: string, mode: string, from: string) => {
+      const r = spawnSync(BIN, ["--home", root, "--json", "backup", "restore", mode, from], { encoding: "utf8", env: coreEnv() });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      return r.stderr;
+    };
+    let core: RunningCore | undefined;
+    try {
+      cli(h, ["agent", "create", "bernd"]);
+      selectEngineIn(h);
+      allowSlowRecall(h);
+      const before = config(h);
+      before.engine = { ...before.engine, ...settings, duplicateThreshold: 1.01 };
+      writeFileSync(join(h, "config.json"), JSON.stringify(before));
+      core = await startCore(h);
+      for (const f of FACTS) assert.equal(cli(h, ["memory", "add", "--agent", "bernd", "--session", "s1", f]).stored, 1);
+      // A new process, so that nothing is still being filed: a backup in that moment can fail with `unsafe-path`.
+      await stopCore(core); core = undefined;
+      core = await startCore(h);
+      const listed = cards(h);
+      assert.equal(listed.length, 3);
+      cli(h, ["backup", "create", "--out", archive]);
+      await stopCore(core); core = undefined;
+
+      assert.ok(!restore(other, "--yes", archive).includes("config set"), "nothing has to be set again");
+      assert.deepEqual(config(other).engine, before.engine);
+      core = await startCore(other);
+      assert.deepEqual(cards(other), listed, "the same cards");
+      await stopCore(core); core = undefined;
+
+      // As an earlier version wrote it: with the placeholder in the place of the namespace.
+      const key = "engine.namespaces.activeWriteNamespace", placeholder = "backup-redacted-replaced-on-restore";
+      before.engine.namespaces.activeWriteNamespace = placeholder;
+      writeFileSync(old, withConfig(readFileSync(archive), JSON.stringify(before), [key]));
+      const command = `plur1bus config set ${key} <value> --yes`;
+      for (const mode of ["--dry-run", "--yes"]) {
+        const notice = restore(later, mode, old);
+        assert.ok(notice.includes(command) && notice.includes("DO NOT START IT BEFORE") && !notice.includes("Re-enter secret"), notice);
+      }
+      core = await startCore(later);
+      const refused = cli(later, ["memory", "list", "--agent", "bernd"], { allowFail: true });
+      assert.ok(refused.exit > 0, `the engine must not start: ${JSON.stringify(refused)}`);
+      assert.ok(core.stderr().includes(`${key} still has the placeholder of a backup`), core.stderr());
+      assert.ok(!readdirOrEmpty(join(later, "state", "lancedb")).includes(placeholder), "and keeps nothing under the placeholder");
+      await stopCore(core); core = undefined;
+      cli(later, ["config", "set", key, "garden", "--yes"]);
+      core = await startCore(later);
+      assert.deepEqual(cards(later), listed, "the same cards after the command from the notice");
+    } finally {
+      if (core) await stopCore(core);
+      for (const root of [h, other, later]) rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
+
+/** The archive with another `config.json`, and a manifest that fits it and names the `replaced` settings. */
+function withConfig(archive: Buffer, config: string, replaced: string[]): Buffer {
+  const tar = gunzipSync(archive), out: Buffer[] = [];
+  const entry = (header: Buffer, body: Buffer) => {
+    const h = Buffer.from(header);
+    h.write(`${body.length.toString(8).padStart(11, "0")}\0`, 124, "latin1");
+    h.write("        ", 148, "latin1");
+    h.write(`${h.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, "0")}\0 `, 148, "latin1");
+    out.push(h, body, Buffer.alloc((512 - (body.length % 512)) % 512));
+  };
+  let at = 0, changed = 0;
+  while (tar[at] !== 0) {
+    const header = tar.subarray(at, at + 512), text = (from: number, to: number) => header.toString("latin1", from, to).split("\0")[0]!;
+    const size = parseInt(text(124, 136).trim(), 8), body = tar.subarray(at + 512, at + 512 + size), name = text(0, 100);
+    if (name === "manifest.json") {
+      const manifest = JSON.parse(body.toString("utf8"));
+      const file = manifest.files.find((f: { path: string }) => f.path === "config.json");
+      file.bytes = Buffer.byteLength(config);
+      file.sha256 = createHash("sha256").update(config).digest("hex");
+      manifest.secrets.note = `${manifest.secrets.note.split("\nplur1bus.backup.config-redactions/1: ")[0]}\nplur1bus.backup.config-redactions/1: ${JSON.stringify(replaced)}`;
+      entry(header, Buffer.from(JSON.stringify(manifest))); changed++;
+    } else if (name === "data/config.json") { entry(header, Buffer.from(config)); changed++; }
+    else out.push(tar.subarray(at, at + 512 + Math.ceil(size / 512) * 512));
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  assert.equal(changed, 2, "the manifest and the configuration");
+  return gzipSync(Buffer.concat([...out, Buffer.alloc(1024)]));
+}
 
 /** H3-R26: a shared runner is not reference hardware. Hard first, since the soft budget may not exceed it. */
 function allowSlowRecall(h: string): void {

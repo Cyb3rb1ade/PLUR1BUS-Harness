@@ -8,16 +8,19 @@ pub(crate) struct FiledRow {
     pub agent: String,
     pub workspace_key: String,
     pub workspace_id: String,
+    /// The person, empty where none is named.
+    pub owner: String,
     pub reminder: bool,
 }
 
 impl FiledRow {
-    pub(super) const COLUMNS: [&'static str; 7] = [
+    pub(super) const COLUMNS: [&'static str; 8] = [
         "id",
         "agentId",
         "storedBy",
         "workspaceKey",
         "workspaceId",
+        "ownerUserId",
         "memoryKind",
         "status",
     ];
@@ -39,6 +42,7 @@ impl FiledRow {
                     },
                     workspace_key: own("workspaceKey"),
                     workspace_id: own("workspaceId"),
+                    owner: own("ownerUserId"),
                     reminder: text(batch, "memoryKind", row) == "reminder",
                 }
             })

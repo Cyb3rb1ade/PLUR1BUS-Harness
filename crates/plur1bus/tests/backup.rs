@@ -2061,3 +2061,62 @@ mod crash {
         found[0].clone()
     }
 }
+
+/// An archive of an earlier version has the placeholder where a setting of the engine was. The restore says how to set
+/// each one again, before and after, and does not call it a secret. The commands it names work with the placeholder in
+/// the file.
+#[test]
+fn restore_says_how_to_set_replaced_engine_settings_again() {
+    let (_d, home, archive) = setup();
+    let mut f = fixture();
+    f.manifest["secrets"]["note"] = json!(
+        "no secret-store values\nplur1bus.backup.config-redactions/1: [\"engine.criticalPush.hideTypes.0\",\"engine.criticalPush.hideTypes.1\",\"engine.namespaces.activeWriteNamespace\",\"engine.recall.contextWeighting.mode\"]"
+    );
+    build(&archive, &f);
+    for mode in ["--dry-run", "--yes"] {
+        let out = cli(&home)
+            .args(["backup", "restore", mode])
+            .arg(&archive)
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        let notice = String::from_utf8(out.stderr.clone()).unwrap();
+        for said in [
+            "plur1bus config set engine.recall.contextWeighting.mode <shadow|active> --yes",
+            "plur1bus config set engine.namespaces.activeWriteNamespace <value> --yes",
+            "plur1bus config set engine.criticalPush.hideTypes '<the whole list as JSON>' --yes",
+            "The Rust engine does not start until then",
+            "DO NOT START IT BEFORE",
+        ] {
+            assert_eq!(notice.matches(said).count(), 1, "{mode} {said}\n{notice}");
+        }
+        assert!(!notice.contains("Re-enter secret"), "{notice}");
+    }
+
+    let config = home.join("config.json");
+    let placeholder = "backup-redacted-replaced-on-restore";
+    let engine = json!({
+        "criticalPush":{"hideTypes":[placeholder,placeholder]},
+        "namespaces":{"activeWriteNamespace":placeholder},
+        "recall":{"contextWeighting":{"mode":placeholder}}
+    });
+    let value = json!({"schemaVersion":1,"engine":engine});
+    fs::write(&config, value.to_string()).unwrap();
+    for (key, text) in [
+        ("engine.recall.contextWeighting.mode", "active"),
+        ("engine.namespaces.activeWriteNamespace", "garden"),
+        ("engine.criticalPush.hideTypes", r#"["person"]"#),
+    ] {
+        cli(&home)
+            .args(["config", "set", key, text, "--yes"])
+            .assert()
+            .success();
+    }
+    let value: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    assert_eq!(plur1bus_config::placeholder_key(&value["engine"]), None);
+    assert_eq!(
+        value["engine"]["criticalPush"]["hideTypes"],
+        json!(["person"])
+    );
+}

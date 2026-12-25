@@ -11,8 +11,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-/// Stands where a redacted value was. It matches `^[A-Za-z0-9_-]{1,256}$` (the schema's pattern for the webhook secret).
-pub const PLACEHOLDER: &str = "backup-redacted-replaced-on-restore";
+/// Stands where a redacted value was. The Rust engine knows it too and does not start with it.
+pub use plur1bus_config::BACKUP_PLACEHOLDER as PLACEHOLDER;
 
 // This existing channel behavior is regeneration, not a disclosure-policy list (owner SH2 ruling).
 const WEBHOOK_PATH: &[&str] = &["channels", "telegram", "webhook", "secret"];
@@ -43,7 +43,9 @@ fn redacted(layout: &Layout, text: &[u8]) -> Result<(Option<String>, Vec<String>
     })?;
     let original = config;
     let mut config = installed.harness_config(&original);
-    let (mut keys, mut changed) = super::config_policy::redact(&mut config, &schema)?;
+    let (mut keys, _) = super::config_policy::redact(&mut config, &schema)?;
+    keep_engine_texts(&original, &mut config, &mut keys)?;
+    let mut changed = config != installed.harness_config(&original);
     for (name, schema) in installed.module_schemas() {
         let Some(original_module) = original
             .get("modules")
@@ -79,7 +81,42 @@ fn redacted(layout: &Layout, text: &[u8]) -> Result<(Option<String>, Vec<String>
     }
     keys.sort_unstable();
     keys.dedup();
+    if let Some(at) = plur1bus_config::broken_beside(&original, &config, &keys) {
+        return Err(BackupError::new(
+            "config-not-restorable",
+            format!("the copy of config.json for the archive is not valid any more at {at}, and that is no setting which has to be replaced. This is a fault of this version: please report it with the name of the setting"),
+        ));
+    }
     Ok((changed.then(|| plur1bus_config::serialize(&config)), keys))
+}
+
+/// Put back what the engine's own schema tells to be no secret. The harness schema does not know these settings and
+/// takes every text there for one.
+fn keep_engine_texts(
+    original: &Value,
+    config: &mut Value,
+    keys: &mut Vec<String>,
+) -> Result<(), BackupError> {
+    let (Some(before), Some(after)) = (original.get("engine"), config.get_mut("engine")) else {
+        return Ok(());
+    };
+    let texts = plur1bus_config::engine_texts(before);
+    if let Some(text) = texts.iter().find(|text| text.place && !text.kept) {
+        return Err(BackupError::new(
+            "config-not-restorable",
+            format!("{} says where the engine puts cards, and its value cannot be archived: it is no valid name or looks like a key. With another name in its place, a restore would lose sight of the cards. Set it right and repeat the backup", text.key),
+        ));
+    }
+    for text in texts.iter().filter(|text| text.kept) {
+        if let Some(value) = text.of(before) {
+            text.put(after, value);
+        }
+    }
+    keys.retain(|key| {
+        let mut same = texts.iter().filter(|text| text.key == *key).peekable();
+        same.peek().is_none() || same.any(|text| !text.kept)
+    });
+    Ok(())
 }
 
 #[cfg(test)]

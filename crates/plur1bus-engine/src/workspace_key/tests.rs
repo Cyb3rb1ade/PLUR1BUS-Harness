@@ -8,6 +8,8 @@
 
 #[path = "../../tests/support/plugin_7293.rs"]
 mod plugin_7293;
+#[path = "repair_tests.rs"]
+mod repair_tests;
 
 use super::*;
 use crate::{
@@ -210,10 +212,10 @@ fn after_an_import_show_names_the_old_key_and_set_fixes_it() {
     assert_eq!(view["directory"], id_of(&home.directory(ALPHA)));
     // The dream of the workspace, the reminder with the bare path and the one shared card.
     let old = key_in(&view, &home.old);
-    assert_eq!(
-        old["cards"],
-        json!({"private":1, "reminders":1, "shared":1, "journalLines":0})
-    );
+    let mut expected = json!({"private":1, "reminders":1, "shared":1, "journalLines":0,
+        "waitingConversations":0});
+    expected["personalFiles"] = json!({"knowledge":0, "style":0, "skillProposals":0, "mood":0});
+    assert_eq!(old["cards"], expected);
     assert_eq!(old["directory"], false);
     assert_eq!(view["cardsWithoutKey"], 8);
     // The other agent shared nothing, so nothing of it is under that key.
@@ -639,6 +641,80 @@ fn a_store_that_changed_since_the_preview_is_left_alone() {
         .unwrap_err();
     assert_eq!(refused.reason, "workspace-keys-changed");
     assert_eq!(home.entries().len(), 1);
+}
+
+/// What an agent keeps for a person outside of the tables hangs on the key as well. It is counted, and
+/// a change says beforehand what is no longer read. Nothing of it is moved.
+#[test]
+fn personal_files_count_and_are_named_before_a_change() {
+    use crate::{capture::emotion_store::mood_file, recall::knowledge::private_key_of};
+    let home = imported();
+    // The cards of the plugin name this person.
+    let person = "user:v1:fixture";
+    let own = home.directory(ALPHA);
+    let place = |key: &str, owner: &str, file: &str| {
+        let (root, name) = file.split_once('/').unwrap();
+        let folder = home.base.join(root);
+        let folder = folder.join(private_key_of(ALPHA, owner, key).unwrap());
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(name), "{}").unwrap();
+    };
+    for file in [
+        "_knowledge/KNOWLEDGE.md",
+        "_reflection/persona-voice-direct.json",
+        "_reflection/persona-voice.json",
+        "_reflection/feedback-report.json",
+        "_skills/skill-proposals.jsonl",
+        "_post-turn/1-a.json",
+        "_post-turn/2-b.json",
+    ] {
+        place(&own, person, file);
+    }
+    place(&home.old, person, "_knowledge/KNOWLEDGE.md");
+    place(&own, "user:v2:nobody-knows", "_knowledge/KNOWLEDGE.md");
+
+    let all = home
+        .call(Action::Show { agent: None }, None, false)
+        .unwrap();
+    assert_eq!(all.value["unassignedFolders"], 1);
+    let view = home.show(ALPHA);
+    let files = |view: &Value, key: &str| key_in(view, key)["cards"]["personalFiles"].clone();
+    let expected = json!({"knowledge":1, "style":1, "skillProposals":1, "mood":0});
+    assert_eq!(files(&view, &own), expected);
+    assert_eq!(key_in(&view, &own)["cards"]["waitingConversations"], 2);
+    let expected = json!({"knowledge":1, "style":0, "skillProposals":0, "mood":0});
+    assert_eq!(files(&view, &home.old), expected);
+
+    let before = files_of(&home.home);
+    let action = || home.set(ALPHA, &home.old, &[]);
+    let plan = home.call(action(), None, false).unwrap();
+    assert_eq!(plan.value["agents"][0]["filesNoLongerRead"], 3);
+    assert_eq!(plan.value["unassignedFolders"], 1);
+    for said in [
+        "3 personal files under the key that is given up are no longer read (1 knowledge file, 1 style profile, 1 file of skill proposals)",
+        "2 conversations waiting for their episode; there will be none",
+        // Nobody can say whose it is, so the number may be too low.
+        "not in these numbers: 1 folder with",
+    ] {
+        assert!(plan.human.contains(said), "{}", plan.human);
+    }
+    home.apply(action).unwrap();
+    let after = files_of(&home.home);
+    assert!(before.iter().all(|(file, bytes)| after[file] == *bytes));
+    let plan = home.call(home.clear(ALPHA), None, false).unwrap();
+    assert_eq!(plan.value["agents"][0]["filesNoLongerRead"], 1);
+
+    // The mood lies in the directory, and only that of a proved person is filed by key.
+    let person = "user:v2:somebody";
+    let journal = home.base.join("_neo/workspaces");
+    let journal = journal.join(crate::neo::merged::Layout::for_key(&own).canonical);
+    fs::create_dir_all(&journal).unwrap();
+    let line = json!({"agentId":ALPHA, "workspaceKey":own, "ownerUserId":person});
+    fs::write(journal.join("turn-journal.jsonl"), format!("{line}\n")).unwrap();
+    let directory = own.strip_prefix("workspace-dir:v1:").unwrap();
+    let mood = mood_file(ALPHA, person, &own, directory);
+    fs::write(Path::new(directory).join(mood), "{}").unwrap();
+    assert_eq!(files(&home.show(ALPHA), &own)["mood"], 1);
 }
 
 /// The generation of a re-embedding holds the same cards again; they count once.

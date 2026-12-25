@@ -26,6 +26,7 @@ use crate::{
     rpc::diagnostics::degraded,
     store::{filter::sql_string, lock::JobLock, OpenMode, Store},
     verify::inventory,
+    workspace_key::findings::{self, Finding},
 };
 
 const COMPONENT: &str = "workspace-keys";
@@ -41,9 +42,10 @@ const LOCK_STALE: Duration = Duration::from_secs(30);
 enum Outcome {
     /// Written, or nothing to write.
     Done,
-    /// Reported; the next start tries again.
-    Reported,
-    /// The host or the file gave no answer; the agent's next opening or turn tries again.
+    /// Reported under this category; the next start tries again.
+    Reported(&'static str),
+    /// The host or the file gave no answer, or the engine closes; the agent's next opening or turn
+    /// tries again.
     Later,
 }
 
@@ -151,7 +153,8 @@ impl Inner {
             // A panic must not leave the state saying that somebody works.
             let outcome =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.settle(&agent)))
-                    .unwrap_or(Outcome::Reported);
+                    .unwrap_or(Outcome::Reported(findings::NOT_RECORDED));
+            self.note(&agent, outcome);
             #[cfg(test)]
             self.hooks.note_reports();
             if outcome == Outcome::Later {
@@ -167,11 +170,28 @@ impl Inner {
             Err(error) if workspace_keys::refusal(&error).is_some() => Outcome::Later,
             Err(EngineError::Host(_) | EngineError::Cancelled(_)) => Outcome::Later,
             // Disk full, read-only or locked: everything goes on as without the file.
-            Err(_) => {
-                degraded(COMPONENT, "not-recorded");
-                Outcome::Reported
-            }
+            Err(_) => report(findings::NOT_RECORDED),
         }
+    }
+
+    /// Leave for `1staid check` what became of `agent`, or take back what was said before. Nothing
+    /// depends on it, so a failure is no news of its own.
+    fn note(&self, agent: &AgentId, outcome: Outcome) {
+        let found = match outcome {
+            Outcome::Later => return,
+            Outcome::Done if !findings::speaks_of(&self.base, agent.as_str()) => return,
+            Outcome::Done => None,
+            Outcome::Reported(category) => Some(Finding {
+                agent_id: agent.to_string(),
+                category: category.to_owned(),
+                at: self.host.now_ms(),
+            }),
+        };
+        let agents = [agent.to_string()].into();
+        let _ = self.write(
+            || Ok(true),
+            || Ok(findings::replace(&self.base, &agents, found)?),
+        );
     }
 
     fn look(&self, agent: &AgentId) -> Result<Outcome, EngineError> {
@@ -201,10 +221,7 @@ impl Inner {
                     Some(false) => {
                         clean.insert(place, ());
                     }
-                    Some(true) => {
-                        degraded(COMPONENT, "earlier-key-found");
-                        return Ok(Outcome::Reported);
-                    }
+                    Some(true) => return Ok(report(findings::EARLIER_KEY)),
                     None => return Ok(self.incomplete()),
                 }
             }
@@ -223,8 +240,7 @@ impl Inner {
                 return Ok(Outcome::Done);
             }
         }
-        degraded(COMPONENT, "not-recorded");
-        Ok(Outcome::Reported)
+        Ok(report(findings::NOT_RECORDED))
     }
 
     /// An agent that keeps its key in another directory can have been used by the Node engine
@@ -235,19 +251,16 @@ impl Inner {
         }
         match self.search(agent, Wanted::Exactly(directory)) {
             Some(false) => Outcome::Done,
-            Some(true) => {
-                degraded(COMPONENT, "cards-under-the-directory");
-                Outcome::Reported
-            }
+            Some(true) => report(findings::UNDER_DIRECTORY),
             None => self.incomplete(),
         }
     }
 
     fn incomplete(&self) -> Outcome {
-        if !self.stop.is_cancelled() {
-            degraded(COMPONENT, "search-incomplete");
+        if self.stop.is_cancelled() {
+            return Outcome::Later;
         }
-        Outcome::Reported
+        report(findings::SEARCH_INCOMPLETE)
     }
 
     /// Under the lock of the file, make `change` if `still` holds and the engine is not closing.
@@ -295,6 +308,11 @@ impl Inner {
     fn budget(&self) -> Duration {
         self.hooks.budget().unwrap_or(SEARCH)
     }
+}
+
+fn report(category: &'static str) -> Outcome {
+    degraded(COMPONENT, category);
+    Outcome::Reported(category)
 }
 
 /// Which keys a search asks for.

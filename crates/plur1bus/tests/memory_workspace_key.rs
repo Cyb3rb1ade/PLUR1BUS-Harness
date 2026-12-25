@@ -148,6 +148,90 @@ fn a_change_is_planned_then_applied_with_the_revision_of_the_plan() {
     assert!(audit.contains("wk-2"), "{audit}");
 }
 
+/// The same locks, question and copies as the others; sharing is part of the question.
+#[test]
+fn a_repair_asks_and_says_whom_it_believed() {
+    let mut plan = plan();
+    plan["schema"] = "memory.workspace-key.repair/1".into();
+    plan["value"]["action"] = "repair".into();
+    plan["value"]["agentId"] = Value::Null;
+    plan["value"]["agents"] = json!([]);
+    plan["value"]["from"] = "notes".into();
+    plan["value"]["kept"] = json!([{"agentId": "alpha", "key": "wk-2", "sharedWith": ["beta"]}]);
+    let mut done = plan.clone();
+    done["value"]["applied"] = true.into();
+    done["value"]["backedUp"] = true.into();
+    let home = Home::new(&plan.to_string(), &done.to_string());
+    let held = home.hold_engine_lock();
+    assert_eq!(home.json(&["repair", "--yes"]).0, 3);
+    drop(held);
+    let (code, document) = home.json(&["repair", "--from", "notes"]);
+    assert_eq!(code, 2);
+    let message = document["message"].as_str().unwrap();
+    let expected = "alpha keeps wk-2, shared with beta";
+    assert!(message.contains(expected), "{message}");
+    assert!(home.calls()[0].starts_with("workspace-key repair --from=notes --home"));
+    let (code, document) = home.json(&["repair", "--yes"]);
+    assert_eq!((code, &document["applied"]), (0, &json!(true)));
+    assert!(document["backup"].is_string());
+    let audit = std::fs::read_to_string(home.dir.path().join("logs/audit.log")).unwrap();
+    assert!(audit.contains("memory.workspace-key.repair"), "{audit}");
+}
+
+/// `1staid check` and the change of the engine ask the same one-shot, and only if there is something.
+#[test]
+fn the_check_and_the_change_of_the_engine_say_what_is_not_in_order() {
+    let state = json!({"file": "ok", "refused": [{"agentId": "alpha", "reason": "contradicted"}],
+        "findings": [], "moved": [{"agentId": "alpha", "captureOnWithNode": true}]});
+    let answer = json!({"ok": true, "schema": "memory.workspace-key.check/1", "exit": 0, "human": "",
+        "value": state});
+    let home = Home::new(&answer.to_string(), "");
+    let row = || {
+        let (_, stdout, _) = home.run(&["--json", "1staid", "check"]);
+        let checks: Value = serde_json::from_str(&stdout).unwrap();
+        let checks = checks["checks"].as_array().unwrap().clone();
+        let mut rows = checks.into_iter();
+        rows.find(|row| row["id"] == "engine.workspace-keys")
+            .unwrap()
+    };
+    let change = |to: &str| {
+        let args = ["config", "set", "engine.implementation", to, "--dry-run"];
+        let (code, _, stderr) = home.run(&args);
+        assert_eq!(code, 0, "{stderr}");
+        stderr
+    };
+    assert_eq!(row()["status"], "ok");
+    assert!(!change("rust").contains("workspace key"));
+    assert_eq!(home.calls(), [""; 0]);
+
+    let store = home.dir.path().join("state/lancedb/control");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("workspace-keys.json"), "{}").unwrap();
+    // The Node engine is selected.
+    assert_eq!(row()["status"], "warn");
+    let hint = change("rust");
+    assert!(hint.contains("workspace-key repair"), "{hint}");
+    assert!(!change("node").contains("workspace key"), "no change");
+    let config =
+        json!({"schemaVersion": 1, "agents": {"alpha": {}}, "engine": {"implementation": "rust"}});
+    std::fs::write(home.dir.path().join("config.json"), config.to_string()).unwrap();
+    let failed = row();
+    assert_eq!(failed["status"], "fail", "{failed}");
+    assert_eq!(failed["detail"], state);
+    let hint = change("node");
+    assert!(
+        hint.contains("automatic capture is switched off for alpha"),
+        "{hint}"
+    );
+    let asked = format!("workspace-key check {}", home.home_flag());
+    let calls = home.calls();
+    let mine: Vec<_> = calls
+        .iter()
+        .filter(|call| call.starts_with("workspace-key"))
+        .collect();
+    assert_eq!(mine, [&asked; 4]);
+}
+
 #[test]
 fn without_a_terminal_and_without_yes_nothing_is_applied() {
     let home = Home::changing();

@@ -15,11 +15,16 @@ pub mod privacy_ack;
 mod validate;
 pub use validate::{js_number, validate_filled};
 mod disclosure;
+pub mod engine_settings;
 mod references;
 mod resolution;
 mod sensitive;
 pub use diagnostics::validation_constraint;
 pub use disclosure::supports_config_disclosure_policy;
+pub use engine_settings::{
+    broken_beside, engine_setting, engine_texts, placeholder_key, EngineSetting, EngineText,
+    BACKUP_PLACEHOLDER,
+};
 pub use references::{looks_like_pasted_key, reference_safety, reference_schema};
 pub use sensitive::{
     config_reference_warnings, config_text_secret_values, config_warnings, configuration_warnings,
