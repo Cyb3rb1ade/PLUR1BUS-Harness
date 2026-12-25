@@ -1,8 +1,9 @@
 //! Entry guards and in-flight draining shared by all memory operations.
 use crate::{
-    context::RequestContext,
+    context::{workspace_keys::KeyGate, RequestContext},
     contract::{
-        AgentContext, EngineError, HostServices, MemoryOpError, MemoryOpErrorCode, Principal,
+        AgentContext, AgentId, Cancel, EngineError, HostServices, MemoryOpError, MemoryOpErrorCode,
+        Principal,
     },
 };
 use std::{
@@ -85,6 +86,8 @@ pub struct OperationContext {
     wait: Mutex<Duration>,
     /// The native read lock, installed once by the process composition.
     read_gate: OnceLock<Arc<dyn ReadGate>>,
+    /// Has the workspace key of an agent written down before its first write.
+    key_gate: OnceLock<Arc<dyn KeyGate>>,
 }
 
 /// The engine-wide mutation gate, released on drop.
@@ -106,12 +109,23 @@ impl OperationContext {
             released: Condvar::new(),
             wait: Mutex::new(MUTATION_WAIT),
             read_gate: OnceLock::new(),
+            key_gate: OnceLock::new(),
         }
     }
     /// Install the native read lock for every gated read path of this context.
     /// The first installation wins; without one no read path is gated.
     pub fn set_read_gate(&self, gate: Arc<dyn ReadGate>) {
         let _ = self.read_gate.set(gate);
+    }
+    /// Install what an operation that writes waits for ([`Self::enter`]).
+    pub(crate) fn set_key_gate(&self, gate: Arc<dyn KeyGate>) {
+        let _ = self.key_gate.set(gate);
+    }
+    /// Wait for the workspace key of `agent`, if this is its first write.
+    pub(crate) fn before_write(&self, agent: &AgentId) {
+        if let Some(gate) = self.key_gate.get() {
+            gate.before_write(agent, &Cancel::never());
+        }
     }
     /// [`Self::enter`] for an entry that returns card content: the one request
     /// context of the call is built here and judged by the read lock (R-Ü9-5d).
@@ -120,7 +134,7 @@ impl OperationContext {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<Operation<'_>, EngineError> {
-        let operation = self.enter(principal, agent)?;
+        let operation = self.look(principal, agent)?;
         if let Some(gate) = self.read_gate.get() {
             gate.admit(&operation.context)?;
         }
@@ -132,7 +146,7 @@ impl OperationContext {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<Operation<'_>, EngineError> {
-        let operation = self.enter(principal, agent)?;
+        let operation = self.look(principal, agent)?;
         if let Some(gate) = self.read_gate.get() {
             gate.admit_journals(&operation.context)?;
         }
@@ -174,10 +188,29 @@ impl OperationContext {
         self.host.as_ref()
     }
     /// Validate the principal before any store lease; register the operation until its guard drops.
+    /// The first of an agent waits for the agent's workspace key ([`KeyGate`]), because what it
+    /// stores will carry it.
     pub fn enter<'a>(
         &'a self,
         principal: &Principal,
         agent: &AgentContext,
+    ) -> Result<Operation<'a>, EngineError> {
+        self.admit(principal, agent, true)
+    }
+    /// [`Self::enter`] for an operation that stores nothing under a workspace key: it waits for
+    /// nobody.
+    pub(crate) fn look<'a>(
+        &'a self,
+        principal: &Principal,
+        agent: &AgentContext,
+    ) -> Result<Operation<'a>, EngineError> {
+        self.admit(principal, agent, false)
+    }
+    fn admit<'a>(
+        &'a self,
+        principal: &Principal,
+        agent: &AgentContext,
+        writes: bool,
     ) -> Result<Operation<'a>, EngineError> {
         {
             let mut state = self.lock();
@@ -196,6 +229,9 @@ impl OperationContext {
                 .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
         {
             return Err(error(MemoryOpErrorCode::InvalidInput));
+        }
+        if writes {
+            self.before_write(&principal.agent_id);
         }
         let context =
             RequestContext::build(principal, agent, self.host.as_ref()).map_err(|failure| {

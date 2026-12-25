@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     context::RequestContext,
-    contract::StoreError,
+    contract::{EngineError, HostServices, Principal, StoreError},
     store::directory::TrustedDirectory,
     text::json::{write_json, TolerantJsonValue as Json},
 };
@@ -89,6 +89,19 @@ impl Ownership {
         let digest = owner.former_digest(&self.workspace_directory, &self.neo_root);
         Ok(format!("{prefix}{digest}.json"))
     }
+}
+
+/// Whether what says this about its owner waits for a decision about the workspace key
+/// ([`crate::context::workspace_keys::undecided`]).
+pub(super) fn undecided(
+    host: &dyn HostServices,
+    principal: &Principal,
+    ownership: &Json,
+) -> Result<bool, EngineError> {
+    let Ok(key) = str_field(ownership, "workspaceIdentity") else {
+        return Ok(false);
+    };
+    crate::context::workspace_keys::undecided(host, &principal.agent_id, &key.to_utf8_lossy())
 }
 
 /// Who a binding belongs to, without any directory.

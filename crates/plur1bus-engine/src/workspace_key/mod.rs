@@ -23,13 +23,13 @@ use sha2::{Digest, Sha256};
 
 pub use crate::context::workspace_keys::edit::Believe;
 use crate::{
-    capture::retained_by_agent,
+    capture::retained_work,
     context::workspace_keys::{
         edit::{directory_key, files, Dispute, Fault, KeyFile, Noted, Remains},
         Directories,
     },
     contract::{AgentId, EngineError, StoreError},
-    neo::capture_journal::pending_by_agent,
+    neo::capture_journal::pending_work,
     ops::workspace_policy::{PolicyError, PolicyStore},
     store::{atomic_write::atomic_write, lock::JobLock, paths::secure_dir},
 };
@@ -385,6 +385,7 @@ fn counts_json(counts: Counts) -> Value {
     let files = counts.files;
     json!({"private":counts.private, "reminders":counts.reminders, "shared":counts.shared,
         "journalLines":counts.journal, "waitingConversations":counts.waiting,
+        "unfinished":counts.open, "sessions":counts.sessions,
         "personalFiles":{"knowledge":files.knowledge, "style":files.voice,
             "skillProposals":files.skills, "mood":files.mood}})
 }
@@ -685,7 +686,7 @@ fn plan_repair(scene: &Scene, from: Option<Believe>) -> Result<Change, Failure> 
             kept: after.agents().into_iter().collect(),
             unknown,
             refused,
-            waiting,
+            waiting: waiting.iter().map(Waiting::named).collect(),
         }),
         undo: Vec::new(),
         after,
@@ -863,35 +864,71 @@ fn refuse_shut_out(
 }
 
 /// Refuse while an agent that gets another key has unfinished captures: they are bound to the old
-/// one and would be dropped.
+/// one and would be dropped. Those that are bound to the new one wait for just this.
 fn refuse_waiting(scene: &Scene, steps: &[Step]) -> Result<u64, Failure> {
     let (waiting, unreadable) = waiting(scene, steps)?;
     if waiting.is_empty() {
         return Ok(unreadable);
     }
+    // Without an entry the core leaves alone what was begun under another key than that of the
+    // directory.
+    let keys = scene.keys()?;
+    let mut first = Vec::new();
+    for found in waiting
+        .iter()
+        .filter(|found| keys.fixed(&found.agent).is_none())
+    {
+        let directory = scene.directory_key(&found.agent)?;
+        let others = found.keys.iter().filter(|key| **key != directory);
+        first.extend(others.map(|key| format!("{} of {}", id_of(key), found.agent)));
+    }
+    let advice = if first.is_empty() {
+        "Start the core and let it finish them, at the latest after the next message of that person; then stop it and run this command again".to_owned()
+    } else {
+        format!(
+            "They were begun under an earlier key, and the core does not touch them before that key is set: {}. Set it, start the core and let it finish them, at the latest after the next message of that person; then stop it and run this command again",
+            first.join(", ")
+        )
+    };
+    let waiting: Vec<_> = waiting.iter().map(Waiting::named).collect();
     Err(failure(
         "E_CONFLICT",
         "captures-pending",
-        format!(
-            "unfinished captures of {}. Start the core and let it finish them, at the latest after the next message of that person; then stop it and run this command again",
-            waiting.join(", ")
-        ),
+        format!("unfinished captures of {}. {advice}", waiting.join(", ")),
     ))
 }
 
-/// The agents in `steps` with unfinished captures, and how many files nobody can read.
-fn waiting(scene: &Scene, steps: &[Step]) -> Result<(Vec<String>, u64), Failure> {
-    let (captures, unreadable) = retained_by_agent(&scene.base)?;
-    let (plans, unreadable_plans) = pending_by_agent(&scene.neo)?;
-    let waiting: Vec<_> = steps
-        .iter()
-        .filter_map(|step| {
-            let of = |found: &BTreeMap<String, u64>| found.get(&step.agent).copied().unwrap_or(0);
-            let count = of(&captures) + of(&plans);
-            (count > 0).then(|| format!("{} ({count} files)", step.agent))
+/// Unfinished captures of one agent that its new key does not fit.
+struct Waiting {
+    agent: String,
+    files: usize,
+    keys: BTreeSet<String>,
+}
+
+impl Waiting {
+    fn named(&self) -> String {
+        format!("{} ({} files)", self.agent, self.files)
+    }
+}
+
+/// The agents in `steps` with unfinished captures that the new key does not fit, and how many files
+/// nobody can read.
+fn waiting(scene: &Scene, steps: &[Step]) -> Result<(Vec<Waiting>, u64), Failure> {
+    let (captures, unreadable) = retained_work(&scene.base)?;
+    let (plans, unreadable_plans) = pending_work(&scene.neo)?;
+    let waiting = steps.iter().filter_map(|step| {
+        let bound = captures.iter().chain(&plans);
+        let keys: Vec<_> = bound
+            .filter(|(agent, key)| *agent == step.agent && *key != step.to)
+            .map(|(_, key)| key.clone())
+            .collect();
+        (!keys.is_empty()).then(|| Waiting {
+            agent: step.agent.clone(),
+            files: keys.len(),
+            keys: keys.into_iter().collect(),
         })
-        .collect();
-    Ok((waiting, unreadable + unreadable_plans))
+    });
+    Ok((waiting.collect(), unreadable + unreadable_plans))
 }
 
 /// The commands that bring the entries back. One whose key left no trace cannot be named again.

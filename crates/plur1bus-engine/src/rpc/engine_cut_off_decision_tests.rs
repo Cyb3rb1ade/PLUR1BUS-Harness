@@ -110,11 +110,16 @@ fn a_decision_that_was_cut_off_holds_back_another_workspace_key() {
     cut_off(&world, "audit", "");
     world.stop();
     let neo = world.root().join("db/_neo");
-    let waiting = || crate::neo::capture_journal::pending_by_agent(&neo).unwrap();
-    assert_eq!(waiting(), (BTreeMap::from([("agent".into(), 1)]), 0));
+    let waiting = || crate::neo::capture_journal::pending_work(&neo).unwrap();
+    let (work, unreadable) = waiting();
+    assert!(
+        work.len() == 1 && work[0].0 == "agent" && unreadable == 0,
+        "{work:?}"
+    );
+    assert!(work[0].1.starts_with("workspace-dir:"), "{work:?}");
     world.restart_only();
     world.stop();
-    assert_eq!(waiting(), (BTreeMap::new(), 0));
+    assert_eq!(waiting(), (vec![], 0));
 }
 
 /// A step failed and the engine runs on. The next turn finishes the decision, or the next one.
@@ -285,6 +290,51 @@ fn a_decision_waits_while_the_key_file_cannot_be_used() {
         assert_eq!(audit(world.root(), &id), [Value::Null], "gone={gone}");
         world.stop();
     }
+}
+
+/// The agent has moved and no key is written down: the decision waits, and it alone is a sign of the
+/// earlier key. With that key it is carried out once.
+#[test]
+fn a_decision_waits_while_nobody_has_said_which_key_the_agent_keeps() {
+    let mut world = world("Elsbeerenspeicher", false);
+    let id = cut_off(&world, "audit", "");
+    world.stop();
+    let root = world.root().to_owned();
+    let control = root.join("db/control");
+    let keys = control.join("workspace-keys.json");
+    let (saved, notes) = (root.join("saved.json"), root.join("db/_workspace-keys"));
+    fs::rename(&keys, &saved).unwrap();
+    fs::rename(&notes, root.join("saved-notes")).unwrap();
+    // This process has met the file; a new root is one that it has not.
+    let state = fs::read(state_file(&root)).unwrap();
+    let (work, _) = crate::neo::capture_journal::pending_work(&root.join("db/_neo")).unwrap();
+    let old = work[0].1.clone();
+    assert_eq!(
+        old,
+        format!(
+            "workspace-dir:v1:{}",
+            root.join("workspace-agent").display()
+        )
+    );
+    let new = root.join("moved");
+    fs::create_dir_all(&new).unwrap();
+    let agent = "agent".parse().unwrap();
+    world.host.set_workspace(&agent, new);
+    crate::context::workspace_keys::forget_store(&root.join("db"));
+    assert!(crate::context::workspace_keys::undecided(world.host.as_ref(), &agent, &old).unwrap());
+    for _ in 0..7 {
+        world.restart_only();
+        world.stop();
+        assert_eq!(fs::read(state_file(&root)).unwrap(), state);
+        assert!(!keys.exists());
+    }
+    assert_eq!(audit(&root, &id), [Value::Null]);
+    fs::rename(root.join("saved-notes"), &notes).unwrap();
+    fs::rename(&saved, &keys).unwrap();
+    world.restart_only();
+    world.stop();
+    assert!(!open_decision(&root));
+    assert_eq!(revisions(&root, &id).len(), 2);
 }
 
 /// Nor is a configuration that cannot be read: the host then does not say where the agent works,

@@ -217,7 +217,7 @@ Reasons of `plur1bus memory workspace-key` ([`import.md`](import.md) 2.4.1). Mes
 | Reason | Code | What to do |
 |---|---|---|
 | `core-running` | `E_LOCKED` | `set`, `clear` and `repair` need a stopped Core: `plur1bus daemon stop`. |
-| `captures-pending` | `E_CONFLICT` | Start the Core, let it finish the captures, stop it and repeat the command. |
+| `captures-pending` | `E_CONFLICT` | Start the Core, let it finish the captures, stop it and repeat the command. If the message names an earlier key, `set` that one first: the Core leaves such captures alone until then. |
 | `workspace-key-not-found` | `E_NOT_FOUND` | Take an id that `show` lists for the agent, or name the agent that has the key with `--share-with`. |
 | `agent-unknown` | `E_AGENT_UNKNOWN` | Neither the configuration nor the store has this agent. |
 | `workspace-key-conflict` | `E_CONFLICT` | The key belongs to other agents too, or an agent would be shut out. Name them with `--share-with`. |

@@ -15,6 +15,12 @@ use std::{
 };
 
 const TABLE_TRIES: usize = 3;
+/// What names the workspace key of everything else in the store, in the order it is copied after
+/// all of that. The key of an agent is written before anything that carries it, so whatever was
+/// copied finds its key here; the file is written before its notes, so a copied note finds its
+/// entry. The other files in `control/` keep their place before the data: a copy may switch capture
+/// back on or name a new generation of the tables only together with data that is not older.
+const LAST: [&str; 2] = ["store/_workspace-keys", "store/control/workspace-keys.json"];
 const TABLE_ORDER: [&str; 4] = ["data", "_indices", "_deletions", "_transactions"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -347,6 +353,28 @@ impl<'a> Copier<'a> {
         self.separated(source)?;
         self.copy_directory_inner(source, relative, false)
     }
+    /// Copy what [`Self::copy_directory`] left out of the store, once everything else is copied.
+    pub(crate) fn copy_last(&mut self, store: &TrustedDirectory) -> Result<(), SnapshotError> {
+        for relative in LAST {
+            check(self.cancel)?;
+            let path = relative.strip_prefix("store/").unwrap_or(relative);
+            let copied = match path.rsplit_once('/') {
+                None => store
+                    .open_child(path)
+                    .map_err(SnapshotError::from)
+                    .and_then(|notes| self.copy_directory(&notes, relative)),
+                Some((parent, name)) => store
+                    .open_child(parent)
+                    .map_err(SnapshotError::from)
+                    .and_then(|parent| self.copy_file(&parent, name, relative)),
+            };
+            match copied {
+                Err(SnapshotError::NotFound) => {}
+                copied => copied?,
+            }
+        }
+        Ok(())
+    }
     fn copy_directory_inner(
         &mut self,
         source: &TrustedDirectory,
@@ -385,7 +413,7 @@ impl<'a> Copier<'a> {
         relative: &str,
         in_table: bool,
     ) -> Result<(), SnapshotError> {
-        if derived_cache(relative) || write_lock(relative) {
+        if derived_cache(relative) || write_lock(relative) || LAST.contains(&relative) {
             return Ok(());
         }
         let kind = match fs::symlink_metadata(source.path().join(name)) {

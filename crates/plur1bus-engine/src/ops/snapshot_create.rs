@@ -598,6 +598,8 @@ impl CreatePlan<'_> {
                     None => copier.copy_directory(&from, source.dest)?,
                 }
             }
+            step()?;
+            copier.copy_last(&TrustedDirectory::open(self.request.base)?)?;
             copier.files()
         };
         let bytes = files

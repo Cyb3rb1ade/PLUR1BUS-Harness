@@ -77,12 +77,12 @@ impl CallerPolicy {
 }
 impl WorkspacePolicyOps for CallerPolicy {
     fn get(&self, p: &Principal, a: &AgentContext) -> Result<Value, EngineError> {
-        let op = self.context.enter(p, a)?;
+        let op = self.context.look(p, a)?;
         let identity = tuple(&op.context)?;
         self.store.get_effective(&identity).map_err(|e| failure(&e))
     }
     fn list(&self, p: &Principal, a: &AgentContext) -> Result<Value, EngineError> {
-        let op = self.context.enter(p, a)?;
+        let op = self.context.look(p, a)?;
         let ctx = &op.context;
         // No workspace means no visible policy, and must not open the global policy file.
         if ctx.workspace_key.is_empty() {

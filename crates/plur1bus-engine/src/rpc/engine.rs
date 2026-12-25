@@ -139,7 +139,21 @@ impl ProcessEngine {
         options: RunOptions,
         cancel: &Cancel,
     ) -> Result<JobRun, EngineError> {
+        self.before_job(&authority, &options, cancel);
         self.jobs.run_authorized(authority, options, cancel)
+    }
+
+    /// A job stores something under the key of its agent, not every one through an operation.
+    fn before_job(
+        &self,
+        authority: &crate::jobs::authority::JobAuthority,
+        options: &RunOptions,
+        cancel: &Cancel,
+    ) {
+        if let Some(keys) = self.keys.as_ref().filter(|_| options.dry_run != Some(true)) {
+            keys.gate()
+                .before_write(&authority.request().agent_id, cancel);
+        }
     }
 
     /// Whether this promotion goes to the file of a person, whom only the host can prove (RS2-7g).
@@ -177,6 +191,7 @@ impl ProcessEngine {
         cancel: &Cancel,
         batch: crate::jobs::registry::partition::Batch<'_>,
     ) -> Result<JobRun, EngineError> {
+        self.before_job(&authority, &options, cancel);
         self.jobs.run_partitioned(authority, options, cancel, batch)
     }
 
@@ -580,6 +595,9 @@ impl ProcessEngine {
             }
         });
         let slot = memory.as_ref().map(|memory| memory.native.clone());
+        if let Some(keys) = &keys {
+            operations.set_key_gate(keys.gate());
+        }
         // R-Ü9-5d: every gated memory read path judges its own request context.
         operations.set_read_gate(Arc::new(engine_origin::OriginGate::new(
             live_stores.clone(),

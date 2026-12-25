@@ -101,6 +101,8 @@ impl NativePromotion {
         let operation = if scheduled.is_some() {
             self.reader.context.enter(principal, agent)?
         } else {
+            // It writes the file of a person, whose place carries the key.
+            self.reader.context.before_write(&principal.agent_id);
             self.reader.context.enter_reading(principal, agent)?
         };
         let ctx = &operation.context;

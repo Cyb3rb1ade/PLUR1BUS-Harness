@@ -395,7 +395,7 @@ impl CapturePipeline {
             })?;
             match assessment {
                 Assessment::Ready => {}
-                Assessment::Maintenance => return Err(maintenance()),
+                Assessment::Maintenance | Assessment::KeyUndecided => return Err(maintenance()),
                 Assessment::Revoked => return Ok(Some("workspace-policy-disabled")),
                 Assessment::ConfigChanged => return Ok(Some("config-changed")),
                 Assessment::WorkspaceChanged => return Ok(Some("workspace-identity-changed")),
