@@ -12,6 +12,8 @@ mod engine_capture;
 mod engine_effective;
 #[path = "engine_jobs.rs"]
 mod engine_jobs;
+#[path = "engine_keys.rs"]
+mod engine_keys;
 #[path = "engine_memory.rs"]
 mod engine_memory;
 #[path = "engine_origin.rs"]
@@ -61,6 +63,7 @@ pub struct ProcessEngine {
     embed_budget: Arc<engine_memory::EmbedBudget>,
     mood: engine_recall::RecallMood,
     capture: engine_capture::ProcessCapture,
+    keys: Option<engine_keys::KeyRecorder>,
     jobs: Arc<engine_jobs::ProcessJobs>,
     operations: Arc<crate::ops::context::OperationContext>,
     checkpoints: crate::store::checkpoint::CheckpointStore,
@@ -207,6 +210,9 @@ impl ProcessEngine {
         turn.cancel.check()?;
         if !self.closed.load(Ordering::Acquire) {
             if let Some(base) = self.live_stores.configured_base() {
+                if let Some(keys) = &self.keys {
+                    keys.remember(&turn.agent_id);
+                }
                 return engine_capture::ProcessCapture::accept(self, base, turn, options, metadata);
             }
         }
@@ -509,6 +515,16 @@ impl ProcessEngine {
             )
             .with_fresh_base_current()
         });
+        let keys = base.as_deref().map(|base| {
+            let neo = engine_warm::neo_root(&raw["neo"], base);
+            let root = crate::recall::namespace_routes::layout_root(base, &host.config());
+            engine_keys::KeyRecorder::new(
+                host.clone(),
+                base.to_owned(),
+                root.unwrap_or_else(|_| base.to_owned()),
+                neo,
+            )
+        });
         let slot_host = host;
         let embed_budget = engine_memory::EmbedBudget::new(&raw, store_cancel.clone());
         let mut proposal_sharing = None;
@@ -594,6 +610,7 @@ impl ProcessEngine {
             embed_budget,
             mood,
             capture: engine_capture::ProcessCapture::default(),
+            keys,
             jobs,
             operations,
             checkpoints,
@@ -776,6 +793,9 @@ impl Engine for ProcessEngine {
         if let Some(base) = self.live_stores.configured_base() {
             let _ = engine_capture::ProcessCapture::open(self, base);
         }
+        if let Some(keys) = &self.keys {
+            keys.remember(agent);
+        }
         Ok(handle)
     }
     fn close(&self, budget: Option<Duration>) -> Result<(), EngineError> {
@@ -785,6 +805,9 @@ impl Engine for ProcessEngine {
         self.store_cancel.cancel();
         // Job session starts (recovery, migration) observe the same shutdown; nothing waits.
         self.jobs.close();
+        if let Some(keys) = &self.keys {
+            keys.close();
+        }
         // Admitted capture work settles within the budget before stores are released (RE-D144).
         let drained = self.capture.close(budget);
         self.embedding.close();
@@ -1757,6 +1780,9 @@ mod warm_tests;
 #[path = "engine_recall_tests.rs"]
 mod recall_tests;
 
+#[cfg(test)]
+#[path = "engine_moved_workspace_tests.rs"]
+mod moved_workspace_tests;
 #[cfg(test)]
 #[path = "engine_plugin_7293_tests.rs"]
 mod plugin_7293_tests;

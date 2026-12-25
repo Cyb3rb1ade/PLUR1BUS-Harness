@@ -2,12 +2,13 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{AgentContext, Cancel, Principal},
     neo::{
         global::Options,
-        merged::{Layout, MetadataReader},
+        merged::{Layout, MetadataReader, RecordKind},
     },
     text::{
         js::JsString,
@@ -104,7 +105,7 @@ fn actual_index_and_fallback_search_match_node_with_explicit_acl_exceptions() {
             exclude_ids: &ids,
             now_ms: c["options"]["now"].as_f64().unwrap(),
         };
-        let out = MetadataReader::open(root.path(), "workspace")
+        let out = MetadataReader::open(root.path(), "workspace", Forgotten::none())
             .unwrap()
             .search_global(&options, &ctx, &Cancel::never())
             .unwrap();
@@ -197,7 +198,7 @@ fn incomplete_tail_is_consumed_only_after_lf_and_rewrites_do_not_leave_stale_ent
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     let dir = setup(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let path = dir.join("candidate-index.jsonl");
     fs::write(
         &path,
@@ -248,7 +249,7 @@ fn cancellation_invalid_options_and_index_size_are_explicit_errors() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     let dir = setup(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let cancelled = Cancel::never();
     cancelled.cancel();
     assert!(matches!(
@@ -282,7 +283,7 @@ fn too_many_index_identities_fail_instead_of_silently_truncating() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     let dir = setup(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let mut file =
         std::io::BufWriter::new(fs::File::create(dir.join("candidate-index.jsonl")).unwrap());
     for i in 0..50_001 {
@@ -302,7 +303,7 @@ fn index_links_fail_and_hidden_or_ineligible_rows_never_open_sidecars() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     let dir = setup(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let outside = root.path().join("outside");
     fs::write(&outside, "private").unwrap();
     let index = dir.join("candidate-index.jsonl");
@@ -341,7 +342,7 @@ fn cached_index_rechecks_callers_and_rewrites_even_with_restored_mtime() {
     let other = RequestContext::build(&principal, &agent, &host).unwrap();
     let dir = setup(root.path());
     let path = dir.join("candidate-index.jsonl");
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let original = "{\"id\":\"a\",\"agentId\":\"alpha\"}\n";
     fs::write(&path, original).unwrap();
     let stamp = fs::metadata(&path).unwrap().modified().unwrap();
@@ -403,4 +404,95 @@ fn cached_index_rechecks_callers_and_rewrites_even_with_restored_mtime() {
             .unique,
         1
     );
+}
+
+/// The candidate index knows no deletions: the search leaves a forgotten message out itself,
+/// with an index and without one, before it counts.
+#[test]
+fn a_forgotten_message_is_not_found() {
+    use plur1bus_engine::store::tombstone::{content_fingerprint, TombstoneRegistry};
+    let root = support::canonical_tempdir();
+    let host = support::TestHost::new(root.path().join("state"));
+    let ctx = context(&host);
+    let dir = setup(root.path());
+    let base = root.path().join("db");
+    let forget = |turn: &str| {
+        let row = json!({"schemaVersion":1,"tombstoneId":"one","agentId":"alpha",
+            "memoryId":"00000000-0000-4000-8000-000000000001","scope":"agent-private",
+            "contentFingerprint":content_fingerprint("a card"),"status":"committed",
+            "refs":{"neo":{"v":1,"match":"run","turns":[{"id":turn,"extent":"message"}]}}});
+        let row = parse_json(&row.to_string()).unwrap();
+        let registry = TombstoneRegistry::new(&base, "alpha").unwrap();
+        registry.append(&row).unwrap();
+    };
+    let rows: String = ["one", "two"]
+        .iter()
+        .map(|name| {
+            let row = json!({"id":format!("mem_{name}"),"agentId":"alpha","statement":name,
+                "sourceTurnIds":[format!("turn_{name}")],"embedding":[1.0, 0.0]});
+            format!("{row}\n")
+        })
+        .collect();
+    fs::write(dir.join("memory-candidates.jsonl"), &rows).unwrap();
+    let found = |forgotten| {
+        let reader = MetadataReader::open(root.path(), "workspace", forgotten).unwrap();
+        let found = reader
+            .search_global(&options(), &ctx, &Cancel::never())
+            .unwrap();
+        (found.from_index, found.unique, found.eligible)
+    };
+    assert_eq!(found(Forgotten::none()), (false, 2, 2));
+    // A window is filled with what may be read: the newest row, or the one before it.
+    let newest = |forgotten| {
+        let reader = MetadataReader::open(root.path(), "workspace", forgotten).unwrap();
+        let rows = reader
+            .read_metadata(RecordKind::Candidates, 1, &ctx)
+            .unwrap();
+        let rows: Vec<_> = rows.iter().map(write_json).collect();
+        rows.join("\n")
+    };
+    assert!(newest(Forgotten::none()).contains("mem_two"));
+    forget("turn_two");
+    let left = newest(Forgotten::read(&base, "alpha").unwrap());
+    assert!(left.contains("mem_one") && !left.contains("mem_two"));
+    assert_eq!(
+        found(Forgotten::read(&base, "alpha").unwrap()),
+        (false, 1, 1)
+    );
+    fs::write(dir.join("candidate-index.jsonl"), &rows).unwrap();
+    assert_eq!(found(Forgotten::none()), (true, 2, 2));
+    assert_eq!(
+        found(Forgotten::read(&base, "alpha").unwrap()),
+        (true, 1, 1)
+    );
+}
+
+/// A reader for links reads no messages at all.
+#[test]
+fn a_reader_for_links_refuses_messages() {
+    let root = support::canonical_tempdir();
+    let host = support::TestHost::new(root.path().join("state"));
+    let ctx = context(&host);
+    setup(root.path());
+    let reader = MetadataReader::open_links(root.path(), "workspace").unwrap();
+    assert!(reader
+        .search_global(&options(), &ctx, &Cancel::never())
+        .is_err());
+    for (kind, read) in [
+        (RecordKind::Graph, true),
+        (RecordKind::Patterns, true),
+        (RecordKind::Turns, false),
+        (RecordKind::Candidates, false),
+        (RecordKind::Reactions, false),
+        (RecordKind::Behavior, false),
+        (RecordKind::Dreams, false),
+        (RecordKind::Episodes, false),
+        (RecordKind::EmbeddingQueue, false),
+    ] {
+        assert_eq!(
+            reader.read_metadata(kind, 5, &ctx).is_ok(),
+            read,
+            "{kind:?}"
+        );
+    }
 }

@@ -833,3 +833,184 @@ fn daemon_start_surfaces_a_spawn_that_exits_immediately() {
     );
     assert!(!h.home.join("run/supervisor.token").exists());
 }
+
+/// Holds a supervisor still with SIGSTOP; dropping it lets the process run again, so teardown can stop it.
+#[cfg(unix)]
+struct Frozen(u32);
+
+#[cfg(unix)]
+impl Frozen {
+    fn new(home: &Path) -> Self {
+        let pid = recorded_pid(home);
+        signal("-STOP", pid);
+        Self(pid)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        signal("-CONT", self.0);
+    }
+}
+
+#[cfg(unix)]
+fn signal(which: &str, pid: u32) {
+    let done = Command::new("kill")
+        .args([which, &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(done.success(), "kill {which} {pid}");
+}
+
+#[cfg(unix)]
+fn recorded_pid(home: &Path) -> u32 {
+    std::fs::read_to_string(home.join("run/supervisor.pid"))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn start_daemon(h: &Home) {
+    let out = daemon_cmd(h, "ok", "0.02", &["daemon", "start"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+}
+
+#[cfg(unix)]
+fn assert_refused_as_unresponsive(out: &Output, pid: u32) {
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let v = json_stdout(out);
+    assert_eq!(v["error"], "E_LOCKED", "{v}");
+    assert_eq!(v["reason"], "supervisor-unresponsive", "{v}");
+    assert_eq!(v["pid"], pid, "{v}");
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_stop_never_reports_a_frozen_supervisor_as_not_running() {
+    let h = Home::new();
+    start_daemon(&h);
+    let frozen = Frozen::new(&h.home);
+    let started = Instant::now();
+    let out = plain_cmd(&h, &["daemon", "stop", "--budget-ms", "1500"])
+        .output()
+        .unwrap();
+    assert_refused_as_unresponsive(&out, frozen.0);
+    assert!(
+        started.elapsed() >= Duration::from_millis(1500),
+        "it gave up before the stop budget was over"
+    );
+    // Still there: the command ends no process by itself.
+    signal("-0", frozen.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_stop_waits_for_a_supervisor_that_answers_late() {
+    let h = Home::new();
+    start_daemon(&h);
+    let frozen = Frozen::new(&h.home);
+    let thaw = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        drop(frozen);
+    });
+    let out = plain_cmd(&h, &["daemon", "stop"]).output().unwrap();
+    thaw.join().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        json_stdout(&out),
+        json!({ "schema": "daemon.stop/1", "stopped": true, "wasRunning": true })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_stop_and_restart_without_a_token_do_not_pass_over_a_held_lock() {
+    let h = Home::new();
+    start_daemon(&h);
+    let pid = recorded_pid(&h.home);
+    let token_file = h.home.join("run/supervisor.token");
+    let token = std::fs::read(&token_file).unwrap();
+    std::fs::remove_file(&token_file).unwrap();
+    let stop = plain_cmd(&h, &["daemon", "stop", "--budget-ms", "500"])
+        .output()
+        .unwrap();
+    let restart = daemon_cmd(&h, "ok", "0.02", &["daemon", "restart"])
+        .output()
+        .unwrap();
+    // Back before any assertion, so teardown can reach the supervisor.
+    std::fs::write(&token_file, token).unwrap();
+    assert_refused_as_unresponsive(&stop, pid);
+    // Restart waits out the default budget and then starts nothing.
+    assert_refused_as_unresponsive(&restart, pid);
+    assert_eq!(recorded_pid(&h.home), pid);
+}
+
+/// After a power cut the pid file is still there and the system gives its number to another process. The lock is
+/// free, and that decides.
+#[cfg(unix)]
+#[test]
+fn daemon_stop_reads_a_free_lock_as_not_running_whatever_the_pid_file_says() {
+    let h = Home::new();
+    std::fs::create_dir_all(h.home.join("run")).unwrap();
+    std::fs::write(h.home.join("run/supervisor.lock"), "").unwrap();
+    // A living process that is not a supervisor: this test.
+    let pid = std::process::id();
+    std::fs::write(h.home.join("run/supervisor.pid"), format!("{pid} x\n")).unwrap();
+    std::fs::write(h.home.join("run/supervisor.token"), "a".repeat(64)).unwrap();
+    let out = plain_cmd(&h, &["daemon", "stop"]).output().unwrap();
+    // Before any teardown: the file names this very process.
+    std::fs::remove_file(h.home.join("run/supervisor.pid")).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        json_stdout(&out),
+        json!({ "schema": "daemon.stop/1", "stopped": false, "wasRunning": false })
+    );
+}
+
+/// `backup` and `module` take the same lock: without a living pid the answer does not claim a supervisor.
+#[cfg(unix)]
+#[test]
+fn daemon_stop_names_no_supervisor_when_only_the_lock_is_held() {
+    let h = Home::new();
+    std::fs::create_dir_all(h.home.join("run")).unwrap();
+    let lock = std::fs::File::create(h.home.join("run/supervisor.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let out = plain_cmd(&h, &["daemon", "stop", "--budget-ms", "200"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let v = json_stdout(&out);
+    assert_eq!(v["reason"], "supervisor-unresponsive", "{v}");
+    assert_eq!(v["pid"], Value::Null, "{v}");
+    let message = v["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("the supervisor or another plur1bus command"),
+        "{message}"
+    );
+}
+
+/// A pid file left behind by a process that is gone is not a running supervisor.
+#[cfg(unix)]
+#[test]
+fn daemon_stop_reads_a_dead_pid_file_as_not_running() {
+    let h = Home::new();
+    let mut gone = Command::new("true").spawn().unwrap();
+    let pid = gone.id();
+    gone.wait().unwrap();
+    std::fs::create_dir_all(h.home.join("run")).unwrap();
+    std::fs::write(h.home.join("run/supervisor.pid"), format!("{pid} x\n")).unwrap();
+    std::fs::write(h.home.join("run/supervisor.token"), "a".repeat(64)).unwrap();
+    let out = plain_cmd(&h, &["daemon", "stop"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        json_stdout(&out),
+        json!({ "schema": "daemon.stop/1", "stopped": false, "wasRunning": false })
+    );
+}

@@ -18,6 +18,8 @@ struct Fake {
     refuse_reenable: Vec<String>,
     /// `stop` leaves a directory where the state file's temporary copy goes, so every later state write fails.
     break_state_on_stop: bool,
+    /// Every `stop` after this many fails, as for a daemon that no longer answers.
+    stops_that_work: Option<usize>,
 }
 
 /// Makes every later write of the update state fail (a directory sits where `state::save` creates its temp file).
@@ -31,6 +33,10 @@ impl Host for Fake {
         self.calls.borrow_mut().push("stop".into());
         if self.break_state_on_stop {
             break_state_writes(layout);
+        }
+        let stops = self.calls.borrow().iter().filter(|c| *c == "stop").count();
+        if self.stops_that_work.is_some_and(|n| stops > n) {
+            return Err("the daemon does not answer".into());
         }
         Ok(self.running)
     }
@@ -279,6 +285,58 @@ fn a_failed_health_gate_rolls_back_byte_identically_and_restarts_the_old_version
             "start:old-binary"
         ]
     );
+}
+
+#[test]
+fn a_rollback_replaces_nothing_while_the_daemon_does_not_stop() {
+    let mut e = env();
+    with_core(&mut e);
+    let before = originals(&e);
+    let host = Fake {
+        running: true,
+        gate_err: Some("1staid check failed: core".into()),
+        stops_that_work: Some(1),
+        ..Default::default()
+    };
+    // The daemon is there: its lock is held, as by a running supervisor.
+    fs::create_dir_all(e.layout.run()).unwrap();
+    let lock = fs::File::create(e.layout.supervisor_lock()).unwrap();
+    lock.try_lock().unwrap();
+    let st = apply(&e.layout, &host, &e.plan, &e.bin).unwrap();
+    assert_eq!(st.phase, Phase::RollingBack);
+    assert!(st.message.unwrap().contains("the daemon did not stop"));
+    assert_eq!(fs::read_to_string(&e.bin).unwrap(), "new-binary");
+    assert_eq!(
+        *host.calls.borrow(),
+        ["stop", "start:new-binary", "gate", "stop"]
+    );
+    // Another update does not run over it.
+    assert_eq!(
+        apply(&e.layout, &host, &e.plan, &e.bin).unwrap_err().reason,
+        "stop-failed"
+    );
+    assert_eq!(fs::read_to_string(&e.bin).unwrap(), "new-binary");
+    // Once the daemon stops again, the next recovery finishes the rollback.
+    drop(lock);
+    let healed = Fake::default();
+    let settled = recover(&e.layout, &healed).unwrap().unwrap();
+    assert_eq!(settled.phase, Phase::RolledBack);
+    assert_eq!(originals(&e), before);
+}
+
+/// `stop` itself cannot be run (a new program that does not start), and nothing holds the home: roll back.
+#[test]
+fn a_rollback_goes_on_when_stop_cannot_run_and_nothing_holds_the_home() {
+    let e = env();
+    let before = originals(&e);
+    let host = Fake {
+        start_err_once: RefCell::new(Some("boom".into())),
+        stops_that_work: Some(1),
+        ..Default::default()
+    };
+    let st = apply(&e.layout, &host, &e.plan, &e.bin).unwrap();
+    assert_eq!(st.phase, Phase::RolledBack);
+    assert_eq!(originals(&e), before);
 }
 
 #[test]

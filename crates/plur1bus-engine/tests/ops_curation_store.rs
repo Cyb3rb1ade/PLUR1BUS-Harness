@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{AgentContext, Cancel, Principal},
@@ -84,7 +85,7 @@ fn twenty_eight_actual_node_file_lists_match_with_bound_d130_exception() {
         let key = key.to_utf8_lossy();
         let ctx = context(&golden["requester"]["ownerUserId"], &key);
         seed(root.path(), &key, &input);
-        let reader = MetadataReader::open(root.path(), &key).unwrap();
+        let reader = MetadataReader::open(root.path(), &key, Forgotten::none()).unwrap();
         let limit = match field(&input, "query").and_then(|v| field(v, "limit")) {
             Some(Json::Number(v)) => Some(v.parse().unwrap()),
             _ => None,
@@ -115,7 +116,7 @@ fn absent_read_creates_nothing_and_wrong_workspace_or_cancel_refuses() {
         &json!(plur1bus_engine::context::harness_user_principal("fixture")),
         key,
     );
-    let reader = MetadataReader::open(root.path(), key).unwrap();
+    let reader = MetadataReader::open(root.path(), key, Forgotten::none()).unwrap();
     let result = reader.read_curation(None, &ctx, &Cancel::never()).unwrap();
     assert_eq!(field(&result, "items"), Some(&Json::Array(vec![])));
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
@@ -141,7 +142,7 @@ fn malformed_rows_and_ambiguous_fields_are_not_silently_discarded() {
         .join("workspaces")
         .join(Layout::for_key(key).canonical);
     fs::create_dir_all(&dir).unwrap();
-    let reader = MetadataReader::open(root.path(), key).unwrap();
+    let reader = MetadataReader::open(root.path(), key, Forgotten::none()).unwrap();
     for bytes in [
         "broken\n",
         "{\"id\":\"x\",\"id\":\"y\"}\n",
@@ -168,7 +169,7 @@ fn pending_revision_invalid_utf8_and_oversize_sources_refuse_without_writes() {
         .join("workspaces")
         .join(Layout::for_key(key).canonical);
     fs::create_dir_all(&dir).unwrap();
-    let reader = MetadataReader::open(root.path(), key).unwrap();
+    let reader = MetadataReader::open(root.path(), key, Forgotten::none()).unwrap();
     let pending = dir.join("native-revision-state.json");
     fs::write(&pending, "{\"complete\":false}").unwrap();
     assert!(reader.read_curation(None, &ctx, &Cancel::never()).is_err());
@@ -202,7 +203,7 @@ fn linked_sources_and_replaced_root_fail_closed() {
     fs::create_dir(&base).unwrap();
     let dir = base.join("workspaces").join(Layout::for_key(key).canonical);
     fs::create_dir_all(&dir).unwrap();
-    let reader = MetadataReader::open(&base, key).unwrap();
+    let reader = MetadataReader::open(&base, key, Forgotten::none()).unwrap();
     let external = root.path().join("external");
     fs::write(&external, "{}\n").unwrap();
     let file = dir.join("memory-candidates.jsonl");

@@ -7,12 +7,15 @@
 //! record is asked too: right before a text goes out, and once more for everything that is
 //! about to be published, because a deletion does not wait for the workspace lease.
 use super::{
+    capture_journal::CaptureJournal,
     derived_fields::{field, object, set, text},
     embedding_drain::{DrainOptions, DrainResult},
     embedding_publication::Session,
     embedding_vectors::{self, Snapshot},
     journal_io, journal_memo,
+    merged::RecordKind,
     merged_order::{field as optional, string, truthy},
+    sources::statement,
 };
 use crate::{
     context::RequestContext,
@@ -29,6 +32,12 @@ pub(super) const TARGETS: [&str; 3] = [
     "memory-candidates.jsonl",
     "behavior-cards.jsonl",
     "turn-journal.jsonl",
+];
+/// What the journals in [`TARGETS`] hold.
+const KINDS: [RecordKind; 3] = [
+    RecordKind::Candidates,
+    RecordKind::Behavior,
+    RecordKind::Turns,
 ];
 pub(super) const QUEUE: &str = "embedding-queue.jsonl";
 
@@ -105,19 +114,16 @@ fn fresh(source: &Json, dimensions: usize, impact: &str, now: &str) -> Result<Js
     }
     Ok(row)
 }
-/// The text of a target.
-fn statement(target: &Json) -> JsString {
-    ["statement", "content"]
-        .iter()
-        .filter_map(|key| optional(target, key))
-        .find(|value| truthy(value))
-        .map(string)
-        .unwrap_or_default()
-}
-/// Whether the text of a target is on record as deleted.
-fn forgotten(session: &Session<'_>, target: &Json) -> Result<bool, EngineError> {
-    let text = statement(target).to_utf8_lossy();
-    session.journal.forgotten(session.ctx, &text)
+/// Whether a target holds a forgotten message, or a text that is not to be stored again.
+fn forgotten(
+    journal: &CaptureJournal,
+    ctx: &RequestContext,
+    kind: usize,
+    target: &Json,
+) -> Result<bool, EngineError> {
+    let record = journal.forgotten(ctx)?;
+    Ok(record.hides(KINDS[kind], target)
+        || record.refuses(ctx.agent_id.as_str(), KINDS[kind], target))
 }
 /// One queue entry of a drain, as it was when it was chosen under the workspace lease.
 pub(super) struct Chosen {
@@ -146,8 +152,8 @@ pub(super) struct Beside<'a> {
     pub proof: &'a Json,
     /// This drain is the only one here, and the binding and the policy still hold.
     pub check: &'a dyn Fn() -> Result<(), EngineError>,
-    /// Whether a text is on record as deleted.
-    pub forgotten: &'a dyn Fn(&str) -> Result<bool, EngineError>,
+    /// Knows the deletions on record.
+    pub journal: &'a CaptureJournal,
 }
 
 /// The caller's queue as it is now: rows, and the positions of the entries it may see.
@@ -236,12 +242,14 @@ pub(super) fn choose(
         };
         let target = kind
             .zip(id.as_ref())
-            .and_then(|(kind, id)| targets[kind].get(id).copied())
-            .filter(|target| live(target, session.ctx));
+            .and_then(|(kind, id)| Some((kind, *targets[kind].get(id)?)))
+            .filter(|(_, target)| live(target, session.ctx));
         let target = match target {
             None => Err("missing_target"),
-            Some(target) if forgotten(session, target)? => Err("deleted_target"),
-            Some(target) => Ok(target.clone()),
+            Some((kind, target)) if forgotten(session.journal, session.ctx, kind, target)? => {
+                Err("deleted_target")
+            }
+            Some((_, target)) => Ok(target.clone()),
         };
         chosen.push(Chosen {
             item: item.clone(),
@@ -267,7 +275,7 @@ fn unchanged(now: Option<&Json>, before: &Json, ctx: &RequestContext) -> Result<
 /// [`statement`] for the embedding trait, which accepts UTF-8; native captured text is UTF-8.
 /// Refuse a lossy source conversion rather than embedding different text than the stored one.
 fn content(target: &Json) -> Result<String, StoreError> {
-    let original = statement(target);
+    let original = statement(RecordKind::Candidates, target);
     let content = original.to_utf8_lossy();
     if JsString::from(content.as_str()) != original {
         return Err(StoreError::InvalidInput);
@@ -341,7 +349,7 @@ pub(super) fn embed(
                 let content = content(target)?;
                 // The last word before the text leaves: the reads above took their time.
                 (beside.check)()?;
-                if (beside.forgotten)(&content)? {
+                if forgotten(beside.journal, ctx, kind, target)? {
                     Outcome::Settled("skipped", "deleted_target")
                 } else {
                     #[cfg(test)]
@@ -425,7 +433,9 @@ pub(super) fn plan(
             .and_then(|(kind, id)| targets[kind].get(id).copied());
         let (next, reason) = match (outcome, &chosen.target, chosen.kind, chosen.id) {
             (Outcome::Embedded(vector), Ok(target), Some(kind), Some(id)) => {
-                if !unchanged(now, target, session.ctx)? || forgotten(session, target)? {
+                if !unchanged(now, target, session.ctx)?
+                    || forgotten(session.journal, session.ctx, kind, target)?
+                {
                     continue;
                 }
                 let after = fresh(target, vector.len(), &chosen.impact, session.now)?;
@@ -448,8 +458,10 @@ pub(super) fn plan(
             (Outcome::Embedded(_), ..) => return Err(StoreError::Corrupt.into()),
             (Outcome::Settled(status, reason), ..) => {
                 // The target is there by now: the entry is not settled as skipped.
-                if let ("skipped", Some(now)) = (status, now) {
-                    if live(now, session.ctx) && !forgotten(session, now)? {
+                if let ("skipped", Some(now), Some(kind)) = (status, now, chosen.kind) {
+                    if live(now, session.ctx)
+                        && !forgotten(session.journal, session.ctx, kind, now)?
+                    {
                         continue;
                     }
                 }

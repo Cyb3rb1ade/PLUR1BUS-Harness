@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{AgentContext, Principal},
@@ -61,7 +62,7 @@ fn real_files_match_twice_recorded_node_with_explicit_security_exceptions() {
                     .join("\n");
                 fs::write(dir.join(kind.file_name()), lines).unwrap();
             }
-            let reader = MetadataReader::open(root.path(), key).unwrap();
+            let reader = MetadataReader::open(root.path(), key, Forgotten::none()).unwrap();
             let out = reader
                 .read_metadata(kind, c["limit"].as_u64().unwrap() as usize, &ctx)
                 .unwrap();
@@ -111,7 +112,7 @@ fn warm_reads_never_create_state_and_bounds_are_explicit() {
     let root = support::canonical_tempdir();
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     assert!(reader
         .read_metadata(RecordKind::Patterns, 10, &ctx)
         .unwrap()
@@ -149,7 +150,7 @@ fn backward_chunks_keep_unicode_long_lines_empty_runs_and_crlf() {
             format!("{old}\n\n{huge}\r\n\n{latest}{trailing}"),
         )
         .unwrap();
-        let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+        let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
         let rows = reader.read_metadata(RecordKind::Patterns, 2, &ctx).unwrap();
         let actual: Vec<Value> = rows
             .iter()
@@ -171,7 +172,7 @@ fn scan_stops_at_fifty_thousand_lines_without_exposing_foreign_tail() {
         format!("{hidden}\n").repeat(50_000)
     );
     fs::write(dir.join(RecordKind::Patterns.file_name()), contents).unwrap();
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     assert!(reader
         .read_metadata(RecordKind::Patterns, 1, &ctx)
         .unwrap()
@@ -185,7 +186,7 @@ fn links_special_files_and_directory_replacement_fail_closed() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     let dir = setup(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let outside = root.path().join("outside.jsonl");
     fs::write(&outside, visible_row("outside", "not a ledger").to_string()).unwrap();
     let file = dir.join(RecordKind::Patterns.file_name());
@@ -219,7 +220,7 @@ fn utf16_identifiers_do_not_alias_replacement_characters() {
         ),
     )
     .unwrap();
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let rows = reader.read_metadata(RecordKind::Patterns, 2, &ctx).unwrap();
     assert_eq!(rows.len(), 1);
     assert!(write_json(&rows[0]).contains("\\ud800"));

@@ -151,6 +151,10 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Changed
 
+- `agent create` answers `created` and `opened` also when the running core creates the agent; `opened` says whether that
+  core has the agent open.
+- With the Rust engine, `daemon start` and `daemon restart` wait up to 10 s for the engine after the core. If it is not
+  ready by then they still succeed, say so and report `engineReady: false`.
 - **The stock core, the import and `backup restore` also take `run/core-legacy.lock` (P4-10).** The stock core and the import take it
   after `state/core.lock`; `backup restore` takes it, where the file exists, as its only lock (it takes no
   `state/core.lock`). They take it without waiting and refuse while it is held (`E_LOCKED core-lock-held`,
@@ -188,6 +192,13 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- `daemon stop` no longer answers "not running" for a supervisor that does not answer. It asks again until the stop
+  budget is over, then fails with `E_LOCKED` (exit 3, `supervisor-unresponsive`). `uninstall` removes nothing,
+  `service uninstall` and `update` change nothing in that case; an update rollback waits until the daemon has stopped.
+- **Downloads give up on a silent server.** `setup`, `update` and `1staid repair` waited up to the whole-request
+  deadline (15 minutes in `setup`) when a connection stood still. They now stop after 30 s without a connection or 60 s
+  without any data, and the message names the address and says that a firewall may be blocking `plur1bus`. A slow download
+  that keeps sending is not affected.
 - Refresh the gap inventory against current source markers, distinguish prior fixes from SH closures, and record
   remaining redaction, release-audit and remote-state coverage boundaries.
 

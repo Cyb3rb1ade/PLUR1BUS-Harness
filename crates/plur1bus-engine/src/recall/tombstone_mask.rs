@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::contract::{MemoryRow, StoreError};
-use crate::store::tombstone::{is_registry_owner, TombstoneRegistry};
+use crate::store::tombstone::{registry_owners, TombstoneRegistry};
 
 type Resolved = Result<Arc<HashSet<String>>, StoreError>;
 
@@ -95,7 +95,10 @@ impl TombstoneMask {
     ///
     /// No registry records the card and one of them, or their directory, cannot be read.
     pub(crate) fn masks_card(&self, id: &str, agent: &str) -> Result<bool, StoreError> {
-        let owners = self.owners.get_or_init(|| self.registry_owners()).as_ref();
+        let owners = self
+            .owners
+            .get_or_init(|| registry_owners(&self.base))
+            .as_ref();
         let mut unread = owners.err().cloned();
         for owner in std::iter::once(agent).chain(owners.into_iter().flatten().map(String::as_str))
         {
@@ -106,35 +109,6 @@ impl TombstoneMask {
             }
         }
         unread.map_or(Ok(false), Err)
-    }
-
-    fn registry_owners(&self) -> Result<Vec<String>, StoreError> {
-        let directory = self
-            .base
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join("_tombstones");
-        let entries = match std::fs::read_dir(directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(_) => return Err(StoreError::Unavailable),
-        };
-        let mut owners = Vec::new();
-        for entry in entries {
-            let path = entry.map_err(|_| StoreError::Unavailable)?.path();
-            // Lock files and names that no writer can produce are not registries.
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "jsonl")
-            {
-                if let Some(owner) = path.file_stem().and_then(|stem| stem.to_str()) {
-                    if is_registry_owner(owner) {
-                        owners.push(owner.to_owned());
-                    }
-                }
-            }
-        }
-        Ok(owners)
     }
 
     pub(crate) fn base(&self) -> &Path {

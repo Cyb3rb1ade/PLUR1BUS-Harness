@@ -38,6 +38,13 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 const DEFAULT_STOP_BUDGET_MS: u64 = supervisor::DEFAULT_STOP_BUDGET.as_secs() * 1000;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How long `daemon start` waits for the Rust engine once the core is ready. Past it the start still succeeded.
+const ENGINE_WAIT: Duration = Duration::from_secs(10);
+/// A crash reported this early may be the one `daemon.start` has just reset.
+const ENGINE_CRASH_SETTLE: Duration = Duration::from_millis(500);
+/// One attempt of `daemon stop` to reach the supervisor, and the pause before the next.
+const STOP_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const STOP_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 /// What a bounded probe of the supervisor's endpoint found.
 enum Probe {
@@ -93,6 +100,12 @@ pub(crate) fn supervisor_answers(layout: &Layout) -> bool {
     )
 }
 
+/// [`supervisor_answers`], or one that cannot be asked (no token) but is not proven gone. For callers that hold none
+/// of the home's locks: `backup restore` holds the supervisor's itself.
+pub(crate) fn supervisor_present(layout: &Layout) -> bool {
+    supervisor_answers(layout) || !proven_not_running(layout)
+}
+
 /// The core child of a `daemon.status` result, if any: the child of `kind: "core"` (1.3.0), wherever it is listed
 /// (the engine, the tools and the API are children too, RE-D172). A supervisor before 1.3.0 reports no `kind` and
 /// only the core.
@@ -101,6 +114,51 @@ pub(crate) fn core_child(status: &Value) -> Option<&Value> {
         .as_array()?
         .iter()
         .find(|c| c["kind"] == "core" || c.get("kind").is_none())
+}
+
+/// The engine child of a `daemon.status` result; there is one only with `engine.implementation: rust`.
+fn engine_child(status: &Value) -> Option<&Value> {
+    status["children"]
+        .as_array()?
+        .iter()
+        .find(|c| c["kind"] == "engine")
+}
+
+/// Waits, for at most [`ENGINE_WAIT`], until the engine serves: memory is not there before. `None`: no engine slot
+/// (the Node engine lives in the core). Otherwise whether it is ready, with the latest status. Never fails: a slow
+/// engine does not undo a start.
+fn wait_for_engine(layout: &Layout, mut status: Value) -> (Option<bool>, Value) {
+    if engine_child(&status).is_none() {
+        return (None, status);
+    }
+    let began = Instant::now();
+    loop {
+        if let Some(latest) = probe_status(layout) {
+            status = latest;
+        }
+        let Some(engine) = engine_child(&status) else {
+            return (None, status);
+        };
+        let ready = engine["process"]["state"] == "ready";
+        let given_up = engine["process"]["state"] == "crashed"
+            && engine["nextRestartAt"].is_null()
+            && began.elapsed() >= ENGINE_CRASH_SETTLE;
+        if ready || given_up || began.elapsed() >= ENGINE_WAIT {
+            return (Some(ready), status);
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// The `daemon start`/`restart` line's addition when the engine is not serving yet.
+fn describe_engine(ready: Option<bool>, status: &Value) -> &'static str {
+    match (ready, engine_child(status)) {
+        (Some(false), Some(engine)) if engine["process"]["state"] == "crashed" => {
+            "; memory is not available, the engine crashed (see `plur1bus daemon status`)"
+        }
+        (Some(false), _) => "; memory is still loading (see `plur1bus daemon status`)",
+        _ => "",
+    }
 }
 
 /// The core child's `process.state` in a `daemon.status` result, if there is one.
@@ -451,45 +509,118 @@ fn call_daemon_start(layout: &Layout) -> Result<Value, ()> {
     client.call("daemon.start", json!({})).map_err(drop)
 }
 
-/// `daemon stop`: `daemon.stop`, then waits up to `budget + 10 s` for `run/supervisor.pid` to disappear and the
-/// supervisor's single-instance lock to be released. With no supervisor answering: `{ stopped: false,
-/// wasRunning: false }`, exit 0 (the brief).
+/// `daemon stop`: see [`stop_supervisor`]. Nothing running: `{ stopped: false, wasRunning: false }`, exit 0.
 fn do_stop(out: &Out, layout: &Layout, budget_ms: Option<u64>) -> (bool, bool) {
     match stop_supervisor(layout, budget_ms) {
-        None => (false, false),
-        Some(Err(e)) => out.from_rpc_error(&e),
-        Some(Ok(stopped)) => (stopped, true),
+        Stop::NotRunning => (false, false),
+        Stop::Stopped(stopped) => (stopped, true),
+        Stop::Refused(e) => out.from_rpc_error(&e),
+        Stop::Unresponsive { pid } => fail_unresponsive(out, layout, pid),
     }
 }
 
+/// What [`stop_supervisor`] found and did.
+pub(crate) enum Stop {
+    /// Proven, see [`proven_not_running`].
+    NotRunning,
+    /// It took `daemon.stop`, or went away while being asked; `true`: it is gone.
+    Stopped(bool),
+    Refused(RpcError),
+    /// Something is there and did not answer within the stop budget. Nothing was stopped.
+    Unresponsive {
+        pid: Option<u32>,
+    },
+}
+
+impl Stop {
+    /// The one sentence for [`Stop::Unresponsive`], with what to do about it. Without a living pid it cannot say who
+    /// holds the lock: `backup` and `module` take the same one.
+    pub(crate) fn unresponsive_message(layout: &Layout, pid: Option<u32>) -> String {
+        match pid {
+            Some(pid) => format!(
+                "a supervisor is running (pid {pid}) but does not answer; nothing was stopped. Try again, see {}, \
+                 or end that process yourself and run the command again",
+                layout.logs().join("supervisor.log").display()
+            ),
+            None => format!(
+                "the supervisor or another plur1bus command (backup, module) holds {} and no supervisor answers; \
+                 nothing was stopped. Try again once it is done",
+                layout.supervisor_lock().display()
+            ),
+        }
+    }
+}
+
+pub(crate) fn fail_unresponsive(out: &Out, layout: &Layout, pid: Option<u32>) -> ! {
+    out.fail(
+        "E_LOCKED",
+        &Stop::unresponsive_message(layout, pid),
+        json!({ "reason": "supervisor-unresponsive", "pid": pid }),
+    )
+}
+
+/// The lock decides: the supervisor holds it from before it writes its pid file until it has removed it, and the
+/// system releases it when the process dies. Only without a lock file (`run/` emptied under a running supervisor)
+/// does the pid file count; with one, a number that was given out again means nothing.
+pub(crate) fn proven_not_running(layout: &Layout) -> bool {
+    supervisor_lock_available(layout)
+        && (layout.supervisor_lock().exists() || living_supervisor_pid(layout).is_none())
+}
+
+fn living_supervisor_pid(layout: &Layout) -> Option<u32> {
+    layout
+        .recorded_pid(Endpoint::Supervisor)
+        .filter(|pid| crate::proc::pid_alive(*pid))
+}
+
 /// Asks the running supervisor to stop (`daemon.stop`) and waits up to `budget + 10 s` for `run/supervisor.pid` to
-/// disappear and its single-instance lock to be released. `None`: no supervisor answered; `Some(Err)`: it refused;
-/// `Some(Ok(stopped))`: whether it is gone.
-/// Also used by `service uninstall` on Windows, where Task Scheduler's own `/End` can only terminate the process.
-pub(crate) fn stop_supervisor(
-    layout: &Layout,
-    budget_ms: Option<u64>,
-) -> Option<Result<bool, RpcError>> {
-    let token = supervisor::read_token(layout)?;
-    let opts = ConnectOptions {
-        connect_timeout: PROBE_CONNECT_TIMEOUT,
-        call_timeout: Duration::from_secs(5),
-        endpoint: Endpoint::Supervisor,
-        expected_server_pid: None, // set by connect_recorded
-    };
+/// disappear and its single-instance lock to be released. One that does not answer is asked again until the stop
+/// budget is over; it is never ended from here. Also used by `service uninstall` on Windows, where Task Scheduler's
+/// own `/End` can only terminate the process, and by `uninstall`.
+pub(crate) fn stop_supervisor(layout: &Layout, budget_ms: Option<u64>) -> Stop {
+    let budget = Duration::from_millis(budget_ms.unwrap_or(DEFAULT_STOP_BUDGET_MS));
+    let deadline = Instant::now() + budget;
     let address = supervisor_address(&layout.home, platform_str());
-    let mut client = super::connect_recorded(layout, &address, &token, opts).ok()?;
     let params = match budget_ms {
         Some(b) => json!({ "budgetMs": b }),
         None => json!({}),
     };
-    if let Err(e) = client.call("daemon.stop", params) {
-        return Some(Err(e));
+    let mut seen = false;
+    loop {
+        if let Some(token) = supervisor::read_token(layout) {
+            let opts = ConnectOptions {
+                connect_timeout: STOP_CONNECT_TIMEOUT,
+                call_timeout: Duration::from_secs(5),
+                endpoint: Endpoint::Supervisor,
+                expected_server_pid: None, // set by connect_recorded
+            };
+            if let Ok(mut client) = super::connect_recorded(layout, &address, &token, opts) {
+                match client.call("daemon.stop", params.clone()) {
+                    Ok(_) => {
+                        let deadline = Instant::now() + budget + STOP_GRACE;
+                        return Stop::Stopped(wait_for_supervisor_exit(layout, deadline));
+                    }
+                    Err(e @ RpcError::Call { .. }) => return Stop::Refused(e),
+                    Err(_) => {}
+                }
+            }
+        }
+        // Asked only after a failed attempt: the check takes the lock for an instant.
+        if proven_not_running(layout) {
+            return if seen {
+                Stop::Stopped(true)
+            } else {
+                Stop::NotRunning
+            };
+        }
+        seen = true;
+        if Instant::now() >= deadline {
+            return Stop::Unresponsive {
+                pid: living_supervisor_pid(layout),
+            };
+        }
+        std::thread::sleep(STOP_RETRY_INTERVAL);
     }
-    let budget = Duration::from_millis(budget_ms.unwrap_or(DEFAULT_STOP_BUDGET_MS));
-    let deadline = Instant::now() + budget + STOP_GRACE;
-    let stopped = wait_for_supervisor_exit(layout, deadline);
-    Some(Ok(stopped))
 }
 
 fn wait_for_supervisor_exit(layout: &Layout, deadline: Instant) -> bool {
@@ -522,20 +653,26 @@ pub fn run(out: &Out, layout: &Layout, cmd: DaemonCmd) {
         DaemonCmd::Start { no_wait } => {
             super::update_apply::recover_at_start(layout);
             let (started, via, status) = start(out, layout, no_wait);
-            out.ok(
-                "daemon.start/1",
-                &json!({ "started": started, "via": via, "status": status }),
-                || {
-                    format!(
-                        "{} (via {via})",
-                        if started {
-                            "started"
-                        } else {
-                            "already running"
-                        }
-                    )
-                },
-            );
+            let (engine_ready, status) = if no_wait {
+                (None, status)
+            } else {
+                wait_for_engine(layout, status)
+            };
+            let note = describe_engine(engine_ready, &status);
+            let mut document = json!({ "started": started, "via": via, "status": status });
+            if let Some(ready) = engine_ready {
+                document["engineReady"] = json!(ready);
+            }
+            out.ok("daemon.start/1", &document, || {
+                format!(
+                    "{} (via {via}){note}",
+                    if started {
+                        "started"
+                    } else {
+                        "already running"
+                    }
+                )
+            });
         }
         DaemonCmd::Stop { budget_ms } => {
             let (stopped, was_running) = do_stop(out, layout, budget_ms);
@@ -555,18 +692,31 @@ pub fn run(out: &Out, layout: &Layout, cmd: DaemonCmd) {
         }
         DaemonCmd::Restart => {
             let (stopped, was_running) = do_stop(out, layout, None);
+            if was_running && !stopped {
+                // Starting now would only meet the one that is still going.
+                out.fail(
+                    "E_LOCKED",
+                    "the supervisor took the stop request and is still shutting down; nothing was started. \
+                     Run `plur1bus daemon restart` again in a moment",
+                    json!({ "reason": "supervisor-still-running" }),
+                );
+            }
             let (started, via, status) = start(out, layout, false);
-            out.ok(
-                "daemon.restart/1",
-                &json!({
-                    "stopped": stopped,
-                    "wasRunning": was_running,
-                    "started": started,
-                    "via": via,
-                    "status": status,
-                }),
-                || format!("restarted (via {via})"),
-            );
+            let (engine_ready, status) = wait_for_engine(layout, status);
+            let note = describe_engine(engine_ready, &status);
+            let mut document = json!({
+                "stopped": stopped,
+                "wasRunning": was_running,
+                "started": started,
+                "via": via,
+                "status": status,
+            });
+            if let Some(ready) = engine_ready {
+                document["engineReady"] = json!(ready);
+            }
+            out.ok("daemon.restart/1", &document, || {
+                format!("restarted (via {via}){note}")
+            });
         }
         DaemonCmd::Status => {
             let runner = super::service::runner(out);

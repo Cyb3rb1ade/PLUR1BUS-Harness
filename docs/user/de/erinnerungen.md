@@ -102,18 +102,26 @@ Die Gedächtnis-Befehle außer `add` und `recall` sind in der Befehlsreferenz al
 
 `memory forget` löscht keinen Text. Die Karte wird nicht mehr verwendet. Derselbe Wortlaut wird nicht erneut gespeichert. Anders formuliert kann der Inhalt wieder gespeichert werden.
 
+Hast du mit derselben Nachricht um eine Erinnerung an einen Termin gebeten, bleibt diese Erinnerung bestehen und meldet sich noch mit ihrem Text. Sie ist eine eigene Karte, die du ebenso vergessen kannst.
+
+Stammt die Karte aus einer Nachricht, bleibt diese Nachricht im Protokoll deiner Gespräche. Ob sie noch verwendet wird, hängt von der Engine ab:
+
+- **Bisherige Engine (Voreinstellung):** Träume, Episoden und Hintergrundaufgaben können die Nachricht weiter verwenden.
+- **Neue Engine (`engine.implementation: rust`):** Neue Träume, Episoden und Hintergrundaufgaben verwenden sie nicht mehr, auch wenn die Karte nur ein Stück davon war. Eine Episode ist die Zusammenfassung eines Gesprächs. Kam die Nachricht in einer vor, bleibt diese Episode verborgen, bis sie ohne die Nachricht neu gebaut wird. Bei Karten, die du mit einer älteren Version oder mit der bisherigen Engine vergessen hast, sucht die neue Engine die Nachricht nach dem Start im Hintergrund. War die Karte nur ein Stück davon, gilt es erst ab dann, und nur, wenn die Nachricht gefunden wird. Sagst du nach dem Vergessen noch einmal dasselbe, ist das eine neue Nachricht: Die neue Engine verwendet sie wieder, macht daraus aber keine Karte. Konnte sie die ursprüngliche Nachricht nicht sicher zuordnen, bleibt auch die neue verborgen. Frühere Träume, die aus der Nachricht oder der Karte entstanden sind, zeigt die neue Engine nicht mehr, auch wenn nur ein Teil davon daher kam. Das gilt auch für alles, was wiederum aus so einem Traum entstanden ist.
+
 Das bleibt:
 
 - der Text der Karte, in der Datenbank und in einem Archiv auf deinem Rechner,
 - dein Chatverlauf und das Protokoll, das das Gedächtnis von deinen Gesprächen führt,
 - Backups, auch mit diesem Text,
-- geteilte Kopien der Karte.
+- geteilte Kopien der Karte,
+- was vorher daraus entstanden ist: Träume (die neue Engine verbirgt sie nur), das Tagebuch des Agenten, gelernte Zeilen zu seinem Ton und Notizen zu wiederkehrenden Themen.
 
 Der Inhalt kann deshalb wieder auftauchen:
 
-- Eine lange Nachricht wird oft als Ganzes und zusätzlich in Stücken gespeichert. Vergisst du ein Stück, bleibt die ganze Nachricht erhalten.
-- Die Nachricht, aus der eine Karte stammt, bleibt im Protokoll deiner Gespräche. Träume und Hintergrundaufgaben können sie weiter verwenden.
-- Träume können denselben Inhalt in anderen Worten enthalten.
+- Aus einer langen Nachricht werden oft mehrere Karten: eine mit dem Ganzen und weitere mit Stücken. Vergisst du eine, bleiben die anderen.
+- Derselbe Inhalt kann in einer anderen Nachricht stehen, zum Beispiel in der Antwort des Agenten. Die wird weiter verwendet.
+- Träume können ihn in anderen Worten enthalten: bei der bisherigen Engine alle, bei der neuen solche, die aus einer anderen Nachricht mit demselben Inhalt entstanden sind.
 - Er kann in der Wissensdatei deines Arbeitsbereichs stehen.
 - Er kann aus dem laufenden Gespräch kommen.
 

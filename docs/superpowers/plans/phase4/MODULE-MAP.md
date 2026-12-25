@@ -133,7 +133,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 | unassigned owner | 0 |
 | **all** | **1650** |
 
-Test files for mode S are the suites of `tests/system/` (33, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
+Test files for mode S are the suites of `tests/system/` (34, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
 
 ## Unassigned
 
@@ -3559,12 +3559,13 @@ Neither `src` nor tests; kept visible so nothing hides.
 | `tests/system/model-discovery.test.ts` | P4-44 |  |
 | `tests/system/model-switch.test.ts` | P4-43 |  |
 | `tests/system/modules.test.ts` | P4-10 | named in the P4-10 PR |
+| `tests/system/move-node-to-rust.test.ts` | P4-51 | one installation started on the Node engine and then on the native one |
 | `tests/system/oauth.test.ts` | P4-80b |  |
 | `tests/system/portable-backup.test.ts` | P4-51 |  |
 | `tests/system/reconnect.test.ts` | P4-10 | named in the P4-10 PR |
 | `tests/system/redaction-everywhere.test.ts` | P4-20 | named in the P4-10 PR |
 | `tests/system/reembed.test.ts` | P4-51 |  |
-| `tests/system/rust-dream-promotion.test.ts` | unassigned | no entry in SYSTEM_SUITES |
+| `tests/system/rust-dream-promotion.test.ts` | P4-51 | RS2-7g: where a dream promotes to, over the real processes |
 | `tests/system/rust-job-ownership.test.ts` | P4-51 | RY-B exercises the native engine store and host authority |
 | `tests/system/secrets.test.ts` | P4-20 |  |
 | `tests/system/sessions.test.ts` | P4-40 |  |

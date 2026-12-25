@@ -5,6 +5,7 @@ use super::{
     journal_io::{self, FILES},
     journal_memo::{self, Owned},
     merged_order::field,
+    sources,
     turn_batch::{self, BatchOptions, Holder, PersonIds},
     turns::{self, TurnBuilder},
 };
@@ -39,16 +40,16 @@ pub(super) fn stamp(row: &mut Json, ctx: &RequestContext) -> Result<(), StoreErr
 }
 /// What one journal holds already: the retained history followed by the live source, each with
 /// the `(id, owned)` facts of its rows in order (RY-B4: neither is copied or re-derived).
-struct Known {
-    ids: HashMap<JsString, Holder>,
+pub(super) struct Known<'a> {
+    ids: HashMap<JsString, (Holder, &'a Json)>,
     statements: HashSet<JsString>,
 }
-impl Known {
+impl<'a> Known<'a> {
     /// R-CAP-7: the history is written only when a cap or retention removes rows, so every
     /// owned live row counts as evidence for content dedupe, including rows another writer
     /// appended since the previous capture (before, such rows counted from the next replay on,
     /// and only the newest `appendDedupeTailRecords` of them until then).
-    fn of(existing: [(&[Json], &[Owned]); 2], content_dedupe: bool) -> Self {
+    pub(super) fn of(existing: [(&'a [Json], &'a [Owned]); 2], content_dedupe: bool) -> Self {
         let mut known = Self {
             ids: HashMap::new(),
             statements: HashSet::new(),
@@ -63,10 +64,12 @@ impl Known {
                 .entry(id.clone())
                 .and_modify(|known| {
                     if !owned {
-                        *known = Holder::Foreign;
+                        known.0 = Holder::Foreign;
                     }
+                    // The live row knows more than what is left of it in the history.
+                    known.1 = row;
                 })
-                .or_insert(holder);
+                .or_insert((holder, row));
             if *owned && content_dedupe {
                 if let Some(Json::String(value)) = field(row, "normalizedStatement") {
                     known.statements.insert(value.clone());
@@ -74,6 +77,10 @@ impl Known {
             }
         }
         known
+    }
+
+    pub(super) fn holder(&self, id: &JsString) -> Option<(Holder, &'a Json)> {
+        self.ids.get(id).copied()
     }
 
     /// The rows of `input` that are not there yet, or `None` when somebody else's row has the
@@ -90,8 +97,8 @@ impl Known {
             stamp(&mut row, ctx)?;
             let id = journal_io::id(&row)?;
             match self.ids.get(&id) {
-                Some(Holder::Foreign) => return Ok(None),
-                Some(Holder::Own) => continue,
+                Some((Holder::Foreign, _)) => return Ok(None),
+                Some((Holder::Own, _)) => continue,
                 None if ids.contains(&id) => continue,
                 None => (),
             }
@@ -120,13 +127,24 @@ pub(super) fn build(
     // RY-B4: the retained history and each live source come with the ownership facts of
     // their rows, carried forward from the verified offsets of the previous capture.
     let (history, history_owned) = super::append_history::read_owned(dir, ctx, cancel)?;
-    let mut known = Vec::new();
-    for (index, name) in FILES.iter().enumerate() {
+    let mut live = Vec::new();
+    for name in FILES {
         let bytes = journal_io::bytes(dir, name, cancel)?.unwrap_or_default();
-        let (rows, owned) = journal_memo::owned(&dir.path().join(name), &bytes, ctx, cancel)?;
-        let history = (&history[index][..], &history_owned[index][..]);
-        known.push(Known::of([history, (&rows[..], &owned[..])], index == 1));
+        live.push(journal_memo::owned(
+            &dir.path().join(name),
+            &bytes,
+            ctx,
+            cancel,
+        )?);
     }
+    let known: Vec<_> = live
+        .iter()
+        .enumerate()
+        .map(|(index, (rows, owned))| {
+            let history = (&history[index][..], &history_owned[index][..]);
+            Known::of([history, (&rows[..], &owned[..])], index == 1)
+        })
+        .collect();
     // Everything derived from a turn has the turn's ID in its own. So a row of somebody else
     // can stand in the way although their turn is gone: then the turns that are new here get
     // the person's own IDs, and with them all that is derived.
@@ -138,12 +156,47 @@ pub(super) fn build(
     Err(StoreError::InvalidInput.into())
 }
 
+/// What is derived from a turn names the message too ([`sources::trace`]): a card can be
+/// forgotten before its turn is in the journal, and a behavior card does not name the turn.
+fn trace(turns: &[Json], run: &str, derived: &mut derived::Derived) {
+    let mut traces = HashMap::new();
+    for turn in turns {
+        if let Some(Json::String(id)) = field(turn, "id") {
+            traces.insert(id.clone(), sources::trace(turn, run));
+        }
+    }
+    let first = |row: &Json, key: &str| match field(row, key) {
+        Some(Json::Array(ids)) => ids.first().map(super::merged_order::string),
+        other => other.map(super::merged_order::string),
+    };
+    let groups = [
+        ("sourceTurnIds", &mut derived.candidates),
+        ("turnId", &mut derived.reactions),
+        ("sourceSignals", &mut derived.behavior),
+    ];
+    for (key, rows) in groups {
+        for row in rows {
+            let trace = first(row, key).and_then(|from| traces.get(&from)).cloned();
+            let Some(trace) = trace else { continue };
+            if let Json::Object(fields) = row {
+                fields.push((JsString::from("captureContext"), trace.clone()));
+            }
+            // A behavior card names the reaction.
+            if key == "turnId" {
+                if let Some(id) = first(row, "id") {
+                    traces.insert(id, trace);
+                }
+            }
+        }
+    }
+}
+
 /// The new rows of every journal, or `None` when one of them has the ID of somebody else's.
 fn plan(
     turn: &TurnRecord,
     metadata: Option<&[turn_batch::MessageMetadata]>,
     ctx: &RequestContext,
-    known: &[Known],
+    known: &[Known<'_>],
     separate: bool,
     time: &JsString,
     cancel: &Cancel,
@@ -158,7 +211,7 @@ fn plan(
             .or(turn.run_id.as_deref())
             .unwrap_or(""),
     );
-    let holder = |id: &JsString| known[0].ids.get(id).copied();
+    let holder = |id: &JsString| known[0].holder(id);
     let mut turns = turn_batch::for_person(
         &TurnBuilder::new()?,
         &turn.messages,
@@ -174,6 +227,7 @@ fn plan(
         0,
         Some(&PersonIds {
             owner: &ctx.owner_user_id,
+            run: turn.run_id.as_deref(),
             holder: &holder,
             separate,
         }),
@@ -199,7 +253,10 @@ fn plan(
     for row in &mut turns {
         set(row, "captureContext", object(context.clone()))?;
     }
-    let derived = derived::from_turns(&turns, time, cancel)?;
+    let mut derived = derived::from_turns(&turns, time, cancel)?;
+    if let Some(run) = turn.run_id.as_deref().filter(|run| !run.is_empty()) {
+        trace(&turns, run, &mut derived);
+    }
     let mut groups = Vec::new();
     for (index, input) in [
         turns,

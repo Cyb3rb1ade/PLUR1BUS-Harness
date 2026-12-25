@@ -327,6 +327,42 @@ fn a_dream_and_the_scheduled_run_share_one_file() {
     }
 }
 
+/// A deletion names the dreams that told of the card. Such a dream is in no file of a person: it is not
+/// promoted into one any more, and recall leaves out the copy that lies there already.
+#[test]
+fn a_dream_of_something_forgotten_is_neither_promoted_nor_read() {
+    for promoted_before in [true, false] {
+        let (scratch, host, engine) = setup(&json!({"mode":"active"}));
+        let root = scratch.path();
+        let gone = known(root, &engine, DIRECT, PERSON, AT_TERMINAL);
+        let dream = known(root, &engine, DIRECT, PERSON, SAID);
+        let owner = proved(root, &host, PERSON);
+        if promoted_before {
+            let done = promote(root, &engine, &[&dream], Some(&owner));
+            assert_eq!(done, [answer("promoted", "integrated")]);
+            assert!(recalled(root, &engine, DIRECT).contains(&format!("· {dream}")));
+        }
+        let forget = asks(root, DIRECT, &json!({"id":gone}));
+        call(&engine, "engine.memory.forget", &forget).unwrap();
+        let registry = root.join("_tombstones/agent.jsonl");
+        let rows = fs::read_to_string(&registry).unwrap();
+        let rows = rows.lines().map(|line| {
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            row["refs"]["neo"]["dreams"] = json!([dream]);
+            format!("{row}\n")
+        });
+        fs::write(&registry, rows.collect::<String>()).unwrap();
+        assert!(!recalled(root, &engine, DIRECT).contains(SAID));
+        let done = promote(root, &engine, &[&dream], Some(&owner));
+        assert_eq!(done, [answer("skipped", "not-found")]);
+        let copies = of_persons(root)
+            .iter()
+            .filter(|(_, text)| text.contains(SAID))
+            .count();
+        assert_eq!(copies, usize::from(promoted_before));
+    }
+}
+
 /// Nothing is promoted for somebody the host did not prove: not a card without a person, not one of
 /// another person, and no card at all where the host names nobody. Each is answered and reported.
 #[test]

@@ -8,7 +8,7 @@ use crate::{
         StoreError,
     },
     embedding::{identity::try_identity_id, EmbedKind, EmbeddingProvider, Reranker},
-    neo::{merged::MetadataReader, prelude},
+    neo::{merged::MetadataReader, prelude, sources::Forgotten},
     ops::{
         memory::ReadSource, reembedding::state::MigrationStateStore, workspace_policy::PolicyStore,
     },
@@ -51,13 +51,20 @@ pub(super) fn run(
         return result(&control, Value::Null, false);
     }
 
-    let Ok(admitted) = engine.operations.enter(&query.principal, &query.agent) else {
-        control.checkpoint(false);
-        return result(
-            &control,
-            json!({"reason":"invalid-query","capability":"recall"}),
-            false,
-        );
+    let admitted = match engine.operations.enter(&query.principal, &query.agent) {
+        Ok(admitted) => admitted,
+        // An operator has to act; an empty answer would hide that (Z1).
+        Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
+            return Err(error);
+        }
+        Err(_) => {
+            control.checkpoint(false);
+            return result(
+                &control,
+                json!({"reason":"invalid-query","capability":"recall"}),
+                false,
+            );
+        }
     };
     control.timer.record("entry", control.timer.elapsed_ms());
     super::engine_recall::await_drains(&raw, base, &admitted.context, &mut control);
@@ -143,11 +150,7 @@ pub(super) fn automatic_allowed(base: &Path, context: &RequestContext) -> bool {
         .and_then(|store| store.switching())
         .is_ok_and(|switching| {
             PolicyStore::new(base).is_ok_and(|policy| {
-                policy.automatic(
-                    &json!({"agentId":context.agent_id,"workspaceIdentity":context.workspace_key}),
-                    switching,
-                )["allowed"]
-                    == true
+                policy.automatic(&context.policy_identity(), switching)["allowed"] == true
             })
         })
 }
@@ -400,19 +403,21 @@ fn compatible(store: &Store, identity: &str) -> bool {
         .is_none_or(|space| try_identity_id(space).is_ok_and(|found| found == identity))
 }
 
-struct NeoWarm<'a> {
-    base: &'a Path,
-    context: &'a RequestContext,
-    config: &'a Value,
-    embedder: &'a dyn EmbeddingProvider,
-    cancel: &'a Cancel,
-    now: i64,
+pub(super) struct NeoWarm<'a> {
+    pub(super) base: &'a Path,
+    pub(super) context: &'a RequestContext,
+    pub(super) config: &'a Value,
+    pub(super) embedder: &'a dyn EmbeddingProvider,
+    pub(super) cancel: &'a Cancel,
+    pub(super) now: i64,
 }
 
 impl NeoPrelude for NeoWarm<'_> {
     fn read(&self, request: &NeoRequest<'_>) -> Result<JsString, RenderError> {
         let root = neo_root(self.config, self.base);
-        let reader = match MetadataReader::open(&root, &self.context.workspace_key) {
+        let forgotten = Forgotten::read(self.base, self.context.agent_id.as_str())
+            .map_err(|_| unavailable("deletion state unavailable"))?;
+        let reader = match MetadataReader::open(&root, &self.context.workspace_key, forgotten) {
             Ok(reader) => reader,
             Err(StoreError::Io {
                 kind: std::io::ErrorKind::NotFound,

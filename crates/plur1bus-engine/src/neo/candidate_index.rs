@@ -37,7 +37,14 @@ const FIELDS: &[&str] = &[
     "sensitivitySource",
 ];
 const ORIGIN_FIELDS: &[&str] = &["kind", "role", "trustLevel", "ownerId", "scope"];
-const ROOT_AUTHORITY: &[&str] = &["scope", "workspaceIdentity", "workspaceId", "aclBindings"];
+const ROOT_AUTHORITY: &[&str] = &[
+    "scope",
+    "workspaceIdentity",
+    "workspaceId",
+    "aclBindings",
+    // Names the message, for a tombstone that was there before its turn.
+    "captureContext",
+];
 const ORIGIN_AUTHORITY: &[&str] = &[
     "ownerUserId",
     "agentId",

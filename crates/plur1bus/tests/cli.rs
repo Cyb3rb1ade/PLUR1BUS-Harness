@@ -1523,32 +1523,60 @@ fn a_core_without_the_method_in_capabilities_is_not_available() {
 #[cfg(unix)]
 #[test]
 fn memory_forget_human_output_prints_bare_id_without_json_quotes() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = dir.path().to_str().unwrap();
-    bin()
-        .args(["--home", h, "agent", "create", "bernd"])
-        .assert()
-        .success();
-    fake_core::spawn(
-        dir.path(),
-        fake_core::hello_with_capabilities(&[]),
-        Some((
-            "memory.forget",
-            serde_json::json!({"result": {"id": "m-1", "tombstoneId": "t-1"}}),
-        )),
-    );
-    let out = bin()
-        .args([
-            "--home", h, "memory", "forget", "--agent", "bernd", "m-1", "--yes",
-        ])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let s = String::from_utf8(out).unwrap();
+    let forget = |engine: Option<&str>, already: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let h = dir.path().to_str().unwrap();
+        bin()
+            .args(["--home", h, "agent", "create", "bernd"])
+            .assert()
+            .success();
+        if let Some(engine) = engine {
+            let path = dir.path().join("config.json");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut config: serde_json::Value = serde_json::from_str(&text).unwrap();
+            config["engine"]["implementation"] = engine.into();
+            std::fs::write(&path, config.to_string()).unwrap();
+        }
+        let result = serde_json::json!({"id": "m-1", "tombstoneId": "t-1",
+            "alreadyForgotten": already});
+        fake_core::spawn(
+            dir.path(),
+            fake_core::hello_with_capabilities(&[]),
+            Some(("memory.forget", serde_json::json!({ "result": result }))),
+        );
+        let out = bin()
+            .args([
+                "--home", h, "memory", "forget", "--agent", "bernd", "m-1", "--yes",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    // The default engine goes on using the message, and so may one that cannot be read.
+    for (engine, already) in [(None, false), (None, true), (Some("node"), false)] {
+        let s = forget(engine, already);
+        assert!(s.contains("The text is not erased."), "{s}");
+        assert!(s.contains("can still use it"), "{engine:?}: {s}");
+        assert!(!s.contains("no longer use it"), "{engine:?}: {s}");
+    }
+    let again = forget(Some("rust"), true);
+    assert!(again.contains("It was already forgotten. The text is not erased."));
+    assert!(!again.contains("no longer use it"), "{again}");
+    // What the Rust engine promises, and what it does not.
+    let s = forget(Some("rust"), false);
     assert!(s.contains("forgot m-1"), "expected bare id, got: {s}");
-    assert!(s.contains("The text is not erased."), "{s}");
+    for said in [
+        "The text is not erased.",
+        "no longer use it",
+        "still used",
+        "earlier dreams made from it are hidden",
+        "What was made from it before stays too",
+    ] {
+        assert!(s.contains(said), "{said}: {s}");
+    }
     assert!(!s.contains("\"m-1\""), "id printed with JSON quotes: {s}");
 }
 

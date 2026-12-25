@@ -25,6 +25,9 @@ use crate::{
 #[path = "context_windows_path.rs"]
 mod windows_path;
 
+#[path = "context_workspace_keys.rs"]
+pub(crate) mod workspace_keys;
+
 const WORKSPACE_KEY_PREFIX: &str = "workspace:v1:";
 const WORKSPACE_DIR_PREFIX: &str = "workspace-dir:v1:";
 const RESERVED_CHANNELS: &[&str] = &[
@@ -181,6 +184,8 @@ pub struct RequestContext {
     chat_kind_wire: String,
     aliases: WorkspaceAliases,
     trust: String,
+    /// The key of the directory, when a fixed key stands in its place and differs.
+    directory_key: Option<String>,
 }
 
 impl RequestContext {
@@ -239,6 +244,8 @@ impl RequestContext {
         vocabulary: &RouteVocabulary,
         require_workspace: bool,
     ) -> Result<(Self, Option<PathBuf>), EngineError> {
+        // The only place where a directory becomes a workspace key. Whoever compares, files or
+        // stores by workspace takes the key from here.
         let claim = PrincipalClaim::read(principal)?;
         let (origin, background) = read_agent(agent);
         let agent_id = require_agent(&claim.agent_id)?;
@@ -251,12 +258,26 @@ impl RequestContext {
             ));
         }
         let proved = claim.trust == "proved";
-        let base = base_context(&claim.agent_id, directory.as_deref(), proved)?;
+        let needs_workspace = directory.as_deref().is_some_and(|dir| !dir.is_empty())
+            || (proved && !claim.workspace.is_empty());
+        // Read apart from the steps below: an inferred request goes on without a workspace when
+        // its directory fails, and must not do so when the key file does.
+        let keys = if needs_workspace {
+            workspace_keys::load(host)?
+        } else {
+            None
+        };
+        let fixed = match &keys {
+            Some(keys) => keys.fixed(host, &agent_id)?,
+            None => None,
+        };
+        let base = base_context(&claim.agent_id, directory.as_deref(), fixed, proved)?;
         let context = if proved {
             prove_claims(
                 &claim,
                 base,
                 directory.as_deref(),
+                fixed,
                 vocabulary,
                 origin,
                 background,
@@ -264,7 +285,52 @@ impl RequestContext {
         } else {
             finish(base, origin, background, &BuiltIdentity::inferred())?
         };
+        if let (Some(keys), None) = (&keys, fixed) {
+            let at_home = directory.is_some_and(|dir| !dir.is_empty());
+            keys.require_unclaimed(host, &agent_id, &context.workspace_key, at_home)?;
+        }
         Ok((context, path))
+    }
+
+    /// Settle what the key file of `host` needs from the host for `agent` in `directory`, so that
+    /// a context built later, where the host must not be asked about other agents, finds it
+    /// settled.
+    pub(crate) fn settle_workspace_key(
+        host: &dyn HostServices,
+        agent: &AgentId,
+        directory: &Path,
+    ) -> Result<(), EngineError> {
+        let Some(keys) = workspace_keys::load(host)? else {
+            return Ok(());
+        };
+        if keys.fixed(host, agent)?.is_none() {
+            if let Ok(real) = node_realpath(&directory.to_string_lossy()) {
+                let key = format!("{WORKSPACE_DIR_PREFIX}{real}");
+                keys.require_unclaimed(host, agent, &key, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The fixed workspace key without the prefix of a directory key: what a row holds whose
+    /// writer files by the bare path. `None` when the key is the agent's directory.
+    pub(crate) fn fixed_workspace_path(&self) -> Option<&str> {
+        let key = self.workspace_key.as_str();
+        self.directory_key
+            .is_some()
+            .then(|| key.strip_prefix(WORKSPACE_DIR_PREFIX).unwrap_or(key))
+    }
+
+    /// What the workspace policy is asked with. An agent that keeps its key in another directory
+    /// names both: the Node engine files the switch under the directory.
+    pub(crate) fn policy_identity(&self) -> serde_json::Value {
+        let mut identity = serde_json::json!({
+            "agentId": self.agent_id.as_str(), "workspaceIdentity": self.workspace_key
+        });
+        if let Some(directory) = &self.directory_key {
+            identity["directoryIdentity"] = directory.as_str().into();
+        }
+        identity
     }
 
     /// Lower-cased channel. Empty when trust was inferred.
@@ -570,6 +636,7 @@ impl BuiltIdentity {
 struct BaseContext {
     agent_id: String,
     workspace_identity: String,
+    directory_key: Option<String>,
     aliases: WorkspaceAliases,
 }
 
@@ -577,12 +644,13 @@ fn prove_claims(
     claim: &PrincipalClaim,
     base: BaseContext,
     directory: Option<&str>,
+    fixed: Option<&str>,
     vocabulary: &RouteVocabulary,
     origin: String,
     background: bool,
 ) -> Result<RequestContext, EngineError> {
     if let Some(identity) = proved_identity(claim, vocabulary) {
-        let scoped = scoped_workspace(&base, &claim.workspace, directory)?;
+        let scoped = scoped_workspace(&base, &claim.workspace, directory, fixed)?;
         return finish(scoped, origin, background, &identity);
     }
     finish(base, origin, background, &BuiltIdentity::inferred())
@@ -617,11 +685,12 @@ fn scoped_workspace(
     base: &BaseContext,
     workspace: &str,
     directory: Option<&str>,
+    fixed: Option<&str>,
 ) -> Result<BaseContext, EngineError> {
     if workspace.is_empty() {
         return Ok(base.clone());
     }
-    resolve_with(&base.agent_id, Some(workspace), directory).map_err(map_base_error)
+    resolve_with(&base.agent_id, Some(workspace), directory, fixed).map_err(map_base_error)
 }
 
 fn finish(
@@ -651,6 +720,7 @@ fn finish(
         chat_kind_wire: identity.chat_kind_wire.clone(),
         aliases: base.aliases,
         trust: identity.trust.to_owned(),
+        directory_key: base.directory_key,
     })
 }
 
@@ -673,12 +743,13 @@ fn parse_scope(wire: &str) -> Result<MemoryScope, EngineError> {
 fn base_context(
     agent: &str,
     directory: Option<&str>,
+    fixed: Option<&str>,
     proved: bool,
 ) -> Result<BaseContext, EngineError> {
-    match resolve_with(agent, None, directory) {
+    match resolve_with(agent, None, directory, fixed) {
         Ok(base) => Ok(base),
         Err(_) if !proved && directory.is_some() => {
-            resolve_with(agent, None, None).map_err(map_base_error)
+            resolve_with(agent, None, None, fixed).map_err(map_base_error)
         }
         Err(message) => Err(map_base_error(message)),
     }
@@ -706,6 +777,7 @@ fn resolve_with(
     agent: &str,
     workspace_id: Option<&str>,
     directory: Option<&str>,
+    fixed: Option<&str>,
 ) -> Result<BaseContext, String> {
     let aliases = normalize_aliases(&WorkspaceAliases::default())?;
     let raw_agent = validated_identity(Some(agent), AGENT_ID, "agentId", true)?;
@@ -723,17 +795,50 @@ fn resolve_with(
         Some(path) if !path.is_empty() => Some(node_realpath(path)?),
         _ => None,
     };
-    let workspace_identity = resolve_canonical_snapshot(
-        explicit_id.as_deref(),
-        None,
-        canonical_dir.as_deref(),
-        &aliases,
-    )?;
+    let workspace_identity = match fixed {
+        Some(key) => resolve_fixed(
+            key,
+            explicit_id.as_deref(),
+            canonical_dir.as_deref(),
+            &aliases,
+        )?,
+        None => resolve_canonical_snapshot(
+            explicit_id.as_deref(),
+            None,
+            canonical_dir.as_deref(),
+            &aliases,
+        )?,
+    };
     Ok(BaseContext {
         agent_id,
+        directory_key: fixed
+            .and(canonical_dir)
+            .map(|real| format!("{WORKSPACE_DIR_PREFIX}{real}"))
+            .filter(|directory| *directory != workspace_identity),
         workspace_identity,
         aliases,
     })
+}
+
+/// The workspace of an agent with a fixed key. A claim may name that key or the directory the
+/// agent really works in, in any spelling the file system takes for it; both mean the fixed key.
+fn resolve_fixed(
+    key: &str,
+    claimed: Option<&str>,
+    directory: Option<&str>,
+    aliases: &WorkspaceAliases,
+) -> Result<String, String> {
+    if let Some(claimed) = claimed {
+        let claimed = canonical_explicit(claimed, aliases)?;
+        if claimed != key
+            && !directory.is_some_and(|real| workspace_keys::names_directory(&claimed, real))
+        {
+            return Err("conflicting workspace identity".to_owned());
+        }
+    } else if directory.is_none() {
+        return Ok(String::new());
+    }
+    Ok(key.to_owned())
 }
 
 /// Only the four literals of the contract schema survive; anything else reads as no kind, like `lib_chat_kind`.

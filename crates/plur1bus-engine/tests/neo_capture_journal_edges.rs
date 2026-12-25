@@ -5,6 +5,7 @@
 mod plugin_store;
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::store::row::arrow_schema;
 use plur1bus_engine::{
     capture::shared_scope::CapturePolicy,
@@ -148,7 +149,8 @@ fn d139_rebuild_preserves_sensitivity_on_journal_and_index_only_candidates() {
             assert_eq!(row[key], expected[key], "{key}");
         }
     }
-    let reader = MetadataReader::open(copied.path(), &ctx.workspace_key).unwrap();
+    let reader =
+        MetadataReader::open(copied.path(), &ctx.workspace_key, Forgotten::none()).unwrap();
     let result = reader
         .search_global(
             &Options {

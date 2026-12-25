@@ -339,6 +339,11 @@ impl StoreRoutes for NamespaceStores {
     }
 }
 
+/// The directory that holds the namespaces, generations and shared pools of a configured base.
+pub(crate) fn layout_root(base: &Path, config: &EngineConfig) -> Result<PathBuf, StoreError> {
+    Layout::from_config(base, config).map(|layout| layout.base)
+}
+
 struct Layout {
     base: PathBuf,
     /// Bases whose sibling registries hold deletions of these tables, see

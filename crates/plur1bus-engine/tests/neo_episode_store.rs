@@ -6,7 +6,10 @@ use plur1bus_engine::{
     capture::shared_scope::CapturePolicy,
     context::{harness_user_principal, RequestContext},
     contract::{Cancel, EngineError, TurnRecord},
-    neo::{episode_store::EpisodeStore, merged::Layout, session_store::SessionStore},
+    neo::{
+        episode_store::EpisodeStore, merged::Layout, session_store::SessionStore,
+        turn_batch::MessageMetadata,
+    },
 };
 use serde_json::{json, Value};
 use std::{
@@ -230,6 +233,435 @@ fn repeated_content_ids_match_full_journal_and_incognito_writes_nothing() {
     assert_eq!(turns.len(), 3);
     assert_ne!(turns[0]["id"], turns[2]["id"]);
 }
+/// What each run said, in a session that goes on.
+fn said(f: &Fixture, run: &str, messages: &[(&str, &str)]) -> TurnRecord {
+    let mut turn = serde_json::to_value(&f.turn).unwrap();
+    turn["runId"] = json!(run);
+    turn["messages"] = messages
+        .iter()
+        .map(|(role, content)| json!({"role":role,"content":content}))
+        .collect();
+    serde_json::from_value(turn).unwrap()
+}
+/// The latest revision of each episode, as the messages it tells of.
+fn told(f: &Fixture) -> Vec<Vec<String>> {
+    let turns = rows(&f.directory, "turn-journal.jsonl");
+    let content = |id: &Value| {
+        let row = turns.iter().find(|row| row["id"] == *id).unwrap();
+        row["content"].as_str().unwrap().to_owned()
+    };
+    let mut latest: Vec<Value> = Vec::new();
+    for row in rows(&f.directory, "episodes.jsonl") {
+        latest.retain(|old| old["id"] != row["id"]);
+        latest.push(row);
+    }
+    let ids = |row: &Value| {
+        row["memoryIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(content)
+            .collect()
+    };
+    latest.iter().map(ids).collect()
+}
+const TALK: [[(&str, &str); 2]; 3] = [
+    [
+        ("user", "Which labels do the finished parcels get?"),
+        ("assistant", "The finished parcels get green labels."),
+    ],
+    [
+        ("user", "And the open ones on the second shelf?"),
+        ("assistant", "The open ones get yellow labels."),
+    ],
+    [
+        ("user", "Then order both colours for the archive."),
+        ("assistant", "Both colours are ordered."),
+    ],
+];
+fn all(talk: &[[(&str, &str); 2]]) -> Vec<String> {
+    let messages = talk.iter().flatten();
+    messages.map(|(_, text)| (*text).to_owned()).collect()
+}
+
+/// A host sends only what was said in the run, one that has as many messages as the one before.
+/// An earlier run that comes once more changes nothing.
+#[test]
+fn turns_of_the_same_length_are_all_told() {
+    let f = setup();
+    for (n, talk) in TALK.iter().enumerate() {
+        let turn = said(&f, &format!("run-{n}"), talk);
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+        assert_eq!(told(&f), [all(&TALK[..=n])]);
+    }
+    // Not even the state of the session is written again.
+    let state = || fs::read(native_file(&f.directory, "native-hook-state-")).unwrap();
+    let before = (
+        fs::read(f.directory.join("episodes.jsonl")).unwrap(),
+        state(),
+    );
+    f.host.time.fetch_add(60_000, Ordering::SeqCst);
+    for n in [2, 0, 1] {
+        let turn = said(&f, &format!("run-{n}"), &TALK[n]);
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+    }
+    let after = (
+        fs::read(f.directory.join("episodes.jsonl")).unwrap(),
+        state(),
+    );
+    assert_eq!(after, before);
+    assert_eq!(rows(&f.directory, "turn-journal.jsonl").len(), 6);
+}
+
+/// A longer run used to lose as many of its messages as the one before had.
+#[test]
+fn a_longer_turn_is_told_from_its_beginning() {
+    let f = setup();
+    let first = said(&f, "run-0", &TALK[0]);
+    let second = said(&f, "run-1", &TALK[1..].concat());
+    for turn in [first, second] {
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+    }
+    assert_eq!(told(&f), [all(&TALK)]);
+}
+
+/// Another host sends the whole conversation each time, or what is left of it after it was
+/// shortened. Only what the run added is new.
+#[test]
+fn a_host_that_sends_the_whole_conversation_has_nothing_told_twice() {
+    let f = setup();
+    let whole = TALK.concat();
+    for (run, messages) in [
+        ("run-0", &whole[..2]),
+        ("run-1", &whole[..4]),
+        ("run-2", &whole[2..]),
+    ] {
+        let turn = said(&f, run, messages);
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+    }
+    assert_eq!(told(&f), [all(&TALK)]);
+    assert_eq!(rows(&f.directory, "turn-journal.jsonl").len(), 6);
+}
+
+/// The cap of the journal takes the oldest rows and keeps what tells them from new ones.
+fn cap(f: &Fixture, count: usize) {
+    let path = f.directory.join("turn-journal.jsonl");
+    let mut taken = rows(&f.directory, "turn-journal.jsonl");
+    let left = taken.split_off(count);
+    let left: String = left.iter().map(|row| format!("{row}\n")).collect();
+    fs::write(path, left).unwrap();
+    for row in &mut taken {
+        let keep = [
+            "id",
+            "ownerUserId",
+            "agentId",
+            "workspaceKey",
+            "scope",
+            "visibility",
+        ];
+        let keep = [
+            &keep[..],
+            &[
+                "origin",
+                "normalizedStatement",
+                "createdAt",
+                "captureContext",
+            ],
+        ];
+        let keep = keep.concat();
+        row.as_object_mut()
+            .unwrap()
+            .retain(|key, _| keep.contains(&key.as_str()));
+    }
+    let history = json!({"version":"1","records":[taken,[],[],[],[]]});
+    fs::write(
+        f.directory.join("native-append-history.json"),
+        format!("{history}\n"),
+    )
+    .unwrap();
+}
+
+/// The person has the session open for days: messages of earlier runs are not told again when
+/// their episode is long closed, whether the host names its runs or not.
+#[test]
+fn an_earlier_message_does_not_open_a_new_episode() {
+    for named in [true, false] {
+        let f = setup();
+        let whole = TALK.concat();
+        for (n, end) in [2, 4, 6].into_iter().enumerate() {
+            if n == 2 {
+                cap(&f, 2);
+            }
+            f.host.time.fetch_add(5 * 3_600_000, Ordering::SeqCst);
+            let mut turn = said(&f, &format!("run-{n}"), &whole[..end]);
+            turn.run_id = turn.run_id.filter(|_| named);
+            f.journal
+                .process(&turn, &f.context, &Cancel::never())
+                .unwrap();
+        }
+        let episodes = rows(&f.directory, "episodes.jsonl");
+        assert_eq!(episodes.len(), 3);
+        for episode in episodes {
+            assert_eq!(episode["memoryIds"].as_array().unwrap().len(), 2);
+        }
+        let path = f.directory.join("turn-journal.jsonl");
+        assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 4);
+    }
+}
+
+/// What was left out before is not made up for: an earlier run is in the journal and in no
+/// episode, and the host sends it along.
+#[test]
+fn an_earlier_run_without_an_episode_is_left_alone() {
+    let f = setup();
+    let whole = TALK.concat();
+    let cancel = Cancel::never();
+    let first = said(&f, "run-0", &whole[..2]);
+    f.journal.record(&first, &f.context, &cancel).unwrap();
+    f.journal
+        .process(&said(&f, "run-1", &whole[..4]), &f.context, &cancel)
+        .unwrap();
+    assert_eq!(rows(&f.directory, "turn-journal.jsonl").len(), 4);
+    assert_eq!(told(&f), [all(&TALK[1..2])]);
+}
+
+/// A run whose messages were said at these times.
+fn at(f: &Fixture, run: &str, messages: &[(&str, &str)], times: &[i64]) {
+    heard(&f.journal, &f.context, &said(f, run, messages), times);
+}
+fn heard(journal: &EpisodeStore, context: &RequestContext, turn: &TurnRecord, times: &[i64]) {
+    let metadata: Vec<_> = times
+        .iter()
+        .map(|time| MessageMetadata {
+            timestamp_ms: Some(1_794_000_000_000 + time),
+            ..MessageMetadata::default()
+        })
+        .collect();
+    journal
+        .process_host_messages(turn, context, &metadata, &Cancel::never())
+        .unwrap();
+}
+/// The journal as IDs and texts.
+fn written(f: &Fixture) -> Vec<(String, String)> {
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap().to_owned();
+    rows(&f.directory, "turn-journal.jsonl")
+        .iter()
+        .map(|row| (text(row, "id"), text(row, "content")))
+        .collect()
+}
+const OK: [[(&str, &str); 2]; 3] = [
+    [("user", "ok"), ("assistant", "Then I order the parcels.")],
+    [
+        ("user", "ok"),
+        ("assistant", "Then I clear the second shelf."),
+    ],
+    [("user", "ok"), ("assistant", "Then I send the list.")],
+];
+
+/// The same word in a later run is another message, and it gets the ID it has for a host that
+/// sends the whole conversation at once.
+#[test]
+fn the_same_words_later_are_another_message() {
+    let f = setup();
+    for (n, talk) in OK.iter().enumerate() {
+        let time = n as i64 * 60_000;
+        at(&f, &format!("run-{n}"), talk, &[time, time + 1000]);
+    }
+    assert_eq!(told(&f), [all(&OK)]);
+    let turns = written(&f);
+    assert_eq!(turns.len(), 6);
+    let whole = setup();
+    let mut turn = said(&whole, "run", &OK.concat());
+    // IDs name the workspace, which is another directory here.
+    turn.principal
+        .workspace
+        .clone_from(&f.turn.principal.workspace);
+    let known = whole.root.path().join("workspaces");
+    assert!(!known.exists());
+    let journal = EpisodeStore::open(
+        whole.root.path(),
+        f.host.clone(),
+        f.policy.clone(),
+        Arc::new(plur1bus_engine::capture::emotion_pool::EmotionalPool::new(
+            f.host.clone(),
+            json!({}),
+        )),
+    )
+    .unwrap();
+    journal
+        .process(&turn, &f.context, &Cancel::never())
+        .unwrap();
+    let directory = known.join(Layout::for_key(&f.context.workspace_key).canonical);
+    let ids: Vec<_> = rows(&directory, "turn-journal.jsonl")
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        turns.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+        ids
+    );
+}
+
+/// A run that comes again has the times it had. No order and no restart makes a second row.
+#[test]
+fn a_run_that_comes_again_is_known_by_its_times() {
+    let f = setup();
+    let times = [[0, 1000], [60_000, 61_000], [120_000, 121_000]];
+    for n in 0..3 {
+        at(&f, &format!("run-{n}"), &OK[n], &times[n]);
+    }
+    let (turns, episodes) = (written(&f), told(&f));
+    let mood =
+        plur1bus_engine::capture::emotion_pool::EmotionalPool::new(f.host.clone(), json!({}));
+    let again = EpisodeStore::open(
+        f.root.path(),
+        f.host.clone(),
+        f.policy.clone(),
+        Arc::new(mood),
+    );
+    let again = again.unwrap();
+    for n in [2, 0, 1, 1] {
+        heard(
+            &again,
+            &f.context,
+            &said(&f, &format!("run-{n}"), &OK[n]),
+            &times[n],
+        );
+        assert_eq!(written(&f), turns);
+    }
+    assert_eq!(told(&f), episodes);
+}
+
+/// The whole conversation each time, with the times: earlier messages are known by them, also
+/// if the beginning is left out.
+#[test]
+fn a_whole_conversation_with_times_is_written_once() {
+    let f = setup();
+    let whole = OK.concat();
+    let times = [0, 1000, 60_000, 61_000, 120_000, 121_000];
+    at(&f, "run-0", &whole[..2], &times[..2]);
+    at(&f, "run-1", &whole[..4], &times[..4]);
+    at(&f, "run-2", &whole[2..], &times[2..]);
+    assert_eq!(told(&f), [all(&OK)]);
+    assert_eq!(written(&f).len(), 6);
+}
+
+/// The cap of the journal has taken the first row. Its time is still known, so a later message
+/// gets an ID of its own, the episode finds it, and the first run that comes again is known. A
+/// history from before times were kept leaves a doubt.
+#[test]
+fn the_cap_of_the_journal_does_not_change_which_message_it_is() {
+    for times_kept in [true, false] {
+        let f = setup();
+        let hour = 3_600_000;
+        at(&f, "run-0", &OK[0], &[0, 1000]);
+        at(&f, "run-1", &OK[1], &[5 * hour, 5 * hour + 1000]);
+        cap(&f, 2);
+        if !times_kept {
+            let path = f.directory.join("native-append-history.json");
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(&path, text.replace("\"createdAt\"", "\"unknown\"")).unwrap();
+        }
+        at(&f, "run-2", &OK[2], &[10 * hour, 10 * hour + 1000]);
+        at(&f, "run-0", &OK[0], &[0, 1000]);
+        let turns = written(&f);
+        assert_eq!(turns.len(), if times_kept { 4 } else { 3 });
+        let last = rows(&f.directory, "episodes.jsonl").pop().unwrap();
+        let expected: Vec<_> = turns[2..].iter().map(|(id, _)| id).collect();
+        assert_eq!(last["memoryIds"], json!(expected));
+    }
+}
+
+/// Without a doubt only: a message without a time, with an earlier or the same one, or of a run
+/// that has these words already is taken for the known one.
+#[test]
+fn in_doubt_the_same_words_are_the_known_message() {
+    let f = setup();
+    at(&f, "run-0", &OK[0], &[60_000, 61_000]);
+    let first = written(&f);
+    let word = &OK[0][..1];
+    at(&f, "run-1", word, &[60_000]);
+    at(&f, "run-2", word, &[1000]);
+    at(&f, "run-0", word, &[90_000]);
+    f.journal
+        .process(&said(&f, "run-3", word), &f.context, &Cancel::never())
+        .unwrap();
+    assert_eq!(written(&f), first);
+    at(&f, "run-4", word, &[90_000]);
+    assert_eq!(written(&f).len(), 3);
+}
+
+/// Within a run each message counts, also with one time for all of them, and once only.
+#[test]
+fn the_same_words_twice_in_one_run_are_two_messages() {
+    let f = setup();
+    let twice = [
+        ("user", "ok"),
+        ("assistant", "Then I order."),
+        ("user", "ok"),
+    ];
+    for _ in 0..2 {
+        at(&f, "run-0", &twice, &[0, 0, 0]);
+        assert_eq!(written(&f).len(), 3);
+    }
+    let later = 60_000;
+    for _ in 0..2 {
+        at(&f, "run-1", &twice, &[later, later, later]);
+        assert_eq!(written(&f).len(), 6);
+    }
+}
+
+/// Two people say the same in one session, and then one of them again (#1074).
+#[test]
+fn the_same_words_of_two_people_stay_apart_when_they_are_repeated() {
+    let f = setup();
+    let person = |name: &str| {
+        let mut turn = turn(f.root.path(), name);
+        turn.messages = said(&f, "x", &[("user", "ok")]).messages;
+        let context = RequestContext::build(&turn.principal, &turn.agent, f.host.as_ref()).unwrap();
+        (turn, context)
+    };
+    let people = [person("one"), person("two")];
+    let say = |who: usize, run: &str, time: i64| {
+        let (mut turn, context) = people[who].clone();
+        turn.run_id = Some(run.into());
+        heard(&f.journal, &context, &turn, &[time]);
+    };
+    let talk = [
+        (0, "a", 0),
+        (1, "b", 1000),
+        (0, "c", 2000),
+        (1, "d", 3000),
+        (0, "e", 4000),
+    ];
+    for (count, (who, run, time)) in talk.into_iter().enumerate() {
+        say(who, run, time);
+        let turns = rows(&f.directory, "turn-journal.jsonl");
+        assert_eq!(turns.len(), count + 1);
+        assert_eq!(
+            turns[count]["ownerUserId"],
+            json!(people[who].1.owner_user_id)
+        );
+    }
+    let turns = written(&f);
+    let mut ids: Vec<_> = turns.iter().map(|(id, _)| id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 5);
+    for (who, run, time) in talk {
+        say(who, run, time);
+    }
+    assert_eq!(written(&f), turns);
+}
+
 #[test]
 fn concurrent_writers_and_checkpoint_cas_do_not_duplicate_or_skip_episodes() {
     let f = setup();

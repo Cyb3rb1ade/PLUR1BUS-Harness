@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{AgentContext, Cancel, Principal},
@@ -107,7 +108,7 @@ fn actual_neo_prelude_composition_matches_node_and_writes_no_state() {
             fs::write(&path, &bytes).unwrap();
             originals.push((path, bytes));
         }
-        let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+        let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
         let provider = Provider::new(c["failure"].as_bool().unwrap());
         let prelude = NativePrelude::new(
             &reader,
@@ -169,7 +170,7 @@ fn short_prompts_and_cancelled_reads_never_reach_the_provider() {
     let root = support::canonical_tempdir();
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let provider = Provider::new(false);
     let prelude =
         NativePrelude::new(&reader, &ctx, &provider, config(true), Cancel::never()).unwrap();
@@ -221,7 +222,7 @@ fn a_feature_timeout_keeps_lexical_reads_but_caller_cancellation_aborts() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     own_window(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let provider = EndedProvider {
         identity: Provider::new(false).identity,
         reason: CancelReason::Deadline,
@@ -259,7 +260,7 @@ fn real_global_file_failure_keeps_the_window_and_reports_degradation() {
     let outside = root.path().join("outside");
     fs::write(&outside, "synthetic index").unwrap();
     symlink(&outside, dir.join("candidate-index.jsonl")).unwrap();
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let provider = Provider::new(false);
     let prelude =
         NativePrelude::new(&reader, &ctx, &provider, config(true), Cancel::never()).unwrap();
@@ -315,7 +316,7 @@ fn successful_but_late_replies_cannot_extend_the_feature_or_parent_deadline() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     own_window(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let provider = BoundaryProvider {
         identity: Provider::new(false).identity,
         mode: "late",
@@ -343,7 +344,7 @@ fn invalid_provider_vectors_never_reach_global_search_or_lane_cosine() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     own_window(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     for mode in ["nonfinite", "width", "count"] {
         let provider = BoundaryProvider {
             identity: Provider::new(false).identity,

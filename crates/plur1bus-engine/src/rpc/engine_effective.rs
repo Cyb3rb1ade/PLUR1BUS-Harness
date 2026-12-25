@@ -63,6 +63,9 @@ impl HostServices for EffectiveHost {
         *seen = Some((raw, effective.clone()));
         effective
     }
+    fn store_base(&self) -> Option<PathBuf> {
+        self.inner.store_base()
+    }
     fn workspace_dir(&self, agent: &AgentId) -> Result<Option<PathBuf>, HostError> {
         self.inner.workspace_dir(agent)
     }

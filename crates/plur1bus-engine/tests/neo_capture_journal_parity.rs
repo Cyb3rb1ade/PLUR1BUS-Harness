@@ -7,6 +7,7 @@ use plur1bus_engine::{
     context::{harness_user_principal, RequestContext},
     contract::{Cancel, EngineError, TurnRecord},
     neo::{capture_journal::CaptureJournal, merged::Layout},
+    store::tombstone::content_fingerprint,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -57,6 +58,42 @@ fn normalize(v: &mut Value, map: &HashMap<String, String>) {
         }
         _ => {}
     }
+}
+/// Run, role and beginning of the message each row was derived from, by the row's position.
+fn traces(output: &Value, run: &Value) -> HashMap<&'static str, Vec<Value>> {
+    let begins = |content: &str| {
+        let units: Vec<u16> = content.encode_utf16().take(100).collect();
+        content_fingerprint(&String::from_utf16(&units).unwrap())
+    };
+    let mut messages: HashMap<String, Value> = output["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|turn| {
+            let key = begins(turn["content"].as_str().unwrap());
+            let trace = json!({"runId":run,"role":turn["role"],"messageKey":key});
+            (turn["id"].as_str().unwrap().to_owned(), trace)
+        })
+        .collect();
+    let mut traces = HashMap::new();
+    for (kind, from) in [
+        ("candidates", "/sourceTurnIds/0"),
+        ("candidateIndex", "/sourceTurnIds/0"),
+        ("reactions", "/turnId"),
+        ("behavior", "/sourceSignals/0"),
+    ] {
+        let mut found = Vec::new();
+        for row in output[kind].as_array().unwrap() {
+            let trace = messages[row.pointer(from).unwrap().as_str().unwrap()].clone();
+            if kind == "reactions" {
+                messages.insert(row["id"].as_str().unwrap().to_owned(), trace.clone());
+            }
+            found.push(trace);
+        }
+        assert!(!found.is_empty(), "{kind}");
+        traces.insert(kind, found);
+    }
+    traces
 }
 #[test]
 fn actual_five_turn_files_match_declared_node_projection_and_replay() {
@@ -109,8 +146,9 @@ fn actual_five_turn_files_match_declared_node_projection_and_replay() {
     let mut expected = case["output"].clone();
     // RE-D62: owner-bound private capture. RE-D61 keeps those fields in the derived index.
     let workspace = case["workspace"].as_str().unwrap();
+    let traces = traces(&case["output"], &case["event"]["runId"]);
     for (key, _) in FILES {
-        for row in expected[key].as_array_mut().unwrap() {
+        for (at, row) in expected[key].as_array_mut().unwrap().iter_mut().enumerate() {
             for (field, value) in [
                 ("agentId", "alpha"),
                 ("ownerUserId", owner.as_str()),
@@ -129,6 +167,9 @@ fn actual_five_turn_files_match_declared_node_projection_and_replay() {
                 row["captureContext"] = json!({"origin":"user","background":false,
                     "runId":case["event"]["runId"],
                     "chatKind":"direct","chatKey":"agent:alpha:telegram:fixture:direct:fixture"});
+            }
+            if let Some(traces) = traces.get(key) {
+                row["captureContext"] = traces[at].clone();
             }
             if key == "candidateIndex" {
                 row["origin"]["workspaceKey"] = json!(workspace);

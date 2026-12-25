@@ -225,11 +225,11 @@ fn an_exact_copy_matches_and_no_byte_changes_anywhere() {
     assert_eq!(comparison["stores"].as_array().unwrap().len(), 4);
     assert_eq!(
         compared(&envelope, ALPHA)["active"],
-        json!({"expected":5,"found":5})
+        json!({"expected":10,"found":10})
     );
     assert_eq!(
         compared(&envelope, ALPHA)["physical"],
-        json!({"expected":8,"found":8})
+        json!({"expected":13,"found":13})
     );
     for content in CONTENT {
         assert!(!stdout.contains(content), "content in output: {content}");
@@ -327,7 +327,7 @@ fn a_lost_row_is_a_mismatch_with_exit_code_1() {
     );
     let line = compared(&envelope, ALPHA);
     assert_eq!(line["result"], "mismatch");
-    assert_eq!(line["physical"], json!({"expected":8,"found":7}));
+    assert_eq!(line["physical"], json!({"expected":13,"found":12}));
     assert_eq!(compared(&envelope, BETA)["result"], "match");
 }
 
@@ -355,8 +355,8 @@ fn a_changed_status_is_caught_by_the_active_rows_only() {
     assert_eq!(exit, 1);
     let line = compared(&envelope, ALPHA);
     assert_eq!(line["result"], "mismatch");
-    assert_eq!(line["active"], json!({"expected":5,"found":4}));
-    assert_eq!(line["physical"], json!({"expected":8,"found":8}));
+    assert_eq!(line["active"], json!({"expected":10,"found":9}));
+    assert_eq!(line["physical"], json!({"expected":13,"found":13}));
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn imported_memory_cards_are_expected_on_top_of_the_copied_rows() {
     assert_eq!(after, 0, "{envelope} {envelope_after}");
     let line = compared(&envelope_after, ALPHA);
     assert_eq!(line["importedCards"], 1);
-    assert_eq!(line["active"], json!({"expected":6,"found":6}));
+    assert_eq!(line["active"], json!({"expected":11,"found":11}));
 }
 
 #[test]
@@ -445,7 +445,7 @@ fn a_newer_store_is_named_and_not_a_crash() {
     let found = store(&envelope, ALPHA);
     assert_eq!(found["status"], "newer-schema");
     assert_eq!(found["columns"]["unknown"], json!(["futureColumn"]));
-    assert_eq!(found["rows"]["physical"], 8);
+    assert_eq!(found["rows"]["physical"], 13);
 }
 
 #[test]

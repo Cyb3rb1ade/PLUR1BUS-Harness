@@ -326,15 +326,47 @@ impl CapturePolicy for Flaky {
         Ok(true)
     }
 }
-/// The attempt counts under the Neo root, as their file contents.
-fn attempt_counts(root: &Path) -> Vec<Value> {
+/// The files of the attempt counts under the Neo root.
+fn attempt_files(root: &Path) -> Vec<PathBuf> {
     fs::read_dir(root.join(".native-recovery-attempts"))
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-        .map(|entry| serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
         .collect()
+}
+/// The attempt counts under the Neo root. Each names the plan it was counted for.
+fn attempt_counts(root: &Path) -> Vec<u64> {
+    attempt_files(root)
+        .iter()
+        .map(|path| {
+            let count: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(count.as_object().unwrap().len(), 2, "{count}");
+            assert_eq!(count["plan"].as_str().unwrap().len(), 64, "{count}");
+            count["attempts"].as_u64().unwrap()
+        })
+        .collect()
+}
+/// Allows everything until the turn journal is longer than it was: a write that is cut off
+/// after its first journal, in a workspace that already has rows.
+struct StopAfterGrowth(PathBuf, u64);
+impl CapturePolicy for StopAfterGrowth {
+    fn allowed(&self, _: &RequestContext) -> Result<bool, EngineError> {
+        Ok(fs::metadata(&self.0).map_or(0, |file| file.len()) <= self.1)
+    }
+}
+/// Leave the plan of this turn behind, as a process that died after the first journal does.
+fn leave_plan(f: &Fixture, turn: &TurnRecord) {
+    let path = f.directory.join("turn-journal.jsonl");
+    let length = fs::metadata(&path).map_or(0, |file| file.len());
+    let journal = plur1bus_engine::neo::capture_journal::CaptureJournal::open(
+        f.root.path(),
+        f.host.clone(),
+        Arc::new(StopAfterGrowth(path, length)),
+    )
+    .unwrap();
+    assert!(journal.record(turn, &f.context, &Cancel::never()).is_err());
 }
 /// RE-D162 / m1: a binding's attempt count does not outlive the plan it was counted for.
 /// The owner's own live replay clears it, so a later plan of the same binding starts at
@@ -342,21 +374,7 @@ fn attempt_counts(root: &Path) -> Vec<Value> {
 #[test]
 fn a_live_replay_clears_the_bindings_attempt_count() {
     let f = setup();
-    // A prepared capture plan: the write stops after the first journal.
-    let stopping = Arc::new(Policy {
-        allowed: AtomicBool::new(true),
-        stop_after_first: AtomicBool::new(true),
-        journal: f.directory.join("turn-journal.jsonl"),
-    });
-    let journal = plur1bus_engine::neo::capture_journal::CaptureJournal::open(
-        f.root.path(),
-        f.host.clone(),
-        stopping,
-    )
-    .unwrap();
-    assert!(journal
-        .record(&f.turn, &f.context, &Cancel::never())
-        .is_err());
+    leave_plan(&f, &f.turn);
     // Four recovery attempts fail transiently; each is counted, the plan stays.
     let flaky = Arc::new(Flaky(AtomicBool::new(true)));
     let mood = Arc::new(plur1bus_engine::capture::emotion_pool::EmotionalPool::new(
@@ -367,14 +385,54 @@ fn a_live_replay_clears_the_bindings_attempt_count() {
     for attempt in 1..=4 {
         let report = store.recover_pending(&Cancel::never()).unwrap();
         assert_eq!((report.bindings, report.closed), (1, 0), "{attempt}");
-        assert_eq!(
-            attempt_counts(f.root.path()),
-            [json!({ "attempts": attempt })]
-        );
+        assert_eq!(attempt_counts(f.root.path()), [attempt]);
     }
     // The owner's next turn replays the plan live: the count is gone with it.
     flaky.0.store(false, Ordering::SeqCst);
     store.record(&f.turn, &f.context, &Cancel::never()).unwrap();
     assert!(attempt_counts(f.root.path()).is_empty());
     assert_eq!(store.recover_pending(&Cancel::never()).unwrap().bindings, 0);
+}
+
+/// A count belongs to the plan it was counted for. When the file of a count could not be
+/// removed, the binding's next plan must not inherit it and be discarded too early.
+#[test]
+fn a_count_that_stayed_behind_is_not_the_next_plans_count() {
+    let f = setup();
+    let flaky = Arc::new(Flaky(AtomicBool::new(true)));
+    let mood = Arc::new(plur1bus_engine::capture::emotion_pool::EmotionalPool::new(
+        f.host.clone(),
+        json!({}),
+    ));
+    let store = EpisodeStore::open(f.root.path(), f.host.clone(), flaky.clone(), mood).unwrap();
+    leave_plan(&f, &f.turn);
+    for _ in 1..=4 {
+        store.recover_pending(&Cancel::never()).unwrap();
+    }
+    let [file] = attempt_files(f.root.path()).try_into().unwrap();
+    let count = fs::read(&file).unwrap();
+    flaky.0.store(false, Ordering::SeqCst);
+    store.record(&f.turn, &f.context, &Cancel::never()).unwrap();
+    flaky.0.store(true, Ordering::SeqCst);
+    // The owner's next turn is cut off too: another plan of the same binding. The old count
+    // is still there, as after a removal that failed.
+    let mut next = f.turn.clone();
+    next.run_id = Some("run-two".to_owned());
+    next.messages = serde_json::from_value(json!([
+        {"role":"user","content":"The archive shelf holds the green folders"}
+    ]))
+    .unwrap();
+    leave_plan(&f, &next);
+    assert!(attempt_files(f.root.path()).is_empty());
+    fs::write(&file, count).unwrap();
+    for attempt in 1..=4 {
+        let report = store.recover_pending(&Cancel::never()).unwrap();
+        assert_eq!((report.bindings, report.closed), (1, 0), "{attempt}");
+        assert_eq!(attempt_counts(f.root.path()), [attempt]);
+    }
+    flaky.0.store(false, Ordering::SeqCst);
+    let report = store.recover_pending(&Cancel::never()).unwrap();
+    assert_eq!((report.bindings, report.closed), (1, 0));
+    assert!(report.capture_records > 0);
+    assert!(attempt_files(f.root.path()).is_empty());
 }
