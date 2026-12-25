@@ -233,7 +233,7 @@ describe("M8 — backup and restore against a real core", () => {
       const memory = join(h, "agents", "bernd", "workspace", "memory");
       mkdirSync(memory, { recursive: true });
       writeFileSync(join(memory, "KNOWLEDGE.md"), `# Knowledge\n\n<!-- plur1bus-promotion:${digest} -->\n## 2026-01-13 · ${card.id}\n\n> ${text}\n`);
-      const moved = JSON.parse(execFileSync(engineBin(), ["knowledge-to-person", "--root", store(h), "--apply"], { encoding: "utf8" }));
+      const moved = JSON.parse(execFileSync(engineBin(), ["knowledge-to-person", "--home", h, "--apply"], { encoding: "utf8" }));
       assert.equal(moved.moved, 1, JSON.stringify(moved));
       const person = persons(h);
       assert.equal(Object.keys(person).length, 1);

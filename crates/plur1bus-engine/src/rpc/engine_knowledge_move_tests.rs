@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     context::harness_user_principal,
     contract::EngineError,
-    ops::{knowledge_to_person, move_copies},
+    ops::{knowledge_to_person, knowledge_to_person_forecast, move_copies, Workspace},
     recall::knowledge::{private_key_of, PRIVATE_MAX_BYTES},
     store::lock::Lock,
 };
@@ -100,6 +100,25 @@ impl Fixture {
             .map(|item| item["reason"].as_str().unwrap().to_owned())
             .collect()
     }
+    /// The command for the one agent that works here, where its own directory is the key of its cards.
+    fn run(&self, apply: bool) -> Result<Value, EngineError> {
+        self.run_until(apply, &|_| Ok(()))
+    }
+    fn run_until(
+        &self,
+        apply: bool,
+        step: &dyn Fn(&str) -> Result<(), EngineError>,
+    ) -> Result<Value, EngineError> {
+        let directory = fs::canonicalize(self.root().join("workspace-agent")).unwrap();
+        move_copies(&self.base(), NOW, apply, step, &|_, _| {
+            let workspace = Workspace {
+                agent: Some("agent".into()),
+                key: format!("workspace-dir:v1:{}", directory.display()),
+                directory: directory.clone(),
+            };
+            Ok((vec![workspace], Vec::new()))
+        })
+    }
     /// Every file below the scratch directory with its bytes.
     fn everything(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = Vec::new();
@@ -175,21 +194,23 @@ fn copies_go_to_their_persons_and_everything_else_stays() {
     let expected = |applied: bool, changed: usize, copies: usize, moved: usize, notes: usize| {
         json!({
             "applied": applied, "files": 1, "changedFiles": changed, "copies": copies,
+            "workspacesWithoutFile": 0, "workspacesNotFound": 0, "agentsWithoutWorkspace": [],
             "moved": moved, "alreadyInPersonFile": 0, "notesKept": notes,
             "stay": {"readInEveryChat": 1, "withoutProvedPerson": 1, "cardGone": 1,
+                "cardOfAnotherWorkspace": 0,
                 "changedByHand": 1, "withoutMarker": 1, "personFileFull": 0},
             "busyFiles": 0, "backup": null,
         })
     };
     let before = f.everything();
-    let numbers = knowledge_to_person(&f.base(), NOW, false).unwrap();
+    let numbers = f.run(false).unwrap();
     assert_eq!(numbers, expected(false, 1, 8, 3, 1), "{numbers:#}");
     assert!(
         f.everything() == before,
         "without --apply nothing is written"
     );
 
-    let mut numbers = knowledge_to_person(&f.base(), NOW, true).unwrap();
+    let mut numbers = f.run(true).unwrap();
     let backup = numbers["backup"].take();
     assert_eq!(numbers, expected(true, 1, 8, 3, 1), "{numbers:#}");
     let date = "2026-01-13";
@@ -222,7 +243,7 @@ fn copies_go_to_their_persons_and_everything_else_stays() {
     }
 
     // There is nothing left to do, and that writes nothing.
-    let numbers = knowledge_to_person(&f.base(), NOW, true).unwrap();
+    let numbers = f.run(true).unwrap();
     assert_eq!(numbers, expected(true, 0, 5, 0, 0), "{numbers:#}");
     assert!(f.everything() == after);
 }
@@ -241,7 +262,7 @@ fn a_moved_copy_is_recalled_from_the_file_of_the_person() {
         format!("{{\"chunks\":[{{\"text\":\"{GONE_CARD}\"}}]}}"),
     )
     .unwrap();
-    knowledge_to_person(&f.base(), NOW, true).unwrap();
+    f.run(true).unwrap();
     assert!(!cache.exists());
     assert_eq!(f.workspace_text(), "# Knowledge\n");
     f.set_mode("active");
@@ -277,10 +298,10 @@ fn a_run_that_was_cut_off_is_finished_by_the_next() {
             }
             Ok(())
         };
-        assert!(move_copies(&f.base(), NOW, true, &stop).is_err(), "{at}");
+        assert!(f.run_until(true, &stop).is_err(), "{at}");
         assert_eq!(f.workspace_text(), promoted, "{at}");
         assert_eq!(f.person_text(ME).matches("## ").count(), there, "{at}");
-        let numbers = knowledge_to_person(&f.base(), NOW, true).unwrap();
+        let numbers = f.run(true).unwrap();
         assert_eq!(numbers["alreadyInPersonFile"], there, "{at}");
         assert_eq!(numbers["moved"], 2 - there, "{at}");
         assert_eq!(f.workspace_text(), "# Knowledge\n", "{at}");
@@ -299,13 +320,13 @@ fn a_file_somebody_writes_is_left_alone() {
         let lock = Lock::try_acquire(&place.join(name), Duration::from_secs(300), None);
         let lock = lock.unwrap().unwrap();
         let before = f.everything();
-        let numbers = knowledge_to_person(&f.base(), NOW, true).unwrap();
+        let numbers = f.run(true).unwrap();
         assert_eq!(numbers["busyFiles"], 1, "{name}: {numbers:#}");
         assert_eq!(numbers["changedFiles"], 0, "{name}: {numbers:#}");
         assert_eq!(numbers["backup"], Value::Null, "{name}");
         assert!(f.everything() == before, "{name}");
         drop(lock);
-        let numbers = knowledge_to_person(&f.base(), NOW, true).unwrap();
+        let numbers = f.run(true).unwrap();
         assert_eq!(numbers["moved"], 1, "{name}: {numbers:#}");
     }
 }
@@ -321,7 +342,7 @@ fn a_full_file_of_a_person_takes_no_more() {
         fs::create_dir_all(f.person(person).parent().unwrap()).unwrap();
         fs::write(f.person(person), text).unwrap();
     }
-    let numbers = knowledge_to_person(&f.base(), NOW, true).unwrap();
+    let numbers = f.run(true).unwrap();
     assert_eq!(numbers["stay"]["personFileFull"], 1, "{numbers:#}");
     assert_eq!(numbers["moved"], 1, "{numbers:#}");
     assert_eq!(f.person_text(ME), full);
@@ -337,7 +358,7 @@ fn a_full_file_of_a_person_takes_no_more() {
 }
 
 /// A card whose rows name two persons, one the Harness does not know, and one shared from another agent
-/// are nobody's for sure.
+/// are nobody's for sure, and neither is a card that leaves out who stored it or where.
 #[test]
 fn a_copy_moves_only_to_a_certain_person() {
     let known = format!("'{}'", harness_user_principal(ME));
@@ -346,11 +367,13 @@ fn a_copy_moves_only_to_a_certain_person() {
         ("ownerUserId", known.as_str(), 1),
         ("ownerUserId", earlier.as_str(), 0),
         ("storedBy", "'other'", 0),
+        ("storedBy", "''", 0),
         ("workspaceId", "'workspace:v1:elsewhere'", 0),
+        ("workspaceId", "''", 0),
     ] {
         let (f, ids) = garden(&[(DIRECT, ME, DIRECT_CARD)]);
         f.sql(&ids[0], &[(column, value)]);
-        let numbers = knowledge_to_person(&f.base(), NOW, false).unwrap();
+        let numbers = f.run(false).unwrap();
         assert_eq!(numbers["moved"], moves, "{column} {value}: {numbers:#}");
     }
     // The same card in a second namespace, of somebody else.
@@ -367,8 +390,118 @@ fn a_copy_moves_only_to_a_certain_person() {
         }
         let owner = format!("'{}'", harness_user_principal(person));
         f.sql(&ids[0], &[("ownerUserId", &owner)]);
-        let numbers = knowledge_to_person(&f.base(), NOW, false).unwrap();
+        let numbers = f.run(false).unwrap();
         assert_eq!(numbers["moved"], moves, "{person}: {numbers:#}");
         assert_eq!(numbers["stay"]["withoutProvedPerson"], 1 - moves);
     }
+}
+
+/// A home that was moved: the agent keeps the key of its old directory and works in one that no card names. The file
+/// in the new directory changes, and the copies go to the file under the key the cards have. The old directory stays
+/// as it is, although the cards name it.
+#[test]
+fn the_home_says_where_an_agent_with_a_fixed_key_works() {
+    let (f, ids) = garden(&[(DIRECT, ME, DIRECT_CARD), (GROUP, OTHER, THEIR_CARD)]);
+    let promoted = f.workspace_text();
+    let [mine, theirs] = [ME, OTHER].map(|person| f.person(person));
+    let old = fs::canonicalize(f.root().join("workspace-agent")).unwrap();
+    let home = f.root().join("home");
+    let new = home.join("agents/agent/workspace");
+    let mut files = Vec::new();
+    files_under(&old, &mut files);
+    for file in &files {
+        let copy = new.join(file.strip_prefix(&old).unwrap());
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::copy(file, copy).unwrap();
+    }
+    let left_behind = || {
+        let mut files = Vec::new();
+        files_under(&old, &mut files);
+        let files = files.into_iter();
+        files
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let old_files = left_behind();
+    assert!(old_files.values().any(|bytes| bytes == promoted.as_bytes()));
+    fs::create_dir_all(home.join("agents/idle/workspace")).unwrap();
+    let config = json!({"schemaVersion":1,"agents":{"agent":{},"idle":{},"away":{}},
+        "engine":{"baseDbPathOverride":f.base()}});
+    fs::write(home.join("config.json"), config.to_string()).unwrap();
+
+    // Without the fixed key its cards are those of another workspace, and nothing moves.
+    let _ = fs::remove_dir_all(f.base().join("control"));
+    let _ = fs::remove_dir_all(f.base().join("_workspace-keys"));
+    let before = f.everything();
+    let numbers = knowledge_to_person(&home, NOW, true).unwrap();
+    assert_eq!(numbers["stay"]["cardOfAnotherWorkspace"], 2, "{numbers:#}");
+    assert_eq!(numbers["stay"]["cardGone"], 0, "{numbers:#}");
+    assert_eq!(numbers["changedFiles"], 0, "{numbers:#}");
+    assert!(f.everything() == before);
+
+    let key = format!("workspace-dir:v1:{}", old.display());
+    let show = |action, apply| {
+        let request = crate::workspace_key::Request {
+            home: home.clone(),
+            action,
+            apply,
+            paths: false,
+        };
+        crate::workspace_key::run(&request).unwrap().value
+    };
+    let set = || crate::workspace_key::Action::Set {
+        agent: "agent".into(),
+        key: crate::workspace_key::id_of(&key),
+        share_with: Vec::new(),
+    };
+    let revision = show(set(), None)["revision"].as_str().unwrap().to_owned();
+    let backup = f.root().join("key-backup");
+    show(
+        set(),
+        Some(crate::workspace_key::Apply { revision, backup }),
+    );
+
+    let numbers = knowledge_to_person(&home, NOW, false).unwrap();
+    assert_eq!(numbers["moved"], 2, "{numbers:#}");
+    assert_eq!(numbers["files"], 1, "{numbers:#}");
+    assert_eq!(numbers["workspacesWithoutFile"], 1, "{numbers:#}");
+    assert_eq!(numbers["workspacesNotFound"], 1, "{numbers:#}");
+    assert_eq!(numbers["agentsWithoutWorkspace"], json!(["away"]));
+    knowledge_to_person(&home, NOW, true).unwrap();
+    let left = fs::read_to_string(new.join("memory/KNOWLEDGE.md")).unwrap();
+    assert_eq!(left, "# Knowledge\n");
+    for (file, id) in [(mine, &ids[0]), (theirs, &ids[1])] {
+        let text = fs::read_to_string(file).unwrap();
+        assert_eq!(text, format!("# Knowledge\n\n{}", section(&promoted, id)));
+    }
+    assert!(left_behind() == old_files, "the old directory changed");
+
+    // Going by the cards alone finds the old directory, and nothing once that is gone.
+    let named = |files: usize, missing: usize| {
+        let numbers = knowledge_to_person_forecast(&f.base(), NOW).unwrap();
+        assert_eq!(numbers["files"], files, "{numbers:#}");
+        assert_eq!(numbers["workspacesNotFound"], missing, "{numbers:#}");
+        assert_eq!(numbers["agentsWithoutWorkspace"], json!([]), "{numbers:#}");
+    };
+    named(1, 0);
+    fs::remove_dir_all(&old).unwrap();
+    named(0, 1);
+}
+
+/// While the key file is damaged nobody knows which cards belong to an agent.
+#[test]
+fn a_damaged_key_file_stops_the_command() {
+    let (f, _) = garden(&[(DIRECT, ME, DIRECT_CARD)]);
+    let home = f.root().join("home");
+    fs::create_dir(&home).unwrap();
+    let config =
+        json!({"schemaVersion":1,"agents":{"agent":{}},"engine":{"baseDbPathOverride":f.base()}});
+    fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let control = f.base().join("control");
+    fs::create_dir_all(&control).unwrap();
+    fs::write(control.join("workspace-keys.json"), "{").unwrap();
+    let before = f.everything();
+    let error = knowledge_to_person(&home, NOW, true).unwrap_err();
+    assert!(error.contains("workspace-key repair"), "{error}");
+    assert!(f.everything() == before);
 }

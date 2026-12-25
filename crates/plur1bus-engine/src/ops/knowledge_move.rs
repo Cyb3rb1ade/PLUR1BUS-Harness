@@ -7,7 +7,8 @@
 //! and those whose card is gone or names nobody.
 //!
 //! The old files are kept aside first, then the copy is added to the file of the person, and only then it
-//! leaves the workspace. If the command is cut off in between, the copy lies in both files, and the next
+//! leaves the workspace. A workspace is found by the agents of the Harness home, because the key of a card
+//! can name a directory from another computer. If the command is cut off in between, the copy lies in both files, and the next
 //! run finds its marker and finishes. It takes the locks of a promotion, so the two never write at once.
 
 use super::conflict_file as io;
@@ -23,12 +24,13 @@ use crate::{
         directory::TrustedDirectory,
         lock::{Lock, LockGuard},
     },
+    workspace_key::Workplaces,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
-    path::Path,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -49,10 +51,13 @@ struct Numbers {
     without_marker: usize,
     changed: usize,
     gone: usize,
+    elsewhere: usize,
     nobody: usize,
     everywhere: usize,
     full: usize,
     locked: usize,
+    without_workspace: usize,
+    without_file: usize,
 }
 
 /// One promoted copy as it stands in a file.
@@ -72,14 +77,72 @@ struct Copy<'a> {
 /// Where the command may be cut off, for tests.
 pub(crate) type Step<'a> = &'a dyn Fn(&str) -> Result<(), EngineError>;
 
-/// Move the promoted copies of all workspaces of this store base, or say how many would move. The answer
-/// is numbers, and after a change the directory with the old files.
+/// A workspace whose file is looked at.
+pub(crate) struct Workspace {
+    /// The agent that works there, unless only cards name the directory.
+    pub agent: Option<String>,
+    /// What its cards are filed under.
+    pub key: String,
+    pub directory: PathBuf,
+}
+
+/// Which workspaces to look at, given the agents that have cards and the keys on them.
+pub(crate) type Find<'a> = &'a dyn Fn(
+    &BTreeSet<&str>,
+    &BTreeSet<&str>,
+) -> Result<(Vec<Workspace>, Vec<String>), EngineError>;
+
+/// Say how many copies would move out of the workspaces the cards of this store base name. Those can be
+/// directories of another computer, so nothing is changed on their word.
 ///
 /// # Errors
 ///
-/// A table, a deletion registry or a file that is there and cannot be read, or cannot be written.
-pub fn knowledge_to_person(base: &Path, now: i64, apply: bool) -> Result<Value, EngineError> {
-    move_copies(base, now, apply, &|_| Ok(()))
+/// A table, a deletion registry or a file that is there and cannot be read.
+pub fn knowledge_to_person_forecast(base: &Path, now: i64) -> Result<Value, EngineError> {
+    let named = |_: &BTreeSet<&str>, keys: &BTreeSet<&str>| {
+        let workspace = |key: &&str| {
+            let directory = key.strip_prefix("workspace-dir:v1:")?;
+            Some(Workspace {
+                agent: None,
+                key: (*key).to_owned(),
+                directory: directory.into(),
+            })
+        };
+        Ok((keys.iter().filter_map(workspace).collect(), Vec::new()))
+    };
+    move_copies(base, now, false, &|_| Ok(()), &named)
+}
+
+/// Move the promoted copies out of the workspaces of all agents of this Harness home, or say how many would
+/// move. The answer is numbers, the agents without a workspace, and after a change the directory with the
+/// old files.
+///
+/// # Errors
+///
+/// Why it stopped: a configuration or a key file that cannot be used, or a table, a deletion registry or a
+/// file that is there and cannot be read, or cannot be written.
+pub fn knowledge_to_person(home: &Path, now: i64, apply: bool) -> Result<Value, String> {
+    let home = Workplaces::open(home).map_err(|failure| failure.message)?;
+    if !home.base().is_dir() {
+        return Err("this home has no memory store yet".to_owned());
+    }
+    let find = |with_cards: &BTreeSet<&str>, _: &BTreeSet<&str>| {
+        let mut agents = home.agents();
+        agents.extend(with_cards.iter().map(|agent| (*agent).to_owned()));
+        let mut found = (Vec::new(), Vec::new());
+        for agent in agents {
+            match home.of(&agent)? {
+                Some((key, directory)) => found.0.push(Workspace {
+                    agent: Some(agent),
+                    key,
+                    directory,
+                }),
+                None => found.1.push(agent),
+            }
+        }
+        Ok(found)
+    };
+    move_copies(home.base(), now, apply, &|_| Ok(()), &find).map_err(|error| error.to_string())
 }
 
 pub(crate) fn move_copies(
@@ -87,29 +150,43 @@ pub(crate) fn move_copies(
     now: i64,
     apply: bool,
     step: Step<'_>,
+    find: Find<'_>,
 ) -> Result<Value, EngineError> {
     let base = &base.canonicalize().map_err(StoreError::from)?;
     let cards = predict(base, now)?.cards;
-    let mut workspaces = BTreeMap::<&str, HashMap<&str, Vec<&Seen>>>::new();
+    let agents = cards.iter().map(|card| card.whose.agent.as_str()).collect();
+    let mut by_key = BTreeMap::<&str, HashMap<&str, Vec<&Seen>>>::new();
     for card in &cards {
-        if let Some(path) = card.whose.workspace.strip_prefix("workspace-dir:v1:") {
-            let known = workspaces.entry(path).or_default();
-            known.entry(&card.id).or_default().push(card);
-        }
+        let known = by_key.entry(&card.whose.workspace).or_default();
+        known.entry(&card.id).or_default().push(card);
     }
+    let (workspaces, mut nowhere) = find(&agents, &by_key.keys().copied().collect())?;
+    let all: HashSet<&str> = cards.iter().map(|card| card.id.as_str()).collect();
+    let none = HashMap::new();
     let run = Run {
         base: TrustedDirectory::open(base)?,
         backup: format!("{now}-{}", uuid::Uuid::new_v4().simple()),
         step,
     };
     let mut numbers = Numbers::default();
-    for (at, (path, cards)) in workspaces.iter().enumerate() {
-        run.workspace(at, Path::new(path), cards, apply, &mut numbers)?;
+    for (at, workspace) in workspaces.iter().enumerate() {
+        let cards = Cards {
+            here: by_key.get(workspace.key.as_str()).unwrap_or(&none),
+            all: &all,
+        };
+        if !run.workspace(at, &workspace.directory, &cards, apply, &mut numbers)? {
+            numbers.without_workspace += 1;
+            nowhere.extend(workspace.agent.clone());
+        }
     }
+    nowhere.sort();
     let backup = (apply && numbers.changed_files > 0).then(|| format!("{BACKUPS}/{}", run.backup));
     Ok(json!({
         "applied": apply,
         "files": numbers.files,
+        "workspacesWithoutFile": numbers.without_file,
+        "workspacesNotFound": numbers.without_workspace,
+        "agentsWithoutWorkspace": nowhere,
         "changedFiles": numbers.changed_files,
         "copies": numbers.copies,
         "moved": numbers.moved,
@@ -119,6 +196,7 @@ pub(crate) fn move_copies(
             "readInEveryChat": numbers.everywhere,
             "withoutProvedPerson": numbers.nobody,
             "cardGone": numbers.gone,
+            "cardOfAnotherWorkspace": numbers.elsewhere,
             "changedByHand": numbers.changed,
             "withoutMarker": numbers.without_marker,
             "personFileFull": numbers.full,
@@ -135,6 +213,13 @@ struct Plan {
     persons: BTreeMap<String, (Option<String>, String)>,
 }
 
+/// The live cards by their id.
+struct Cards<'a> {
+    /// Those filed under the key of the workspace.
+    here: &'a HashMap<&'a str, Vec<&'a Seen>>,
+    all: &'a HashSet<&'a str>,
+}
+
 struct Run<'a> {
     base: TrustedDirectory,
     backup: String,
@@ -142,21 +227,25 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// `false` if there is no such directory.
     fn workspace(
         &self,
         at: usize,
         path: &Path,
-        cards: &HashMap<&str, Vec<&Seen>>,
+        cards: &Cards<'_>,
         apply: bool,
         numbers: &mut Numbers,
-    ) -> Result<(), EngineError> {
-        let memory =
-            TrustedDirectory::open(path).and_then(|root| Ok((root.open_child("memory")?, root)));
-        let Some((memory, root)) = there(memory)? else {
-            return Ok(());
+    ) -> Result<bool, EngineError> {
+        let Some(root) = there(TrustedDirectory::open(path))? else {
+            return Ok(false);
         };
-        let Some(text) = read(&memory, DOCUMENT)? else {
-            return Ok(());
+        let text = match there(root.open_child("memory"))? {
+            Some(memory) => read(&memory, DOCUMENT)?.map(|text| (memory, text)),
+            None => None,
+        };
+        let Some((memory, text)) = text else {
+            numbers.without_file += 1;
+            return Ok(true);
         };
         let mut found = Numbers::default();
         let mut plan = self.plan(&text, cards, &mut found)?;
@@ -165,7 +254,7 @@ impl Run<'_> {
             let adaptive = root.create_child(".adaptive-learning")?;
             let Some(locks) = Locks::take(&adaptive)? else {
                 numbers.locked += 1;
-                return Ok(());
+                return Ok(true);
             };
             // Asked again, now that nobody else writes.
             let text = read(&memory, DOCUMENT)?.unwrap_or_default();
@@ -183,14 +272,14 @@ impl Run<'_> {
         }
         numbers.changed_files += usize::from(plan.is_some());
         numbers.add(&found);
-        Ok(())
+        Ok(true)
     }
 
     /// What moves out of `text`. `None` where nothing does.
     fn plan(
         &self,
         text: &str,
-        cards: &HashMap<&str, Vec<&Seen>>,
+        cards: &Cards<'_>,
         numbers: &mut Numbers,
     ) -> Result<Option<Plan>, EngineError> {
         let (copies, without_marker) = copies(text);
@@ -291,13 +380,13 @@ impl Run<'_> {
 }
 
 /// The card this copy is of, if the copy may move. Otherwise the reason is counted.
-fn owner<'a>(
-    copy: &Copy<'_>,
-    cards: &HashMap<&str, Vec<&'a Seen>>,
-    numbers: &mut Numbers,
-) -> Option<&'a Seen> {
-    let Some(known) = cards.get(copy.id) else {
-        numbers.gone += 1;
+fn owner<'a>(copy: &Copy<'_>, cards: &Cards<'a>, numbers: &mut Numbers) -> Option<&'a Seen> {
+    let Some(known) = cards.here.get(copy.id) else {
+        if cards.all.contains(copy.id) {
+            numbers.elsewhere += 1;
+        } else {
+            numbers.gone += 1;
+        }
         return None;
     };
     let written_for = |card: &&&Seen| {
@@ -431,6 +520,7 @@ impl Numbers {
         self.without_marker += other.without_marker;
         self.changed += other.changed;
         self.gone += other.gone;
+        self.elsewhere += other.elsewhere;
         self.nobody += other.nobody;
         self.everywhere += other.everywhere;
         self.full += other.full;

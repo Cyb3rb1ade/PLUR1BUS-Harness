@@ -4053,19 +4053,22 @@ The Core asks as origin `system` where no person asks: dreams choose cards, an i
 
 What was promoted into the workspace before stays there and stays open to the file tools. The file belongs to the user as well, so nothing moves or removes it by itself.
 
-**`plur1bus-engine knowledge-to-person --root <store base>`** moves these copies to the file of their person. Without `--apply` it reads only and prints what it would do, as numbers. It is meant for after the switch to `active`: in `shadow` the workspace is still where dreams write and recall reads. Stop the Harness before `--apply`. The command takes the locks of a promotion, but the file tools of a running agent do not know them.
+**`plur1bus-engine knowledge-to-person --home <Harness home>`** moves these copies to the file of their person. Without `--apply` it reads only and prints what it would do, as numbers. The home says where each agent works and under which key its cards are filed now. The key on a card can name a directory of another computer, so **`--root <store base>`** looks in the directories the cards name and only counts. It is meant for after the switch to `active`: in `shadow` the workspace is still where dreams write and recall reads. Stop the Harness before `--apply`. The command takes the locks of a promotion, but the file tools of a running agent do not know them.
 
 A copy moves if it still is exactly what the promotion wrote below its marker, its card is alive and certainly the private card of one agent, one person and this workspace, and the forecast does not show the card in every chat. Everything else stays, and `stay` counts why:
 
 | Field | Counts |
 |---|---|
-| `files`, `changedFiles` | `KNOWLEDGE.md` files found in the workspaces the cards name, and those that change |
+| `files`, `changedFiles` | `KNOWLEDGE.md` files found, and those that change |
+| `workspacesWithoutFile`, `workspacesNotFound` | workspaces in which nothing was promoted, and those whose directory is not there |
+| `agentsWithoutWorkspace` | the names of the agents without a directory. Empty with `--root`, which knows no agents |
 | `copies` | sections that name a card |
 | `moved`, `alreadyInPersonFile` | copies that go to the file of their person, and those it holds already. Both leave the workspace |
 | `notesKept` | moved copies with something written by hand below. That stays, under a heading with the date alone |
 | `stay.readInEveryChat` | recall shows the card in every chat, so its copy may lie there |
 | `stay.withoutProvedPerson` | the card names nobody the Harness knows, or its rows disagree |
 | `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not |
+| `stay.cardOfAnotherWorkspace` | the card is alive, but filed under another key than the workspace has now. `plur1bus memory workspace-key show` says which keys an agent has cards under |
 | `stay.changedByHand`, `stay.withoutMarker` | the text is not the one that was promoted, or the marker is missing |
 | `stay.personFileFull` | the file of the person would grow beyond 2 MiB, more than recall reads |
 | `busyFiles` | files somebody else was writing to. Run it again |

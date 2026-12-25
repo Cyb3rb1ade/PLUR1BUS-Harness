@@ -207,6 +207,58 @@ impl Place {
     }
 }
 
+/// Where the agents of a home work now and the keys they file their cards under now, for a command that changes a file
+/// in a workspace.
+pub(crate) struct Workplaces {
+    place: Place,
+    keys: KeyFile,
+}
+
+impl Workplaces {
+    pub(crate) fn open(home: &Path) -> Result<Self, Failure> {
+        let place = Place::open(home)?;
+        let keys = KeyFile::load(&place.base).map_err(|fault| refused(&fault))?;
+        Ok(Self { place, keys })
+    }
+
+    pub(crate) fn base(&self) -> &Path {
+        &self.place.base
+    }
+
+    /// The agents of the configuration and those with a fixed key.
+    pub(crate) fn agents(&self) -> BTreeSet<String> {
+        let mut agents = self.place.registered.clone();
+        agents.extend(self.keys.agents());
+        agents
+    }
+
+    /// The key of `agent` and its directory, which need not be there.
+    pub(crate) fn of(&self, agent: &str) -> Result<Option<(String, PathBuf)>, EngineError> {
+        let own = directory_key(&self.place.home, agent)?;
+        let directory = own
+            .as_deref()
+            .and_then(|key| key.strip_prefix("workspace-dir:v1:"))
+            .map(PathBuf::from);
+        let fixed = self.keys.fixed(agent).map(|fixed| fixed.key.to_owned());
+        Ok(fixed.or(own).zip(directory))
+    }
+}
+
+fn refused(fault: &Fault) -> Failure {
+    match fault {
+        Fault::Gone => failure(
+            "E_CONFLICT",
+            "workspace-keys-gone",
+            "control/workspace-keys.json is gone from the store, but notes say that there was one; put it back first: plur1bus memory workspace-key repair",
+        ),
+        Fault::Unusable => failure(
+            "E_CONFLICT",
+            "workspace-keys-unusable",
+            "control/workspace-keys.json in the store cannot be used; put it right first: plur1bus memory workspace-key repair",
+        ),
+    }
+}
+
 /// Everything the command looks at, once.
 struct Scene {
     home: Home,
@@ -281,18 +333,7 @@ impl Scene {
     }
 
     fn keys(&self) -> Result<&KeyFile, Failure> {
-        self.keys.as_ref().map_err(|fault| match fault {
-            Fault::Gone => failure(
-                "E_CONFLICT",
-                "workspace-keys-gone",
-                "control/workspace-keys.json is gone from the store, but notes say that there was one; put it back first: plur1bus memory workspace-key repair",
-            ),
-            Fault::Unusable => failure(
-                "E_CONFLICT",
-                "workspace-keys-unusable",
-                "control/workspace-keys.json in the store cannot be used; put it right first: plur1bus memory workspace-key repair",
-            ),
-        })
+        self.keys.as_ref().map_err(refused)
     }
 
     fn directory_key(&self, agent: &str) -> Result<String, Failure> {
