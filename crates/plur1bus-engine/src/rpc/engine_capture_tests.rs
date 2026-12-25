@@ -188,6 +188,9 @@ mod abort;
 #[path = "engine_capture_isolation_tests.rs"]
 mod isolation;
 
+#[path = "engine_late_episode_tests.rs"]
+mod late_episode;
+
 #[path = "engine_capture_compaction_tests.rs"]
 mod compaction;
 
