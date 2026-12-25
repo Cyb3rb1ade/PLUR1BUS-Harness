@@ -5,16 +5,12 @@ import { join, relative, sep } from "node:path";
 
 const repo = join(import.meta.dirname, "../../../..");
 
-/** Every place of the Core that names the origin `system` to the engine, and why its answer reaches no chat. */
+/** Every place of the Core that names the origin `system` to the engine, by file or directory, and why its answer reaches no chat. */
 const KNOWN: Record<string, { places: number; use: string }> = {
   "packages/core/src/core.ts": { places: 2, use: "dreams choose cards by id, and the import of an agent writes cards" },
   "packages/core/src/dreams/learn/compose.ts": { places: 1, use: "learning compares the card a finding is about, the text goes nowhere" },
   "packages/core/src/identity/engine-rebind.ts": { places: 1, use: "rebinds owners, reads no text" },
-  "packages/core/src/import/importers/card-links.ts": { places: 2, use: "looks for a card that is there already and links it, by id" },
-  "packages/core/src/import/importers/hermes-memories.ts": { places: 1, use: "writes imported cards" },
-  "packages/core/src/import/importers/openclaw-memories.ts": { places: 1, use: "writes imported cards" },
-  "packages/core/src/import/prompt/execute.ts": { places: 1, use: "writes imported cards" },
-  "packages/core/src/import/rollback.ts": { places: 1, use: "takes imported cards back" },
+  "packages/core/src/import/": { places: 6, use: "writes imported cards, links them to cards that are there already by id, and takes them back" },
   "crates/plur1bus-core/src/identity/engine_rebind.rs": { places: 1, use: "rebinds owners, reads no text" },
 };
 
@@ -34,7 +30,10 @@ test("no new place of the Core asks the engine as `system` without a look at whe
     for (const path of sources(join(repo, root))) {
       const code = readFileSync(path, "utf8").replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, "");
       const places = [...code.matchAll(PLACE)].length;
-      if (places > 0) found[relative(repo, path).split(sep).join("/")] = places;
+      if (places === 0) continue;
+      const file = relative(repo, path).split(sep).join("/");
+      const key = Object.keys(KNOWN).find(known => known.endsWith("/") && file.startsWith(known)) ?? file;
+      found[key] = (found[key] ?? 0) + places;
     }
   }
   const known = Object.fromEntries(Object.entries(KNOWN).map(([path, { places }]) => [path, places]));

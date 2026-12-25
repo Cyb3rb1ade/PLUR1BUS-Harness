@@ -105,7 +105,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 | `packages/channels-slack` | 15 | 17 | 0 | 15 | 0 | 0 | 0 | 0 | 0 |
 | `packages/channels-telegram` | 10 | 12 | 0 | 10 | 0 | 0 | 0 | 0 | 0 |
 | `packages/config-schema` | 10 | 42 | 0 | 0 | 0 | 0 | 0 | 10 | 0 |
-| `packages/core` | 803 | 1083 | 1 | 664 | 2 | 3 | 2 | 132 | 0 |
+| `packages/core` | 803 | 1084 | 1 | 664 | 2 | 3 | 2 | 132 | 0 |
 | `packages/documents` | 14 | 9 | 3 | 14 | 0 | 0 | 0 | 0 | 0 |
 | `packages/embedding-adapters` | 27 | 25 | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
 | `packages/hostctl` | 10 | 21 | 0 | 10 | 0 | 0 | 0 | 0 | 0 |
@@ -125,15 +125,15 @@ A test file with no mode carries a reason instead (test support, a package that 
 | Mode | Test files |
 |---|---:|
 | `V` | 556 |
-| `T` | 921 |
+| `T` | 922 |
 | `S` | 0 |
 | `W` | 399 |
 | `B` | 168 |
 | no mode, with a reason | 121 |
 | unassigned owner | 0 |
-| **all** | **1649** |
+| **all** | **1650** |
 
-Test files for mode S are the suites of `tests/system/` (32, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
+Test files for mode S are the suites of `tests/system/` (33, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
 
 ## Unassigned
 
@@ -1710,6 +1710,7 @@ Columns: file · mode · reason (the reason names why a test has no mode, or wha
 | `packages/core/test/engine/job-authority.test.ts` | T | EngineClient and host methods |
 | `packages/core/test/engine/llm.test.ts` | T | EngineClient and host methods |
 | `packages/core/test/engine/select.test.ts` | T | EngineClient and host methods |
+| `packages/core/test/engine/system-origin.test.ts` | T | EngineClient and host methods |
 | `packages/core/test/event-audience-sse.test.ts` | T | plan P4-10 parity list |
 | `packages/core/test/events-map-audit.test.ts` | T | plan P4-10 parity list |
 | `packages/core/test/events-map.test.ts` | T | plan P4-10 parity list |
@@ -3563,6 +3564,7 @@ Neither `src` nor tests; kept visible so nothing hides.
 | `tests/system/reconnect.test.ts` | P4-10 | named in the P4-10 PR |
 | `tests/system/redaction-everywhere.test.ts` | P4-20 | named in the P4-10 PR |
 | `tests/system/reembed.test.ts` | P4-51 |  |
+| `tests/system/rust-dream-promotion.test.ts` | unassigned | no entry in SYSTEM_SUITES |
 | `tests/system/rust-job-ownership.test.ts` | P4-51 | RY-B exercises the native engine store and host authority |
 | `tests/system/secrets.test.ts` | P4-20 |  |
 | `tests/system/sessions.test.ts` | P4-40 |  |

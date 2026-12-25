@@ -72,6 +72,9 @@ impl Seen {
     }
 }
 
+/// The cards of a table with their places in it, by the person and the workspace they name.
+type ByOwner = BTreeMap<(String, String), Vec<(usize, MemoryRow)>>;
+
 struct Table {
     store: Store,
     place: Arc<Path>,
@@ -118,8 +121,8 @@ impl Table {
         agent: Option<&str>,
         mask: &TombstoneMask,
         now: i64,
-    ) -> Result<BTreeMap<(String, String), Vec<(usize, MemoryRow)>>, StoreError> {
-        let mut cards = BTreeMap::<_, Vec<_>>::new();
+    ) -> Result<ByOwner, StoreError> {
+        let mut cards = ByOwner::new();
         for (at, value) in self.rows.iter().enumerate() {
             let row = card(value);
             let subject = AclSubject {

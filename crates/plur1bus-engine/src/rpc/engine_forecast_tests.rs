@@ -9,7 +9,10 @@ use crate::{
         RequestChat,
     },
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 const NOW: i64 = 1_768_305_600_000;
 const OTHER_BOT: Chat = Chat {
@@ -344,9 +347,9 @@ fn a_card_in_two_namespaces_counts_once() {
     assert_eq!(counted(), [kept]);
 }
 
-fn everything(root: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+fn everything(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = Vec::new();
     files_under(root, &mut files);
-    let read = |path: std::path::PathBuf| (path.clone(), fs::read(path).unwrap());
+    let read = |path: PathBuf| (path.clone(), fs::read(path).unwrap());
     files.into_iter().map(read).collect()
 }
