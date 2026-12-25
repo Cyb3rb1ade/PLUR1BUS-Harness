@@ -25,7 +25,11 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
+    ops::Deref,
+};
 
 const DREAMS: &str = "dream-diary.jsonl";
 /// How far back a light dream looks, and how much later than its message a card can be made.
@@ -80,32 +84,43 @@ impl Dreams {
             plain = plain_record(&row);
             serde_json::from_str(&plain).map_err(|_| StoreError::Corrupt)?
         };
-        let key = record.id;
+        let Record {
+            id: key,
+            kind,
+            agent_id,
+            owner_user_id,
+            workspace_key,
+            at_ms,
+            source_turn_ids,
+            patterns,
+        } = record;
         // The Node plugin gives its records and cards IDs of their own.
-        let (mode, sources) = match record.kind {
+        let (mode, sources) = match &*kind {
             "light_dream" if key.starts_with("light-") => {
-                ("light", record.source_turn_ids.unwrap_or_default())
+                ("light", source_turn_ids.unwrap_or_default())
             }
-            "rem_dream" if key.starts_with("rem-") => ("rem", record.members()),
+            "rem_dream" if key.starts_with("rem-") => ("rem", members(&key, patterns)),
             _ => return Ok(()),
         };
         let at = self.all.len();
-        if mode == "light" && (sources.is_empty() || !sources.iter().all(|id| there.contains(id))) {
+        if mode == "light"
+            && (sources.is_empty() || !sources.iter().all(|id| there.contains(&**id)))
+        {
             self.loose.push(at);
         }
-        let (agent, owner) = (record.agent_id, record.owner_user_id);
+        let (agent, owner) = (&*agent_id, &*owner_user_id);
         self.all.push(Dream {
-            card: dream_memory::card_id(mode, key, agent, owner, record.workspace_key)?,
+            card: dream_memory::card_id(mode, &key, agent, owner, &workspace_key)?,
             agent: agent.to_owned(),
             owner: owner.to_owned(),
-            at: record.at_ms.unwrap_or(f64::NEG_INFINITY),
+            at: at_ms.unwrap_or(f64::NEG_INFINITY),
             names: !sources.is_empty(),
         });
         for source in sources {
-            if let Some(dreams) = self.by_source.get_mut(source) {
+            if let Some(dreams) = self.by_source.get_mut(&*source) {
                 dreams.push(at);
             } else {
-                self.by_source.insert(source.to_owned(), vec![at]);
+                self.by_source.insert(source.0.into_owned(), vec![at]);
             }
         }
         Ok(())
@@ -116,42 +131,54 @@ impl Dreams {
     }
 }
 
+/// Borrowed from the line, unless something in it is escaped: a path on Windows is.
+#[derive(Default, Deserialize)]
+struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
+impl Deref for Text<'_> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
 /// What matters here of a line of the dream journal.
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Record<'a> {
-    id: &'a str,
-    #[serde(rename = "type")]
-    kind: &'a str,
-    agent_id: &'a str,
-    owner_user_id: &'a str,
-    workspace_key: &'a str,
+    #[serde(borrow)]
+    id: Text<'a>,
+    #[serde(borrow, rename = "type")]
+    kind: Text<'a>,
+    #[serde(borrow)]
+    agent_id: Text<'a>,
+    #[serde(borrow)]
+    owner_user_id: Text<'a>,
+    #[serde(borrow)]
+    workspace_key: Text<'a>,
     at_ms: Option<f64>,
     #[serde(borrow)]
-    source_turn_ids: Option<Vec<&'a str>>,
+    source_turn_ids: Option<Vec<Text<'a>>>,
     #[serde(borrow)]
     patterns: Vec<Pattern<'a>>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Pattern<'a> {
-    id: &'a str,
     #[serde(borrow)]
-    member_ids: Vec<&'a str>,
+    id: Text<'a>,
+    #[serde(borrow)]
+    member_ids: Vec<Text<'a>>,
 }
-impl<'a> Record<'a> {
-    /// The cards of the patterns that this dream found. The record also holds patterns of
-    /// earlier weeks, which it only carries forward.
-    fn members(&self) -> Vec<&'a str> {
-        let own = |id: &str| {
-            let rest = id.strip_prefix(self.id);
-            rest.is_some_and(|rest| rest.starts_with('-'))
-        };
-        let patterns = self.patterns.iter().filter(|pattern| own(pattern.id));
-        patterns
-            .flat_map(|pattern| pattern.member_ids.iter().copied())
-            .collect()
-    }
+
+/// The cards of the patterns that this dream found. The record also holds patterns of earlier
+/// weeks, which it only carries forward.
+fn members<'a>(key: &str, patterns: Vec<Pattern<'a>>) -> Vec<Text<'a>> {
+    let own = |id: &str| {
+        let rest = id.strip_prefix(key);
+        rest.is_some_and(|rest| rest.starts_with('-'))
+    };
+    let patterns = patterns.into_iter().filter(|pattern| own(&pattern.id));
+    patterns.flat_map(|pattern| pattern.member_ids).collect()
 }
 
 /// A record that [`Record`] does not read as it stands, with nothing in it that it cannot.

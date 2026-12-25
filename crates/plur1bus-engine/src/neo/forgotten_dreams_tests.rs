@@ -242,6 +242,17 @@ fn a_record_is_read_whatever_its_notation() {
     }
 }
 
+/// On Windows every key of a workspace has characters that JSON escapes.
+#[test]
+fn a_workspace_can_have_any_path() {
+    let key = r#"workspace-dir:v1:\\?\C:\Users\Zoë "the first"\garden"#;
+    let mut row = light(1, &json!(["a"]));
+    row["workspaceKey"] = json!(key);
+    let journal = journal(&[turn("a", NIGHT - HOUR)], &[row]);
+    let card = dream_memory::card_id("light", "light-1", "agent", "anna", key).unwrap();
+    assert_eq!(journal.with(&[], &["a"]), BTreeSet::from([card]));
+}
+
 /// The Node plugin gives its records and cards IDs of their own.
 #[test]
 fn records_of_the_node_plugin_name_no_card() {
