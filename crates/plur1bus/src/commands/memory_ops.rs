@@ -197,9 +197,10 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
         MemoryCmd::Add { .. }
         | MemoryCmd::Recall { .. }
         | MemoryCmd::Reembed(_)
+        | MemoryCmd::ChatAccount { .. }
         | MemoryCmd::WorkspaceKey { .. } => {
             unreachable!(
-                "memory add/recall/reembed/workspace-key are dispatched by commands::memory::run"
+                "memory add/recall/reembed/chat-account/workspace-key are dispatched by commands::memory::run"
             )
         }
         MemoryCmd::List {

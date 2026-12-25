@@ -39,7 +39,7 @@
 //! The log line holds the surface, the mode and counts. No id, no text, no chat.
 
 use super::sensitivity::{self, Card, ImportedVerdicts, Origins, SensitivityColumns};
-use super::{relation, ChatKind, Relation, RequestChat, RowOrigin};
+use super::{accounts::ChatAccounts, relation, ChatKind, Relation, RequestChat, RowOrigin};
 use crate::{
     capture::row_defaults::schema_defaults,
     context::RequestContext,
@@ -398,6 +398,12 @@ impl OriginFilter {
         if self.may_open_imported {
             self.mode = Mode::Active;
             self.own_chat_only = true;
+            // Here and nowhere else: only beside a plugin's table does a name stand for a bot.
+            match ChatAccounts::read(&self.base) {
+                Ok(Some(accounts)) => self.request.also_under(&accounts),
+                Ok(None) => {}
+                Err(_) => crate::rpc::diagnostics::degraded("recall", "chat-accounts-unusable"),
+            }
         }
         self.may_open_imported
     }
@@ -416,6 +422,13 @@ impl OriginFilter {
     /// For [`super::forecast`]: how a chat would be answered where the check is applied.
     pub(super) fn in_active(request: RequestChat, base: &Path) -> Self {
         Self::asked_by(request, Surface::List, Mode::Active, base)
+    }
+
+    /// For [`super::forecast`]: how recall answers a direct chat beside a plugin's table.
+    pub(super) fn in_imported(request: RequestChat, base: &Path) -> Self {
+        let mut filter = Self::asked_by(request, Surface::Recall, Mode::Active, base);
+        filter.own_chat_only = true;
+        filter
     }
 
     fn asked_by(request: RequestChat, surface: Surface, mode: Mode, base: &Path) -> Self {

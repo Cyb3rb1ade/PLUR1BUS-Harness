@@ -167,6 +167,8 @@ The store import copies the tables unchanged (§2.3). It does not read, link, tr
 
 **Capture switched off.** The switch is filed under the workspace key, and a missing entry means enabled. After an import it is therefore on again. A later change of the workspace directory does not turn it on: the Rust engine has written the key down by then.
 
+**Telegram direct chats.** The plugin's host writes them under the name of the bot account, not under the bot. `plur1bus memory chat-account show` lists the names, and `set` says which bot of the Harness each stands for (`docs/engine-stores.md`, "Account names of a plugin"). Until then these cards do not come up in the chat of their person.
+
 **Identity links.** `plur1bus identity link` joins a channel identity to a person; recall then asks for the person's `user:v2:` and the linked `user:v1:`. `import backfill` (§10.6) rewrites `user:v1:` to `user:v2:` on active `scope = user` cards in an agent's table. It does not reach the person's shared pool or reminders.
 
 **`MEMORY.md` and `USER.md` cards.** `USER.md` content is imported only with a user binding; without one it is reported and not imported.

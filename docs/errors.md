@@ -252,6 +252,22 @@ Reasons of `plur1bus import deletions` ([`import.md`](import.md) 10.8). Messages
 | `deletions-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again; it goes on where it stopped. |
 | `engine-missing` | `E_NOT_AVAILABLE` | Set `PLUR1BUS_ENGINE_BIN` or run `plur1bus setup`. |
 
+## Account names (`memory chat-account`)
+
+Reasons of `plur1bus memory chat-account` ([`engine-stores.md`](engine-stores.md), "Account names of a plugin"). Messages do not repeat what was given.
+
+| Reason | Error | What to do |
+|---|---|---|
+| `chat-account-not-found` | `E_NOT_FOUND` | No direct chat of the store is under that name. `show` lists the names. |
+| `chat-account-invalid-name` | `E_INVALID_PARAMS` | That cannot be an account name, or it is a number and stands for a bot by itself. |
+| `chat-account-invalid-bot` | `E_INVALID_PARAMS` | Give the number before the colon of the bot token, never the token. |
+| `chat-accounts-unusable` | `E_CONFLICT` | The file is damaged. Take it away with `clear --apply`, then set the names again. |
+| `chat-accounts-not-written` | `E_STORAGE` | Check space and rights, then run the same command again. |
+| `store-unreadable` | `E_STORAGE` | `plur1bus import verify` says which part of the store cannot be read. |
+| `core-running` | `E_LOCKED` | `--apply` needs a stopped core (`plur1bus daemon stop`). |
+| `chat-account-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again. |
+| `config-unusable`, `engine-missing` | `E_CONFIG_INVALID`, `E_NOT_AVAILABLE` | As for `memory workspace-key`. |
+
 ## Stopping the daemon (`daemon stop`, `daemon restart`)
 
 | Reason | Error | Exit | Meaning |

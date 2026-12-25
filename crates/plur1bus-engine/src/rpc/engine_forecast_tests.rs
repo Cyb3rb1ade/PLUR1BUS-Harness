@@ -39,7 +39,7 @@ fn of_person(mut request: Value, person: &str) -> Value {
     request["p"]["user"] = json!(harness_user_principal(person));
     request
 }
-fn sql(table: &Path, id: &str, columns: &[(&str, &str)]) {
+pub(super) fn sql(table: &Path, id: &str, columns: &[(&str, &str)]) {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let database = lancedb::connect(table.to_str().unwrap()).execute().await;
         let table = database.unwrap().open_table("memories").execute().await;
@@ -270,6 +270,8 @@ fn the_forecast_of_the_command_is_numbers_only() {
         },
         "cardsWithoutPerson": 1,
         "cardsUnderAccountName": 4,
+        // The persons in these chats are no Telegram ids, so no name of theirs can be assigned.
+        "accountNames": {"names": 0, "cards": 0, "assignedNames": 0, "assignedCards": 0, "file": "none"},
         "sharedCopies": {
             "total": 4,
             "madeIn": {"directChat": 1, "group": 2, "channel": 0, "unknownChat": 1,
