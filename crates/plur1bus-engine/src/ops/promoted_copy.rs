@@ -444,5 +444,6 @@ mod tests {
         let file = section("other", "One line.");
         let (rest, found) = without(&file, "agent", &cards);
         assert_eq!((rest, found.removed, found.changed), (None, 0, 1));
+        assert_eq!(without(&file, "other", &cards).1.removed, 1);
     }
 }

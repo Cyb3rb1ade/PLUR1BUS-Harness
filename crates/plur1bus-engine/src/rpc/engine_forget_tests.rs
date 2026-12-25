@@ -390,12 +390,31 @@ fn promoted_section_withheld(layout: Layout) {
         .root
         .join("workspace/.adaptive-learning/knowledge-cache.json");
     let cached = std::fs::read(&cache).unwrap();
+    // The cache is of the file that was last written then.
+    let modified = serde_json::from_slice::<Value>(&cached).unwrap()["mtime"].as_u64();
+    let modified = modified.unwrap();
 
     f.forget(PROMOTED_ID);
-    let after = recall();
-    assert!(!after.contains("for completed builds"), "{after}");
-    assert!(after.contains(BELOW), "{after}");
-    assert!(after.contains(BY_HAND), "{after}");
+    // The copy is out of the file, and what was typed by hand is all that is left.
+    let rest =
+        format!("# Knowledge\n\n## 2026-01-13\n\n{BELOW}\n\n## Release · board\n\n{BY_HAND}\n");
+    assert_eq!(std::fs::read_to_string(&knowledge).unwrap(), rest);
+    assert!(!cache.exists());
+    let withheld = || {
+        let after = recall();
+        assert!(!after.contains("for completed builds"), "{after}");
+        assert!(after.contains(BELOW), "{after}");
+        assert!(after.contains(BY_HAND), "{after}");
+    };
+    withheld();
+    // Where it is still there, or is back from a backup, recall leaves it out until it is taken out again. That
+    // holds for the cache as well, and neither is changed by a recall.
+    std::fs::write(&knowledge, &content).unwrap();
+    let at = std::time::UNIX_EPOCH + Duration::from_millis(modified);
+    let file = std::fs::File::options().write(true).open(&knowledge);
+    file.unwrap().set_modified(at).unwrap();
+    std::fs::write(&cache, &cached).unwrap();
+    withheld();
     assert_eq!(std::fs::read_to_string(&knowledge).unwrap(), content);
     assert_eq!(std::fs::read(&cache).unwrap(), cached);
     f.engine.close(None).unwrap();
