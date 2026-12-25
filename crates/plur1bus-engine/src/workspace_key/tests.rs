@@ -261,12 +261,33 @@ fn after_an_import_show_names_the_old_key_and_set_fixes_it() {
     assert_eq!(files_of(&home.home), after);
 }
 
+/// The text with one `/` between the parts of a path, however they were separated: with `\\` on Windows, and
+/// with two of them in JSON.
+fn with_plain_paths(text: &str) -> String {
+    let mut plain = String::new();
+    for (at, part) in text.split(['/', '\\']).enumerate() {
+        if at > 0 && !plain.ends_with('/') {
+            plain.push('/');
+        }
+        plain.push_str(part);
+    }
+    plain
+}
+
 /// Only the readable text shows a path, and only when it is asked for.
 #[test]
 fn a_path_is_shown_only_where_it_was_asked_for() {
     let home = imported();
-    let hidden = [home.home.display().to_string(), "plugin/workspace".into()];
-    let clean = |text: &str| hidden.iter().all(|path| !text.contains(path.as_str()));
+    // Every path of this test goes through the directory with this name.
+    let scratch = home.home.parent().unwrap().file_name().unwrap();
+    let hidden = [scratch.to_str().unwrap(), "plugin/workspace"];
+    let shows = |text: &str, path: &str| with_plain_paths(text).contains(path);
+    let clean = |text: &str| hidden.iter().all(|path| !shows(text, path));
+    // This would see them, in a text as in JSON.
+    let path = home.old.replace('/', std::path::MAIN_SEPARATOR_STR);
+    for text in [json!(path).to_string(), path] {
+        assert!(hidden.iter().all(|path| shows(&text, path)), "{text}");
+    }
     let all = || Action::Show { agent: None };
     let set = || home.set(ALPHA, &home.old, &[]);
     for action in [all(), set()] {
@@ -276,7 +297,7 @@ fn a_path_is_shown_only_where_it_was_asked_for() {
     }
     for action in [all(), set()] {
         let out = home.call(action, None, true).unwrap();
-        assert!(out.human.contains("plugin/workspace"), "{}", out.human);
+        assert!(shows(&out.human, "plugin/workspace"), "{}", out.human);
         assert!(clean(&out.value.to_string()), "{}", out.value);
     }
     home.apply(set).unwrap();
