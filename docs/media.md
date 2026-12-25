@@ -155,6 +155,12 @@ itself is denied, storage must be repaired and the sweep retried. Reads through 
 the payload hash: same-size bit corruption is refused there and remains stored until retention expires. Uploads currently have no per-file RPC/CLI delete
 command; `media.output.delete` and `plur1bus media rm` delete generated outputs. Automatic retention applies to uploads.
 
+`plur1bus backup create` relies on one property of this store: **a published file is never changed in place.** It is
+written into `.stage-<uuid>/`, the directory is published by a rename, and after that it is only read or removed. The
+backup therefore links the files instead of copying them (`crates/plur1bus/src/backup/media.rs`). A change that edits a
+published file has to change the backup first. Known gap: `<home>/media/jobs` has neither a limit nor a retention. The
+job records hold prompts and the bytes of reference images, also after the output is deleted; a backup leaves them out.
+
 Each output directory is published by a single rename after files and manifest
 have been flushed. SHA-256 hashes describe the stored bytes (including embedded
 metadata). The manifest always includes adapter/model, prompt, parameters,

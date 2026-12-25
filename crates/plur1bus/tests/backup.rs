@@ -355,7 +355,7 @@ fn refused() -> Vec<Refusal> {
             "a newer archive format",
             Box::new(|a: &Path| {
                 let mut f = fixture();
-                f.manifest["schema"] = json!("plur1bus.backup/3");
+                f.manifest["schema"] = json!("plur1bus.backup/4");
                 build(a, &f);
             }),
         ),
@@ -845,6 +845,167 @@ fn a_record_of_what_was_forgotten_is_added_and_never_replaced() {
     );
 }
 
+/// [`with_record`] with a picture and its owner.
+fn with_media() -> Fixture {
+    let mut f = with_record("state/_tombstones", "bernd.jsonl", TOMBSTONE_LINE);
+    let unit = json!({ "archive": "media", "target": "media", "kind": "dir" });
+    f.manifest["schema"] = json!("plur1bus.backup/3");
+    f.manifest["units"].as_array_mut().unwrap().push(unit);
+    for (path, text) in [
+        ("media/outputs/pic-7/0.png", "picture"),
+        ("media/owners/pic-7.json", "{}"),
+    ] {
+        let file = json!({ "path": path, "bytes": text.len(), "sha256": sha(text.as_bytes()) });
+        f.manifest["files"].as_array_mut().unwrap().push(file);
+        f.files.push((path.into(), text.as_bytes().to_vec()));
+    }
+    f
+}
+
+/// `verify` and `restore` say what an archive does not have, on stderr and without the names of files. The result of
+/// `restore` keeps its shape. An archive that has media and claims format 2 is refused.
+#[test]
+fn verify_and_restore_say_what_is_missing_from_the_archive() {
+    let (_d, home, a) = setup();
+    fs::create_dir_all(home.join("media/outputs")).unwrap();
+    fs::write(home.join("media/outputs/here"), "here").unwrap();
+    let mut left_out = with_record("state/_tombstones", "bernd.jsonl", TOMBSTONE_LINE);
+    left_out.manifest["skipped"] = json!(["media", "data/ext", "mcp", "agents/a/link"]);
+    let mut late = with_media();
+    late.manifest["createdAtMs"] = json!(4_102_444_800_000_u64);
+    for (f, media, missing, said, unsaid) in [
+        (
+            fixture(),
+            "none-recorded",
+            json!([]),
+            "there are no media",
+            "without the media",
+        ),
+        (
+            left_out,
+            "left-out",
+            json!(["data/ext", "mcp"]),
+            "without the media",
+            "there are no media",
+        ),
+        (
+            with_media(),
+            "included",
+            json!([]),
+            "30 days",
+            "not in the archive",
+        ),
+        (late, "included", json!([]), "", "plur1bus: "),
+    ] {
+        build(&a, &f);
+        let verified = cli(&home)
+            .args(["backup", "verify"])
+            .arg(&a)
+            .output()
+            .unwrap();
+        let v = doc(&verified);
+        assert_eq!(
+            (v["ok"].clone(), v["media"].clone()),
+            (json!(true), json!(media))
+        );
+        assert_eq!(v["notArchived"], missing);
+        let planned = cli(&home)
+            .args(["backup", "restore", "--dry-run"])
+            .arg(&a)
+            .output()
+            .unwrap();
+        let plan = doc(&planned);
+        assert!(plan.get("media").is_none() && plan.get("notices").is_none());
+        for out in [&verified, &planned] {
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                text.contains(said) && !text.contains(unsaid),
+                "{media}: {text}"
+            );
+            assert!(
+                !text.contains("pic-7") && !text.contains("agents/a/link"),
+                "{text}"
+            );
+            assert_eq!(
+                text.contains("data/ext, mcp"),
+                missing != json!([]),
+                "{text}"
+            );
+        }
+    }
+    build(&a, &fixture());
+    assert!(restore_with(&home, &a, &[]).status.success());
+    assert_eq!(fs::read(home.join("media/outputs/here")).unwrap(), b"here");
+    build(&a, &with_media());
+    assert!(restore_with(&home, &a, &[]).status.success());
+    assert_eq!(
+        fs::read(home.join("media/outputs/pic-7/0.png")).unwrap(),
+        b"picture"
+    );
+    assert!(!home.join("media/outputs/here").exists());
+
+    let mut in_2 = with_media();
+    in_2.manifest["schema"] = json!("plur1bus.backup/2");
+    build(&a, &in_2);
+    let out = cli(&home)
+        .args(["backup", "verify"])
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert_eq!(doc(&out)["reason"], "manifest-invalid");
+}
+
+/// The plan of `create` counts the media and names what no archive has, with and without `--json`.
+#[test]
+fn a_dry_run_counts_the_media_and_names_what_no_archive_has() {
+    let (_d, home, archive) = setup();
+    let dir = home.join("media/outputs/pic-7");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("0.png"), "picture").unwrap();
+    let manifest = r#"{"files":[{"path":"0.png","bytes":7}]}"#;
+    fs::write(dir.join("manifest.json"), manifest).unwrap();
+    fs::create_dir_all(home.join("media/outputs/broken-8")).unwrap();
+    fs::create_dir_all(home.join("mcp/crm")).unwrap();
+    fs::write(home.join("mcp/crm/x"), "x").unwrap();
+    let before = tree(&home);
+    for (flag, state, words) in [
+        (None, "included", "media: 1 image"),
+        (
+            Some("--no-media"),
+            "left-out",
+            "media: NOT in the archive (--no-media): 1 image",
+        ),
+    ] {
+        let run = |json: bool| {
+            let mut c = Command::cargo_bin("plur1bus").unwrap();
+            c.arg("--home").arg(&home);
+            if json {
+                c.arg("--json");
+            }
+            c.args(["backup", "create", "--dry-run", "--out"])
+                .arg(&archive)
+                .args(flag);
+            c.output().unwrap()
+        };
+        let v = doc(&run(true));
+        assert_eq!(
+            v["media"],
+            json!({ "state": state, "items": 1, "bytes": 7 + manifest.len(), "gone": 0, "unreadable": 1 })
+        );
+        assert_eq!(v["notArchived"], json!(["mcp"]));
+        let human = run(false);
+        let text = String::from_utf8_lossy(&human.stdout);
+        assert!(
+            text.contains(words) && text.contains("not in the archive: mcp"),
+            "{text}"
+        );
+        let warned = String::from_utf8_lossy(&human.stderr);
+        assert!(warned.contains("1 media or records"), "{warned}");
+        assert!(!text.contains("pic-7") && !warned.contains("broken-8"));
+    }
+    assert_eq!(tree(&home), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn restored_files_and_directories_are_private() {
@@ -1141,7 +1302,16 @@ fn account_policy_is_disclosed_in_existing_dry_run_fields_without_core_or_writes
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["dryRun", "path", "plain", "schema", "secrets", "staged"]
+            [
+                "dryRun",
+                "media",
+                "notArchived",
+                "path",
+                "plain",
+                "schema",
+                "secrets",
+                "staged"
+            ]
         );
         assert_eq!(value["schema"], "backup.create/1");
         assert_eq!(value["dryRun"], true);

@@ -114,6 +114,9 @@ consistent, includes what is still in the write-ahead log, passes an integrity c
 self-contained file. `-wal`, `-shm` and `-journal` files are never part of an archive. A fresh home works the same as an
 old one; nothing needs to be stopped or checkpointed first.
 
+Images, videos and attachments are in it; `--no-media` leaves them out. The core deletes them 30 days after they were made,
+also after a restore. The output names what is in no archive, such as the own data of your extensions.
+
 To restore, stop the daemon, then run `plur1bus backup restore <archive>` (`--dry-run` prints the plan; a script needs
 `--yes`). It verifies first, swaps each unit in by rename and keeps whatever it replaced in
 `<home>/backups/pre-restore-<id>/`; a failure puts the old state back. A leftover `-wal`/`-shm` beside a replaced

@@ -209,6 +209,10 @@ plur1bus uninstall --purge --backup-out <path>/plur1bus-backup.tar.gz
 the location with `--backup-out`; it must not be inside the home. To skip the backup, use `--no-backup`. If the backup
 cannot be made, for example because the daemon is not running, the uninstall stops before it changes anything.
 
+Not everything is in the backup. The plan and the question name what is deleted without a copy, for example the own data of
+your extensions (`data/ext`) and installed MCP packages (`mcp`). Images, videos and attachments are in it, unless you
+pass `--no-media`.
+
 On Windows, a small script removes the running program once the command has ended. The output names the script. In a
 container, the command refuses to run, because the image manages the installation.
 

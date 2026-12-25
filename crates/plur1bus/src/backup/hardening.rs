@@ -890,6 +890,7 @@ fn the_account_database_is_archived_when_requested_and_the_manifest_says_what_is
         &snap,
         super::create::CreateOpts {
             include_api_accounts: true,
+            ..super::create::CreateOpts::default()
         },
     )
     .expect("create");

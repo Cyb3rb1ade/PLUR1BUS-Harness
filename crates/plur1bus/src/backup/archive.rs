@@ -1,4 +1,4 @@
-//! Reading and writing the `plur1bus.backup/2` archive (format 1 is still read): a `tar.gz` with `manifest.json` first and `data/<path>` after.
+//! Reading and writing the `plur1bus.backup/2` archive (`/3` with media; format 1 is still read): a `tar.gz` with `manifest.json` first and `data/<path>` after.
 //!
 //! RULING R3: the SHA-256 per file detects corruption and truncation, it does not authenticate the archive (it is not
 //! signed). [`visit`] is the one reader: `backup verify`, the post-create check and `restore` all go through it, so a

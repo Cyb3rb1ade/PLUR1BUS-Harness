@@ -47,6 +47,13 @@ is done. Choose another place with `--backup-out <FILE>`; a path inside the home
 
 - On a terminal, after the confirmation, you are asked whether to write the backup (default yes).
 - With `--yes --purge` the backup is made. This is the default; `--no-backup` skips it explicitly.
+- **What no backup has** is named in the plan (`no copy`), in the question and, with `--yes`, as a warning on stderr
+  before anything is deleted: `data/ext` (the own data of your extensions), `mcp` (installed MCP packages) and the other
+  places listed in [backup-restore.md](ops/backup-restore.md). Copy them first if you need them.
+- Images, videos and attachments (`media`) are in the backup. `--no-media` leaves them out, and then the plan and the
+  question name them too. If some of them cannot be read, the uninstall asks about exactly those after the backup is
+  written. With `--yes` nobody can answer, so it stops with `media-not-saved` and removes nothing; `--no-media` says that
+  they may go.
 - A backup needs a running core (`backup create` asks the core for a consistent snapshot). If it cannot be written, the
   uninstall stops **before changing anything** and says so; start the daemon and run it again, or pass `--no-backup`.
 
@@ -82,7 +89,7 @@ and asks you to re-run with `--yes`.
     "service": { "manager": "systemd", "name": "plur1bus", "path": "...", "registered": true },
     "remove": [ { "kind": "binary", "path": "/home/u/.local/bin/plur1bus" }, { "kind": "runtime", "path": "..." } ],
     "keep": [ "agents", "config.json", "logs" ],
-    "notes": [], "nothingToRemove": false
+    "noCopy": [], "notes": [], "nothingToRemove": false
   },
   "result": {
     "backup": null, "daemonStopped": true, "serviceRemoved": true,
@@ -91,7 +98,8 @@ and asks you to re-run with `--yes`.
 }
 ```
 
-`plan.backup` (`{ dir, file? }`) is present only with `--purge` unless `--no-backup`. `result` is `null` for a dry run
+`plan.backup` (`{ dir, file?, withoutMedia }`) is present only with `--purge` unless `--no-backup`. `plan.noCopy` lists
+what goes with the home and is in no backup, without file names. `result` is `null` for a dry run
 and for "nothing to remove". `kind` is `binary`, `runtime`, `update-state`, `manifest`, `run` or `home`.
 
 ## Order and failures

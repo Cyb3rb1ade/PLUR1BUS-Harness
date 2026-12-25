@@ -203,6 +203,14 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   also for older archives, and the Rust engine refuses to start while a placeholder is left. `backup create` fails with
   `config-not-restorable` rather than archive another namespace.
 
+- **A backup carries images, videos and attachments, and says what it does not have.** `backup create` archives
+  `<home>/media` with the record of whose each medium is, without the generation jobs; `--no-media` leaves them out. After
+  a move or `uninstall --purge` they were lost without a word. Such an archive has format `plur1bus.backup/3`, which an
+  earlier version refuses with `unsupported-format`; without media it stays 2. The core still removes every medium 30 days
+  after it was made, a restored one as well. `backup create`, `verify` and `restore` name what is not in the archive, such
+  as `data/ext` and `mcp`. `uninstall --purge` names it before it deletes, and stops with the new reason `media-not-saved`
+  if media could not be read. Too little room is refused with `insufficient-disk` before anything large is written.
+
 - **What was forgotten stays forgotten on a new computer.** `backup create` now archives the record of what was forgotten
   and the private dream diaries. `backup restore` never replaces that record, it adds what is missing. The archive format
   is `plur1bus.backup/2`; older archives can still be restored, with a warning if neither they nor the home know what was

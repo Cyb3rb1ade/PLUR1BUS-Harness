@@ -21,7 +21,8 @@ sich ein anderer, noch nicht vorhandener Zielpfad wählen.
 Das Archiv enthält den Memory-Store und SQLite-Datenbanken (durch den Core konsistent kopiert) sowie Konfiguration,
 Agents, Skills, Module, Extensions, Katalog, Capture-Journal, Systemjob-Ledger, die privaten Traumtagebücher
 (`state/dream-diaries`, nur die `DREAMS.md`) und das Verzeichnis dessen, was vergessen wurde (`state/_tombstones`, siehe
-[unten](#vergessene-erinnerungen-nach-einem-restore)). Der Secret-Store wird nie gelesen:
+[unten](#vergessene-erinnerungen-nach-einem-restore)) und Bilder, Videos und Anhänge (`media`, siehe
+[unten](#bilder-videos-und-anhänge)). Der Secret-Store wird nie gelesen:
 Laufzeittokens (`run/`), API-Schlüssel im Schlüsselbund und die verschlüsselte Fallback-Datei sind nicht enthalten.
 Secret-Referenzen in `config.json` bleiben unverändert: Namen im Secret-Store, Umgebungs- oder Dateireferenzen und die
 vom gepinnten Engine-Vertrag unterstützten strukturierten Referenzen sind keine Secret-Werte. Sie werden beim Restore
@@ -82,11 +83,46 @@ Dateirechte: Das Manifest hält die Rechte der Quelldateien fest (ein ausführba
 ausführbar). Beim Restore bleiben nur die Rechte des Besitzers erhalten, nichts wird breiter; `<home>/backups/` und
 `pre-restore-<id>/` sind `0700`.
 
+### Bilder, Videos und Anhänge
+
+`create` nimmt `<home>/media` standardmäßig mit: erzeugte Bilder und Videos, Anhänge aus Kanälen, die Zuordnung zu Agent
+und Person und `preferences.json`. Der Bestand ist auf 1 GiB begrenzt, um so viel kann ein Archiv größer werden. Mit
+`--no-media` bleiben sie draußen. Aufträge (`media/jobs`, mit Prompts und Kopien der Referenzbilder) und Zwischenstände
+kommen nie mit.
+
+* **Nur 30 Tage:** Der Core löscht jedes Medium 30 Tage nach seiner Entstehung, auch ein eingespieltes. Aus einem älteren
+  Archiv verschwinden sie beim ersten Start wieder. Willst du ein Bild behalten, kopiere es aus dem Home heraus.
+* **Kein zweiter Platzbedarf:** Bis das Archiv fertig ist, zeigen harte Links auf die Dateien. Wo das nicht geht, wird
+  kopiert. Reicht der Platz für die Medien am Ziel nicht, bricht `create` mit `insufficient-disk` ab, bevor es das Archiv
+  beginnt. `restore` rechnet mit allem, was es entpackt. Beide lassen nichts Halbes liegen.
+* **Während der Sicherung gelöscht:** Das ist kein Fehler; die Ausgabe nennt die Anzahl. Was da ist und sich nicht lesen
+  lässt, hält den Rest nicht auf, steht als Warnung auf stderr und als `media.unreadable` in der JSON-Ausgabe.
+* **Links** werden nicht verfolgt. Ist `media` selbst ein Link, kommt nichts davon ins Archiv.
+* **Einspielen:** Der vorhandene Ordner wandert als Ganzes nach `pre-restore-<id>/`. Ein Archiv ohne Medien lässt ihn, wie
+  er ist, und `restore` sagt es auf stderr.
+* **Vergessen:** `memory forget` löscht kein Bild. Im Home ist es nach 30 Tagen weg, in einem Archiv bleibt es.
+
+### Was in keinem Archiv ist
+
+`create` (auch mit `--dry-run`), `verify` und `restore` nennen diese Orte, wenn dort etwas liegt, und
+`uninstall --purge` nennt sie, bevor es löscht:
+
+| Ort | Inhalt | Was tun |
+|---|---|---|
+| `data/ext/<name>` | eigene Daten der Erweiterungen | selbst kopieren |
+| `mcp/<name>` | installierte MCP-Pakete | auf dem neuen Rechner neu installieren |
+| `state/_proposals` | offene Änderungsvorschläge zu geteilten Karten | vorher entscheiden |
+| `state/tool-results`, `state/subagent-results` | volle Ergebnisse, von denen der Chatverlauf nur einen Auszug hat | bei Bedarf kopieren |
+| `state/worktrees` | Arbeitsbäume externer Agenten | Arbeit vorher committen |
+| `capability-calibration.json` | eigene Abstimmung der Werkzeugauswahl | selbst kopieren |
+
 ### Archivformat
 
-Seit den Traumtagebüchern und dem Verzeichnis des Vergessenen ist das Format `plur1bus.backup/2`. Archive im Format 1
-lassen sich weiter prüfen und einspielen. Eine ältere CLI lehnt Archive im Format 2 mit `unsupported-format` ab
-(„archive format 2 is not supported (this binary reads 1)“), bevor sie etwas ändert: Aktualisiere sie zuerst.
+Seit den Traumtagebüchern und dem Verzeichnis des Vergessenen ist das Format `plur1bus.backup/2`, mit Medien
+`plur1bus.backup/3`. Ohne Medien bleibt es bei 2, damit die vorige Version das Archiv lesen kann. Archive im Format 1
+lassen sich weiter prüfen und einspielen. Eine ältere CLI lehnt ein neueres Format mit `unsupported-format` ab
+(„archive format 3 is not supported (this binary reads 1 to 2); a newer plur1bus wrote it: update this one first“), bevor
+sie etwas ändert: Aktualisiere sie zuerst.
 
 ## Backup erstellen und prüfen
 
@@ -115,6 +151,12 @@ Systemdienst-Registrierung steuert `daemon` den Supervisor.
 
    ```sh
    plur1bus backup create --include-api-accounts --out "/pfad/zum/ziel/backup-mit-konten.tar.gz"
+   ```
+
+   Ohne Bilder, Videos und Anhänge:
+
+   ```sh
+   plur1bus backup create --no-media
    ```
 
    Unter PowerShell beispielsweise:
@@ -349,7 +391,8 @@ Nach einer Wiederherstellung sind Dienstbereitschaft, Archivprüfung und Audit-I
 | `create`, `verify` oder `restore` meldet `tombstones-damaged` | Das Verzeichnis dessen, was vergessen wurde, ist an der genannten Stelle nicht lesbar. Ohne sie käme Vergessenes zurück, deshalb wurde nichts geändert. Die genannte Zeile in der Datei reparieren und wiederholen; bei einem Archiv eine intakte Kopie verwenden. |
 | `verify` oder `restore` meldet `unsupported-format` mit einer höheren Formatnummer | Das Archiv stammt von einer neueren Version. Zuerst `plur1bus` aktualisieren. |
 | Snapshot meldet `source-busy` | Der Store änderte sich während der Snapshot-Erstellung. Erneut versuchen, wenn weniger Schreibaktivität stattfindet. |
-| Snapshot meldet `insufficient-disk` | Für den Snapshot ist nicht genug Speicherplatz verfügbar. Speicher freigeben und erneut versuchen. |
+| Snapshot, `create` oder `restore` meldet `insufficient-disk` | Der Speicherplatz reicht nicht; `create` und `restore` nennen das Laufwerk. Platz schaffen und erneut versuchen. Bei `create` hilft auch ein anderes Ziel mit `--out` oder `--no-media`. |
+| `create` warnt, dass Medien nicht gelesen werden konnten | Sie sind beschädigt, gehören jemand anderem oder sind Links, und stehen nicht im Archiv. Rechte unter `<home>/media` prüfen. |
 | Der Core warnt beim Start vor einem Restore, der noch Tombstones einzuspielen hat | Der Marker `state/.restore-reapply-tombstones` liegt noch, weil die Engine das Einspielen nicht (vollständig) ausführen konnte. Die Warnung nennt den Grund. Siehe „Vergessene Erinnerungen nach einem Restore“. |
 | Snapshot meldet `store-outside-home` | Der konfigurierte Store liegt außerhalb des Home-Verzeichnisses; dieser Backup-Befehl verweigert ihn, statt den Pfad zu erraten. |
 
