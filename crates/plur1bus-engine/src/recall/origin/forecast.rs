@@ -78,14 +78,15 @@ struct Table {
     /// The name of its directory: the agent, or the key of the pool.
     name: String,
     columns: OriginColumns,
-    rows: Vec<Value>,
+    rows: Vec<Arc<Value>>,
     by_id: HashMap<String, Vec<usize>>,
 }
 
 impl Table {
     fn read(path: &Path) -> Result<Self, StoreError> {
         let store = Store::open(path, OpenMode::ReadOnly, None)?;
-        let rows = store.all_versions()?;
+        let rows = store.all_versions()?.into_iter().map(Arc::new);
+        let rows = rows.collect::<Vec<_>>();
         // Asked after the rows were read, as the filter does.
         let columns = store.origin_columns_now()?;
         let mut by_id = HashMap::<String, Vec<usize>>::new();

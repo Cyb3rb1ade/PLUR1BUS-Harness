@@ -277,10 +277,10 @@ pub(super) struct Version {
     table: Arc<Path>,
     /// Its table says where cards come from, and the row is not older than these columns.
     speaks: bool,
-    pub(super) row: Value,
+    pub(super) row: Arc<Value>,
 }
 impl Version {
-    pub(super) fn new(table: Arc<Path>, columns: OriginColumns, row: Value) -> Self {
+    pub(super) fn new(table: Arc<Path>, columns: OriginColumns, row: Arc<Value>) -> Self {
         let speaks = match columns {
             OriginColumns::Absent => false,
             OriginColumns::Own => !chat_evidence::before_origin(&row),
@@ -306,7 +306,7 @@ fn read_versions(
         let place = Arc::<Path>::from(table.location());
         for row in table.versions(ids)? {
             let id = row["id"].as_str().ok_or(StoreError::Corrupt)?.to_owned();
-            let version = Version::new(place.clone(), columns, row);
+            let version = Version::new(place.clone(), columns, Arc::new(row));
             versions.entry(id).or_default().push(version);
         }
     }
@@ -684,7 +684,7 @@ impl OriginFilter {
                     hear(&copy.row);
                 } else {
                     // The chat is that of the card. The judgment is about another text.
-                    let mut columns = copy.row.clone();
+                    let mut columns = Value::clone(&copy.row);
                     columns["sensitivity"] = "".into();
                     columns["sensitivitySource"] = "".into();
                     hear(&columns);
