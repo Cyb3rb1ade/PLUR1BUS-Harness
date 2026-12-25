@@ -288,6 +288,15 @@ pub fn unit_address(home: &Path, role: &str) -> String {
         .into_owned()
 }
 
+/// The Harness home as every path below it is built from: as it was given, or without the links in it.
+pub(crate) fn trusted_home(home: &Path) -> io::Result<PathBuf> {
+    let configured = super::platform::absolute_normalized(home);
+    if assert_trusted_path(&configured).is_ok() {
+        return Ok(configured);
+    }
+    physical_home(&configured)
+}
+
 // The selected home may be an alias. Resolve only that user-selected path.
 // Once bound, run/ and all store paths still have to pass the no-link checks.
 fn physical_home(home: &Path) -> io::Result<PathBuf> {
@@ -324,11 +333,7 @@ impl EngineLayout {
     /// Validate and create a private home, and generate a fresh OS-random bearer token.
     pub fn new(home: &Path, instance_id: String) -> io::Result<Self> {
         let configured = super::platform::absolute_normalized(home);
-        let home = if assert_trusted_path(&configured).is_ok() {
-            configured.clone()
-        } else {
-            physical_home(&configured)?
-        };
+        let home = trusted_home(home)?;
         let endpoint_home = if cfg!(windows) { &configured } else { &home };
         secure_dir(&home).map_err(io::Error::other)?;
         let run = home.join("run");

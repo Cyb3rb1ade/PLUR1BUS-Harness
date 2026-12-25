@@ -5,7 +5,10 @@ use crate::neo::{
     derived_fields::{field, validate_object},
 };
 use crate::text::json::parse_json;
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+};
 const MAX_CALLERS: usize = 512;
 
 fn pending_kind(name: &str) -> Result<Option<&'static str>, StoreError> {
@@ -129,6 +132,50 @@ pub(in crate::neo) enum PlanAssessment {
     /// The binding now resolves to another workspace, directory, proof or caller.
     Changed,
 }
+/// How many bindings of each agent have a prepared plan, and how many files nobody can read. Looks
+/// only, and needs no host; a missing root holds nothing.
+pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64), EngineError> {
+    let cancel = Cancel::never();
+    let (mut pending, mut unreadable) = (BTreeMap::new(), 0);
+    let root = optional(TrustedDirectory::open(neo))?;
+    let workspaces = root.map(|root| optional(root.open_child("workspaces")));
+    let Some(workspaces) = workspaces.transpose()?.flatten() else {
+        return Ok((pending, 0));
+    };
+    for workspace in fs::read_dir(workspaces.path()).map_err(StoreError::from)? {
+        let workspace = workspace.map_err(StoreError::from)?;
+        let Some(name) = workspace.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !workspace.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let directory = workspaces.open_child(&name)?;
+        // One binding has up to three plan files.
+        let mut bindings = BTreeSet::new();
+        for file in fs::read_dir(directory.path()).map_err(StoreError::from)? {
+            let file = file.map_err(StoreError::from)?.file_name();
+            let Some(file) = file.to_str() else { continue };
+            let caller = match pending_kind(file) {
+                Ok(None) => continue,
+                Ok(Some(prefix)) => CaptureJournal::plan_caller(&directory, file, prefix, &cancel)
+                    .map(|caller| caller.map(|caller| (&file[prefix.len()..], caller))),
+                Err(error) => Err(error.into()),
+            };
+            match caller {
+                Ok(Some((binding, ((caller, _), _)))) => {
+                    if bindings.insert(binding.to_owned()) {
+                        let agent = caller.principal.agent_id.to_string();
+                        *pending.entry(agent).or_default() += 1;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+    }
+    Ok((pending, unreadable))
+}
 impl CaptureJournal {
     /// Read-only inventory by owner binding; nothing is bound or replayed here.
     pub(in crate::neo) fn recovery_plans(
@@ -200,7 +247,7 @@ impl CaptureJournal {
                     }
                 };
                 let digest = filename[prefix.len()..filename.len() - 5].to_owned();
-                let caller = match self.plan_caller(&directory, &filename, prefix, cancel) {
+                let caller = match Self::plan_caller(&directory, &filename, prefix, cancel) {
                     Ok(caller) => caller,
                     Err(EngineError::Cancelled(cancelled)) => {
                         return Err(EngineError::Cancelled(cancelled))
@@ -274,7 +321,7 @@ impl CaptureJournal {
             {
                 continue;
             }
-            match self.plan_caller(&directory, &filename, prefix, cancel) {
+            match Self::plan_caller(&directory, &filename, prefix, cancel) {
                 Ok(caller) => {
                     if let Some((caller, content)) = caller {
                         plans.note_written(modified_ms(&directory, &filename));
@@ -317,7 +364,6 @@ impl CaptureJournal {
     /// The caller and ownership stored in one plan file, and the digest of the file; None for
     /// a settled (empty) plan.
     fn plan_caller(
-        &self,
         directory: &TrustedDirectory,
         filename: &str,
         prefix: &str,
@@ -402,7 +448,7 @@ impl CaptureJournal {
                 if journal_io::bytes(directory, &file, cancel)?.is_none() {
                     continue;
                 }
-                match self.plan_caller(directory, &file, prefix, cancel) {
+                match Self::plan_caller(directory, &file, prefix, cancel) {
                     Ok(Some(_)) => {}
                     Err(EngineError::Cancelled(cancelled)) => {
                         return Err(EngineError::Cancelled(cancelled))

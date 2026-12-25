@@ -9,7 +9,7 @@
 //! its cards keep the kind of chat and no key.
 
 use super::{
-    chat::{ChatKind, RequestChat},
+    chat::{ChatKey, ChatKind, RequestChat},
     relation::{relation, Relation, RowOrigin},
     sensitivity,
 };
@@ -57,6 +57,13 @@ impl CardOrigin {
     /// The key of the chat as its cards store it; empty where the chat is not known.
     pub(crate) fn session_key(&self) -> &str {
         &self.session_key
+    }
+
+    /// The key as it is stored for the chat itself, without a thread. `None` where the chat is not known.
+    pub(crate) fn whole_chat(&self) -> Option<String> {
+        let chat = ChatKey::from_session_key(&self.session_key);
+        let agent = self.session_key.strip_suffix(chat.as_str())?;
+        chat.is_known().then(|| format!("{agent}{}", chat.whole()))
     }
 
     /// The other columns for a card with this text, as far as the table has them.

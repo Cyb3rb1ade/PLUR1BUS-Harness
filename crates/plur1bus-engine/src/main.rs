@@ -46,6 +46,13 @@ enum Command {
         #[arg(long)]
         root: PathBuf,
     },
+    /// Count where the cards of a store could be read once the origin check is applied. Reads only and
+    /// prints numbers.
+    OriginForecast {
+        /// The configured store base, beside which the proposals and the deletion registries lie.
+        #[arg(long)]
+        root: PathBuf,
+    },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
         #[arg(long)]
@@ -56,6 +63,25 @@ enum Command {
         against: Option<PathBuf>,
         #[arg(long = "workspace")]
         workspaces: Vec<PathBuf>,
+    },
+    /// Show, set or clear the workspace key an agent keeps (called by the CLI, which holds the
+    /// locks of the home); prints one JSON envelope line.
+    #[command(hide = true)]
+    WorkspaceKey {
+        #[command(subcommand)]
+        action: KeyAction,
+        /// The Harness home (required).
+        #[arg(long, global = true)]
+        home: Option<PathBuf>,
+        /// Do what the plan with this revision says.
+        #[arg(long, global = true, requires = "backup")]
+        apply: Option<String>,
+        /// A new directory for copies of the files that change.
+        #[arg(long, global = true)]
+        backup: Option<PathBuf>,
+        /// Name the directories in the readable text.
+        #[arg(long, global = true)]
+        paths: bool,
     },
     /// Serve the authenticated engine RPC endpoint for one Harness home.
     #[command(hide = true)]
@@ -71,6 +97,29 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Say what is fixed and what the store holds.
+    Show {
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Let an agent keep a key found in the store.
+    Set {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        key: String,
+        #[arg(long = "share-with")]
+        share_with: Vec<String>,
+    },
+    /// Take the key of an agent back.
+    Clear {
+        #[arg(long)]
+        agent: String,
+    },
+}
+
 fn run(command: Command) -> Result<(), (u8, String)> {
     let (home, lifeline, instance, test_internals) = match command {
         Command::Serve {
@@ -79,7 +128,9 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             instance,
             test_internals,
         } => (home, lifeline, instance, test_internals),
-        Command::VerifyStore { .. } => return Err((2, "handled before".into())),
+        Command::VerifyStore { .. } | Command::WorkspaceKey { .. } => {
+            return Err((2, "handled before".into()))
+        }
         Command::RemindersWithoutPerson { root } => {
             let count = plur1bus_engine::jobs::stranded_reminders(&root)
                 .map_err(|error| (2, error.to_string()))?;
@@ -105,6 +156,17 @@ fn run(command: Command) -> Result<(), (u8, String)> {
                 serde_json::json!({"pending":pending,"resolved":resolved})
             )
             .map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
+        Command::OriginForecast { root } => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|since| i64::try_from(since.as_millis()).ok())
+                .ok_or_else(|| (2, "the clock is not set".to_owned()))?;
+            let numbers = plur1bus_engine::recall::origin::forecast(&root, now)
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(io::stdout().lock(), "{numbers}").map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }
         Command::OwnerlessInventory { store } => {
@@ -228,6 +290,27 @@ fn verify_store(request: &plur1bus_engine::verify::Request) -> ExitCode {
     ExitCode::from(exit)
 }
 
+/// The same envelope for the workspace keys.
+fn workspace_key(request: &plur1bus_engine::workspace_key::Request) -> ExitCode {
+    std::panic::set_hook(Box::new(|_| {}));
+    let (envelope, exit) = match plur1bus_engine::workspace_key::run(request) {
+        Ok(outcome) => (
+            serde_json::json!({"ok":true, "schema":outcome.schema, "value":outcome.value,
+                "human":outcome.human, "exit":0}),
+            0,
+        ),
+        Err(failure) => (
+            serde_json::json!({"ok":false, "error":failure.error, "reason":failure.reason,
+                "message":failure.message, "exit":1}),
+            1,
+        ),
+    };
+    if writeln!(io::stdout().lock(), "{envelope}").is_err() {
+        return ExitCode::from(1);
+    }
+    ExitCode::from(exit)
+}
+
 fn main() -> ExitCode {
     let command = match Cli::parse().command {
         Command::VerifyStore {
@@ -242,6 +325,41 @@ fn main() -> ExitCode {
                 against,
                 workspaces,
             })
+        }
+        Command::WorkspaceKey {
+            action,
+            home,
+            apply,
+            backup,
+            paths,
+        } => {
+            use plur1bus_engine::workspace_key::{Action, Apply, Request};
+            let action = match action {
+                KeyAction::Show { agent } => Action::Show { agent },
+                KeyAction::Set {
+                    agent,
+                    key,
+                    share_with,
+                } => Action::Set {
+                    agent,
+                    key,
+                    share_with,
+                },
+                KeyAction::Clear { agent } => Action::Clear { agent },
+            };
+            let Some(home) = home else {
+                let _ = writeln!(io::stderr().lock(), "plur1bus-engine: --home is missing");
+                return ExitCode::from(2);
+            };
+            let apply = apply
+                .zip(backup)
+                .map(|(revision, backup)| Apply { revision, backup });
+            return workspace_key(&Request {
+                home,
+                action,
+                apply,
+                paths,
+            });
         }
         command => command,
     };

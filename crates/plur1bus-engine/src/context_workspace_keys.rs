@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{is_safe_agent_id, node_realpath, normalize_workspace_target, WORKSPACE_DIR_PREFIX};
+
+#[path = "context_workspace_keys_edit.rs"]
+pub(crate) mod edit;
+
 use crate::{
     contract::{AgentId, EngineError, HostServices, StoreError},
     store::{paths::assert_trusted_path, state_file::StateFile},
@@ -86,6 +90,18 @@ struct Note {
     workspace_key: String,
 }
 
+/// Who says where an agent works: the host of a running engine, or, without a Core, the layout of
+/// the Harness home.
+pub(crate) trait Directories {
+    fn directory(&self, agent: &AgentId) -> Result<Option<PathBuf>, EngineError>;
+}
+
+impl<T: HostServices + ?Sized> Directories for T {
+    fn directory(&self, agent: &AgentId) -> Result<Option<PathBuf>, EngineError> {
+        Ok(self.workspace_dir(agent)?)
+    }
+}
+
 /// Where a fixed key comes from.
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -96,7 +112,7 @@ enum Source {
     Recorded,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Entry {
     agent_id: String,
@@ -308,9 +324,12 @@ pub(super) fn names_directory(key: &str, directory: &str) -> bool {
 
 /// The real directory `agent` works in. One that is gone has no real path and keeps its name,
 /// because its agent's rows still carry it. `None` when the host knows no directory.
-fn directory_of(host: &dyn HostServices, agent: &AgentId) -> Result<Option<String>, EngineError> {
+fn directory_of<D: Directories + ?Sized>(
+    host: &D,
+    agent: &AgentId,
+) -> Result<Option<String>, EngineError> {
     Ok(host
-        .workspace_dir(agent)?
+        .directory(agent)?
         .filter(|directory| !directory.as_os_str().is_empty())
         .map(|directory| {
             let named = directory.to_string_lossy();
@@ -364,7 +383,11 @@ impl WorkspaceKeys {
         }
     }
 
-    fn require_free(&self, host: &dyn HostServices, entry: &Entry) -> Result<(), EngineError> {
+    fn require_free<D: Directories + ?Sized>(
+        &self,
+        host: &D,
+        entry: &Entry,
+    ) -> Result<(), EngineError> {
         if !entry.workspace_key.starts_with(WORKSPACE_DIR_PREFIX) {
             return Ok(());
         }
@@ -397,7 +420,11 @@ impl WorkspaceKeys {
     /// had the key recorded there. They share the directory then, as agents without a file do,
     /// and whoever works there with them shares it too. A key that an operator gave is different:
     /// only the operator can say who shares it.
-    fn holders_at_home(&self, host: &dyn HostServices, real: &str) -> Result<bool, EngineError> {
+    fn holders_at_home<D: Directories + ?Sized>(
+        &self,
+        host: &D,
+        real: &str,
+    ) -> Result<bool, EngineError> {
         for entry in &self.agents {
             if !names_directory(&entry.workspace_key, real) {
                 continue;
@@ -429,11 +456,7 @@ impl WorkspaceKeys {
         }
         self.require_note(agent, None)?;
         let directory = key.strip_prefix(WORKSPACE_DIR_PREFIX);
-        let claimed = self.agents.iter().any(|entry| {
-            entry.workspace_key == key
-                || directory.is_some_and(|real| names_directory(&entry.workspace_key, real))
-        });
-        if claimed {
+        if self.is_claimed(key) {
             match directory.filter(|_| at_home) {
                 Some(real) if self.holders_at_home(host, real)? => {}
                 _ => return Err(conflict()),
@@ -441,6 +464,30 @@ impl WorkspaceKeys {
         }
         self.settle(agent, key);
         Ok(())
+    }
+
+    /// Whether an entry has this key, or one that names the same directory.
+    fn is_claimed(&self, key: &str) -> bool {
+        let directory = key.strip_prefix(WORKSPACE_DIR_PREFIX);
+        self.agents.iter().any(|entry| {
+            entry.workspace_key == key
+                || directory.is_some_and(|real| names_directory(&entry.workspace_key, real))
+        })
+    }
+}
+
+/// Let every entry name all others with its key.
+fn declare_sharing(agents: &mut [Entry]) {
+    let held: Vec<_> = agents
+        .iter()
+        .map(|entry| (entry.workspace_key.clone(), entry.agent_id.clone()))
+        .collect();
+    for entry in agents {
+        entry.shared_with = held
+            .iter()
+            .filter(|(key, agent)| *key == entry.workspace_key && *agent != entry.agent_id)
+            .map(|(_, agent)| agent.clone())
+            .collect();
     }
 }
 
@@ -563,17 +610,7 @@ pub(crate) fn record(
         recorded_at,
         shared_with: Vec::new(),
     }));
-    let holders: Vec<_> = agents
-        .iter()
-        .filter(|entry| entry.workspace_key == key)
-        .map(|entry| entry.agent_id.clone())
-        .collect();
-    for entry in &mut agents {
-        if entry.workspace_key == key {
-            entry.shared_with.clone_from(&holders);
-            entry.shared_with.retain(|other| *other != entry.agent_id);
-        }
-    }
+    declare_sharing(&mut agents);
     let document = Document {
         schema_version: SCHEMA_VERSION,
         agents,
@@ -620,7 +657,7 @@ fn write_note(base: &Path, agent: &str, key: &str) -> Result<(), StoreError> {
 
 #[cfg(test)]
 thread_local! {
-    /// End [`record`] on this thread between the file and the notes.
+    /// End [`record`] and an operator's command on this thread between the file and the notes.
     pub(crate) static STOP_BEFORE_NOTES: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }

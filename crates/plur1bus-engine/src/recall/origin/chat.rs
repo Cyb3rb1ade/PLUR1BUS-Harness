@@ -32,24 +32,27 @@
 //! ```
 //!
 //! What the Harness sends as `chat.id` is the id of the channel adapter (`packages/channels-*/src/channel.ts`).
-//! It equals a plugin peer only where both are the same text. Adapters append their thread to it
-//! (Telegram `<chat>:<thread>`, Slack `<channel>:<thread_ts>`, Matrix `<room>:<event>`) in a form the
-//! plugin does not use, and the bot account is the adapter's bot id, not the host's account name. Such a
-//! request is a different chat to this model, never the same one, so a mismatch costs availability and
-//! nothing else. The `session:<id>` a Harness turn carries names no chat and is not stored; what a new
-//! card stores is [`super::CardOrigin`].
+//! Adapters append their thread to it (Telegram `<chat>:<thread>`, Slack `<channel>:<thread_ts>`, Matrix
+//! `<room>:<event>`) in a form the plugin does not use. The key keeps that text; which keys are one chat is
+//! told by fixed rules for each channel ([`super::channels`], RS2-12a), for a stored card and for a request
+//! alike. The bot account is the adapter's bot id, not the host's account name: a direct chat under such a
+//! name is a different chat to this model, never the same one, so a mismatch costs availability and nothing
+//! else. The `session:<id>` a Harness turn carries names no chat and is not stored; what a new card stores
+//! is [`super::CardOrigin`].
 
+use super::channels;
 use crate::context::RequestContext;
 use crate::text::js::{js_to_lower_case, js_trim};
 
 /// What a chat key names.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ChatKind {
     /// A direct chat with one peer.
     Direct,
     /// A group chat.
     Group,
-    /// A channel. The plugin keeps it apart from a group of the same peer, and so does this model.
+    /// A channel. The plugin keeps it apart from a group of the same peer. This model does so except on
+    /// channels that never give an id twice.
     Channel,
     /// No chat could be named: absent, unreadable, not proved.
     #[default]
@@ -88,16 +91,51 @@ impl ChatKind {
 
 /// The chat a stored card names, as far as it can be told.
 ///
-/// Two chats are the same only if kind, provider, account and peer are each equal (R-RS2-q); the key
-/// text is for traces and recorded vectors. The account is part of a direct chat only. An unknown chat
-/// has no parts, and relations never treat two of them as "the same chat".
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// Two chats are the same only if kind, provider, account and peer are each equal (R-RS2-q), after the
+/// rules of the channel took the thread off the peer and, where it gives no id twice, the difference
+/// between a group and a channel off the kind. The key text is what was written: it is stored, and it is
+/// for traces and recorded vectors. The account is part of a direct chat only. An unknown chat has no
+/// parts, and relations never treat two of them as "the same chat".
+#[derive(Clone, Debug, Default)]
 pub struct ChatKey {
+    kind: ChatKind,
+    key: String,
+    place: Place,
+}
+
+/// What makes a chat this one and no other. Everything that compares or sorts chats goes by it.
+#[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct Place {
     kind: ChatKind,
     provider: String,
     account: String,
     peer: String,
-    key: String,
+}
+
+impl PartialEq for ChatKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.place == other.place
+    }
+}
+
+impl Eq for ChatKey {}
+
+impl std::hash::Hash for ChatKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.place.hash(state);
+    }
+}
+
+impl Ord for ChatKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.place.cmp(&other.place)
+    }
+}
+
+impl PartialOrd for ChatKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl ChatKey {
@@ -140,18 +178,40 @@ impl ChatKey {
 
     fn compose(kind: ChatKind, provider: &str, account: &str, peer: &str) -> Self {
         // Direct chats are per bot account. A group or channel is one chat for every account.
-        let (account, key) = if kind == ChatKind::Direct {
-            (account, format!("{provider}:{account}:direct:{peer}"))
-        } else {
-            ("", format!("{provider}:{}:{peer}", kind.as_str()))
+        let direct = kind == ChatKind::Direct;
+        let chat = channels::chat_of(provider, peer);
+        let place = Place {
+            kind: if !direct && channels::one_id_one_chat(provider, chat) {
+                ChatKind::Group
+            } else {
+                kind
+            },
+            provider: provider.to_owned(),
+            account: if direct { account } else { "" }.to_owned(),
+            peer: chat.to_owned(),
         };
         Self {
             kind,
-            provider: provider.to_owned(),
-            account: account.to_owned(),
-            peer: peer.to_owned(),
-            key,
+            key: written(kind, provider, account, peer),
+            place,
         }
+    }
+
+    /// The key of the chat itself, without the thread or topic this one was written with.
+    pub(super) fn whole(&self) -> String {
+        let Place {
+            provider,
+            account,
+            peer,
+            ..
+        } = &self.place;
+        written(self.kind, provider, account, peer)
+    }
+
+    /// Whether this is a direct chat under a name for its account, which no request of the Harness gives.
+    pub(super) fn under_account_name(&self) -> bool {
+        self.kind == ChatKind::Direct
+            && channels::is_account_name(&self.place.provider, &self.place.account)
     }
 
     /// The kind of chat.
@@ -176,13 +236,13 @@ impl ChatKey {
     pub(super) fn same_direct_peer(&self, other: &Self) -> bool {
         self.kind == ChatKind::Direct
             && other.kind == ChatKind::Direct
-            && self.provider == other.provider
-            && self.peer == other.peer
+            && self.place.provider == other.place.provider
+            && self.place.peer == other.place.peer
     }
 
     /// Whether this chat names a bot account. Only direct chats carry one.
     pub(super) fn has_account(&self) -> bool {
-        !self.account.is_empty()
+        !self.place.account.is_empty()
     }
 }
 
@@ -202,7 +262,8 @@ impl RequestChat {
     /// The chat of a request, from its proved principal (R1). Only a proved principal names a chat.
     /// An inferred one, a missing channel or chat id, a kind other than `direct`, `dm`, `group`,
     /// `channel`, a provider with a colon, and a direct chat without an account or with a colon in it
-    /// give an unknown chat, which no card is the same chat as.
+    /// give an unknown chat, which no card is the same chat as. Only the account of a Matrix bot may have
+    /// colons, because it is known how to write them.
     #[must_use]
     pub fn from_request(request: &RequestContext) -> Self {
         let unknown = Self {
@@ -223,18 +284,26 @@ impl RequestChat {
         }
         // The account is part of a direct chat only: without one it is not known whose chat this is
         // (R-RS2-g), and a colon in it would let a key read as another one.
-        if kind == ChatKind::Direct && (account.is_empty() || account.contains(':')) {
-            return unknown;
-        }
+        let account = match channels::written_account(&provider, &account) {
+            Some(account) => account,
+            None if kind == ChatKind::Direct => return unknown,
+            None => "".into(),
+        };
         Self {
             chat: ChatKey::compose(kind, &provider, &account, &peer),
         }
     }
 
-    /// A request chat with the parts of a key, for tests of the relation alone.
-    #[cfg(test)]
+    /// The chat of a key as the one that asks, for a forecast and for tests of the relation alone.
     pub(super) fn of(chat: ChatKey) -> Self {
         Self { chat }
+    }
+
+    /// A chat of this kind in which no card was made: no provider has an empty name.
+    pub(super) fn elsewhere(kind: ChatKind) -> Self {
+        Self {
+            chat: ChatKey::compose(kind, "", "-", "-"),
+        }
     }
 
     pub(super) fn chat(&self) -> &ChatKey {
@@ -267,7 +336,14 @@ impl RequestChat {
     /// a key, a name or a transport's text proves that.
     #[must_use]
     pub fn owner_direct_eligible(&self) -> bool {
-        self.chat.kind == ChatKind::Direct && self.chat.provider != "cli"
+        self.chat.kind == ChatKind::Direct && self.chat.place.provider != "cli"
+    }
+}
+
+fn written(kind: ChatKind, provider: &str, account: &str, peer: &str) -> String {
+    match kind {
+        ChatKind::Direct => format!("{provider}:{account}:direct:{peer}"),
+        kind => format!("{provider}:{}:{peer}", kind.as_str()),
     }
 }
 

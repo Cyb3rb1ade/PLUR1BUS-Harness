@@ -596,6 +596,63 @@ impl Shared {
         }
     }
 
+    /// `memory.promote`. Where the origin check applies, the cards a dream chose go to the file of their
+    /// person (RS2-7g). The caller names a terminal, not a person. So the host is asked who the agent's
+    /// owner is, as for the scheduled `knowledge-update`, which writes the same file under the same consent.
+    fn promote(&self, connection: &Connection, params: &Value) -> Result<Value, WireError> {
+        use crate::contract::{AgentContext, JobName, Principal, TurnOrigin};
+        let agent: AgentContext = decode(&params["a"])?;
+        let (Some(process), Some(host)) = (&self.process, &self.job_host) else {
+            return self.pass_on(connection, "engine.memory.promote", params);
+        };
+        if !process.promotes_for_a_person(&agent) {
+            return self.pass_on(connection, "engine.memory.promote", params);
+        }
+        self.live_core_instance(connection)?;
+        let caller: Principal = decode(&params["p"])?;
+        let job = JobName::KnowledgeUpdate;
+        // No consent, more than one person or a host that cannot say: nobody is proved.
+        let owner = host
+            .job_principals(&caller.agent_id, job, false, &connection.cancel)
+            .ok()
+            .flatten()
+            .and_then(|people| <[Principal; 1]>::try_from(people).ok());
+        let person = owner
+            .map(|[owner]| {
+                let authority = crate::jobs::authority::JobAuthority::from_host(
+                    host.as_ref(),
+                    job,
+                    &caller.agent_id,
+                    owner.clone(),
+                    AgentContext {
+                        background: true,
+                        job_id: Some(job.to_string()),
+                        origin: TurnOrigin::Cron,
+                        parent_run_id: None,
+                    },
+                    crate::context::RouteVocabulary::shared(),
+                )?;
+                let owner = encode(owner)?;
+                Ok::<_, WireError>(rechecked(authority, host, &caller.agent_id, job, owner))
+            })
+            .transpose()?;
+        encode(process.promote_for_person(
+            &decode(&params["req"])?,
+            &caller,
+            &agent,
+            person.as_ref(),
+        )?)
+    }
+
+    fn pass_on(
+        &self,
+        connection: &Connection,
+        method: &str,
+        params: &Value,
+    ) -> Result<Value, WireError> {
+        methods::dispatch(self.engine.as_ref(), method, params, &connection.cancel)
+    }
+
     fn run_job(&self, connection: &Connection, params: &Value) -> Result<Value, WireError> {
         use crate::contract::{AgentContext, JobName, RunOptions, TurnOrigin};
         let (Some(process), Some(host)) = (&self.process, &self.job_host) else {
@@ -663,26 +720,13 @@ impl Shared {
                 if !seen.insert(authority.request().owner_user_id.clone()) {
                     return Err(refuse().into());
                 }
-                let host = host.clone();
-                let agent = agent.clone();
-                let principal = encode(principal)?;
-                authorities.push(authority.with_private_diary().with_recheck(move |cancel| {
-                    // Asked as the admission was (not as a preview): a withdrawn consent must show here even if the
-                    // host ever answers previews more generously.
-                    let current = host
-                        .job_principals(&agent, job, false, cancel)
-                        .map_err(|_| refuse())?;
-                    if current.is_some_and(|principals| {
-                        principals.into_iter().any(|candidate| {
-                            serde_json::to_value(candidate)
-                                .is_ok_and(|candidate| candidate == principal)
-                        })
-                    }) {
-                        Ok(())
-                    } else {
-                        Err(refuse())
-                    }
-                }));
+                authorities.push(rechecked(
+                    authority.with_private_diary(),
+                    host,
+                    &agent,
+                    job,
+                    encode(principal)?,
+                ));
             }
             let mut pending = authorities.into_iter();
             if dry_run {
@@ -939,6 +983,7 @@ impl Shared {
                 Ok(json!({}))
             }
             "engine.capture" => self.capture(connection, params),
+            "engine.memory.promote" => self.promote(connection, params),
             "engine.channels.register" => {
                 self.live_core_instance(connection)?;
                 let requested: Vec<String> = decode(&params["names"])?;
@@ -1144,6 +1189,33 @@ fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, WireError>
 }
 fn encode<T: serde::Serialize>(value: T) -> Result<Value, WireError> {
     serde_json::to_value(value).map_err(|_| WireError::internal())
+}
+/// `authority`, which asks the host again before every step whether it still holds for `principal`.
+fn rechecked(
+    authority: crate::jobs::authority::JobAuthority,
+    host: &Arc<super::host_client::RpcHost>,
+    agent: &AgentId,
+    job: crate::contract::JobName,
+    principal: Value,
+) -> crate::jobs::authority::JobAuthority {
+    let refuse = crate::jobs::authority::unbound;
+    let (host, agent) = (host.clone(), agent.clone());
+    authority.with_recheck(move |cancel| {
+        // Asked as the admission was (not as a preview): a withdrawn consent must show here even if the
+        // host ever answers previews more generously.
+        let current = host
+            .job_principals(&agent, job, false, cancel)
+            .map_err(|_| refuse())?;
+        if current.is_some_and(|principals| {
+            principals.into_iter().any(|candidate| {
+                serde_json::to_value(candidate).is_ok_and(|candidate| candidate == principal)
+            })
+        }) {
+            Ok(())
+        } else {
+            Err(refuse())
+        }
+    })
 }
 fn unauthorized(reason: &'static str) -> WireError {
     WireError {

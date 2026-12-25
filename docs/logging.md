@@ -233,6 +233,8 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `memory`: `export-incomplete` (an agent export would miss cards that the origin check withholds, and
     the Core refuses it); `break-glass-incomplete` (the same for a list read by break-glass, which says
     that it is truncated).
+  - `knowledge`: `card-without-proved-person` (a dream chose a card for promotion that is not certainly the
+    card of the agent's owner, or the host named no owner; it was left out).
   - `reminders`: `status-write-failed`; `no-person` (the request proves no person, so no reminder was
     made; what was said is kept as a card); `not-noted-as-shown` (a reminder that was shown can come up
     again).
