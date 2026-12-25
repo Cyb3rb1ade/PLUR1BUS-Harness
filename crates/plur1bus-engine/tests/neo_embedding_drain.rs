@@ -21,6 +21,8 @@ use std::{
 #[path = "support/neo_episode.rs"]
 mod fixtures;
 use fixtures::*;
+#[path = "support/neo_former.rs"]
+mod former;
 
 use plur1bus_engine::{
     contract::{EmbedError, EmbedKind, VectorSpaceIdentity},

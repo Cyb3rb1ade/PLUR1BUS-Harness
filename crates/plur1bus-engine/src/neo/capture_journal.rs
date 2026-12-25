@@ -8,7 +8,7 @@ use super::{
     journal_io::{self, FILES},
     merged::{optional, Layout, RecordKind},
     ownership::Ownership,
-    root_adoption::{NeoFiles, CAPTURE, WAITING},
+    root_adoption::{self, NeoFiles, CAPTURE, WAITING_CAPTURE},
     sources::Forgotten,
 };
 use crate::{
@@ -669,31 +669,13 @@ impl CaptureJournal {
         directory: &TrustedDirectory,
         check: &dyn Fn() -> Result<(), EngineError>,
     ) -> Result<bool, EngineError> {
-        let Some(waiting) = optional(directory.open_child(WAITING))? else {
-            return Ok(false);
-        };
         let own = binding
             .file
             .strip_prefix(CAPTURE)
             .and_then(|name| name.strip_suffix(".json"))
             .ok_or(StoreError::Corrupt)?;
-        let mut next: Option<String> = None;
-        for entry in std::fs::read_dir(waiting.path()).map_err(StoreError::from)? {
-            let Ok(name) = entry.map_err(StoreError::from)?.file_name().into_string() else {
-                continue;
-            };
-            let rest = name
-                .strip_prefix(own)
-                .and_then(|name| name.strip_prefix('.'));
-            if rest.is_some_and(|rest| rest.ends_with(".json"))
-                && next.as_ref().is_none_or(|next| name < *next)
-            {
-                next = Some(name);
-            }
-        }
-        let Some(next) = next else {
-            // Only an empty directory goes.
-            let _ = std::fs::remove_dir(waiting.path());
+        let Some((waiting, next)) = root_adoption::next_waiting(directory, own, WAITING_CAPTURE)?
+        else {
             return Ok(false);
         };
         check()?;

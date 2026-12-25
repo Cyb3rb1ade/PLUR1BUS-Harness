@@ -396,7 +396,95 @@ impl EpisodeStore {
             },
         }
     }
+    /// Publish the prepared episode plan, and after it every earlier one that waits.
     pub(super) fn resume_episode(
+        &self,
+        dir: &crate::store::directory::TrustedDirectory,
+        proof: &crate::neo::ownership::Ownership,
+        name: &str,
+        check: &dyn Fn() -> Result<(), EngineError>,
+        cancel: &Cancel,
+    ) -> Result<usize, EngineError> {
+        let mut done = self.resume_one(dir, proof, name, check, cancel)?;
+        while self.next_episode(dir, proof, name, check, cancel)? {
+            done += self.resume_one(dir, proof, name, check, cancel)?;
+        }
+        Ok(done)
+    }
+    /// Put the next waiting episode plan in the place of the settled one
+    /// ([`crate::neo::root_adoption`]). It was made for another checkpoint than the one there is
+    /// now; what it adds to it, it adds to this one. One whose messages an episode tells by now
+    /// has nothing to add.
+    fn next_episode(
+        &self,
+        dir: &crate::store::directory::TrustedDirectory,
+        proof: &crate::neo::ownership::Ownership,
+        name: &str,
+        check: &dyn Fn() -> Result<(), EngineError>,
+        cancel: &Cancel,
+    ) -> Result<bool, EngineError> {
+        use crate::neo::{
+            derived_fields::set, episode_plan, journal_io, merged_order::field, root_adoption,
+        };
+        let own = name
+            .strip_prefix(root_adoption::EPISODE)
+            .and_then(|name| name.strip_suffix(".json"))
+            .ok_or(StoreError::Corrupt)?;
+        let ending = root_adoption::WAITING_EPISODE;
+        let Some((waiting, file)) = root_adoption::next_waiting(dir, own, ending)? else {
+            return Ok(false);
+        };
+        let settled = || -> Result<bool, EngineError> {
+            check()?;
+            waiting.remove_file(&file)?;
+            Ok(true)
+        };
+        let Some(mut plan) = episode_io::read(&waiting, &file, proof, cancel)? else {
+            return settled();
+        };
+        let caller =
+            crate::neo::caller::decode(field(&plan, "caller").ok_or(StoreError::Corrupt)?)?;
+        let context = self.journal.authorize_caller(&caller, proof, cancel)?;
+        let mut told = Vec::new();
+        for episode in episode_plan::array(&plan, "episodes")? {
+            told.extend(episode_plan::strings(episode_plan::array(
+                episode,
+                "memoryIds",
+            )?)?);
+        }
+        let existing = journal_io::rows(dir, "episodes.jsonl", cancel)?;
+        if episode_plan::in_episodes(&existing, &told, &context).len() == told.len() {
+            return settled();
+        }
+        let session = str_field(&plan, "session")?.clone();
+        let fits = self.sessions.transaction(
+            &caller.principal,
+            &caller.agent,
+            &session,
+            cancel,
+            check,
+            |checkpoint| {
+                let state = checkpoint.state().clone();
+                let next = field(&plan, "next").ok_or(StoreError::Corrupt)?;
+                let next = root_adoption::furthest(&[&state, next])?;
+                checkpoint.validate(&next)?;
+                let adds = next != state;
+                set(&mut plan, "previous", state)?;
+                set(&mut plan, "next", next)?;
+                Ok(adds)
+            },
+        )?;
+        match episode_io::preflight(dir, &plan, &context, cancel) {
+            Ok(_) if fits => episode_io::write(dir, name, proof, plan)?,
+            // Another episode went on from the same one: this plan cannot any more.
+            Ok(_) | Err(EngineError::Store(StoreError::Corrupt | StoreError::InvalidInput)) => {
+                crate::rpc::diagnostics::degraded("neo-root", "earlier-plan-superseded");
+            }
+            Err(error) => return Err(error),
+        }
+        settled()
+    }
+    fn resume_one(
         &self,
         dir: &crate::store::directory::TrustedDirectory,
         proof: &crate::neo::ownership::Ownership,
@@ -421,7 +509,8 @@ impl EpisodeStore {
         };
         let forgotten = self.journal.forgotten_of_plan(&context)?;
         if crate::neo::episode_plan::tells_forgotten(&plan, dir, &forgotten, cancel)? {
-            // The checkpoint stays before its turns: what is left of them is told anew.
+            // The checkpoint stays before its turns. What is left of them is told when the
+            // host sends them again, and stands in the journal in any case.
             original_check()?;
             episode_io::write(dir, name, proof, crate::text::json::TolerantJsonValue::Null)?;
             return Ok(0);

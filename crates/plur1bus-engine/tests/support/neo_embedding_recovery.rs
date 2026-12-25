@@ -237,3 +237,72 @@ fn another_principal_cannot_append_behind_an_unfinished_shared_vector_prefix() {
     assert!(provider.calls.lock().unwrap().is_empty());
     assert_eq!(fs::read(f.directory.join("vectors.0.f32")).unwrap(), vector);
 }
+
+/// Two plans from before the root had an ID, of one owner at two paths. One that fits the vector
+/// file goes on without asking the provider again. What no plan covers is still in the queue.
+#[test]
+fn nothing_is_left_unembedded_when_several_open_plans_meet() {
+    for fits in [true, false] {
+        let (f, policy, _) = prepare("prepared");
+        policy.stop.store(false, Ordering::SeqCst);
+        let path = native_file(&f.directory, "native-embedding-pending-");
+        let plan: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        fs::remove_file(path).unwrap();
+        for (at, stale) in [("/a", !fits), ("/b", true)] {
+            let mut plan = plan.clone();
+            let (ownership, digest) = former::former_ownership(&plan["ownership"], at, at);
+            let mut space = plan["plan"]["vectors"]["space"].clone();
+            space.as_object_mut().unwrap().remove("neoRootId").unwrap();
+            space["version"] = json!(1);
+            for key in [
+                "workspaceDirectory",
+                "neoRoot",
+                "workspaceFileIdentity",
+                "neoRootFileIdentity",
+            ] {
+                space[key] = ownership[key].clone();
+            }
+            plan["ownership"] = ownership;
+            plan["plan"]["vectors"]["space"] = space;
+            if stale {
+                // Made for a vector file that went on since.
+                let after = plan["plan"]["vectors"]["manifest"].clone();
+                plan["plan"]["vectors"]["oldManifest"] = after.clone();
+                plan["plan"]["vectors"]["manifest"]["entries"] = json!({});
+            }
+            let file = format!("native-embedding-pending-{digest}.json");
+            fs::write(f.directory.join(file), plan.to_string()).unwrap();
+        }
+        let checkpoint = native_file(&f.directory, "native-hook-state-");
+        let mut state: Value = serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+        let (ownership, digest) = former::former_ownership(&state["ownership"], "/a", "/a");
+        state["ownership"] = ownership;
+        fs::remove_file(checkpoint).unwrap();
+        let file = format!("native-hook-state-{digest}.json");
+        fs::write(f.directory.join(file), state.to_string()).unwrap();
+        fs::remove_file(native_file(&f.directory, "native-capture-pending-")).unwrap();
+        fs::remove_file(native_file(&f.directory, "native-episode-pending-")).unwrap();
+        fs::remove_file(f.root.path().join("root-id.json")).unwrap();
+
+        let provider = Arc::new(Embedder::new());
+        drain(&f, provider.clone())
+            .drain(
+                &f.turn.principal,
+                &f.turn.agent,
+                &DrainOptions {
+                    impact: Impact::All,
+                    ..Default::default()
+                },
+                &Cancel::never(),
+            )
+            .unwrap();
+        let asked = provider.calls.lock().unwrap().len();
+        assert_eq!(asked, if fits { 0 } else { 12 });
+        let mut status = std::collections::BTreeMap::new();
+        for row in rows(&f.directory, "embedding-queue.jsonl") {
+            status.insert(row["id"].to_string(), row["status"].clone());
+        }
+        assert_eq!(status.len(), 12);
+        assert!(status.values().all(|status| status == "done"), "{status:?}");
+    }
+}

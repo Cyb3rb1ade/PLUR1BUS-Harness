@@ -222,7 +222,7 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `root-id`: `root-id-missing`, `root-id-damaged` (the ID of the Neo root or of the open captures is gone or cannot
     be read; its work waits until the file is put back, see `docs/engine-stores.md`). `neo-root`: `earlier-file-left` (a
     file from before the root had an ID could not be read or does not belong where it lies, and stays),
-    `earlier-plan-superseded` (of several open plans one goes on; the others are derived again).
+    `earlier-plan-superseded` (an open plan from then does not fit the files any more and was given up).
   - `dream-diary`: `changed-entries-kept` (somebody changed the entry of a dream that is hidden now, so it stays in
     the diary), `entries-not-taken-out` (a diary could not be read or written; it is tried again every hour).
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as

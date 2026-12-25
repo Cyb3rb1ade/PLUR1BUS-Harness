@@ -180,17 +180,3 @@ fn load(root: &TrustedDirectory) -> Result<Mark, StoreError> {
     }
     Ok(mark)
 }
-
-/// The ID a root has now, for a check from outside: `Ok(None)` if it has none.
-pub(crate) fn state(root: &TrustedDirectory, files: &dyn Files) -> Result<(), &'static str> {
-    match load(root) {
-        Ok(_) => Ok(()),
-        Err(StoreError::Io {
-            kind: std::io::ErrorKind::NotFound,
-        }) => match files.holds(root) {
-            Ok(Holds::Marked) => Err(MISSING),
-            _ => Ok(()),
-        },
-        Err(_) => Err(DAMAGED),
-    }
-}

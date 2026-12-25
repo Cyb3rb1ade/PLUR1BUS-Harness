@@ -149,7 +149,11 @@ fn is_of_run(row: Option<&Json>, turn: &TurnRecord) -> bool {
 /// Those of `ids` that an episode of this person tells. The session state says so, too, but it
 /// begins anew when its file is lost or the agent works in another directory. The ID of a message
 /// is made with its session, so such an episode is one of the same session.
-fn in_episodes(episodes: &[Json], ids: &[JsString], ctx: &RequestContext) -> Vec<JsString> {
+pub(super) fn in_episodes(
+    episodes: &[Json],
+    ids: &[JsString],
+    ctx: &RequestContext,
+) -> Vec<JsString> {
     let mut found = HashSet::new();
     if !ids.is_empty() {
         for episode in episodes.iter().filter(|row| journal_io::owned(row, ctx)) {

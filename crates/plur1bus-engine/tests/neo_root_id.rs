@@ -15,7 +15,6 @@ use plur1bus_engine::{
     text::js::JsString,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -28,6 +27,9 @@ use std::{
 #[path = "support/neo_episode.rs"]
 mod fixtures;
 use fixtures::*;
+#[path = "support/neo_former.rs"]
+mod former;
+use former::former_ownership;
 
 const KINDS: [&str; 4] = [
     "native-capture-pending-",
@@ -54,21 +56,6 @@ fn renewed(dir: &Path) {
     fs::rename(dir, &aside).unwrap();
     all_of(&aside, dir);
     fs::remove_dir_all(&aside).unwrap();
-}
-/// The ownership of a file from before the root had an ID, and the digest in its name.
-fn former_ownership(own: &Value, workspace: &str, neo: &str) -> (Value, String) {
-    let head = format!(
-        r#"{{"version":1,"agentId":{},"ownerUserId":{},"workspaceIdentity":{},"workspaceDirectory":{},"neoRoot":{}}}"#,
-        own["agentId"],
-        own["ownerUserId"],
-        own["workspaceIdentity"],
-        json!(workspace),
-        json!(neo)
-    );
-    let mut ownership: Value = serde_json::from_str(&head).unwrap();
-    ownership["workspaceFileIdentity"] = json!("1:2");
-    ownership["neoRootFileIdentity"] = json!("1:3");
-    (ownership, format!("{:x}", Sha256::digest(head.as_bytes())))
 }
 fn native_files(directory: &Path) -> Vec<(String, &'static str)> {
     let mut found: Vec<_> = fs::read_dir(directory)
@@ -481,4 +468,90 @@ fn an_open_receipt_from_before_keeps_nobody_waiting() {
             .is_err());
         fs::remove_file(f.directory.join(name(kind))).unwrap();
     }
+}
+
+/// Three conversations, each with a person's session of its own.
+fn conversation(f: &Fixture, name: &str) -> TurnRecord {
+    let mut value = serde_json::to_value(&f.turn).unwrap();
+    value["runId"] = json!(format!("run-{name}"));
+    value["sessionKey"] = json!(format!("session-{name}"));
+    value["messages"] = json!([
+        {"role":"user","content":format!("Architecture decision about the {name} gate chosen")},
+        {"role":"assistant","content":format!("I will plan the {name} gate implementation")}
+    ]);
+    serde_json::from_value(value).unwrap()
+}
+/// The turns that the latest revision of each episode tells.
+fn told(f: &Fixture) -> Vec<String> {
+    let mut latest = std::collections::BTreeMap::new();
+    for row in rows(&f.directory, "episodes.jsonl") {
+        let turns = row["memoryIds"].as_array().unwrap().clone();
+        latest.insert(row["id"].as_str().unwrap().to_owned(), turns);
+    }
+    let mut told: Vec<_> = latest
+        .into_values()
+        .flatten()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    told.sort();
+    told
+}
+/// Each host turn is sent once. If the plan of its episode is given up, nobody tells it any more.
+#[test]
+fn no_message_falls_out_of_an_episode_when_several_open_plans_meet() {
+    let f = setup();
+    let cut_off = |turn: &TurnRecord| -> Value {
+        let episodes = f.directory.join("episodes.jsonl");
+        let before = fs::read(&episodes).ok();
+        // The policy stops the publication as soon as the journal has a row.
+        fs::remove_file(&episodes).ok();
+        f.policy.stop_after_first.store(true, Ordering::SeqCst);
+        let cut = reopened(&f).process(turn, &f.context, &Cancel::never());
+        assert!(cut.is_err());
+        f.policy.stop_after_first.store(false, Ordering::SeqCst);
+        f.policy.allowed.store(true, Ordering::SeqCst);
+        match before {
+            Some(before) => fs::write(&episodes, before).unwrap(),
+            None => fs::remove_file(&episodes).unwrap(),
+        }
+        let path = native_file(&f.directory, "native-episode-pending-");
+        let plan = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        fs::remove_file(path).unwrap();
+        plan
+    };
+    // One plan from the time without any checkpoint, one that fits the checkpoint, and one
+    // whose turns are told already.
+    let first = cut_off(&conversation(&f, "north"));
+    let done = cut_off(&conversation(&f, "south"));
+    reopened(&f)
+        .process(&conversation(&f, "south"), &f.context, &Cancel::never())
+        .unwrap();
+    let last = cut_off(&conversation(&f, "west"));
+    as_before(&f, "/c", "/c");
+    for (at, mut plan) in [("/a", first), ("/b", done), ("/c", last)] {
+        let (ownership, digest) = former_ownership(&plan["ownership"], at, at);
+        plan["ownership"] = ownership;
+        let file = f
+            .directory
+            .join(format!("native-episode-pending-{digest}.json"));
+        fs::write(file, plan.to_string()).unwrap();
+    }
+    reopened(&f)
+        .process(&conversation(&f, "east"), &f.context, &Cancel::never())
+        .unwrap();
+    let mut said: Vec<_> = rows(&f.directory, "turn-journal.jsonl")
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    said.sort();
+    assert_eq!(said.len(), 8);
+    assert_eq!(told(&f), said, "each message in one episode");
+    for name in ["north", "south", "west", "east"] {
+        assert_eq!(
+            count_of(&f, &format!("session-{name}")).unwrap(),
+            2.,
+            "{name}"
+        );
+    }
+    assert!(!f.directory.join(".native-waiting-plans").exists());
 }

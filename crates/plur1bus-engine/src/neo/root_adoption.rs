@@ -6,9 +6,10 @@
 //! * the checkpoint keeps the furthest state of each session,
 //! * every open capture plan is kept. One lies where the journal looks, the others wait in
 //!   [`WAITING`] and take its place one after the other; a replay writes no row twice,
-//! * an open episode or embedding plan was made for one state of the files and fits only that.
-//!   The one that fits stays. What the others would have derived is derived again: the
-//!   checkpoint is not past those turns, and the queue entries are still pending.
+//! * so is every open episode plan. It was made for one checkpoint; the one that fits goes on
+//!   as it is, the others wait too and are carried over to the checkpoint they find,
+//! * an open embedding plan was made for one state of the vector file, and only one that fits
+//!   goes on. What another one would have embedded is still pending in the queue.
 //!
 //! An open revision (a decision about a card) goes on as it is. It and an open plan keep each
 //! other waiting, and no store writes both; if two sets bring them together, the plans stay.
@@ -48,8 +49,12 @@ pub(super) const EPISODE: &str = "native-episode-pending-";
 pub(super) const EMBEDDING: &str = "native-embedding-pending-";
 pub(super) const SESSIONS: &str = "native-hook-state-";
 /// Beside a workspace's journals: the open capture plans that wait for their turn, as
-/// `<digest of the binding>.<digest of the earlier file>.json`.
+/// `<digest of the binding>.<digest of the earlier file>.json`, and the open episode plans, as
+/// `….episode.json`.
 pub(super) const WAITING: &str = ".native-waiting-plans";
+/// The endings of the two.
+pub(super) const WAITING_CAPTURE: &str = ".json";
+pub(super) const WAITING_EPISODE: &str = ".episode.json";
 /// How many episoded turn IDs a session keeps, as when an episode is written.
 const EPISODED: f64 = 2000.;
 
@@ -379,22 +384,38 @@ impl Target<'_> {
                 Some(first)
                     if merged_order::field(first, "records")
                         == merged_order::field(&file.value, "records") => {}
-                Some(_) => {
-                    let waiting = self.directory.create_child(WAITING)?;
-                    let name = format!("{}.{}.json", self.digest, file.digest);
-                    self.write(&waiting, &name, &file.value, file.written)?;
-                }
+                Some(_) => self.wait(file, WAITING_CAPTURE)?,
             }
         }
         Ok(())
     }
     fn episodes(&self, earlier: &[Earlier], state: &Json) -> Result<(), EngineError> {
-        // Its publication demands exactly the state before it or the one after it.
-        self.only(EPISODE, earlier, &|plan| {
-            ["previous", "next"]
+        let name = self.name(EPISODE);
+        let mut taken = self.there(&name)?.as_ref().and_then(open_plan);
+        for file in earlier {
+            let Some(plan) = open_plan(&file.value) else {
+                continue;
+            };
+            // Its publication demands exactly the state before it or the one after it.
+            let fits = ["previous", "next"]
                 .iter()
-                .any(|key| merged_order::field(plan, key) == Some(state))
-        })
+                .any(|key| merged_order::field(&plan, key) == Some(state));
+            if taken.as_ref() == Some(&plan) {
+                continue;
+            }
+            if taken.is_none() && fits {
+                self.write(self.directory, &name, &file.value, file.written)?;
+                taken = Some(plan);
+            } else {
+                self.wait(file, WAITING_EPISODE)?;
+            }
+        }
+        Ok(())
+    }
+    fn wait(&self, file: &Earlier, ending: &str) -> Result<(), EngineError> {
+        let waiting = self.directory.create_child(WAITING)?;
+        let name = format!("{}.{}{ending}", self.digest, file.digest);
+        self.write(&waiting, &name, &file.value, file.written)
     }
     fn embeddings(
         &self,
@@ -449,13 +470,9 @@ impl Target<'_> {
         fits: &dyn Fn(&Json) -> bool,
     ) -> Result<(), EngineError> {
         let name = self.name(kind);
-        let open = |file: &Json| match merged_order::field(file, "plan") {
-            Some(plan @ Json::Object(_)) => Some(plan.clone()),
-            _ => None,
-        };
-        let mut taken = self.there(&name)?.as_ref().and_then(open);
+        let mut taken = self.there(&name)?.as_ref().and_then(open_plan);
         for file in earlier {
-            let Some(plan) = open(&file.value) else {
+            let Some(plan) = open_plan(&file.value) else {
                 continue;
             };
             if taken.as_ref() == Some(&plan) {
@@ -470,6 +487,35 @@ impl Target<'_> {
         }
         Ok(())
     }
+}
+
+fn open_plan(file: &Json) -> Option<Json> {
+    match merged_order::field(file, "plan") {
+        Some(plan @ Json::Object(_)) => Some(plan.clone()),
+        _ => None,
+    }
+}
+
+/// The next plan of the binding `digest` that waits, by the ending of its kind.
+pub(super) fn next_waiting(
+    directory: &TrustedDirectory,
+    digest: &str,
+    ending: &str,
+) -> Result<Option<(TrustedDirectory, String)>, EngineError> {
+    let Some(waiting) = optional(directory.open_child(WAITING))? else {
+        return Ok(None);
+    };
+    let next = names(&waiting)?.into_iter().find(|name| {
+        name.strip_prefix(digest)
+            .and_then(|rest| rest.strip_prefix('.')?.strip_suffix(ending))
+            .is_some_and(|earlier| earlier.len() == digest.len())
+    });
+    let Some(next) = next else {
+        // Only an empty directory goes.
+        let _ = std::fs::remove_dir(waiting.path());
+        return Ok(None);
+    };
+    Ok(Some((waiting, next)))
 }
 
 /// The mark of the vector space; false if it stays as it is.
@@ -491,7 +537,7 @@ fn space(directory: &TrustedDirectory, canonical: &str, id: &str) -> Result<bool
 }
 
 /// One state of several: of each session the one with the higher count.
-fn furthest(states: &[&Json]) -> Result<Json, StoreError> {
+pub(super) fn furthest(states: &[&Json]) -> Result<Json, StoreError> {
     let Some((first, rest)) = states.split_first() else {
         return Ok(Json::Object(Vec::new()));
     };
