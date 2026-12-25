@@ -220,9 +220,8 @@ impl Store {
             )
             .map_err(|error| crate::store::tombstone::unreadable(&error))?;
             if registry
-                .find_by_origin(&sharing.source_memory_id, false)
+                .hides(&sharing.source_memory_id)
                 .map_err(|error| crate::store::tombstone::unreadable(&error))?
-                .is_some()
             {
                 return Err(StoreError::TombstoneBlocked);
             }

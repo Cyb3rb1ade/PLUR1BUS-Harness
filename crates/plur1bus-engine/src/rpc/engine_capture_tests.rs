@@ -1654,6 +1654,25 @@ fn resumed_neo_capture_uses_the_metadata_retained_at_admission() {
         json!(["fixture-call"])
     );
     assert_eq!(turns[2]["createdAt"], "2026-01-13T12:00:00.000Z");
+    // The time is what tells a later message with the same words from this one, so a capture
+    // that is resumed has to have it: the first of these is the same message, the second not.
+    let said = |run: &str, time: i64| {
+        let mut turn = user_turn(root, "owner-a", run);
+        turn.messages.truncate(1);
+        let metadata = vec![crate::neo::turn_batch::MessageMetadata {
+            timestamp_ms: Some(1_768_305_600_000 + time),
+            ..Default::default()
+        }];
+        done(
+            &engine
+                .capture_host_turn(turn, options(), Some(metadata))
+                .unwrap(),
+        );
+        let journal = fs::read_to_string(workspace.join("turn-journal.jsonl")).unwrap();
+        journal.lines().count()
+    };
+    assert_eq!(said("run-again", 125), 3);
+    assert_eq!(said("run-later", 126), 4);
     engine.close(None).unwrap();
 }
 

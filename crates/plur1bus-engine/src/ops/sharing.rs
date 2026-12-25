@@ -242,11 +242,7 @@ impl MemoryWriter {
         }
         let registry =
             TombstoneRegistry::new(&self.base, ctx.agent_id.as_str()).map_err(storage)?;
-        if registry
-            .find_by_origin(id, false)
-            .map_err(storage)?
-            .is_some()
-        {
+        if registry.hides(id).map_err(storage)? {
             return Err(error(MemoryOpErrorCode::NotFound));
         }
         let target_store = services.stores.target(ctx, target).map_err(storage)?;

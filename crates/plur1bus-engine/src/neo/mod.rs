@@ -29,6 +29,7 @@ pub mod episode_store;
 mod episode_text;
 mod episode_words;
 pub mod episodes;
+mod forgotten_dreams;
 pub(crate) mod forgotten_later;
 pub(crate) mod forgotten_source;
 pub mod format;

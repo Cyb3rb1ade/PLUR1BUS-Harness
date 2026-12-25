@@ -707,11 +707,24 @@ is accessed. This constructor does not itself grant authority, continue an open 
 episodes or advance a checkpoint. Its timestamp boundary accepts ISO/RFC3339 strings and numeric
 epochs; nonstandard V8 date strings are not silently interpreted.
 
-`turn_batch::from_messages_since` selects episode work at a raw-message watermark after
-normalizing the complete prefix (RE-D63). This keeps repeated-content ordinals, assistant reply
-links and display positions identical to the full journal. A compacted history shorter than its
-watermark restarts selection at zero. Persistence must still look up the selected actual source
-rows under current authority and retain their durable timestamps; selection alone advances no state.
+Episodes are told of the messages that a run brought: those whose journal row this run wrote
+(`captureContext.runId`) and that are in no episode of the session yet. How many messages the
+host sent the last time does not matter, because the Harness sends one run at a time and other
+hosts the whole conversation, or what is left of it. IDs are formed over everything the host
+sends (RE-D63), which keeps repeated-content ordinals, assistant reply links and display
+positions of a whole conversation. Persistence looks up the actual source row of each ID.
+
+The same words said again in a session are another message (`turn_batch::ordinal`). The journal
+tells by the source time that the host sends with each message: the time of a row it has is that
+message once more, as after a crash or a second delivery; a time later than all rows with these
+words, from a run that has none of them, is a new one. Without a time, or in any doubt, no row is
+written. The Harness sends the times of its session store with every chat turn; it sends none for
+`memory add`, the memory journal and answers from other agents or tools, so there the same words
+still count once per session. Rows that the cap of the journal has taken keep their time in
+`native-append-history.json`; one written before this rule has none, which is a doubt too.
+
+A repeated wish or correction is another reaction and another behavior card. The prelude shows
+the same sentence once, the newest.
 
 ### Native episode/checkpoint publication (RX6 / RE-D64)
 
@@ -2027,6 +2040,7 @@ left, so `forget` looks for the turn while it still has the text, before it writ
 | `v` | `1` |
 | `match` | `run`: found, and the turn names the run of the card. `text`: found by role and text. `none`: looked for and not found. `open`: a journal could not be read, so nobody knows. `wide`: looked for later, and not certain enough (below) |
 | `turns` | `{"id", "extent": "message"}` for each turn. A reader that does not know an extent withholds the whole message |
+| `dreams` | IDs of the cards of the dreams that told of it, and of the cards made of these. Without it nobody has looked yet ("Dreams" below) |
 | `derived` | IDs of the behavior cards of these turns. They name only the reaction they came from; memory candidates (`sourceTurnIds`), reactions (`turnId`) and episodes (`memoryIds`) name the turn |
 | `sources` | `{"runId", "role", "messageKey"}`: how to recognize a turn that reaches the journal only later, because its Neo step was put off. `messageKey` is the fingerprint of the first 100 UTF-16 units of the message |
 
@@ -2091,6 +2105,16 @@ line would be counted by the Node plugin (`memory.state`, `reapply-tombstones`);
 one for an attempt and goes by the line before. S5 leaves an attempt alone if its card has a
 `committed` line. Who reads the registry must not judge a deletion by its last line alone.
 
+**The same words again.** `forget` names every message with the words of the card, of the person
+and role, so all that were said before are hidden. What is said again after that is a new message
+with an ID of its own: readers get it, although no card is made of it, because the fingerprint
+still refuses that. Only where the wider rule holds (`open`, `wide`, no `refs.neo`) it is hidden
+like the others, because that rule goes by the text.
+
+**A reminder made from the message** is a card of its own with the same text. It stays when only the
+memory card is forgotten and comes up when it is due; forgotten by its own ID it does not. An
+appointment that vanishes silently would do more harm.
+
 **Episodes** tell of messages in other words, so they need more than a filter:
 
 - New ones, also those that wait in the post-turn queue, are told without the forgotten message.
@@ -2109,8 +2133,33 @@ one for an attempt and goes by the line before. S5 leaves an attempt alone if it
 - A reader of `episodes.jsonl` hides by the turns that a tombstone names. For tombstones without
   `refs.neo` only the rebuild knows better, because it sees the messages.
 
-Dreams, the diary, persona lines and the notes of `proactive-check` (`proactive.json`) made before
-the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
+**Dreams** made before the deletion go with it (`neo::forgotten_dreams`). `forget` looks for them
+where it looks for the message and writes the IDs of their cards into the same tombstone
+(`refs.neo.dreams`). Whoever asks the tombstones for a card is answered for these as well
+(`TombstoneRegistry::hides`, `recall_blocked_origins`): recall, `list`, `show`, history, correction,
+sharing, promotion and the jobs. No row is changed, so without the tombstone a dream is back.
+
+- **Which ones.** The ID of a dream's card is a hash over its record in `dream-diary.jsonl`. A light
+  dream names its messages there (`sourceTurnIds`), a REM dream the cards of its patterns
+  (`memberIds`). One forgotten source is enough, as for a pattern, however many others there are.
+- **What was made of them.** A corrected dream, a card merged from one (`previousVersion`,
+  `mergedFrom`) and the REM dream that used that card, over any number of steps, each card once. A
+  card merged from the forgotten card itself is not looked for: a card that was merged is replaced
+  by then and cannot be forgotten on its own.
+- **Light dreams without `sourceTurnIds`** (before A3-2), and those with a message that is not in the
+  journal any more while the forgotten one is not known either, go by their time. A light dream uses
+  the messages of the 24 hours before it. Of a card whose message is not known the time counts, within
+  a day. If the card is gone as well, all such dreams from before the deletion go
+  (`engine.status.degraded`, `neo`: `dreams-hidden-by-their-time`).
+- **Earlier deletions**, and those that could not read the dreams, have no `dreams`. The recovery pass
+  adds it like the message, once; an empty list means that somebody looked. Records of the Node plugin
+  give no card ID, and recall does not serve its dream cards in the first place.
+- **How long it takes.** 40 to 95 ms with 5,000 records (21 MB, optimized build), so `forget` waits.
+- **While a dream is made.** Its card is written under the mutation gate that `forget` holds, after the
+  sources were asked for again. The diary has no such protection yet.
+
+The diary, persona lines and the notes of `proactive-check` (`proactive.json`) made before the
+deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
 
 Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
 written again. `neo/sources_tests.rs` lists every file that reads the journals directly, with the

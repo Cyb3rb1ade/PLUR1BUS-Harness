@@ -5,6 +5,7 @@ use super::{
     merged::{MetadataReader, RecordKind},
     merged_order::record_id,
     routing,
+    sources::statement,
 };
 use crate::{
     context::RequestContext,
@@ -16,7 +17,10 @@ use crate::{
     },
     text::js::JsString,
 };
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 /// Explicit global-search configuration. None in Config means the owner's feature is disabled.
 #[derive(Clone, Debug)]
 pub struct GlobalConfig {
@@ -211,12 +215,20 @@ impl<'a> NativePrelude<'a> {
         // The provider took its time: what was forgotten meanwhile goes no further.
         kinds.resize(items.len(), RecordKind::Candidates);
         let forgotten = self.reader.forgotten(RecordKind::Candidates)?.refreshed()?;
-        let mut kinds = kinds.into_iter();
-        items.retain(|item| {
-            kinds
-                .next()
-                .is_some_and(|kind| !forgotten.hides(kind, &item.metadata))
-        });
+        // Who says the same thing again gets another behavior card with it. One line will do,
+        // the newest; more would take the place of others.
+        let mut said = HashSet::new();
+        let mut keep: Vec<_> = items
+            .iter()
+            .zip(kinds)
+            .rev()
+            .map(|(item, kind)| {
+                !forgotten.hides(kind, &item.metadata)
+                    && (!matches!(kind, RecordKind::Behavior)
+                        || said.insert(statement(kind, &item.metadata)))
+            })
+            .collect();
+        items.retain(|_| keep.pop().unwrap_or(false));
         let mut lanes = routing::route(
             &items,
             request.prompt,

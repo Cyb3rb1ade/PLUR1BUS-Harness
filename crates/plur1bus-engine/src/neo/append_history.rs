@@ -73,6 +73,9 @@ fn evidence(row: &Json) -> Result<Json, StoreError> {
         "origin",
         "aclBindings",
         "normalizedStatement",
+        // Which time of saying the same words this was (RE-D63).
+        "createdAt",
+        "captureContext",
     ];
     Ok(Json::Object(
         fields

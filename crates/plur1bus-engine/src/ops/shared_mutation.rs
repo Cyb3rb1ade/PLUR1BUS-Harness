@@ -162,9 +162,8 @@ impl MemoryWriter {
             .ok_or_else(|| error(MemoryOpErrorCode::Conflict))?;
         if TombstoneRegistry::new(&self.base, ctx.agent_id.as_str())
             .map_err(|_| storage())?
-            .find_by_origin(&original.id, false)
+            .hides(&original.id)
             .map_err(|_| storage())?
-            .is_some()
         {
             return Err(error(MemoryOpErrorCode::Conflict));
         }

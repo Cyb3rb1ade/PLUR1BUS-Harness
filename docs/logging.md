@@ -216,7 +216,8 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
     `close-budget-exceeded`, `close-budget-exceeded-composing`, `recovery-first-pass-panicked`,
     `recovery-sweep-panicked`, `contradiction-check-unavailable`.
   - `neo`: `drain-panicked` (entries stay pending), `forgotten-messages-not-all-named` (a journal, a
-    table or a registry could not be read; it is tried again every hour). `neo-plans`: any reason means that prepared
+    table or a registry could not be read; it is tried again every hour), `dreams-hidden-by-their-time`
+    (nothing says when a forgotten message was said, so earlier light dreams that do not name their messages are hidden). `neo-plans`: any reason means that prepared
     plans were discarded for good.
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
     written, so unnamed settings are not at their defaults).

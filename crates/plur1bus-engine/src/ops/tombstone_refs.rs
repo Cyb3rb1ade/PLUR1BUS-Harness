@@ -8,7 +8,7 @@ use super::write::lineage;
 use crate::{
     contract::{Cancel, EngineError},
     neo::{
-        forgotten_later::{card_id, unnamed, Journals},
+        forgotten_later::{card_id, unnamed, wants_message, Journals},
         forgotten_source::ForgottenSources,
     },
     recall::namespaces::NamespaceStores,
@@ -38,6 +38,9 @@ pub(crate) struct Run {
     pub(crate) written: usize,
     /// Deletions that are left for the next run.
     pub(crate) waiting: usize,
+    /// The deletions that hide light dreams only because these are older: nobody knows when
+    /// the message was said, nor which messages the dream used.
+    pub(crate) guessed: usize,
 }
 
 pub(crate) struct MissingRefs {
@@ -61,7 +64,12 @@ impl MissingRefs {
     /// [`Self::make_up`] in the background, where only the log hears of what is left.
     pub(crate) fn run(&self, cancel: &Cancel) {
         let left = match self.make_up(cancel) {
-            Ok(run) => run.waiting > 0,
+            Ok(run) => {
+                if run.guessed > 0 {
+                    crate::rpc::diagnostics::degraded("neo", "dreams-hidden-by-their-time");
+                }
+                run.waiting > 0
+            }
             Err(_) => !cancel.is_cancelled(),
         };
         if left {
@@ -127,6 +135,16 @@ impl MissingRefs {
     }
 }
 
+/// A deletion once more, with what was found.
+#[derive(Default)]
+struct Named {
+    row: Option<Json>,
+    /// Nothing has to be looked for again.
+    whole: bool,
+    /// Dreams were taken by their time alone.
+    guessed: bool,
+}
+
 /// The deletions of one agent.
 struct Search<'a> {
     registry: TombstoneRegistry,
@@ -139,10 +157,10 @@ impl Search<'_> {
         let (mut part, mut since) = (Vec::new(), Instant::now());
         for row in missing {
             self.cancel.check()?;
-            match self.named(row)? {
-                Some(row) => part.push(row),
-                None => run.waiting += 1,
-            }
+            let named = self.named(row)?;
+            run.waiting += usize::from(!named.whole);
+            run.guessed += usize::from(named.guessed);
+            part.extend(named.row);
             if part.len() >= PART || since.elapsed() >= PART_TIME {
                 self.write(&mut part, run)?;
                 since = Instant::now();
@@ -151,18 +169,37 @@ impl Search<'_> {
         self.write(&mut part, run)
     }
 
-    fn named(&self, row: &Json) -> Result<Option<Json>, EngineError> {
+    fn named(&self, row: &Json) -> Result<Named, EngineError> {
         let card = match self.store.as_ref().map(|store| store.get(&card_id(row))) {
             Some(Ok(card)) => card,
             // It may be there, and it knows more than its tombstone.
-            Some(Err(_)) => return Ok(None),
+            Some(Err(_)) => return Ok(Named::default()),
             None => None,
         };
         let cards = match (&card, &self.store) {
             (Some(card), Some(store)) => lineage(card, store),
             _ => Vec::new(),
         };
-        self.journals.name_message(row, &cards, self.cancel)
+        let mut named = Named::default();
+        if wants_message(row) {
+            named.row = self.journals.name_message(row, &cards, self.cancel)?;
+            if named.row.is_none() {
+                return Ok(named);
+            }
+        }
+        let base = named.row.as_ref().unwrap_or(row);
+        let store = self.store.as_deref();
+        if let Some((row, guessed)) = self
+            .journals
+            .name_dreams(base, &cards, store, self.cancel)?
+        {
+            named = Named {
+                row: Some(row),
+                whole: true,
+                guessed,
+            };
+        }
+        Ok(named)
     }
 
     fn write(&self, part: &mut Vec<Json>, run: &mut Run) -> Result<(), EngineError> {

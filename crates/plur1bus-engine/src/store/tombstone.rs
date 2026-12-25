@@ -512,6 +512,19 @@ impl TombstoneRegistry {
         }))
     }
 
+    /// Whether a reader may not see this card: it is forgotten, or it told of what is. The
+    /// deletion of a card itself is [`Self::find_by_origin`]. Never repairs the registry.
+    pub(crate) fn hides(&self, id: &str) -> Result<bool, StoreError> {
+        let rows = self.valid_rows(false)?;
+        Ok(rows.iter().any(|row| {
+            string(row, "status").as_deref() == Some("committed")
+                && (string(row, "canonicalOriginId").as_deref() == Some(id)
+                    || string(row, "memoryId").as_deref() == Some(id))
+        }) || blocking(&rows)
+            .iter()
+            .any(|(_, row)| dreams(row).any(|dream| dream == id)))
+    }
+
     /// Read-only outbound eligibility check: a warm call never repairs the registry.
     /// An interrupted deletion may still be physically present until S5 can reconcile it.
     pub(crate) fn blocks_warm_read(&self, origin: &str) -> Result<bool, StoreError> {
@@ -536,6 +549,7 @@ impl TombstoneRegistry {
                     .filter_map(|key| string(row, key))
                     .filter(|id| !id.is_empty()),
             );
+            blocked.extend(dreams(row));
         }
         Ok(blocked)
     }
@@ -595,6 +609,20 @@ impl TombstoneRegistry {
                 && tombstone_blocks_capture(row, context)
         }))
     }
+}
+
+/// The cards that go with a deletion: the dreams that told of what is forgotten, and what was
+/// made of these (`neo/forgotten_dreams.rs`).
+fn dreams(row: &TolerantJsonValue) -> impl Iterator<Item = String> + '_ {
+    let neo = property(row, "refs").and_then(|refs| property(refs, "neo"));
+    let dreams = match neo.and_then(|neo| property(neo, "dreams")) {
+        Some(TolerantJsonValue::Array(dreams)) => dreams.as_slice(),
+        _ => &[],
+    };
+    dreams.iter().filter_map(|id| match id {
+        TolerantJsonValue::String(id) => Some(id.to_utf8_lossy()),
+        _ => None,
+    })
 }
 
 /// The records that take something away from readers, latest first, each with the deletion it

@@ -988,3 +988,36 @@ console.log(JSON.stringify([rows.length,blocking?.tombstoneId,known?.tombstoneId
         engine.close(None).unwrap();
     }
 }
+
+/// A person says the same thing again, in the same session. Every message is there, and the
+/// prelude has the sentence as often as if it had been said once.
+#[test]
+fn what_is_repeated_does_not_fill_the_prelude() {
+    const WISH: &str = "Mach das bitte immer so mit den Paketen.";
+    let blocks = [1, 4].map(|times| {
+        let world = world("Mirabellenspeicher", false);
+        for n in 0..times {
+            let run = format!("wish-{n}");
+            let turn = say(world.root(), "owner-a", &run, &[("user", WISH)]);
+            let time = crate::neo::turn_batch::MessageMetadata {
+                timestamp_ms: Some(world.host.now_ms() - HOUR + n),
+                ..Default::default()
+            };
+            let handle = world
+                .engine
+                .capture_host_turn(turn, options(), Some(vec![time]));
+            done(&handle.unwrap());
+        }
+        let said = lines(&journal(world.root(), "turn-journal.jsonl"));
+        let said = said.iter().filter(|row| row["content"] == WISH).count();
+        assert_eq!(said as i64, times);
+        let block = world.ask("Soll ich das mit den Paketen immer so machen?");
+        world.engine.close(None).unwrap();
+        block.matches(WISH).count()
+    });
+    assert!(blocks[0] > 0);
+    assert_eq!(blocks[0], blocks[1]);
+}
+
+#[path = "engine_forget_dreams_tests.rs"]
+mod dreams;

@@ -57,21 +57,13 @@ impl DreamMemory {
             .as_i64()
             .filter(|at| *at > 0)
             .ok_or(StoreError::Corrupt)?;
-        let hash = Sha256::digest(
-            serde_json::to_vec(&[
-                mode,
-                key,
-                ctx.agent_id.as_str(),
-                &ctx.owner_user_id,
-                &ctx.workspace_key,
-            ])
-            .map_err(|_| StoreError::Corrupt)?,
-        );
-        let mut bytes = [0; 16];
-        bytes.copy_from_slice(&hash[..16]);
-        bytes[6] = (bytes[6] & 0x0f) | 0x80; // RFC 9562 application-defined UUID.
-        bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        let id = uuid::Uuid::from_bytes(bytes).to_string();
+        let id = card_id(
+            mode,
+            key,
+            ctx.agent_id.as_str(),
+            &ctx.owner_user_id,
+            &ctx.workspace_key,
+        )?;
         let mut row = schema_defaults(vec![]);
         row.id = id;
         row.text = text.to_owned();
@@ -150,6 +142,26 @@ impl DreamMemory {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+/// The ID of the card of a dream, from its record: the same for every attempt, and how a
+/// tombstone names the dreams of what is forgotten (`neo/forgotten_dreams.rs`).
+pub(crate) fn card_id(
+    mode: &str,
+    key: &str,
+    agent: &str,
+    owner: &str,
+    workspace: &str,
+) -> Result<String, StoreError> {
+    let hash = Sha256::digest(
+        serde_json::to_vec(&[mode, key, agent, owner, workspace])
+            .map_err(|_| StoreError::Corrupt)?,
+    );
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x80; // RFC 9562 application-defined UUID.
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(uuid::Uuid::from_bytes(bytes).to_string())
 }
 
 pub(super) fn weight(mood: f64, material: Option<f64>, cap: Option<f64>) -> (f64, f64) {
