@@ -288,7 +288,8 @@ fn report(st: &state::State) -> Value {
 fn outcome_of(st: &state::State) -> Outcome {
     match st.phase {
         state::Phase::Committed => Outcome::Committed,
-        state::Phase::Failed => Outcome::Failed,
+        // `rolling-back` here: the daemon did not stop, so the new version is still in place.
+        state::Phase::Failed | state::Phase::RollingBack => Outcome::Failed,
         _ => Outcome::RolledBack,
     }
 }
@@ -363,7 +364,7 @@ fn finish(out: &Out, st: &state::State, view: Option<&Value>) -> ! {
             st.message.as_deref().unwrap_or("")
         ),
         Outcome::Failed => format!(
-            "update to {} failed and the snapshot could not be restored: {}",
+            "update to {} failed and was not rolled back: {}",
             st.to,
             st.message.as_deref().unwrap_or("")
         ),

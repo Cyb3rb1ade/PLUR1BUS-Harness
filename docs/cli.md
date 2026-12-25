@@ -2254,6 +2254,8 @@ Supervisor control: start, stop, restart, status
 
 [experimental] Start the supervisor (and its core) if it is not already running
 
+Waits for the core. With the Rust engine it then waits up to 10 s for the engine; if that is not ready by then the command still succeeds, says that memory is still loading and has `engineReady: false` in `--json`.
+
 **Usage:** `plur1bus daemon start [OPTIONS]`
 
 ###### **Options:**
@@ -2265,6 +2267,8 @@ Supervisor control: start, stop, restart, status
 ## `plur1bus daemon stop`
 
 [experimental] Stop the supervisor (and its core)
+
+Says `not running` only when nobody holds the supervisor's lock (without a lock file: and no process lives for its pid file). A supervisor that is there but does not answer is asked again until the stop budget is over; the command then fails with `E_LOCKED` (exit 3, reason `supervisor-unresponsive`) and never ends the process itself.
 
 **Usage:** `plur1bus daemon stop [OPTIONS]`
 

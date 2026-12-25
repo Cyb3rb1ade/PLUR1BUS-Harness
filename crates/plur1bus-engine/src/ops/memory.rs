@@ -222,7 +222,13 @@ impl MemoryReader {
             }
         });
         let candidates = filter.settle(candidates);
-        let truncated = candidates.len() > limit;
+        // Cards that are held back must not be missing from the list of an operator without a word
+        // (RS2-7f). The Core refuses to export a truncated list and hands on that one is.
+        let incomplete = operator_list(ctx).filter(|_| filter.withholds());
+        if let Some(reason) = incomplete {
+            crate::rpc::diagnostics::degraded("memory", reason);
+        }
+        let truncated = candidates.len() > limit || incomplete.is_some();
         let provenance = Provenance::load(&self.base, ctx.agent_id.as_str());
         let items = candidates
             .into_iter()
@@ -323,8 +329,7 @@ impl MemoryReader {
         );
     }
     /// The newest-preference lookup over already leased sources. `origin` is the check of an entry that
-    /// answers with the card; a card it holds back is not found, like one the ACL refuses. Mutations
-    /// look a card up without it (RS2-7).
+    /// answers with the card; a card it holds back is not found, like one the ACL refuses.
     fn find_visible_in(
         &self,
         mut sources: Vec<ReadSource>,
@@ -380,13 +385,27 @@ impl MemoryReader {
             }
             match source.store.get_record(id) {
                 Ok(Some(row)) if self.visible(&row, ctx, now)? => {
-                    // A card that cannot be judged is as good as held back.
-                    let read = |filter: &OriginFilter| filter.keeps(&source.store, &row.row);
-                    if origin.is_none_or(|filter| read(filter).unwrap_or(false)) {
+                    let read = origin.map_or(Ok(true), |filter| {
+                        match filter.keeps(&source.store, &row.row) {
+                            // `show` says so too: "not found" would tell that the card is gone.
+                            Err(_) if filter.surface() == Surface::Change => {
+                                Err(error(MemoryOpErrorCode::Storage))
+                            }
+                            // A card that cannot be judged is as good as held back.
+                            read => Ok(read.unwrap_or(false)),
+                        }
+                    })?;
+                    if read {
                         return Ok(Some(row));
                     }
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    if let Some(filter) =
+                        origin.filter(|filter| filter.surface() == Surface::Change)
+                    {
+                        filter.ask_in_vain(&source.store, id);
+                    }
+                }
                 Err(_) if !strict => {}
                 Err(_) => return Err(error(MemoryOpErrorCode::Storage)),
             }
@@ -442,6 +461,17 @@ impl MemoryReader {
             }
         }
         Ok(true)
+    }
+}
+/// What to report when cards are held back from a list the Core asks for as an operator and not as a
+/// chat: the export of an agent and the reading of another person's cards by break-glass. These are names
+/// a client could use as well, so they grant nothing: the answer is the same and only says that it is not
+/// all.
+fn operator_list(ctx: &RequestContext) -> Option<&'static str> {
+    match (ctx.channel(), ctx.account_id()) {
+        ("cli", "admin-export") => Some("export-incomplete"),
+        ("cli", "breakglass") => Some("break-glass-incomplete"),
+        _ => None,
     }
 }
 /// The private and shared tables, in which one card may lie more than once.

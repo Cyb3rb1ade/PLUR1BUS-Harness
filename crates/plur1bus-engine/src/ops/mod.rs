@@ -35,6 +35,7 @@ pub mod unimport_ledger;
 pub mod write;
 
 mod proposal_store;
+pub use proposal_store::proposals_without_chat;
 /// Durable shared-copy proposals and resolution.
 pub mod proposals;
 

@@ -891,7 +891,12 @@ fn failed_reason(error: &EngineError, cancelled: bool) -> String {
         EngineError::NotAvailable { reason } if reason == "workspace-policy-disabled" => {
             "not_captured".into()
         }
-        EngineError::NotAvailable { reason } if reason == "workspace-maintenance" => reason.clone(),
+        EngineError::NotAvailable { reason }
+            if reason == "workspace-maintenance"
+                || crate::context::workspace_keys::refusal(error).is_some() =>
+        {
+            reason.clone()
+        }
         _ => error_description(error),
     }
 }

@@ -2,8 +2,9 @@
 //! the plugin writes a row: what the read check allows, what is served, what background jobs
 //! maintain. These tests record what happens, not what is wanted.
 //!
-//! KNOWN-GAP Z1 (the directory is the workspace key), Z2 (the key is not recorded), Z3 (no
-//! mapping after an import), Z4 (`user:v1:` persons), Z5 (cards that name no person or workspace).
+//! Z1 and Z2 are there: an entry in `control/workspace-keys.json` keeps the old key, and the
+//! engine writes the entry of an agent it knew before the move. KNOWN-GAP Z3 (nothing writes it
+//! after an import), Z4 (`user:v1:` persons), Z5 (cards that name no person or workspace).
 //!
 //! The read lock of R-Ü9-5 refuses a plugin table before any of this. "Served" is measured with the
 //! test-only switch that lifts it on this thread; what ships refuses all of these cards
@@ -58,23 +59,46 @@ struct Moved {
     host: Arc<FakeHost>,
     engine: ProcessEngine,
     fixture: Fixture,
+    /// The key of the directory the agent works in, which is what the Core sends.
     workspace: String,
+    /// The key the plugin's rows carry.
+    written_in: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Move {
+    /// The agent works where the plugin worked.
+    None,
+    /// In another directory, and no file says so.
+    Unrecorded,
+    /// In another directory, with the old key as its fixed one.
+    Fixed,
+}
+
+fn write_keys(base: &Path, agent: &str, key: &str) {
+    crate::store::state_file::StateFile::store(
+        &base.join("control/workspace-keys.json"),
+        &json!({"schemaVersion":1, "agents":[{"agentId":agent, "workspaceKey":key,
+            "source":"import", "recordedAt":NOW}]}),
+    )
+    .unwrap();
 }
 
 fn identity_of(directory: &Path) -> String {
     format!("workspace-dir:v1:{}", directory.display())
 }
 
-/// The installation behind a Harness whose agent works in `<root>/workspace`. With `moved`, the
+/// The installation behind a Harness whose agent works in `<root>/workspace`. After a move, the
 /// plugin had written its cards in another directory.
-fn installation(moved: bool) -> Moved {
+fn installation(moved: Move) -> Moved {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let root = scratch.path().to_owned();
     let host = Arc::new(FakeHost::new(
         root.join("state"),
         serde_json::from_value(json!({
             "baseDbPath":root.join("memory/lancedb-namespaced"),
-            "neo":{"enabled":true}, "dailyConsolidation":{"enabled":true}
+            "neo":{"enabled":true}, "dailyConsolidation":{"enabled":true},
+            "duplicateThreshold":1.01
         }))
         .unwrap(),
     ));
@@ -86,10 +110,10 @@ fn installation(moved: bool) -> Moved {
     let space = engine.embedding().identities().remove(0).space.unwrap();
     let (identity, identity_json, identity_id) = canonical_identity(&space).unwrap();
     let workspace = identity_of(&directory);
-    let written_in = if moved {
-        identity_of(&root.join("plugin/workspace"))
-    } else {
+    let written_in = if moved == Move::None {
         workspace.clone()
+    } else {
+        identity_of(&root.join("plugin/workspace"))
     };
     let person = linked();
     let fixture = plugin_7293::build(
@@ -102,12 +126,16 @@ fn installation(moved: bool) -> Moved {
             user_principal: &person,
         },
     );
+    if moved == Move::Fixed {
+        write_keys(&fixture.base, AGENT, &written_in);
+    }
     Moved {
         _scratch: scratch,
         host,
         engine,
         fixture,
         workspace,
+        written_in,
     }
 }
 
@@ -160,15 +188,16 @@ impl Moved {
         .is_ok()
     }
 
-    /// Put a copy of card `from` into the agent's table that names the agent, `person` and this
-    /// workspace.
+    /// Put a copy of card `from` into the agent's table that names the agent, `person` and the
+    /// workspace of its requests.
     fn add_control(&self, from: u32, person: Person) {
         let mut row = self.row(from);
         row.id = card_id(CONTROL);
         row.agent_id = AGENT.into();
         row.owner_user_id = person.principal();
-        row.workspace_id = self.workspace.clone();
-        row.workspace_key = self.workspace.clone();
+        let key = self.context(person).workspace_key;
+        row.workspace_id = key.clone();
+        row.workspace_key = key;
         let space = self
             .engine
             .embedding()
@@ -245,7 +274,7 @@ fn readable(installation: &Moved) -> Vec<(&'static str, bool, bool, bool)> {
 #[test]
 fn what_is_readable_without_a_move() {
     assert_eq!(
-        readable(&installation(false)),
+        readable(&installation(Move::None)),
         [
             ("captured automatically", true, true, true),
             ("saved with the tool", true, true, true),
@@ -259,11 +288,21 @@ fn what_is_readable_without_a_move() {
     );
 }
 
-/// KNOWN-GAP Z1, Z3: the move takes the workspace share away.
+/// The old key as the fixed one gives back what a move takes away, and nothing beyond it.
 #[test]
-fn what_is_readable_after_a_move() {
+fn with_the_old_key_a_move_takes_nothing_away() {
     assert_eq!(
-        readable(&installation(true)),
+        readable(&installation(Move::Fixed)),
+        readable(&installation(Move::None))
+    );
+}
+
+/// KNOWN-GAP Z3: nothing writes the entry yet, and without it the move takes the workspace share
+/// away.
+#[test]
+fn what_is_readable_after_a_move_nobody_recorded() {
+    assert_eq!(
+        readable(&installation(Move::Unrecorded)),
         [
             ("captured automatically", true, true, true),
             ("saved with the tool", true, true, true),
@@ -280,7 +319,7 @@ fn what_is_readable_after_a_move() {
 /// KNOWN-GAP Z5: no row the plugin wrote is maintained, moved or not, for either person.
 #[test]
 fn background_jobs_maintain_no_plugin_row() {
-    for moved in [false, true] {
+    for moved in [Move::None, Move::Unrecorded, Move::Fixed] {
         for person in [Person::Harness, Person::Linked] {
             let installation = installation(moved);
             installation.add_control(plugin_7293::TOOL_SAVED, person);
@@ -289,7 +328,7 @@ fn background_jobs_maintain_no_plugin_row() {
             assert_eq!(
                 installation.maintained(person, &numbers),
                 [CONTROL],
-                "moved={moved} linked={}",
+                "{moved:?} linked={}",
                 person == Person::Linked
             );
         }
@@ -322,12 +361,12 @@ impl Moved {
 /// (`jobs/reminder_dispatch.rs`, `filter`).
 #[test]
 fn the_plugins_reminder_never_falls_due() {
-    for moved in [false, true] {
+    for moved in [Move::None, Move::Unrecorded, Move::Fixed] {
         for person in [Person::Harness, Person::Linked] {
             let installation = installation(moved);
             // Forty days on: the fixture's reminder time has passed.
             installation.host.set_now_ms(NOW + 40 * 86_400_000);
-            assert_eq!(installation.due_reminders(person), "", "moved={moved}");
+            assert_eq!(installation.due_reminders(person), "", "{moved:?}");
             // Control: the same card with agent, person and this workspace falls due.
             installation.add_control(plugin_7293::REMINDER, person);
             let due = installation.due_reminders(person);
@@ -336,47 +375,143 @@ fn the_plugins_reminder_never_falls_due() {
     }
 }
 
-/// KNOWN-GAP Z1, Z2: the switch that turns capture off for a workspace is filed under the workspace
-/// key, and no entry means enabled. A new directory is a new key, so capture runs again.
+/// The switch that turns capture off for a workspace is filed under the workspace key, and no
+/// entry means enabled. The engine wrote the key down when the agent first spoke, so the switch
+/// holds in a new directory. KNOWN-GAP Z3: after an import nobody has written it down, and
+/// capture runs again.
 #[test]
-fn a_disabled_capture_comes_back_with_a_new_directory() {
-    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let root = scratch.path();
-    let base = root.join("db");
-    let host = Arc::new(FakeHost::new(
-        root.join("state"),
-        serde_json::from_value(json!({"baseDbPath":base, "neo":{"enabled":false},
-            "namespaces":{"activeWriteNamespace":"current"}}))
-        .unwrap(),
-    ));
-    host.set_now_ms(NOW);
-    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
-    let capture = |directory: &Path, run: &str| {
-        fs::create_dir_all(directory).unwrap();
-        host.set_workspace(&AGENT.parse().unwrap(), directory.to_owned());
-        let turn = serde_json::from_value(json!({"agentId":AGENT,
-            "principal":{"agentId":AGENT, "workspace":identity_of(directory), "channel":"cli",
-                "accountId":"fixture", "chat":{"id":"fixture","kind":"direct"}, "trust":"inferred"},
-            "agent":{"origin":"user","background":false}, "sessionKey":"fixture-session",
-            "runId":run, "incognito":false,
-            "messages":[{"role":"user","content":
-                "Please remember that the fixture test project always uses green labels."}]}))
+fn a_disabled_capture_stays_off_in_a_new_directory() {
+    for (known, stored) in [(true, 0), (false, 1)] {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = scratch.path();
+        let base = root.join("db");
+        let host = Arc::new(FakeHost::new(
+            root.join("state"),
+            serde_json::from_value(json!({"baseDbPath":base, "neo":{"enabled":false},
+                "namespaces":{"activeWriteNamespace":"current"}}))
+            .unwrap(),
+        ));
+        host.set_now_ms(NOW);
+        let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        let keys = engine.keys.as_ref().unwrap();
+        let capture = |directory: &Path, run: &str| {
+            fs::create_dir_all(directory).unwrap();
+            host.set_workspace(&AGENT.parse().unwrap(), directory.to_owned());
+            let turn = serde_json::from_value(json!({"agentId":AGENT,
+                "principal":{"agentId":AGENT, "workspace":identity_of(directory), "channel":"cli",
+                    "accountId":"fixture", "chat":{"id":"fixture","kind":"direct"},
+                    "trust":"inferred"},
+                "agent":{"origin":"user","background":false}, "sessionKey":"fixture-session",
+                "runId":run, "incognito":false,
+                "messages":[{"role":"user","content":
+                    "Please remember that the fixture test project always uses green labels."}]}))
+            .unwrap();
+            let handle = engine
+                .capture(turn, serde_json::from_value(json!({})).unwrap())
+                .unwrap();
+            let result = handle.done.recv_timeout(Duration::from_secs(60)).unwrap();
+            serde_json::to_value(result).unwrap()["stored"].clone()
+        };
+        let old = root.join("old-workspace");
+        crate::ops::workspace_policy::PolicyStore::new(&base)
+            .unwrap()
+            .set(
+                &json!({"agentId":AGENT, "workspaceIdentity":identity_of(&old),
+                    "expectedRevision":0, "enabled":false, "actorId":"system"}),
+                10_000,
+            )
+            .unwrap();
+        keys.hold(!known);
+        assert_eq!(capture(&old, "run-before"), 0);
+        if known {
+            assert!(keys.settled(Duration::from_secs(60)));
+        }
+        assert_eq!(capture(&root.join("new-workspace"), "run-after"), stored);
+        keys.hold(false);
+        assert!(keys.settled(Duration::from_secs(60)));
+        // The switch names the old key, so the new directory is not taken for the right one.
+        let expected: &[&str] = if known { &[] } else { &["earlier-key-found"] };
+        assert_eq!(keys.reports(), expected);
+    }
+}
+
+/// The read lock on plugin tables stands. A fixed key makes the plugin's shared folder reachable
+/// again, and with it an agent whose own table is the engine's loses every read until the lock
+/// is lifted; without the entry it does not see the folder and is served. Capture goes on.
+#[test]
+fn the_reopened_share_of_a_plugin_locks_the_reads_of_an_agent_with_a_clean_table() {
+    const CLEAN: &str = "agent-clean";
+    let installation = installation(Move::Unrecorded);
+    // The file is written by hand here.
+    installation.engine.keys.as_ref().unwrap().hold(true);
+    let directory = installation._scratch.path().join("clean-workspace");
+    fs::create_dir_all(&directory).unwrap();
+    installation
+        .host
+        .set_workspace(&CLEAN.parse().unwrap(), directory.clone());
+    let mut principal = installation.principal(Person::Harness);
+    principal["agentId"] = json!(CLEAN);
+    principal["workspace"] = json!(identity_of(&directory));
+    let origin = json!({"origin":"user","background":false});
+    let capture = |run: &str, text: &str| {
+        let turn = serde_json::from_value(json!({"agentId":CLEAN, "principal":principal,
+            "agent":origin, "sessionKey":"fixture-session", "runId":run, "incognito":false,
+            "messages":[{"role":"user","content":text}]}))
         .unwrap();
-        let handle = engine
+        let handle = installation
+            .engine
             .capture(turn, serde_json::from_value(json!({})).unwrap())
             .unwrap();
         let result = handle.done.recv_timeout(Duration::from_secs(60)).unwrap();
-        serde_json::to_value(result).unwrap()["stored"].clone()
+        serde_json::to_value(result).unwrap()
     };
-    let old = root.join("old-workspace");
-    crate::ops::workspace_policy::PolicyStore::new(&base)
-        .unwrap()
-        .set(
-            &json!({"agentId":AGENT, "workspaceIdentity":identity_of(&old),
-                "expectedRevision":0, "enabled":false, "actorId":"system"}),
-            10_000,
+    let read = || {
+        [
+            (
+                "engine.recall",
+                json!({"query":{"query":"Which labels does the test project use?",
+                "principal":principal, "agent":origin}, "options":{"reranker":"off"}}),
+            ),
+            (
+                "engine.memory.list",
+                json!({"p":principal, "a":origin, "q":{"since":0}}),
+            ),
+        ]
+        .map(|(method, params)| {
+            methods::dispatch(&installation.engine, method, &params, &Cancel::never())
+                .map(drop)
+                .map_err(|error| error.reason)
+        })
+    };
+    let first = capture(
+        "run-1",
+        "Please remember that the fixture test project always uses green labels.",
+    );
+    assert_eq!(first["stored"], 1, "{first}");
+    assert_eq!(read(), [Ok(()), Ok(())]);
+
+    write_keys(&installation.fixture.base, CLEAN, &installation.written_in);
+    let locked = Err("native-recall-origin-unverified");
+    assert_eq!(read(), [locked, locked]);
+    let second = capture(
+        "run-2",
+        "Please remember that the harbour inventory is counted every second Friday.",
+    );
+    assert_eq!(second["stored"], 1, "{second}");
+
+    // What waits behind the lock: the share, with the two cards of its own beside it.
+    without_read_lock(|| assert_eq!(read(), [Ok(()), Ok(())]));
+    let share = json!({"p":principal, "a":origin, "id":card_id(plugin_7293::WORKSPACE_SHARED)});
+    let show = || {
+        methods::dispatch(
+            &installation.engine,
+            "engine.memory.show",
+            &share,
+            &Cancel::never(),
         )
-        .unwrap();
-    assert_eq!(capture(&old, "run-before"), 0);
-    assert_eq!(capture(&root.join("new-workspace"), "run-after"), 1);
+        .is_ok()
+    };
+    assert!(without_read_lock(show));
+    assert!(!show());
 }

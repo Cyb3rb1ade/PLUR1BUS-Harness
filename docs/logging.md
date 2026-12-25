@@ -230,6 +230,9 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `recall`: `imported-verdicts-unreadable` (imported cards stay in their chat),
     `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`,
     `patterns-not-checked` (the cards of a pattern could not be judged; that recall shows no pattern).
+  - `memory`: `export-incomplete` (an agent export would miss cards that the origin check withholds, and
+    the Core refuses it); `break-glass-incomplete` (the same for a list read by break-glass, which says
+    that it is truncated).
   - `reminders`: `status-write-failed`; `no-person` (the request proves no person, so no reminder was
     made; what was said is kept as a card); `not-noted-as-shown` (a reminder that was shown can come up
     again).

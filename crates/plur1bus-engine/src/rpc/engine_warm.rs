@@ -51,13 +51,20 @@ pub(super) fn run(
         return result(&control, Value::Null, false);
     }
 
-    let Ok(admitted) = engine.operations.enter(&query.principal, &query.agent) else {
-        control.checkpoint(false);
-        return result(
-            &control,
-            json!({"reason":"invalid-query","capability":"recall"}),
-            false,
-        );
+    let admitted = match engine.operations.enter(&query.principal, &query.agent) {
+        Ok(admitted) => admitted,
+        // An operator has to act; an empty answer would hide that (Z1).
+        Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
+            return Err(error);
+        }
+        Err(_) => {
+            control.checkpoint(false);
+            return result(
+                &control,
+                json!({"reason":"invalid-query","capability":"recall"}),
+                false,
+            );
+        }
     };
     control.timer.record("entry", control.timer.elapsed_ms());
     super::engine_recall::await_drains(&raw, base, &admitted.context, &mut control);
@@ -143,11 +150,7 @@ pub(super) fn automatic_allowed(base: &Path, context: &RequestContext) -> bool {
         .and_then(|store| store.switching())
         .is_ok_and(|switching| {
             PolicyStore::new(base).is_ok_and(|policy| {
-                policy.automatic(
-                    &json!({"agentId":context.agent_id,"workspaceIdentity":context.workspace_key}),
-                    switching,
-                )["allowed"]
-                    == true
+                policy.automatic(&context.policy_identity(), switching)["allowed"] == true
             })
         })
 }

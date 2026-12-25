@@ -14,6 +14,11 @@ pub trait HostServices: Send + Sync {
     fn state_dir(&self) -> &Path;
     /// Read the current engine configuration without changing host configuration.
     fn config(&self) -> EngineConfig;
+    /// The configured base directory of the stores. Every request asks for it, so a host that
+    /// can name it without building the whole configuration does.
+    fn store_base(&self) -> Option<PathBuf> {
+        configured_base(&self.config())
+    }
     /// Resolve an agent's workspace, or None when no workspace exists.
     fn workspace_dir(&self, agent: &AgentId) -> Result<Option<PathBuf>, HostError>;
     /// Return the optional host LLM provider.
@@ -30,6 +35,15 @@ pub trait HostServices: Send + Sync {
     fn platform(&self) -> &PlatformCapabilities;
     /// Return the journal backlog, or None when the host reports no journal.
     fn journal_backlog(&self) -> Option<JournalBacklog>;
+}
+
+/// `baseDbPath`, when it is set.
+pub(crate) fn configured_base(config: &EngineConfig) -> Option<PathBuf> {
+    config
+        .base_db_path
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Optional host LLM completion callback; cancellation is checked at each boundary.

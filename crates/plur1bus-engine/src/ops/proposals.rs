@@ -17,7 +17,7 @@ use crate::{
     recall::{
         acl,
         lifecycle::is_recall_entry_live,
-        origin::{OriginFilter, Surface},
+        origin::{CardOrigin, OriginFilter, Surface},
     },
     text::js::js_trim,
 };
@@ -69,12 +69,32 @@ impl Proposals {
             self.writer.context.host().emit("memory.proposal", payload)
         }));
     }
+    /// Whether a proposal may be known here (RS2-7f): it was made in this chat, which its new text and
+    /// its note come from, and its card may be read here, which its old text is from. One that names no
+    /// chat may come from a group and is held back. Everything is shown where the check is not applied.
+    fn shown(
+        origin: Option<&OriginFilter>,
+        proposal: &Proposal,
+        ctx: &RequestContext,
+    ) -> Result<bool, EngineError> {
+        let Some(origin) = origin else {
+            return Ok(true);
+        };
+        Ok(origin.same_chat(&proposal.chat())
+            && origin
+                .keeps_all(&[proposal.text("sharedId")], ctx)
+                .map_err(|_| storage())?)
+    }
     fn pending(&self, id: &str, ctx: &RequestContext) -> Result<Proposal, EngineError> {
+        let change = self.writer.change_check(ctx)?;
         let proposal = self
             .store()?
             .get(ctx, id)?
             .filter(|p| p.reachable(ctx))
             .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
+        if !Self::shown(change.as_ref(), &proposal, ctx)? {
+            return Err(error(MemoryOpErrorCode::NotFound));
+        }
         if proposal.text("status") != "pending" {
             return Err(error(MemoryOpErrorCode::Conflict));
         }
@@ -169,11 +189,15 @@ impl Proposals {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
         let store = self.store()?;
-        if store.pending(&share.source_agent_id, id, ctx.agent_id.as_str())? {
+        // One that is held back does not stand in the way of a new one.
+        let change = self.writer.change_check(ctx)?;
+        let shown = |p: &Proposal| Self::shown(change.as_ref(), p, ctx);
+        if store.pending(&share.source_agent_id, id, ctx.agent_id.as_str(), &shown)? {
             return Err(error(MemoryOpErrorCode::Conflict));
         }
+        let chat = CardOrigin::of(ctx);
         let proposal = Proposal::new(
-            &json!({"id":uuid::Uuid::new_v4().to_string(),"sharedId":id,"sourceId":share.source_memory_id,"target":card.row.scope,"sharerAgentId":share.source_agent_id,"proposerAgentId":ctx.agent_id,"oldText":card.row.text,"newText":text,"note":options.note,"createdAt":now,"status":"pending","resolvedAt":null,"resultId":null,"resolutionNote":null,"poolKey":pool}),
+            &json!({"id":uuid::Uuid::new_v4().to_string(),"sharedId":id,"sourceId":share.source_memory_id,"target":card.row.scope,"sharerAgentId":share.source_agent_id,"proposerAgentId":ctx.agent_id,"oldText":card.row.text,"newText":text,"note":options.note,"createdAt":now,"status":"pending","resolvedAt":null,"resultId":null,"resolutionNote":null,"poolKey":pool,"chatKey":chat.session_key(),"chatOrigin":chat.word()}),
         )?;
         self.writer.context.assert_open()?;
         store.save(&proposal)?;
@@ -306,10 +330,14 @@ impl MemoryProposalsOps for Proposals {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
         let status = query.status.map(|s| s.to_string());
+        let ctx = &operation.context;
+        let change = self.writer.change_check(ctx)?;
+        let shown = |p: &Proposal| Self::shown(change.as_ref(), p, ctx);
         serde_json::from_value(self.store()?.list(
-            &operation.context,
+            ctx,
             status.as_deref(),
             limit as usize,
+            &shown,
         )?)
         .map_err(|_| storage())
     }

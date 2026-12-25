@@ -107,6 +107,11 @@ fn new_commands_pass_all_parameters_and_preserve_raw_json_results() {
         let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(doc["schema"], schema);
         assert_eq!(doc["future"]["retained"], true);
+        if schema == "agent.create/1" {
+            // This core closes the connection after one request, so the agent cannot be opened.
+            assert_eq!(doc["created"], true, "{doc}");
+            assert_eq!(doc["opened"], false, "{doc}");
+        }
     }
     let requests = server.join().unwrap();
     assert_eq!(requests[0]["method"], "agent.create");
@@ -191,15 +196,20 @@ fn live_supervisor_cli_roundtrip_preserves_signed_manifest_and_rights() {
         call(&["agent", "validate", payload.to_str().unwrap()])["valid"],
         true
     );
+    let created = call(&[
+        "agent",
+        "create",
+        "cli-agent",
+        "--config",
+        settings.to_str().unwrap(),
+    ]);
+    assert_eq!(created["agentId"], "cli-agent");
+    assert_eq!(created["created"], true, "{created}");
+    assert_eq!(created["opened"], true, "{created}");
     assert_eq!(
-        call(&[
-            "agent",
-            "create",
-            "cli-agent",
-            "--config",
-            settings.to_str().unwrap()
-        ])["agentId"],
-        "cli-agent"
+        call(&["agent", "status", "cli-agent"])["open"],
+        true,
+        "`opened` says what the core says"
     );
     let rights = call(&["agent", "rights", "get", "cli-agent"]);
     assert!(rights["rights"]

@@ -164,13 +164,13 @@ The store import copies the tables unchanged (§2.3). It does not read, link, tr
 
 "Allows" is the access rule alone. The Rust engine today refuses recall, listing and show on every table with plugin columns from 7.21.2 on (`native-recall-origin-unverified`), before that rule is asked; once that lock is lifted, the chat-origin and confidentiality check applies on top. What the Node engine serves from an imported 7.29.3 table has not been measured. Measured in `crates/plur1bus-engine/src/rpc/engine_moved_workspace_tests.rs` on synthetic data; the job column with the decay of `consolidate-daily`. A shared pool lies in a folder named by the hash of its key, so after the move the old workspace pool is not opened at all.
 
-**Capture switched off.** The switch is filed under the workspace key, and a missing entry means enabled. After an import it is therefore on again, and so it is after any later change of the workspace directory.
+**Capture switched off.** The switch is filed under the workspace key, and a missing entry means enabled. After an import it is therefore on again. A later change of the workspace directory does not turn it on: the Rust engine has written the key down by then.
 
 **Identity links.** `plur1bus identity link` joins a channel identity to a person; recall then asks for the person's `user:v2:` and the linked `user:v1:`. `import backfill` (§10.6) rewrites `user:v1:` to `user:v2:` on active `scope = user` cards in an agent's table. It does not reach the person's shared pool or reminders.
 
 **`MEMORY.md` and `USER.md` cards.** `USER.md` content is imported only with a user binding; without one it is reported and not imported.
 
-There is no mapping of old workspace keys to harness agents, no step that asks who a channel identity is, and nothing that maintains rows which name no person or workspace.
+The Rust engine lets an agent keep an old workspace key if `control/workspace-keys.json` names one (`docs/engine-stores.md`, "Fixed workspace keys"). The import does not write that file, so the table above holds after every import. If imported rows name an earlier workspace, the engine does not write down the new one either and reports `earlier-key-found`. There is no step that asks who a channel identity is, and nothing that maintains rows which name no person or workspace.
 
 ### 2.5 `agentId` preservation
 

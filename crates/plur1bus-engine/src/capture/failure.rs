@@ -22,13 +22,16 @@ pub enum FailureClass {
 }
 
 /// `NotAvailable` reasons that describe a temporary state rather than a refusal.
-const TRANSIENT_REASONS: [&str; 6] = [
+const TRANSIENT_REASONS: [&str; 8] = [
     "closed",
     "engine-closed",
     "workspace-maintenance",
     "startup-recovery-incomplete",
     "startup-recovery-deadline",
     "capture-drain-incomplete",
+    // The key file waits for its operator (Z1).
+    crate::context::workspace_keys::UNUSABLE,
+    crate::context::workspace_keys::CONFLICT,
 ];
 
 /// Named terminal `NotAvailable` reasons recorded as themselves.
@@ -254,6 +257,8 @@ mod tests {
             (not_available("closed"), Transient),
             (not_available("engine-closed"), Transient),
             (not_available("workspace-maintenance"), Transient),
+            (not_available("workspace-keys-unusable"), Transient),
+            (not_available("workspace-key-conflict"), Transient),
             (not_available("startup-recovery-incomplete"), Transient),
             (not_available("startup-recovery-deadline"), Transient),
             (not_available("capture-drain-incomplete"), Transient),

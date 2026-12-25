@@ -188,7 +188,11 @@ fn feed_options(e: &Env, with_core: bool, with_tools: bool) -> Feed {
 }
 
 fn cmd(e: &Env, f: Option<&Feed>, args: &[&str]) -> Command {
-    let mut c = Command::new(assert_cmd::cargo::cargo_bin("plur1bus"));
+    cmd_of(&assert_cmd::cargo::cargo_bin("plur1bus"), e, f, args)
+}
+
+fn cmd_of(program: &Path, e: &Env, f: Option<&Feed>, args: &[&str]) -> Command {
+    let mut c = Command::new(program);
     c.arg("--json")
         .arg("--home")
         .arg(&e.home)
@@ -323,6 +327,55 @@ fn a_failing_health_gate_rolls_back_byte_identically_and_says_why() {
         b"old core"
     );
     no_service_manager_was_used(&e);
+}
+
+/// The updater is the installed program, so after the swap the program on that path is the new one. One that cannot
+/// even run `daemon stop` must not keep the previous version from coming back.
+#[cfg(unix)]
+#[test]
+fn a_new_program_that_only_fails_is_rolled_back_when_nothing_runs() {
+    let e = env();
+    let f = feed(&e, true);
+    let installed = fs::read(assert_cmd::cargo::cargo_bin("plur1bus")).unwrap();
+    fs::copy(assert_cmd::cargo::cargo_bin("plur1bus"), &e.target).unwrap();
+    let manifest_file = e.home.join("manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_file).unwrap()).unwrap();
+    manifest["binary"]["sha256"] = json!(sha(&installed));
+    fs::write(
+        &manifest_file,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    // The release's program: it exits with an error whatever it is asked.
+    let broken = b"#!/bin/sh\nexit 1\n";
+    fs::write(&f.binary, broken).unwrap();
+    let mut doc: Value = serde_json::from_slice(&fs::read(&f.path).unwrap()).unwrap();
+    doc["native"]["binary"][HOST]["sha256"] = json!(sha(broken));
+    let f = resign(f, &doc);
+    let before = snapshot_of(&e);
+    let (code, doc) = run(&mut cmd_of(&e.target, &e, Some(&f), &["update", "--yes"]));
+    assert_eq!(code, 1, "{doc}");
+    assert_eq!(doc["outcome"], "rolled-back", "{doc}");
+    assert_eq!(snapshot_of(&e), before);
+}
+
+/// Writes `doc` as the feed again, signed with a new key.
+#[cfg(unix)]
+fn resign(mut f: Feed, doc: &Value) -> Feed {
+    let bytes = serde_json::to_vec(doc).unwrap();
+    fs::write(&f.path, &bytes).unwrap();
+    let kp = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let sig = minisign::sign(
+        Some(&kp.pk),
+        &kp.sk,
+        &bytes[..],
+        Some("update test"),
+        Some("TEST ONLY"),
+    )
+    .unwrap();
+    fs::write(f.path.with_extension("json.minisig"), sig.into_string()).unwrap();
+    f.pubkey = kp.pk.to_base64();
+    f
 }
 
 #[test]

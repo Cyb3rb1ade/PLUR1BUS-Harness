@@ -123,6 +123,10 @@ impl HostServices for FakeHost {
         lock(&self.config).clone()
     }
 
+    fn store_base(&self) -> Option<PathBuf> {
+        super::configured_base(&lock(&self.config))
+    }
+
     fn workspace_dir(&self, agent: &AgentId) -> Result<Option<PathBuf>, HostError> {
         Ok(lock(&self.workspaces).get::<str>(agent).cloned())
     }

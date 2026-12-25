@@ -394,10 +394,17 @@ pub(super) fn run(
         return Ok(result);
     }
     // An admission failure is the pin's `Engine.recall` catch: invalid-query, no events.
-    let Ok(admitted) = engine.operations.enter(&query.principal, &query.agent) else {
-        control.checkpoint(false);
-        let degraded = json!({"reason":"invalid-query","capability":"recall"});
-        return engine_warm::result(&control, degraded, missing_reranker);
+    let admitted = match engine.operations.enter(&query.principal, &query.agent) {
+        Ok(admitted) => admitted,
+        // An operator has to act; an empty answer would hide that (Z1).
+        Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
+            return Err(error);
+        }
+        Err(_) => {
+            control.checkpoint(false);
+            let degraded = json!({"reason":"invalid-query","capability":"recall"});
+            return engine_warm::result(&control, degraded, missing_reranker);
+        }
     };
     control.timer.record("entry", control.timer.elapsed_ms());
     let drain_wait = await_drains(&raw, base, &admitted.context, &mut control);
