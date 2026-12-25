@@ -47,12 +47,18 @@ impl Imported {
         self.call(Action::Check, None, false).unwrap().value
     }
 
+    /// Neither the directory of this test nor that of the plugin is in `text`.
+    fn hides_paths(&self, text: &str) {
+        let scratch = self.home.parent().unwrap().file_name().unwrap();
+        let plain = with_plain_paths(text);
+        for path in [scratch.to_str().unwrap(), "plugin/workspace"] {
+            assert!(!plain.contains(path), "{text}");
+        }
+    }
+
     fn refusal(&self, from: Option<Believe>) -> Failure {
         let refused = self.call(repair(from), None, false).unwrap_err();
-        let home = self.home.display().to_string();
-        for path in [home.as_str(), "plugin/workspace"] {
-            assert!(!refused.message.contains(path), "{}", refused.message);
-        }
+        self.hides_paths(&refused.message);
         refused
     }
 }
@@ -83,7 +89,8 @@ fn a_lost_file_is_built_from_the_notes() {
     );
     let shares = format!("{ALPHA} shares the workspace with {BETA}");
     assert!(plan.human.contains(&shares), "{}", plan.human);
-    assert!(!plan.human.contains("plugin/workspace"), "{}", plan.human);
+    home.hides_paths(&plan.human);
+    home.hides_paths(&plan.value.to_string());
 
     let done = home.apply(|| repair(None)).unwrap();
     assert_eq!(done.value["applied"], true);
@@ -351,7 +358,7 @@ fn the_check_says_what_is_wrong_now() {
         state["moved"],
         json!([{"agentId":ALPHA, "captureOnWithNode":false}])
     );
-    assert!(!state.to_string().contains("plugin"), "{state}");
+    home.hides_paths(&state.to_string());
     // A backup from before brings the finding back, but not the state.
     note(ALPHA, findings::EARLIER_KEY);
     note(BETA, findings::UNDER_DIRECTORY);
