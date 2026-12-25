@@ -1,6 +1,6 @@
 //! Capture, recovery and reads with `control/workspace-keys.json` (Z1): what a file that cannot
 //! be used holds back and what comes back with its repair, and what a move with a fixed key does
-//! to the state that also hangs on the real directory.
+//! to the state beside the cards.
 #![allow(clippy::panic, reason = "isolated fixture errors are fatal")]
 
 use super::*;
@@ -524,9 +524,8 @@ fn listing(directory: &Path, prefix: &str) -> Vec<(String, Vec<u8>)> {
     found
 }
 
-/// Mood also hangs on the real directory and begins anew after a move. The journals and the
-/// session state go on where they were: the same turn adds nothing, and a new one adds what it
-/// adds to an agent that stayed.
+/// The journals, the session state and the mood go on where they were: the same turn adds nothing, and
+/// a new one adds what it adds to an agent that stayed.
 #[test]
 fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
     let run = |moves: bool| {
@@ -572,7 +571,13 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
         assert_eq!(first_state.len(), 1);
 
         let host = if moves {
-            move_agent(&root)
+            let host = move_agent(&root);
+            // What lies in the directory comes along.
+            let display = listing(&old, ".current-mood");
+            for (name, bytes) in mood.iter().chain(&display) {
+                fs::write(root.join("workspace-new").join(name), bytes).unwrap();
+            }
+            host
         } else {
             neo_host(&root)
         };
@@ -612,10 +617,27 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
 
         if moves {
             assert_eq!(listing(&old, ".emotional-state"), mood, "left as it was");
-            let new = listing(&root.join("workspace-new"), ".emotional-state");
-            assert_eq!(new.len(), 1);
-            assert_ne!(new[0].0, mood[0].0);
         }
+        let now = if moves {
+            "workspace-new"
+        } else {
+            "workspace-agent"
+        };
+        let felt: Vec<_> = listing(&root.join(now), ".emotional-state")
+            .into_iter()
+            .map(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).unwrap()["state"].clone())
+            .max_by(|a, b| {
+                let joy = |state: &Value| state["current"]["joy"].as_f64().unwrap();
+                joy(a).total_cmp(&joy(b))
+            })
+            .into_iter()
+            .collect();
+        let first: Value = serde_json::from_slice(&mood[0].1).unwrap();
+        assert_ne!(
+            felt,
+            [first["state"].clone()],
+            "the second recall adds to the first"
+        );
 
         // Another agent, the same person: none of it.
         let mut request = json!({"a":{"origin":"user","background":false}, "q":{"since":0}});
@@ -627,7 +649,7 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
             methods::dispatch(&engine, "engine.memory.list", &request, &Cancel::never()).unwrap();
         assert_eq!(list["items"], json!([]), "{list}");
         assert!(listing(&root.join("workspace-other"), ".emotional-state").is_empty());
-        (sizes, rows(&root, "agent").len(), ids.len())
+        (sizes, rows(&root, "agent").len(), ids.len(), felt)
     };
     assert_eq!(run(true), run(false));
 }

@@ -192,6 +192,10 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **An agent keeps its mood when its directory moves (Rust engine).** With a fixed workspace key the mood file no longer
+  names the directory. The one from before is taken over once and stays where it is (`docs/engine-stores.md`, "Mood goes
+  with the directory").
+
 - **A morning or evening review with only some settings no longer stops the memory (Rust engine).** With, for example, only
   `engine.morningReview.cron` set, the engine started and then refused every new card with `invalid-input`.
 
