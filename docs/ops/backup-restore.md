@@ -19,7 +19,9 @@ Ohne `--out` schreibt `backup create` das Archiv nach
 sich ein anderer, noch nicht vorhandener Zielpfad wählen.
 
 Das Archiv enthält den Memory-Store und SQLite-Datenbanken (durch den Core konsistent kopiert) sowie Konfiguration,
-Agents, Skills, Module, Extensions, Katalog, Capture-Journal und Systemjob-Ledger. Der Secret-Store wird nie gelesen:
+Agents, Skills, Module, Extensions, Katalog, Capture-Journal, Systemjob-Ledger, die privaten Traumtagebücher
+(`state/dream-diaries`, nur die `DREAMS.md`) und das Verzeichnis dessen, was vergessen wurde (`state/_tombstones`, siehe
+[unten](#vergessene-erinnerungen-nach-einem-restore)). Der Secret-Store wird nie gelesen:
 Laufzeittokens (`run/`), API-Schlüssel im Schlüsselbund und die verschlüsselte Fallback-Datei sind nicht enthalten.
 Secret-Referenzen in `config.json` bleiben unverändert: Namen im Secret-Store, Umgebungs- oder Dateireferenzen und die
 vom gepinnten Engine-Vertrag unterstützten strukturierten Referenzen sind keine Secret-Werte. Sie werden beim Restore
@@ -64,6 +66,12 @@ Backups. Ist `config.json` kein gültiges JSON oder enthält es wiederholte Obje
 Dateirechte: Das Manifest hält die Rechte der Quelldateien fest (ein ausführbares Skill-Skript bleibt für den Besitzer
 ausführbar). Beim Restore bleiben nur die Rechte des Besitzers erhalten, nichts wird breiter; `<home>/backups/` und
 `pre-restore-<id>/` sind `0700`.
+
+### Archivformat
+
+Seit den Traumtagebüchern und dem Verzeichnis des Vergessenen ist das Format `plur1bus.backup/2`. Archive im Format 1
+lassen sich weiter prüfen und einspielen. Eine ältere CLI lehnt Archive im Format 2 mit `unsupported-format` ab
+(„archive format 2 is not supported (this binary reads 1)“), bevor sie etwas ändert: Aktualisiere sie zuerst.
 
 ## Backup erstellen und prüfen
 
@@ -183,9 +191,38 @@ den aktuellen Cache nicht; nach erfolgreichem Austausch liegt der bisherige Cach
 
 ### Vergessene Erinnerungen nach einem Restore
 
-Die Tombstone-Registry (`<home>/state/_tombstones`, Geschwister des Stores) ist bewusst nicht Teil eines Backups und wird
-von `restore` weder ersetzt noch verschoben: Was nach dem Backup vergessen wurde, bleibt dort als committed Tombstone
-vermerkt. Die wiederhergestellten Store-Zeilen sind aber der Stand des Backups, eine danach vergessene Erinnerung ist in
+Die Tombstone-Registry (`<home>/state/_tombstones/<agent>.jsonl`, Geschwister des Stores) hält fest, was vergessen wurde.
+Ein Archiv im Format 2 enthält sie immer, auch wenn sie leer ist. `restore` ersetzt sie nie, sondern **ergänzt** die
+vorhandene (im Plan `merge`): So kommt auf einem neuen Rechner nichts Vergessenes zurück, und was nach dem Backup
+vergessen wurde, bleibt ebenfalls vermerkt. Das gilt auch für Registries, die eine frühere Konfiguration im Store selbst
+hinterlassen hat.
+
+* **Zeilen:** Die vorhandenen Zeilen bleiben Byte für Byte und in ihrer Reihenfolge, fehlende kommen dahinter. Dasselbe
+  Archiv noch einmal einzuspielen, fügt nichts hinzu.
+* **Verschiedener Stand derselben Löschung:** Im Zweifel bleibt es vergessen. `committed` gilt immer; `failed` aus dem
+  Archiv ändert an einer hier bekannten Löschung nichts. Ist ein Versuch im Archiv noch offen und hier gescheitert, ist
+  er wieder offen, weil die Karte aus dem Archiv kommt; die Engine klärt ihn beim Start. Haben beide Seiten verschiedene
+  Nachrichten oder Träume dazu gefunden, nennt eine letzte Zeile alle.
+* **Reihenfolge:** `create` kopiert die Registry als Letztes, `restore` ergänzt sie vor dem ersten Austausch. Bei einem
+  Abbruch ist höchstens zu viel verborgen, nie zu wenig. Ein zurückgerollter Restore nimmt die Ergänzung zurück; bleibt
+  dabei etwas aus dem Archiv liegen, bleibt auch sie.
+* **Beschädigte Registry:** `create`, `verify` und `restore` lehnen mit `tombstones-damaged` ab und nennen Datei und Zeile.
+  Es wird nichts geändert. Nur eine letzte Zeile, deren Schreiben unterbrochen wurde, zählt nicht: `create` lässt sie weg,
+  `restore` legt sie wie die Engine in `<agent>.corrupt.log` ab.
+* **Ein Backup von vor dem Vergessen** weiß davon nichts. Auf dem alten Rechner hält dessen Registry es weiter verborgen, auf
+  einem neuen kommt es zurück.
+* **Archive im Format 1** wissen nichts davon. Hat auch das Ziel keine Registry, warnt `restore` (auch beim Probelauf auf
+  stderr): **Vergessene Nachrichten, Episoden und Träume können zurückkommen.** Vergiss sie dann erneut, oder erstelle auf dem
+  alten Rechner mit dieser Version ein neues Backup.
+* **Vertraulichkeit:** Die Registry enthält keinen Text, aber Fingerabdrücke (SHA-256) der vergessenen Texte. Der
+  Fingerabdruck eines kurzen Textes lässt sich durch Ausprobieren erraten. Das Archiv enthält die vergessenen Texte in den
+  Datenbanken ohnehin noch; bewahre es entsprechend geschützt auf.
+
+Fehlt ein Tagebuch im Archiv, bleibt ein am Ziel vorhandenes unberührt. Enthält das Archiv eines, wird das vorhandene wie
+jede andere Einheit nach `pre-restore-<id>/` verschoben. Einträge vergessener Träume nimmt die Engine nach dem Start wieder
+heraus.
+
+Der Marker bleibt trotzdem nötig, für das, was nach dem Backup oder währenddessen vergessen wurde. Die wiederhergestellten Store-Zeilen sind aber der Stand des Backups, eine danach vergessene Erinnerung ist in
 ihnen wieder aktiv. Deshalb legt `restore` vor dem Austausch die Marker-Datei `<home>/state/.restore-reapply-tombstones`
 an (ein fehlgeschlagener, zurückgerollter Restore entfernt sie wieder). Beim Start der Rust-Engine spielt sie die
 committed Tombstones unter ihrer Writer-Sperre vor dem Öffnen ihres Sockets ein. Der Marker fällt erst nach
@@ -276,6 +313,8 @@ Nach einer Wiederherstellung sind Dienstbereitschaft, Archivprüfung und Audit-I
 | Ziel existiert bereits (`exists`) | Das Ziel wird nicht überschrieben. Einen anderen Pfad mit `--out <FILE>` wählen. |
 | Restore meldet `E_LOCKED` / `core-running` | Ein Supervisor oder Core antwortet noch oder der Core-Lock ist belegt. `plur1bus daemon stop` ausführen und sicherstellen, dass kein Prozess für dieses Home mehr läuft. |
 | `verify` meldet `archive-corrupt`, `truncated`, `manifest-invalid`, `unsupported-format`, `unexpected-entry`, `checksum-mismatch` oder `missing-entry` | Das Archiv ist beschädigt, unvollständig oder wird nicht unterstützt. Nicht wiederherstellen; eine intakte Kopie verwenden. |
+| `create`, `verify` oder `restore` meldet `tombstones-damaged` | Das Verzeichnis dessen, was vergessen wurde, ist an der genannten Stelle nicht lesbar. Ohne sie käme Vergessenes zurück, deshalb wurde nichts geändert. Die genannte Zeile in der Datei reparieren und wiederholen; bei einem Archiv eine intakte Kopie verwenden. |
+| `verify` oder `restore` meldet `unsupported-format` mit einer höheren Formatnummer | Das Archiv stammt von einer neueren Version. Zuerst `plur1bus` aktualisieren. |
 | Snapshot meldet `source-busy` | Der Store änderte sich während der Snapshot-Erstellung. Erneut versuchen, wenn weniger Schreibaktivität stattfindet. |
 | Snapshot meldet `insufficient-disk` | Für den Snapshot ist nicht genug Speicherplatz verfügbar. Speicher freigeben und erneut versuchen. |
 | Der Core warnt beim Start vor einem Restore, der noch Tombstones einzuspielen hat | Der Marker `state/.restore-reapply-tombstones` liegt noch, weil die Engine das Einspielen nicht (vollständig) ausführen konnte. Die Warnung nennt den Grund. Siehe „Vergessene Erinnerungen nach einem Restore“. |

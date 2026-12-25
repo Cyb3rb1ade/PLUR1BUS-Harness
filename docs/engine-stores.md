@@ -2169,7 +2169,7 @@ entry again. The narrative is still in `dream-diary.jsonl`, like the messages in
   stays. An entry that somebody changed stays as it is (`changed-entries-kept`).
 - **When.** `forget` does it after its `committed` line, for one second at most, and stands whatever
   comes of it. The recovery pass looks after each agent whose registry or diary changed since it last
-  did, so also after a restore, which keeps `_tombstones` and brings the workspace back.
+  did, so also after a restore, which only adds to `_tombstones` and brings the diaries back.
 - **While a dream is made.** The entry of a light dream is written before its card. If a message is
   forgotten in between, the job takes the entry back.
 - The file is replaced as a whole, under the lease of the diary, and never through a link.

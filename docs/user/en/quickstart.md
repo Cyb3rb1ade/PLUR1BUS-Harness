@@ -120,6 +120,10 @@ To restore, stop the daemon, then run `plur1bus backup restore <archive>` (`--dr
 database goes aside with it, so it can never be replayed onto the restored file. Afterwards start the daemon and run
 `plur1bus 1staid check`. `--out <file>` chooses the archive path; an existing file is never overwritten.
 
+What you forgot stays forgotten on a new computer too: the archive knows about it, and a restore adds that to what the
+computer already knows. Archives of older versions do not know it. The command then warns that forgotten things can come
+back. The other way round, an older version cannot read new archives; update it first.
+
 One thing that is automatic: when `config.json` is damaged, `plur1bus 1staid repair` restores it from the running
 configuration or from the newest valid `config.json.bak-*` beside it.
 

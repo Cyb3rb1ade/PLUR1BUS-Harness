@@ -111,6 +111,7 @@ fn create_cmd(out: &Out, layout: &Layout, dest: Option<PathBuf>, dry_run: bool, 
         let plain: Vec<&str> = create::plain_targets()
             .into_iter()
             .map(|(t, _)| t)
+            .chain(["state/_tombstones"])
             .filter(|t| layout.home.join(t).exists())
             .collect();
         let doc = json!({
@@ -234,6 +235,12 @@ fn restore_cmd(
     }
     for w in &r.retention_warnings {
         crate::output::say_err(&format!("plur1bus: WARNING: {w}"));
+    }
+    if r.nothing_on_record {
+        crate::output::say_err(&format!(
+            "plur1bus: WARNING: {}",
+            restore::NOTHING_ON_RECORD
+        ));
     }
     if !r.redacted_config_keys.is_empty() {
         crate::output::say_err(&format!(

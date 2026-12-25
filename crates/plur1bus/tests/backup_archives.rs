@@ -235,14 +235,15 @@ fn the_good_archive_of_this_file_verifies_and_restores() {
 }
 
 #[test]
-fn a_manifest_schema_that_is_not_exactly_version_one_is_refused() {
+fn a_manifest_schema_that_is_not_exactly_a_version_this_binary_reads_is_refused() {
     let d = tempfile::tempdir().unwrap();
     for (schema, reasons) in [
         (
             json!("plur1bus.backup/0"),
             vec!["unsupported-format", "manifest-invalid"],
         ),
-        (json!("plur1bus.backup/2"), vec!["unsupported-format"]),
+        // Format 2 has a record of what was forgotten, and these files have none.
+        (json!("plur1bus.backup/2"), vec!["manifest-invalid"]),
         (json!("plur1bus.backup/3"), vec!["unsupported-format"]),
         (json!("plur1bus.backup/10"), vec!["unsupported-format"]),
         (
@@ -250,7 +251,7 @@ fn a_manifest_schema_that_is_not_exactly_version_one_is_refused() {
             vec!["unsupported-format", "manifest-invalid"],
         ),
         (
-            json!("plur1bus.backup/01"),
+            json!("plur1bus.backup/02"),
             vec!["unsupported-format", "manifest-invalid"],
         ),
         (

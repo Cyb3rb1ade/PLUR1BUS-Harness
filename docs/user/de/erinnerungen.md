@@ -113,7 +113,7 @@ Das bleibt:
 
 - der Text der Karte, in der Datenbank und in einem Archiv auf deinem Rechner,
 - dein Chatverlauf und das Protokoll, das das Gedächtnis von deinen Gesprächen führt,
-- Backups, auch mit diesem Text,
+- Backups, auch mit diesem Text. Spielst du ein Backup ein, bleibt vergessen, was vergessen war, auch auf einem neuen Rechner. War es beim Backup noch nicht vergessen oder stammt das Backup von einer älteren Version, kommt es auf einem neuen Rechner zurück,
 - geteilte Kopien der Karte,
 - was vorher daraus entstanden ist: Träume samt Tagebuch (die neue Engine zeigt sie nicht mehr, behält den Text aber), gelernte Zeilen zu seinem Ton und Notizen zu wiederkehrenden Themen.
 

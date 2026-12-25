@@ -6,17 +6,20 @@
 //! backup) and the staged tree takes its place. A failure at any step puts the units already swapped back, so the old
 //! state stays as it was. The core must be stopped (R5); the units are the allow-list of `manifest.rs` and nothing else.
 //!
-//! Forgotten memories stay forgotten: the tombstone registry (`state/_tombstones`, a sibling of the store) is not a unit,
-//! so a restore never replaces it and never archives it. The restored store rows are the backup's, though, and a memory
-//! forgotten after the backup is active in them again. The restore therefore leaves [`REAPPLY_MARKER`] behind (written
-//! before the first swap, removed again by a clean roll-back); the next core start re-applies the committed tombstones
-//! to the restored rows before it serves a recall and removes the marker once that succeeded
-//! (`packages/core/src/restore-reapply.ts`).
+//! Forgotten memories stay forgotten: the tombstone registry (`state/_tombstones`, a sibling of the store) is the one
+//! unit that is not swapped. What the archive has on record is added to it, before the first swap (`tombstones.rs`), so
+//! that nothing comes back on a new computer either. The restored store rows are the backup's, though, and a memory
+//! forgotten after the backup, or while it was made, is active in them again. The restore therefore leaves
+//! [`REAPPLY_MARKER`] behind (written before the first swap, removed again by a clean roll-back); the next core start
+//! re-applies the committed tombstones to the restored rows before it serves a recall and removes the marker once that
+//! succeeded (`packages/core/src/restore-reapply.ts`).
 use super::archive::{verify, visit};
 use super::create::{ensure_backups_dir, Cleanup};
 use super::manifest::{
-    is_derived_cache, is_sqlite_name, redacted_config_keys, Kind, Manifest, SQLITE_SIDECARS,
+    is_derived_cache, is_sqlite_name, redacted_config_keys, Kind, Manifest, REGISTRY,
+    SQLITE_SIDECARS,
 };
+use super::tombstones::Merge;
 use super::{now_ms, short_id, utc_stamp, BackupError};
 use crate::paths::Layout;
 use serde::Serialize;
@@ -29,6 +32,13 @@ use std::path::{Path, PathBuf};
 pub const REAPPLY_MARKER: &str = "state/.restore-reapply-tombstones";
 /// Schema id in the marker's JSON body; the core only checks that the file exists and reads the time for its log line.
 const REAPPLY_MARKER_SCHEMA: &str = "plur1bus.restore-reapply-tombstones/1";
+
+/// What the CLI says if neither the archive nor this home has a record of what was forgotten.
+pub const NOTHING_ON_RECORD: &str = concat!(
+    "this backup is from an earlier version and does not say what was forgotten, and this home has no record of it ",
+    "either: forgotten messages, episodes and dreams can come back. Forget them again, or make a new backup on the old ",
+    "computer with this version"
+);
 
 pub struct RestoreOpts {
     pub dry_run: bool,
@@ -50,7 +60,8 @@ pub struct RestoreOpts {
 pub struct UnitPlan {
     pub target: String,
     pub kind: Kind,
-    /// `replace` (a live tree exists and is moved to the pre-restore tree) or `create`.
+    /// `replace` (a live tree exists and is moved to the pre-restore tree), `create`, or `merge` (the tombstone
+    /// registry: what is missing is added).
     pub action: &'static str,
 }
 
@@ -71,6 +82,9 @@ pub struct RestoreReport {
     /// Guidance for CLI stderr only; the JSON result shape remains unchanged (owner SH2 ruling).
     #[serde(skip)]
     pub redacted_config_keys: Vec<String>,
+    /// Nobody here knows what was forgotten: [`NOTHING_ON_RECORD`]. For CLI stderr only, as above.
+    #[serde(skip)]
+    pub nothing_on_record: bool,
     /// `--keep` notes for CLI stderr only (retention skipped, or a copy that could not be removed); never in the JSON.
     #[serde(skip)]
     pub retention_warnings: Vec<String>,
@@ -94,7 +108,9 @@ pub fn plan(manifest: &Manifest, home: &Path) -> (Vec<UnitPlan>, Vec<String>) {
         .map(|u| UnitPlan {
             target: u.target.clone(),
             kind: u.kind,
-            action: if exists(&live(home, &u.target)) {
+            action: if u.archive == REGISTRY {
+                "merge"
+            } else if exists(&live(home, &u.target)) {
                 "replace"
             } else {
                 "create"
@@ -296,7 +312,7 @@ struct Done {
 
 /// `create_dir_all`, with every directory it creates private to the user (0700 on unix, whatever the umask; Windows inherits
 /// the home's ACL). The pre-restore tree holds the replaced live state: `config.json`, the API accounts database.
-fn create_private_dirs(dir: &Path) -> io::Result<()> {
+pub(super) fn create_private_dirs(dir: &Path) -> io::Result<()> {
     let mut b = fs::DirBuilder::new();
     b.recursive(true);
     #[cfg(unix)]
@@ -329,6 +345,9 @@ fn swap(
     done: &mut Vec<Done>,
 ) -> Result<(), BackupError> {
     for (i, u) in manifest.units.iter().enumerate() {
+        if u.archive == REGISTRY {
+            continue; // added to before, never swapped
+        }
         let target = live(home, &u.target);
         let moved_to = move_aside(home, pre, &u.target)?;
         let unit_idx = done.len();
@@ -373,6 +392,13 @@ fn swap(
     Ok(())
 }
 
+/// [`roll_back`], and then the registries as they were. If anything of the archive has to stay, what was added to them
+/// stays as well: it names what is forgotten in there.
+fn take_back(done: Vec<Done>, rejected: &Path, forgotten: &mut Merge) -> Result<(), String> {
+    roll_back(done, rejected)?;
+    forgotten.undo().map_err(|e| format!("tombstones: {e}"))
+}
+
 /// Puts every swapped unit back, newest first. `Err` carries what could not be undone.
 fn roll_back(done: Vec<Done>, rejected: &Path) -> Result<(), String> {
     let mut problems = Vec::new();
@@ -405,6 +431,7 @@ pub fn restore(
 ) -> Result<RestoreReport, BackupError> {
     let home = &layout.home;
     let manifest = verify(archive)?;
+    let on_record = super::tombstones::check(home, &manifest.store_target)?;
     let (units, removed) = plan(&manifest, home);
     let mut report = RestoreReport {
         archive: archive.display().to_string(),
@@ -418,6 +445,7 @@ pub fn restore(
         current_harness: env!("CARGO_PKG_VERSION").to_string(),
         store_schema: manifest.engine.store_schema.clone(),
         redacted_config_keys: redacted_config_keys(&manifest.secrets.note)?,
+        nothing_on_record: !on_record && !manifest.has_registry(),
         retention_warnings: Vec::new(),
         keep: opts.keep,
     };
@@ -446,14 +474,21 @@ pub fn restore(
     extract(archive, &staging, opts)?;
     // A webhook secret `create` redacted gets a fresh value here, never the placeholder the archive carries.
     super::redact::refill_staged_config(&staging)?;
+    // Under the fences: nobody adds to the live registries any more.
+    let mut forgotten = super::tombstones::merge(home, &manifest.store_target, &staging)?;
 
     // Before the first swap: a restore that dies half-way must not leave swapped rows without the marker. Nothing in the
     // home has changed yet, so a failure here is a plain refusal (the marker is the only thing it may have created).
     let marker_created = write_reapply_marker(home)?;
     hold_point(opts, "marker");
     let mut done = Vec::new();
-    if let Err(e) = swap(home, &staging, &pre, &manifest, opts, &mut done) {
-        return match roll_back(done, &staging.join(".rejected")) {
+    let swapped = forgotten
+        .write()
+        .map_err(BackupError::from)
+        .and_then(|()| fail_point(opts, "forgotten"))
+        .and_then(|()| swap(home, &staging, &pre, &manifest, opts, &mut done));
+    if let Err(e) = swapped {
+        return match take_back(done, &staging.join(".rejected"), &mut forgotten) {
             Ok(()) => {
                 if marker_created {
                     let _ = fs::remove_file(live(home, REAPPLY_MARKER));
@@ -812,7 +847,7 @@ mod tests {
     }
 
     const REGISTRY_LINE: &str =
-        "{\"schemaVersion\":1,\"status\":\"committed\",\"memoryId\":\"m-1\"}\n";
+        "{\"schemaVersion\":1,\"status\":\"committed\",\"agentId\":\"bernd\",\"scope\":\"agent-private\",\"memoryId\":\"00000001-0000-4000-8000-000000000001\",\"contentFingerprint\":\"0000000000000000000000000000000000000000000000000000000000000000\"}\n";
 
     /// A live tombstone registry next to the store, as the engine keeps it (`state/_tombstones/<agent>.jsonl`).
     fn with_registry(dst: &Layout) -> PathBuf {
@@ -900,7 +935,7 @@ mod tests {
         let registry = with_registry(&dst);
         let report = apply(&dst, &out, None).unwrap();
         assert!(report.applied);
-        // The registry is not a unit: it is neither replaced nor moved aside, so what was forgotten stays on record.
+        // The registry is neither replaced nor moved aside, so what was forgotten stays on record.
         assert_eq!(
             fs::read_to_string(registry.join("bernd.jsonl")).unwrap(),
             REGISTRY_LINE
@@ -912,6 +947,88 @@ mod tests {
         let pre = PathBuf::from(report.pre_restore.expect("the replaced state is kept"));
         assert!(!exists(&pre.join("state/_tombstones")));
         assert!(!exists(&pre.join(REAPPLY_MARKER)));
+    }
+
+    /// The private dream diary of one person of `bernd`, as the engine keeps it.
+    const DIARY: &str = "state/dream-diaries/bernd/0f1e/DREAMS.md";
+
+    fn write(home: &Layout, path: &str, text: &str) {
+        let path = live(&home.home, path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn read(home: &Path, path: &str) -> Option<String> {
+        fs::read_to_string(live(home, path)).ok()
+    }
+    /// An archive of a home with these files.
+    fn archive_with(d: &Path, files: &[(&str, &str)]) -> PathBuf {
+        let src = Layout::new(d.join("src"));
+        for (path, text) in files {
+            write(&src, path, text);
+        }
+        let out = d.join("backup.tar.gz");
+        create::create(&src, &out, &create::testkit::staged(&src, b"db", false)).unwrap();
+        out
+    }
+
+    /// The diary moves to a new computer, and only the diary: what the engine keeps beside it while it writes is no
+    /// part of it.
+    #[test]
+    fn a_backup_brings_the_private_dream_diary() {
+        let d = tempfile::tempdir().unwrap();
+        let (lock, staged) = (
+            "state/dream-diaries/bernd/0f1e/.native-dream-diary.lock",
+            "state/dream-diaries/bernd/0f1e/.job-1.tmp",
+        );
+        let out = archive_with(d.path(), &[(DIARY, "dreamt"), (lock, ""), (staged, "half")]);
+        let dst = Layout::new(d.path().join("dst"));
+        apply(&dst, &out, None).unwrap();
+        assert_eq!(read(&dst.home, DIARY).as_deref(), Some("dreamt"));
+        assert_eq!(
+            (read(&dst.home, lock), read(&dst.home, staged)),
+            (None, None)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [
+                "state/dream-diaries",
+                "state/dream-diaries/bernd/0f1e",
+                DIARY,
+            ] {
+                let mode = fs::metadata(live(&dst.home, path)).unwrap().permissions();
+                assert_eq!(mode.mode() & 0o077, 0, "{path}");
+            }
+        }
+    }
+
+    /// A diary that is there is replaced by that of the backup and kept beside it, like every other unit.
+    #[test]
+    fn the_replaced_diary_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let out = archive_with(d.path(), &[(DIARY, "dreamt")]);
+        let dst = Layout::new(d.path().join("dst"));
+        write(&dst, DIARY, "dreamt later");
+        let report = apply(&dst, &out, None).unwrap();
+        assert_eq!(read(&dst.home, DIARY).as_deref(), Some("dreamt"));
+        let pre = PathBuf::from(report.pre_restore.unwrap());
+        assert_eq!(read(&pre, DIARY).as_deref(), Some("dreamt later"));
+    }
+
+    /// An archive without a diary says nothing about it. What is there stays there.
+    #[test]
+    fn an_archive_without_a_diary_leaves_the_one_that_is_there() {
+        let d = tempfile::tempdir().unwrap();
+        let out = archive_with(d.path(), &[("state/dream-diaries/bernd/0f1e/.x.tmp", "")]);
+        let manifest = verify(&out).unwrap();
+        assert!(!serde_json::to_string(&manifest)
+            .unwrap()
+            .contains("dream-diaries"));
+        let dst = Layout::new(d.path().join("dst"));
+        write(&dst, DIARY, "dreamt later");
+        let report = apply(&dst, &out, None).unwrap();
+        assert_eq!(read(&dst.home, DIARY).as_deref(), Some("dreamt later"));
+        assert!(!report.removed.iter().any(|unit| unit.contains("dream")));
     }
 
     #[test]
@@ -1070,5 +1187,39 @@ mod tests {
         assert_eq!(fs::read_to_string(home.join("a/old")).unwrap(), "old-a");
         assert!(!home.join("a/new").exists());
         assert_eq!(fs::read_to_string(home.join("b")).unwrap(), "old-b");
+    }
+
+    /// What was added to the registry goes only if everything of the archive is gone again.
+    #[test]
+    fn a_registry_is_taken_back_only_with_the_data() {
+        for stuck in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (out, dst) = archive_of_a_fresh_home(d.path());
+            let staging = d.path().join("staging");
+            fs::create_dir_all(staging.join("tombstones")).unwrap();
+            let theirs = REGISTRY_LINE.replace("00000001-", "00000002-");
+            fs::write(staging.join("tombstones/bernd.jsonl"), &theirs).unwrap();
+            let registry = with_registry(&dst).join("bernd.jsonl");
+            let store = verify(&out).unwrap().store_target;
+            let mut forgotten =
+                super::super::tombstones::merge(&dst.home, &store, &staging).unwrap();
+            forgotten.write().unwrap();
+            let both = format!("{REGISTRY_LINE}{theirs}");
+            assert_eq!(fs::read_to_string(&registry).unwrap(), both);
+            fs::create_dir_all(live(&dst.home, "agents")).unwrap();
+            let kept = d.path().join("pre");
+            if !stuck {
+                fs::create_dir_all(&kept).unwrap();
+            }
+            let done = vec![Done {
+                live: live(&dst.home, "agents"),
+                moved_to: Some(kept),
+                placed: true,
+            }];
+            let back = take_back(done, &d.path().join("rejected"), &mut forgotten);
+            assert_eq!(back.is_err(), stuck);
+            let expected = if stuck { both.as_str() } else { REGISTRY_LINE };
+            assert_eq!(fs::read_to_string(&registry).unwrap(), expected);
+        }
     }
 }
