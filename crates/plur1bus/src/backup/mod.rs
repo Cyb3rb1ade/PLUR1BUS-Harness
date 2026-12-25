@@ -67,6 +67,34 @@ impl From<std::io::Error> for BackupError {
     }
 }
 
+/// Keeps every writer of the home out for as long as it lives (see [`fence`]).
+pub(crate) struct Fence {
+    _writers: writer_guard::WriterGuard,
+    _legacy: Option<plur1bus_audit::lock::CoreLock>,
+}
+
+/// The locks of a restore, for another offline change of the home: nothing answers for it, and no core, supervisor,
+/// import or engine can start until the fence is dropped.
+pub(crate) fn fence(layout: &crate::paths::Layout) -> Result<Fence, BackupError> {
+    let locked = || {
+        restore::ensure_quiescent(layout)?;
+        let writers = writer_guard::WriterGuard::acquire(layout)?;
+        restore::ensure_quiescent(layout)?;
+        Ok(Fence {
+            _writers: writers,
+            _legacy: restore::hold_legacy_lock(layout)?,
+        })
+    };
+    // The texts of these checks speak of a restore.
+    locked().map_err(|error: BackupError| match error.reason {
+        "core-running" => BackupError::new(
+            "core-running",
+            "a core, supervisor, import or engine uses this home; stop it first (plur1bus daemon stop) and start none until this command has finished",
+        ),
+        _ => error,
+    })
+}
+
 /// Milliseconds since the Unix epoch.
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()

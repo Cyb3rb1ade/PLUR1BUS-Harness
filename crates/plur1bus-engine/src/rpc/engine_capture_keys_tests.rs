@@ -121,6 +121,7 @@ fn retained_work_outlasts_a_damaged_key_file_and_is_stored_once_after_its_repair
             neo_plans_with_content(&root),
         );
         assert!(kept.0 + kept.1 > 0, "{phase}");
+        assert_eq!(waiting(&root), kept, "{phase}");
         damage_keys(&root);
         for round in 0..8 {
             let engine = open(host(), &root);
@@ -181,6 +182,68 @@ fn retained_work_outlasts_a_damaged_key_file_and_is_stored_once_after_its_repair
             assert_eq!((ids.len(), unique(&ids)), (2, 2), "{phase}: {ids:?}");
         }
         engine.close(None).unwrap();
+    }
+}
+
+/// What the operator's command counts as unfinished work of the agent; it reads the files alone.
+fn waiting(root: &Path) -> (usize, usize) {
+    let of = |(found, unreadable): (BTreeMap<String, u64>, u64)| {
+        assert_eq!(unreadable, 0);
+        assert!(found.keys().all(|agent| agent == "agent"), "{found:?}");
+        usize::try_from(found.get("agent").copied().unwrap_or(0)).unwrap()
+    };
+    let base = root.join("db");
+    (
+        of(crate::capture::retained_by_agent(&base).unwrap()),
+        of(crate::neo::capture_journal::pending_by_agent(&base.join("_neo")).unwrap()),
+    )
+}
+
+/// `plur1bus memory workspace-key` does not give an agent another key while a capture of it
+/// waits: the capture is bound to the old one. Once it is finished, the command goes through.
+#[test]
+fn a_waiting_capture_keeps_its_agent_from_getting_another_key() {
+    use crate::workspace_key::{run, Action, Request};
+    for phase in ["first-row", "neo-plan"] {
+        let scratch = killed(phase);
+        let root = scratch.path();
+        fs::write(
+            root.join("config.json"),
+            json!({"schemaVersion":1, "engine":{"baseDbPathOverride":root.join("db")},
+                "agents":{"agent":{}}})
+            .to_string(),
+        )
+        .unwrap();
+        if phase == "neo-plan" {
+            // The plan alone holds the command back, too.
+            fs::remove_dir_all(root.join("db/_capture-admissions")).unwrap();
+            assert_eq!(waiting(root), (0, 1));
+        }
+        // The key is the directory of before; without it the agent has that of the home.
+        let old = key_of(&root.join("workspace-agent"));
+        write_keys(root, &[("agent", &old, &[])]);
+        let clear = || {
+            run(&Request {
+                home: root.to_owned(),
+                action: Action::Clear {
+                    agent: "agent".into(),
+                },
+                apply: None,
+                paths: false,
+            })
+        };
+        let refused = clear().unwrap_err();
+        assert_eq!(refused.reason, "captures-pending", "{phase}");
+        assert!(refused.message.contains("agent ("), "{}", refused.message);
+
+        let host = if phase == "neo-plan" {
+            neo_host(root)
+        } else {
+            host(root)
+        };
+        open(host, root).close(None).unwrap();
+        assert_eq!(waiting(root), (0, 0), "{phase}");
+        assert_eq!(clear().unwrap().value["changes"], true, "{phase}");
     }
 }
 

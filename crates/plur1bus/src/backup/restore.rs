@@ -139,7 +139,7 @@ pub fn ensure_quiescent(layout: &Layout) -> Result<(), BackupError> {
 /// the order every holder follows (`state/core.lock`, then `run/core-legacy.lock`) cannot deadlock with it. It also means
 /// that on a home without the file a core started after these checks is not excluded (docs/phase4/defects.md P4D-5,
 /// re-review M-a): the help and the refusals tell the operator to keep the core stopped until the restore has finished.
-fn hold_legacy_lock(
+pub(super) fn hold_legacy_lock(
     layout: &Layout,
 ) -> Result<Option<plur1bus_audit::lock::CoreLock>, BackupError> {
     let path = layout.run().join("core-legacy.lock");

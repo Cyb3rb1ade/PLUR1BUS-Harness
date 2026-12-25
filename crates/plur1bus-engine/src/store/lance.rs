@@ -57,6 +57,10 @@ mod origin_step_tests;
 #[path = "shared_store.rs"]
 mod shared_store;
 
+#[path = "filed_rows.rs"]
+mod filed_rows;
+pub(crate) use filed_rows::FiledRow;
+
 /// Whether an opened handle permits mutations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenMode {
@@ -465,6 +469,27 @@ impl Store {
                 Ok(batches) => Ok(Some(batches?.iter().any(|batch| batch.num_rows() > 0))),
                 Err(_) => Ok(None),
             }
+        })
+    }
+    /// Under which workspace and by whom each live card is filed. Reads no memory content.
+    pub(crate) fn filed_rows(&self) -> Result<Vec<FiledRow>, StoreError> {
+        self.trusted()?;
+        let table = self.table.clone();
+        let columns: Vec<_> = FiledRow::COLUMNS
+            .into_iter()
+            .filter(|name| self.schema.field_with_name(name).is_ok())
+            .collect();
+        self.executor.run(async move {
+            let batches = table
+                .query()
+                .select(lancedb::query::Select::columns(&columns))
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)?;
+            Ok(batches.iter().flat_map(FiledRow::live).collect())
         })
     }
     /// Inspect missing owner keys without reading any memory content or assigning ownership.

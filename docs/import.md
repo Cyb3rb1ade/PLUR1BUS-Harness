@@ -170,7 +170,20 @@ The store import copies the tables unchanged (§2.3). It does not read, link, tr
 
 **`MEMORY.md` and `USER.md` cards.** `USER.md` content is imported only with a user binding; without one it is reported and not imported.
 
-The Rust engine lets an agent keep an old workspace key if `control/workspace-keys.json` names one (`docs/engine-stores.md`, "Fixed workspace keys"). The import does not write that file, so the table above holds after every import. If imported rows name an earlier workspace, the engine does not write down the new one either and reports `earlier-key-found`. There is no step that asks who a channel identity is, and nothing that maintains rows which name no person or workspace.
+The Rust engine lets an agent keep an old workspace key if `control/workspace-keys.json` names one (`docs/engine-stores.md`, "Fixed workspace keys"). The import does not write that file, so the table above holds after every import until an operator sets the key (2.4.1). If imported rows name an earlier workspace, the engine does not write down the new one either and reports `earlier-key-found`. There is no step that asks who a channel identity is, and nothing that maintains rows which name no person or workspace.
+
+#### 2.4.1 Keeping the old workspace key
+
+With the old key, the workspace's shared cards are found and served again, as if the agent had not moved. The table above then holds for its row "shared in the workspace" only; the other rows do not depend on the key alone. The best time is after the import and **before the first start**: from then on new cards, journals and reminders are filed under the key the agent has, and what was filed under the new directory meanwhile stays there.
+
+1. Import, and leave the Core stopped. `plur1bus import openclaw --source <dir> --apply`, then `plur1bus import verify`.
+2. `plur1bus memory workspace-key show`. For each agent it names the keys found, by id and with counts. On a terminal it also shows the old directory. An agent without another key than that of its directory needs nothing.
+3. `plur1bus memory workspace-key set --agent <agent> --key <id>`. It shows what becomes visible and what no longer is, and asks. Agents that shared a workspace in the old installation are named together: `--share-with <other agent>`, once for each. All of them see the shared cards of that workspace.
+4. Start the Core. `show` now names the key as kept.
+
+If the Core has run already, stop it and do the same. Unfinished captures of the agent have to be done first; the command says so. If the agent has something under both keys, choose the one that holds more: private cards stay readable under either, while shared cards, Neo journals, reminders and the upkeep of private cards follow the key. Nothing is rewritten or deleted, and the way back is printed (`clear`, or `set` with the former key).
+
+What it does not change: while the read lock on plugin tables stands (`native-recall-origin-unverified`), these agents are refused recall before and after. The Node engine does not know the file. Capture that was switched off in the plugin is not taken over and has to be switched off again.
 
 ### 2.5 `agentId` preservation
 

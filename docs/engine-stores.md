@@ -4053,9 +4053,9 @@ Recall, recall comparison, warm-up, `memory.list` and `memory.show` share one ch
 
 The read lock on tables with plugin columns (`native-recall-origin-unverified`) is separate and does not depend on this setting. While it stands, these tables are refused before the check runs, so neither mode reads them. When the lock is removed, it has to stay for every path that is not `active`. A card on such a table that this engine corrected before a correction cleared the judgment can still carry `banal`/`llm` for a text nobody judged. Taking the table over (RS2-11) has to clear `banal` once on every row with a `previousVersion`.
 
-### Fixed workspace keys (Z1, Z2)
+### Fixed workspace keys (Z1 to Z3)
 
-An agent's workspace key is the real path of its directory. `<store base>/control/workspace-keys.json` fixes it, and the agent then keeps it in whatever directory it works. This is how cards, folders and settings filed under an old directory stay reachable after a move. The engine writes the key of each agent down by itself, before a move. A key from a store that was taken over is written by a command that is a later step.
+An agent's workspace key is the real path of its directory. `<store base>/control/workspace-keys.json` fixes it, and the agent then keeps it in whatever directory it works. This is how cards, folders and settings filed under an old directory stay reachable after a move. The engine writes the key of each agent down by itself, before a move. A key from a store that was taken over is written by an operator with `plur1bus memory workspace-key` (below).
 
 ```json
 {"schemaVersion":1,"agents":[
@@ -4080,9 +4080,21 @@ An agent's workspace key is the real path of its directory. `<store base>/contro
 
 The process log gets one `engine.status.degraded` record per category and minute, component `workspace-keys`, without a path or an agent.
 
-**How a lost file is noticed.** For each entry it writes, the engine leaves a note with the key in `<store base>/_workspace-keys/<agent>.json`. The file is written first. An entry without a note gets one; a note without the file or its entry, or with another key, refuses. This also holds after a restart and after a restore from a backup without the file. A backup from before both counts as a first start, and the search finds out if it was restored elsewhere. Whoever edits the file by hand has to change the notes as well.
+**How a lost file is noticed.** For each entry it writes, the engine leaves a note with the key in `<store base>/_workspace-keys/<agent>.json`. The file is written first. An entry without a note gets one; a note without the file or its entry, or with another key, refuses. This also holds after a restart and after a restore from a backup without the file. A backup from before both counts as a first start, and the search finds out if it was restored elsewhere. Whoever edits the file by hand has to change the notes as well; `workspace-key` does both.
 
 To find a conflict the engine asks the Core for the directories of the other agents it knows, which are those the file names and those with a folder in the store or in one of its namespaces. It does so once per agent and version of the file and keeps only the good answer; if the Core does not answer, the request fails as for any other missing host answer. An agent that comes into the directory later is judged on its own request.
+
+**The operator's command (`workspace_key/`).** `plur1bus memory workspace-key show|set|clear` works on the store without a Core. The CLI takes the locks of a restore and asks; `plur1bus-engine workspace-key`, a hidden subcommand, reads and writes. The steps from an import to the first start are in [`import.md`](import.md) 2.4.1.
+
+- `show` lists for each agent the fixed key, the key of its directory and every other key the store has something of it under: private cards, reminders, shared cards, Neo journal lines, capture switched off. Archived, superseded and deleted cards do not count, and a card that is in several generations counts once. It only reads and needs no lock.
+- `set` takes only a key that `show` finds for the agent or for one of those named with `--share-with`. All of them get an entry with source `import` in one replacement of the file. Whoever has the key already must be named, and nobody who has another key is moved along.
+- `clear` removes entry and note. Who shared the key keeps it, and its entry no longer names the agent. Then the directory decides again, and the next start searches as on a first one.
+- A change is refused if an agent would then be refused that is served today, or if one that is served today would lose recall to a shared table that a plugin wrote. An agent whose own table is refused already gets the key all the same.
+- An agent that gets another key must have no unfinished capture (`_capture-admissions/`, prepared Neo plans), because that work is bound to the old one.
+- Capture that is off for an agent stays off: if it is not off under the new key, the command switches it off there before it writes the key.
+- Before writing, the key file, the notes and `workspace-policy.json` are copied to `backups/workspace-keys-<time>-<id>/`. The file is replaced first, then the notes. After an interruption in between the engine refuses the agent until the same command has run again; `clear` and the key in the note work as well.
+
+A key contains a path and often the name of a person. Messages, the JSON document and the audit log name keys by an id, `wk-` and the first 12 hex digits of the SHA-256 of the key. The readable text adds the path only on a terminal.
 
 **Capture while the file cannot be used.** Retained captures and prepared Neo plans wait as they do during maintenance: no attempt is counted, and after the repair the owner's next turn or the next start finishes them. The seven-day limit on retained text still applies. A new turn is not taken; the answer is `stored: 0` with the reason. `memory add` then keeps the text in the CLI's journal, which is replayed at the next Core start. A turn from a chat is only logged by the Core and does not become a memory later. No restart is needed after the repair.
 

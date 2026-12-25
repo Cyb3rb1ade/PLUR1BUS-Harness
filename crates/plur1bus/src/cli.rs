@@ -808,6 +808,60 @@ pub enum MemoryCmd {
     ExportText(MemoryExportTextArgs),
     /// [experimental] Re-embed the store into a new embedding model: plan, run, status, abort (M2)
     Reembed(ReembedArgs),
+    /// [experimental] The workspace key an agent keeps when its directory changes: show, set, clear (offline)
+    WorkspaceKey {
+        #[command(subcommand)]
+        sub: WorkspaceKeyCmd,
+    },
+}
+
+/// `memory workspace-key`: reads and changes the key file of the store without a core. `set` and `clear` hold the locks
+/// of the home, so the core has to be stopped.
+#[derive(Subcommand, Debug)]
+pub enum WorkspaceKeyCmd {
+    /// [experimental] Show which key each agent keeps and what the store holds under which key; changes nothing
+    ///
+    /// Every key has a short id (`wk-...`), which `set` takes. The directory behind it is shown only on a terminal,
+    /// never with `--json`. No card content is shown.
+    Show {
+        /// only this agent (default: all)
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// [experimental] Let an agent keep a key that `show` found; needs a stopped core
+    ///
+    /// Shows first what becomes visible and what no longer is, then asks; a script (or `--json`) needs `--yes`. No card
+    /// is rewritten. Refused while captures of the agent are unfinished. If it is interrupted, run it again.
+    Set {
+        #[arg(long)]
+        agent: String,
+        /// the id of the key, as `show` names it
+        #[arg(long, value_name = "ID")]
+        key: String,
+        /// an agent that keeps the same key and so shares the workspace (repeatable; name all of them)
+        #[arg(long, value_name = "AGENT")]
+        share_with: Vec<String>,
+        /// only show what would change
+        #[arg(long)]
+        dry_run: bool,
+        /// skip the confirmation prompt (required outside a terminal)
+        #[arg(long)]
+        yes: bool,
+    },
+    /// [experimental] Take the key of an agent back; needs a stopped core
+    ///
+    /// The agent then has the key of its directory, and at its next start the engine looks for earlier keys again.
+    /// Agents that share the key keep it. Asks first; a script (or `--json`) needs `--yes`.
+    Clear {
+        #[arg(long)]
+        agent: String,
+        /// only show what would change
+        #[arg(long)]
+        dry_run: bool,
+        /// skip the confirmation prompt (required outside a terminal)
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 // Separate argument builders keep the unoptimized command-tree construction
