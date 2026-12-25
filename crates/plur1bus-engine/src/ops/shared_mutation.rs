@@ -6,7 +6,7 @@ use crate::{
         EngineError, ErrorId, MemoryForgetResult, MemoryOpError, MemoryOpErrorCode,
         MemoryShareTarget, ShareOptions,
     },
-    recall::{acl, lifecycle::is_recall_entry_live},
+    recall::{acl, lifecycle::is_recall_entry_live, origin::OriginFilter},
     store::{shared_row::MemoryRecord, tombstone::TombstoneRegistry, RowPatch},
 };
 use serde_json::json;
@@ -44,17 +44,21 @@ impl MemoryWriter {
         id: &str,
         ctx: &RequestContext,
         now: i64,
+        origin: Option<&OriginFilter>,
     ) -> Result<MemoryRecord, EngineError> {
         let services = self
             .sharing
             .as_ref()
             .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
-        let record = services
+        let found = services
             .reader
-            .find_shared_record(id, ctx, now, false, None)
-            .ok()
-            .flatten()
-            .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
+            .find_shared_record(id, ctx, now, false, origin);
+        let record = match found {
+            // As `show` answers where the check is applied.
+            Err(failure) if origin.is_some() => return Err(failure),
+            found => found.ok().flatten(),
+        }
+        .ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
         if record
             .sharing
             .as_ref()
@@ -164,11 +168,11 @@ impl MemoryWriter {
         {
             return Err(error(MemoryOpErrorCode::Conflict));
         }
-        let corrected = self.correct_locked(&original.id, text, ctx, now)?;
+        let corrected = self.correct_locked(&original.id, text, ctx, now, None)?;
         let options: ShareOptions =
             serde_json::from_value(json!({"allowSensitive":true})).map_err(|_| storage())?;
         let shared = self
-            .share_locked(&corrected.id, target(card)?, ctx, &options, now)
+            .share_locked(&corrected.id, target(card)?, ctx, &options, now, None)
             .map_err(|_| recovery(&corrected.id, &card.row.id, None))?;
         self.retract_locked(card, ctx, now, reason)
             .map_err(|_| recovery(&corrected.id, &shared.shared_id, Some(&card.row.id)))?;

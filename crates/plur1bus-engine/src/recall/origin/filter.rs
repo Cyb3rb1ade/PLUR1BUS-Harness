@@ -80,6 +80,8 @@ pub(crate) enum Surface {
     Warm,
     List,
     Show,
+    /// Forget, correct, share and the proposals (RS2-7f). Asked in `active` only.
+    Change,
 }
 
 impl Surface {
@@ -89,6 +91,7 @@ impl Surface {
             Self::Warm => "warm",
             Self::List => "list",
             Self::Show => "show",
+            Self::Change => "change",
         }
     }
 }
@@ -376,6 +379,20 @@ impl OriginFilter {
     /// Whether the check is applied to this surface, not only counted.
     pub(crate) fn is_active(&self) -> bool {
         self.mode == Mode::Active
+    }
+
+    pub(crate) fn surface(&self) -> Surface {
+        self.surface
+    }
+
+    /// Whether a card was held back from this request so far.
+    pub(crate) fn withholds(&self) -> bool {
+        self.known().values().any(|verdict| !verdict.keeps())
+    }
+
+    /// Whether a text was certainly said in the asking chat.
+    pub(crate) fn same_chat(&self, row: &RowOrigin) -> bool {
+        relation(row, &self.request, None) == Relation::SameChat
     }
 
     /// Read the imported verdicts now, where the check is applied. They are read when a card needs them,

@@ -11,7 +11,11 @@ use crate::{
         StoreError,
     },
     neo::forgotten_source::ForgottenSources,
-    recall::{acl, lifecycle::is_recall_entry_live},
+    recall::{
+        acl,
+        lifecycle::is_recall_entry_live,
+        origin::{OriginFilter, Surface},
+    },
     store::{
         tombstone::{content_fingerprint, TombstoneRegistry},
         RowPatch, Store,
@@ -83,6 +87,23 @@ impl MemoryWriter {
     ) {
         self.tombstone_id = Box::new(source);
     }
+    /// The origin check of a change, where it is applied (RS2-7f). A card it holds back is answered like
+    /// one that is not there, before anything is written. `None` changes nothing and reads nothing.
+    pub(super) fn change_check(
+        &self,
+        ctx: &RequestContext,
+    ) -> Result<Option<OriginFilter>, EngineError> {
+        let config = serde_json::to_value(self.context.host().config())
+            .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        let origin = OriginFilter::new(ctx, Surface::Change, &config, &self.base);
+        if !origin.is_active() {
+            return Ok(None);
+        }
+        if let Some(sharing) = &self.sharing {
+            sharing.reader.name_tables(&origin, ctx);
+        }
+        Ok(Some(origin))
+    }
     /// Forget an owned private-pool card with the host clock.
     pub fn forget(
         &self,
@@ -107,6 +128,7 @@ impl MemoryWriter {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
         let _mutation = self.context.mutation()?;
+        let origin = self.change_check(ctx)?;
         let store = self
             .stores
             .existing_private(ctx)
@@ -121,8 +143,9 @@ impl MemoryWriter {
                 acl::allowed(row, ctx).is_ok()
                     && (row.status == "deleted" || is_recall_entry_live(row, now, None))
             });
+        let row = readable(origin.as_ref(), store.as_deref(), row, |row| row)?;
         let Some(row) = row else {
-            let card = self.require_shared(id, ctx, now)?;
+            let card = self.require_shared(id, ctx, now, origin.as_ref())?;
             return self.retract_locked(&card, ctx, now, "MemoryOps.forget");
         };
         let store = store.ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
@@ -187,6 +210,21 @@ impl MemoryWriter {
         )?;
         serde_json::from_value(json!({"id":id,"archived":!deleted,"tombstoneId":tombstone["tombstoneId"],"alreadyForgotten":deleted})).map_err(|_|error(MemoryOpErrorCode::Storage))
     }
+}
+/// `found`, unless the origin check of a change holds it back.
+pub(super) fn readable<T>(
+    origin: Option<&OriginFilter>,
+    store: Option<&Store>,
+    found: Option<T>,
+    row: impl Fn(&T) -> &MemoryRow,
+) -> Result<Option<T>, EngineError> {
+    if let (Some(origin), Some(store), Some(card)) = (origin, store, &found) {
+        let keeps = origin.keeps(store, row(card));
+        if !keeps.map_err(|_| error(MemoryOpErrorCode::Storage))? {
+            return Ok(None);
+        }
+    }
+    Ok(found)
 }
 /// The card and the cards of this caller it replaced or was merged from, as far as they are
 /// still in its table.

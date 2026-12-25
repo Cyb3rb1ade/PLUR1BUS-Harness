@@ -40,6 +40,12 @@ enum Command {
         #[arg(long)]
         root: PathBuf,
     },
+    /// Count the proposals that name no chat; they are held back once the origin check applies to changes.
+    ProposalsWithoutChat {
+        /// The configured store base, beside which the proposals lie.
+        #[arg(long)]
+        root: PathBuf,
+    },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
         #[arg(long)]
@@ -81,6 +87,22 @@ fn run(command: Command) -> Result<(), (u8, String)> {
                 io::stdout().lock(),
                 "{}",
                 serde_json::json!({"remindersWithoutPerson":count})
+            )
+            .map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
+        Command::ProposalsWithoutChat { root } => {
+            let (pending, resolved) = root
+                .canonicalize()
+                .map_err(|error| (2, error.to_string()))
+                .and_then(|root| {
+                    plur1bus_engine::ops::proposals_without_chat(&root)
+                        .map_err(|error| (2, error.to_string()))
+                })?;
+            writeln!(
+                io::stdout().lock(),
+                "{}",
+                serde_json::json!({"pending":pending,"resolved":resolved})
             )
             .map_err(|error| (2, error.to_string()))?;
             return Ok(());

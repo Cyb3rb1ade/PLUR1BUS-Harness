@@ -904,6 +904,7 @@ fn canonical_hits(
         input
             .tombstones
             .map(|mask| (mask, input.context.agent_id.as_str())),
+        input.origin.map(|origin| (origin, input.context)),
     );
     if let Some(mask) = input.tombstones {
         let private = knowledge::search_private(

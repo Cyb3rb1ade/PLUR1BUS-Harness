@@ -178,7 +178,7 @@ impl Fixture {
 }
 
 /// Set columns of one row, as a writer outside the engine would.
-fn sql_in(table: &Path, id: &str, columns: &[(&str, &str)]) {
+pub(super) fn sql_in(table: &Path, id: &str, columns: &[(&str, &str)]) {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let database = lancedb::connect(table.to_str().unwrap()).execute().await;
         let table = database.unwrap().open_table("memories").execute().await;

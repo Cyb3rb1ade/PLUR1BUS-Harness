@@ -181,7 +181,7 @@ const NOTED: [Chat; 2] = [
     },
 ];
 
-fn files_under(path: &Path, found: &mut Vec<PathBuf>) {
+pub(super) fn files_under(path: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(path).into_iter().flatten() {
         let path = entry.unwrap().path();
         if path.is_dir() {
@@ -290,8 +290,8 @@ fn the_chat_a_shared_copy_notes_is_in_nothing_anybody_sees() {
             ] {
                 assert!(worked.contains(method), "{mode}: {method} {said:#?}");
             }
-            // Correcting and forgetting a copy archives it.
-            let owner = &readers[1];
+            // Correcting and forgetting a copy archives it. In `active` that takes the chat of the card.
+            let owner = &readers[0];
             for (method, more) in [
                 (
                     "engine.memory.correct",

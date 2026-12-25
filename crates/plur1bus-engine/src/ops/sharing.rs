@@ -11,7 +11,7 @@ use crate::{
         MemoryShareTarget, Principal, ShareOptions, StoreError,
     },
     embedding::{EmbedKind, EmbeddingProvider},
-    recall::{acl, lifecycle::is_recall_entry_live},
+    recall::{acl, lifecycle::is_recall_entry_live, origin::OriginFilter},
     store::{
         identity::identity_id, shared_row::ShareMetadata, tombstone::TombstoneRegistry, Store,
     },
@@ -163,7 +163,15 @@ impl MemoryWriter {
     ) -> Result<MemoryShareResult, EngineError> {
         let operation = self.context.enter(principal, agent)?;
         let _mutation = self.context.mutation()?;
-        self.share_locked(id, target, &operation.context, options, now)
+        let origin = self.change_check(&operation.context)?;
+        self.share_locked(
+            id,
+            target,
+            &operation.context,
+            options,
+            now,
+            origin.as_ref(),
+        )
     }
     // The caller holds the lifecycle guard and common mutation lock throughout a refresh.
     pub(super) fn share_locked(
@@ -173,6 +181,7 @@ impl MemoryWriter {
         ctx: &RequestContext,
         options: &ShareOptions,
         now: i64,
+        origin: Option<&OriginFilter>,
     ) -> Result<MemoryShareResult, EngineError> {
         self.context.destructive_workspace(ctx)?;
         let target_principal = match target {
@@ -202,10 +211,13 @@ impl MemoryWriter {
             .transpose()
             .map_err(storage)?
             .flatten();
-        let Some(record) = record.filter(|record| {
+        let record = record.filter(|record| {
             acl::allowed(&record.row, ctx).is_ok() && is_recall_entry_live(&record.row, now, None)
-        }) else {
-            services.reader.find_visible_record(id, ctx, now)?;
+        });
+        let record =
+            super::write::readable(origin, private.as_deref(), record, |record| &record.row)?;
+        let Some(record) = record else {
+            services.reader.find_readable_record(id, ctx, now, origin)?;
             return Err(error(MemoryOpErrorCode::Denied));
         };
         let source = record.row;

@@ -7,7 +7,7 @@ use crate::{
         Principal, StoreError,
     },
     embedding::{EmbedKind, EmbeddingProvider},
-    recall::{acl, lifecycle::is_recall_entry_live, memory_sanitize},
+    recall::{acl, lifecycle::is_recall_entry_live, memory_sanitize, origin::OriginFilter},
     store::{tombstone::TombstoneRegistry, RowPatch},
     text::js::{js_trim, JsString},
 };
@@ -76,7 +76,8 @@ impl MemoryWriter {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
         let _mutation = self.context.mutation()?;
-        self.correct_locked(id, new_text, ctx, now)
+        let origin = self.change_check(ctx)?;
+        self.correct_locked(id, new_text, ctx, now, origin.as_ref())
     }
     pub(super) fn correct_locked(
         &self,
@@ -84,6 +85,7 @@ impl MemoryWriter {
         new_text: &str,
         ctx: &RequestContext,
         now: i64,
+        origin: Option<&OriginFilter>,
     ) -> Result<MemoryCorrectResult, EngineError> {
         let workspace = self.context.destructive_workspace(ctx)?;
         let store = self.stores.existing_private(ctx).map_err(storage)?;
@@ -94,8 +96,9 @@ impl MemoryWriter {
             .map_err(storage)?
             .flatten()
             .filter(|row| acl::allowed(row, ctx).is_ok() && is_recall_entry_live(row, now, None));
+        let old = super::write::readable(origin, store.as_deref(), old, |row| row)?;
         let Some(old) = old else {
-            let card = self.require_shared(id, ctx, now)?;
+            let card = self.require_shared(id, ctx, now, origin)?;
             let refreshed = self.refresh_locked(&card, new_text, ctx, now, "MemoryOps.correct")?;
             return serde_json::from_value(json!({"id":refreshed.shared_id,"archived":true}))
                 .map_err(|_| error(MemoryOpErrorCode::Storage));

@@ -222,7 +222,13 @@ impl MemoryReader {
             }
         });
         let candidates = filter.settle(candidates);
-        let truncated = candidates.len() > limit;
+        // The Core refuses an export of a truncated list. Cards that are held back from an export must
+        // not be missing from it without a word (RS2-7f).
+        let incomplete = is_export(ctx) && filter.withholds();
+        if incomplete {
+            crate::rpc::diagnostics::degraded("memory", "export-incomplete");
+        }
+        let truncated = candidates.len() > limit || incomplete;
         let provenance = Provenance::load(&self.base, ctx.agent_id.as_str());
         let items = candidates
             .into_iter()
@@ -323,8 +329,7 @@ impl MemoryReader {
         );
     }
     /// The newest-preference lookup over already leased sources. `origin` is the check of an entry that
-    /// answers with the card; a card it holds back is not found, like one the ACL refuses. Mutations
-    /// look a card up without it (RS2-7).
+    /// answers with the card; a card it holds back is not found, like one the ACL refuses.
     fn find_visible_in(
         &self,
         mut sources: Vec<ReadSource>,
@@ -380,9 +385,17 @@ impl MemoryReader {
             }
             match source.store.get_record(id) {
                 Ok(Some(row)) if self.visible(&row, ctx, now)? => {
-                    // A card that cannot be judged is as good as held back.
-                    let read = |filter: &OriginFilter| filter.keeps(&source.store, &row.row);
-                    if origin.is_none_or(|filter| read(filter).unwrap_or(false)) {
+                    let read = origin.map_or(Ok(true), |filter| {
+                        match filter.keeps(&source.store, &row.row) {
+                            // `show` says so too: "not found" would tell that the card is gone.
+                            Err(_) if filter.surface() == Surface::Change => {
+                                Err(error(MemoryOpErrorCode::Storage))
+                            }
+                            // A card that cannot be judged is as good as held back.
+                            read => Ok(read.unwrap_or(false)),
+                        }
+                    })?;
+                    if read {
                         return Ok(Some(row));
                     }
                 }
@@ -445,6 +458,11 @@ impl MemoryReader {
         }
         Ok(true)
     }
+}
+/// The list the Core exports an agent from. This is a name any local client could use, so it grants
+/// nothing: the answer is the same and only says that it is not all.
+fn is_export(ctx: &RequestContext) -> bool {
+    ctx.channel() == "cli" && ctx.account_id() == "admin-export"
 }
 /// The private and shared tables, in which one card may lie more than once.
 fn tables(sources: &[ReadSource]) -> Vec<Arc<Store>> {
