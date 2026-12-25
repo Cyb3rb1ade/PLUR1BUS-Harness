@@ -112,8 +112,17 @@ pub fn search_canonical(
         (min_score, top_n),
         persist,
         &Cancel::never(),
-        None,
+        NotFor::default(),
     )
+}
+
+/// What tells which copies of cards in the workspace's file are not for this reader.
+#[derive(Default)]
+pub(crate) struct NotFor<'a> {
+    /// The deletions on record, and the agent that asks.
+    pub forgotten: Option<(&'a super::tombstone_mask::TombstoneMask, &'a str)>,
+    /// The origin check of the request.
+    pub origin: Option<(&'a super::origin::OriginFilter, &'a RequestContext)>,
 }
 
 pub(crate) fn search_canonical_with_cancel(
@@ -123,7 +132,7 @@ pub(crate) fn search_canonical_with_cancel(
     (min_score, top_n): (f64, usize),
     persist: bool,
     cancel: &Cancel,
-    forgotten: Option<(&super::tombstone_mask::TombstoneMask, &str)>,
+    NotFor { forgotten, origin }: NotFor<'_>,
 ) -> Vec<CanonicalHit> {
     let mut chunks = knowledge_chunks(workspace, embedder, persist, cancel);
     // Applied to what was read or cached: a later forget does not touch the file's mtime.
@@ -133,7 +142,31 @@ pub(crate) fn search_canonical_with_cancel(
             .filter_map(|chunk| without_forgotten_copy(chunk, mask, agent))
             .collect();
     }
-    rank(chunks, query_vector, min_score, top_n)
+    let Some((origin, context)) = origin.filter(|(origin, _)| origin.is_active()) else {
+        return rank(chunks, query_vector, min_score, top_n);
+    };
+    // RS2-7f: every chat of the workspace reads this file. The copy of a card that may not be read here
+    // goes, and so does one whose card cannot be judged; the next section takes its place.
+    rank(chunks, query_vector, min_score, usize::MAX)
+        .into_iter()
+        .filter_map(|mut hit| {
+            let readable =
+                card_of(&hit.heading).is_none_or(|id| origin.keeps_all(&[id], context) == Ok(true));
+            if !readable {
+                hit.text = without_copy(&hit.text)?;
+            }
+            Some(hit)
+        })
+        .take(top_n)
+        .collect()
+}
+
+/// The card a promoted section is a copy of.
+fn card_of(heading: &str) -> Option<&str> {
+    heading
+        .split_once(" · ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
 }
 
 /// Promotion copies a card below `## {date} · {id}` as a block quote. Once the card is
@@ -144,18 +177,19 @@ fn without_forgotten_copy(
     mask: &super::tombstone_mask::TombstoneMask,
     agent: &str,
 ) -> Option<Chunk> {
-    let Some(id) = chunk
-        .heading
-        .split_once(" · ")
-        .and_then(|(_, rest)| rest.split_whitespace().next())
-        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
-    else {
+    let Some(id) = card_of(&chunk.heading) else {
         return Some(chunk);
     };
     if mask.masks_card(id, agent).is_ok_and(|masked| !masked) {
         return Some(chunk);
     }
-    let (heading, body) = chunk.text.split_once('\n')?;
+    chunk.text = without_copy(&chunk.text)?;
+    Some(chunk)
+}
+
+/// What somebody wrote below the copy of a card, or nothing.
+fn without_copy(text: &str) -> Option<String> {
+    let (heading, body) = text.split_once('\n')?;
     let below = body
         .split('\n')
         .skip_while(|line| line.trim().is_empty())
@@ -167,8 +201,7 @@ fn without_forgotten_copy(
     if below.trim().is_empty() {
         return None;
     }
-    chunk.text = format!("{heading}\n\n{}\n", below.trim_matches('\n'));
-    Some(chunk)
+    Some(format!("{heading}\n\n{}\n", below.trim_matches('\n')))
 }
 
 pub(crate) fn search_private(

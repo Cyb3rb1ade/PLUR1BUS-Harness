@@ -988,6 +988,7 @@ mod tests {
                     "key-of-another-agent",
                 ],
             ),
+            ("memory", &["export-incomplete", "break-glass-incomplete"]),
             ("engine", &["panic"]),
             ("dependency", &["panic"]),
         ] {
