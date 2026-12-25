@@ -15,6 +15,7 @@ use crate::{
     rpc::methods,
     store::{
         identity::canonical_identity,
+        imported_deletions::taken_over,
         lance::without_read_lock,
         tombstone::{content_fingerprint, TombstoneContext, TombstoneRegistry},
         OpenMode, Store,
@@ -160,7 +161,14 @@ impl World {
             .map(|partition| self.store().join(&partition.relative))
             .filter(|table| table.exists())
             .collect();
-        state(&self.store(), &tables).0
+        let answer = state(&self.store(), &tables).0;
+        // Recall asks for itself (`store/imported_deletions.rs`), and both read the proof alike.
+        let open =
+            |table: &PathBuf| Arc::new(Store::open(table, OpenMode::ReadOnly, None).unwrap());
+        let stores: Vec<_> = tables.iter().map(open).collect();
+        let recall = taken_over(&self.store(), &self.store(), &stores);
+        assert_eq!(recall, answer == "yes", "{answer}");
+        answer
     }
     fn registry(&self) -> TombstoneRegistry {
         TombstoneRegistry::new(&self.store(), AGENT).unwrap()

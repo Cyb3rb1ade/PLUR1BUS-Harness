@@ -620,10 +620,7 @@ pub(crate) type Step<'a> = &'a dyn Fn(&str) -> Result<(), Failure>;
 
 /// How many deletions of this agent were taken over.
 fn counted(root: &Path, agent: &str) -> Result<usize, StoreError> {
-    let rows = TombstoneRegistry::new(root, agent)?.read(false)?.tombstones;
-    let taken = rows.iter().filter(|row| adopted(row));
-    let ids: BTreeSet<_> = taken.map(|row| string(row, "tombstoneId")).collect();
-    Ok(ids.len())
+    TombstoneRegistry::new(root, agent)?.adopted()
 }
 fn read_note(root: &Path) -> Result<Option<Note>, StoreError> {
     let Some(control) = child(root, "control")? else {

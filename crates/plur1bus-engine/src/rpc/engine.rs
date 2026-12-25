@@ -1785,6 +1785,9 @@ mod recall_tests;
 #[path = "engine_import_deletions_tests.rs"]
 mod import_deletions_tests;
 #[cfg(test)]
+#[path = "engine_imported_tests.rs"]
+mod imported_tests;
+#[cfg(test)]
 #[path = "engine_moved_workspace_tests.rs"]
 mod moved_workspace_tests;
 #[cfg(test)]
