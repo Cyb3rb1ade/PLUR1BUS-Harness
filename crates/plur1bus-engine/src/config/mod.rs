@@ -186,6 +186,60 @@ mod tests {
         }
     }
 
+    /// What says in which vector space the cards are comes back from a backup, for every model the engine knows, in the
+    /// words the engine writes into the configuration when it changes the model.
+    #[test]
+    fn a_backup_keeps_the_vector_space_of_every_known_model() {
+        let kept = |embedding: Value| {
+            let texts = plur1bus_config::engine_texts(&json!({ "embedding": embedding }));
+            let lost = texts.into_iter().filter(|text| !text.kept);
+            let lost: Vec<_> = lost.map(|text| text.key).collect();
+            assert!(lost.is_empty(), "{lost:?} {embedding}");
+        };
+        let models = crate::embedding::artifacts::catalogue().iter();
+        let models: Vec<_> = models.filter(|model| model.role == "embedding").collect();
+        assert!(models.len() > 3, "{}", models.len());
+        for model in models {
+            let query = model.query_prefix.as_deref().unwrap_or("query: ");
+            let passage = model.passage_prefix.as_deref().unwrap_or("passage: ");
+            let dtype = model.dtype.as_deref().unwrap_or("q8");
+            let local = json!({"revision":model.revision,"dtype":dtype,"queryPrefix":query,"passagePrefix":passage});
+            kept(json!({ "local": local }));
+            let scheme = json!([query, passage, "mean", 512]).to_string();
+            kept(
+                json!({"revision":model.revision,"dtype":"float32","normalization":"l2","prefixScheme":scheme}),
+            );
+        }
+    }
+
+    /// Each part alone makes another space. So a backup that lost one never looks like the space the cards are in.
+    #[test]
+    fn every_part_of_the_vector_space_counts() {
+        use crate::embedding::{
+            fingerprint::fingerprint_id, normalize::normalize_embedding_config,
+        };
+        let whole = json!({"provider":"openai-compatible","model":"org/name","dimensions":8,"revision":"v2",
+            "baseUrl":"https://host.example.test/v1","dtype":"float32","normalization":"l2","prefixScheme":"none",
+            "instruction":"search"});
+        let space = |config: &Value| {
+            fingerprint_id(&normalize_embedding_config(config).embedded("valid settings"))
+        };
+        for part in [
+            "revision",
+            "dtype",
+            "normalization",
+            "prefixScheme",
+            "instruction",
+        ] {
+            let mut other = whole.clone();
+            other[part] = json!(plur1bus_config::BACKUP_PLACEHOLDER);
+            assert_ne!(space(&other), space(&whole), "{part}");
+            let fields = other.as_object_mut().embedded("an object");
+            fields.remove(part);
+            assert_ne!(space(&other), space(&whole), "{part}");
+        }
+    }
+
     /// The configuration crate reads the same files to tell which texts a backup keeps, and may not know less.
     #[test]
     fn a_backup_knows_every_text_of_the_engine() {

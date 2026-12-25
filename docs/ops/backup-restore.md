@@ -39,9 +39,12 @@ deren Werte, im bestehenden Feld `secrets.note` als versionierte Zeile
 
 Einstellungen unter `engine`, die nur das Schema der Engine kennt, sind meist keine Secrets. `create` entscheidet je Feld:
 Werte aus festen Listen (etwa `engine.recall.contextWeighting.mode`), Sprache, Zeitzonen, Zeitpläne, Modellnamen,
-Namespaces und die aktive Generation bleiben stehen. Pfade, Nutzer- und Chat-IDs sowie Freitext werden ersetzt, ebenso
+Namespaces, die aktive Generation und die Angaben zum Vektorraum (`engine.embedding.revision`, `dtype`,
+`normalization`, `prefixScheme` und unter `local` Revision und Präfixe) bleiben stehen. Pfade, Nutzer- und Chat-IDs sowie Freitext werden ersetzt, ebenso
 ein Wert, der nicht in sein Feld passt, zum Beispiel eine Adresse statt eines Modellnamens. `create` und `restore`
 nennen auf stderr zu jeder ersetzten Einstellung den Befehl, mit dem du sie neu setzt, und die erlaubten Werte.
+Eine ersetzte `engine.embedding.instruction` oder ein eigenes Präfix musst du genau so wieder eintragen, wie es war:
+Mit einem anderen Text gilt der Vektorraum als ein anderer, und die Engine lehnt den vorhandenen Speicher ab.
 
 `backup restore` meldet diese Schlüssel ausdrücklich als **„Secret neu eintragen“** (in der englischen CLI:
 `Re-enter secret`), auch beim Probelauf und mit `--json` auf stderr; die JSON-Ergebnisstruktur bleibt unverändert.

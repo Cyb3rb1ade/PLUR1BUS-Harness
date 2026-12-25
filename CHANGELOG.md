@@ -192,10 +192,13 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **A morning or evening review with only some settings no longer stops the memory (Rust engine).** With, for example, only
+  `engine.morningReview.cron` set, the engine started and then refused every new card with `invalid-input`.
+
 - **A backup keeps the settings of the engine.** `backup create` took every text the shared configuration schema does not
   know for a secret, also a mode, a time zone or a namespace of the engine. After a restore the Rust engine did not start,
   or it started with a placeholder as its namespace and did not find the cards. Values from fixed lists, language, time
-  zones, schedules, model names, namespaces and the active generation now stay; paths, ids and free text are replaced as
+  zones, schedules, model names, namespaces, the active generation and what identifies the vector space now stay; paths, ids and free text are replaced as
   before. `backup create` and `backup restore` name each replaced engine setting with the command that sets it again,
   also for older archives, and the Rust engine refuses to start while a placeholder is left. `backup create` fails with
   `config-not-restorable` rather than archive another namespace.
