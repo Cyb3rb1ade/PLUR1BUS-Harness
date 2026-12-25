@@ -1231,3 +1231,40 @@ fn raw_supervisor_refuses_unknown_active_media_providers_and_keeps_config_bytes_
         }
     }
 }
+
+/// The daemon of a home that an earlier version restored runs no configuration, because of the placeholders where the
+/// ids of chats were. `config set` repairs the file all the same, and the daemon takes it up.
+#[test]
+fn config_set_repairs_old_placeholders_while_the_supervisor_runs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let placeholder = "backup-redacted-replaced-on-restore";
+    let telegram = json!({ "enabled": false, "allowlist": [placeholder] });
+    write_config(
+        home,
+        &json!({ "schemaVersion": 1, "channels": { "telegram": telegram } }),
+    );
+    let _sup = start(home);
+    let mut c = client(home);
+    let (_, reason, ..) = call_error(c.call("config.get", json!({})));
+    assert_eq!(reason.as_deref(), Some("config-unavailable"));
+    let out = assert_cmd::Command::cargo_bin("plur1bus")
+        .unwrap()
+        .arg("--home")
+        .arg(home)
+        .args([
+            "config",
+            "set",
+            "channels.telegram.allowlist",
+            "[7001]",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    wait_until("a running configuration", WAIT, || {
+        c.call("config.get", json!({})).is_ok()
+    });
+    let now = running(&mut c).0;
+    assert_eq!(now["channels"]["telegram"]["allowlist"], json!([7001]));
+}

@@ -72,8 +72,15 @@ pub enum Shape {
     PrefixScheme,
     /// Where the engine puts cards. It must never be replaced: they would go somewhere else.
     Place,
+    /// The id of a chat, a person or an agent, as a channel or the harness gives it
+    Id,
+    /// The name of a secret in the secret store, never its value
+    SecretName,
 }
-use Shape::{Label, Language, Model, Place, Prefix, PrefixScheme, Revision, Schedule, TimeZone};
+use Shape::{
+    Id, Label, Language, Model, Place, Prefix, PrefixScheme, Revision, Schedule, SecretName,
+    TimeZone,
+};
 
 /// The prefixes of the models the engine knows. Another one is a text somebody wrote, and is replaced.
 pub const PREFIXES: [&str; 6] = [
@@ -127,6 +134,9 @@ pub const KEPT: &[(&str, Shape)] = &[
     ("reranker.local.model", Model),
     ("reranker.model", Model),
     ("schicht15.model", Model),
+    // Without the lists of who may do what nobody may, or everybody.
+    ("security.allowedChatIds.*", Id),
+    ("security.allowedUserIds.*", Id),
     ("skillMiner.cron", Schedule),
     ("skillMiner.model", Model),
     ("skillMiner.timezone", TimeZone),
@@ -200,8 +210,6 @@ pub const REPLACED: &[&str] = &[
     "reranker.local.cacheDir",
     "reranker.local.dtype",
     "reranker.local.revision",
-    "security.allowedChatIds.*",
-    "security.allowedUserIds.*",
 ];
 
 /// The fields that hold a credential, the name of one or where it is, or an address with one in it. They are marked in the harness
@@ -365,7 +373,7 @@ impl Field {
 }
 
 impl Shape {
-    fn fits(self, text: &str) -> bool {
+    pub(crate) fn fits(self, text: &str) -> bool {
         // A hash looks like a key, and so can a list of prefixes.
         let known = match self {
             Place => is_fingerprint(text),
@@ -392,6 +400,8 @@ impl Shape {
             Revision => size(64) && all("._-") && word,
             Prefix => false,
             Place => size(64) && all("._-") && word && text != BACKUP_PLACEHOLDER,
+            Id => size(128) && all("._:@#+!-") && text != BACKUP_PLACEHOLDER,
+            SecretName => size(128) && all("._:/@-") && word && text != BACKUP_PLACEHOLDER,
         };
         formed && !looks_like_pasted_key(&Value::String(text.to_owned()))
     }
@@ -602,4 +612,52 @@ fn faults(validator: &jsonschema::Validator, value: &Value, prefix: &str) -> Vec
         .iter_errors(value)
         .map(|error| name(error.instance_path.to_string()))
         .collect()
+}
+
+const CONTEXT_WEIGHTING: &str = "engine.recall.contextWeighting";
+
+/// What is wrong with the changes to `engine.recall.contextWeighting`. The harness schema hands it through and the
+/// engine does not start with a value it does not know, without saying which. Only what the changes set is looked at:
+/// one placeholder after another can be replaced.
+pub fn context_weighting_faults(after: &Value, changes: &[(String, Value)]) -> Vec<String> {
+    let below = format!("{CONTEXT_WEIGHTING}.");
+    let mut set = Vec::new();
+    for (key, _) in changes {
+        if let Some(name) = key.strip_prefix(&below) {
+            set.push(name.split('.').next().unwrap_or_default().to_owned());
+        } else if below.starts_with(&format!("{key}.")) {
+            match super::get(after, Some(CONTEXT_WEIGHTING)) {
+                Some(Value::Object(map)) => set.extend(map.keys().cloned()),
+                Some(_) => return vec![format!("{CONTEXT_WEIGHTING} must be an object")],
+                None => {}
+            }
+        }
+    }
+    set.sort_unstable();
+    set.dedup();
+    let known = &engine_schema()["properties"]["recall"]["properties"]["contextWeighting"];
+    let known = known["properties"].as_object().into_iter().flatten();
+    let known: Vec<_> = known.map(|(name, _)| name.as_str()).collect();
+    let mut faults = Vec::new();
+    for name in set {
+        let key = format!("{below}{name}");
+        let Some(setting) = engine_setting(&key) else {
+            let known = known.join(", ");
+            faults.push(format!(
+                "{key} is no setting of the engine; there are {known}"
+            ));
+            continue;
+        };
+        let value = &after["engine"]["recall"]["contextWeighting"][&name];
+        let text = value.as_str().unwrap_or_default();
+        if !setting.values.iter().any(|allowed| allowed == text) {
+            let allowed = setting.values.join(", ");
+            faults.push(format!("{key} must be one of {allowed}, not {value}"));
+        } else if text == "imported" && after["engine"]["implementation"] != "rust" {
+            faults.push(format!(
+                "{key}: only the Rust engine has \"imported\", and the Node engine does not start with it. Choose the Rust engine first: plur1bus config set engine.implementation rust --yes"
+            ));
+        }
+    }
+    faults
 }

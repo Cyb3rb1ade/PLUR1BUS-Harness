@@ -252,6 +252,16 @@ fn a_text_stays_only_in_its_form() {
             ],
         ),
         (
+            Shape::Id,
+            vec![
+                "7001",
+                "-1001234567890",
+                "telegram:7001",
+                "@somebody:host.example",
+            ],
+            vec!["a b", "/home/somebody", BACKUP_PLACEHOLDER],
+        ),
+        (
             Shape::Place,
             vec!["default", "name_2.0", fingerprint.as_str()],
             vec!["", "a/b", "-a", BACKUP_PLACEHOLDER],
@@ -327,4 +337,70 @@ fn what_nobody_replaced_has_to_stay_valid() {
     let mut copy = wrong.clone();
     copy["engine"]["neo"]["mode"] = json!(BACKUP_PLACEHOLDER);
     assert_eq!(cfg::broken_beside(&wrong, &copy, &[]), None);
+}
+
+/// The harness schema hands this setting through, and the engine does not start with a value it does not know.
+#[test]
+fn a_value_the_engine_does_not_know_cannot_be_set() {
+    let base = |engine: &str| {
+        let mut config = cfg::defaults();
+        config["engine"]["implementation"] = json!(engine);
+        config
+    };
+    let set = |engine: &str, key: &str, value: Value| {
+        let outcome = cfg::set(&base(engine), key, value);
+        outcome.map(drop).map_err(|error| error.to_string())
+    };
+    let recall = "engine.recall.contextWeighting.recall";
+    assert_eq!(set("rust", recall, json!("imported")), Ok(()));
+    for engine in ["node", "rust"] {
+        assert_eq!(set(engine, recall, json!("shadow")), Ok(()));
+    }
+    let refused = |engine: &str, key: &str, value: Value, said: &[&str]| {
+        let error = set(engine, key, value).unwrap_err();
+        for said in said {
+            assert!(error.contains(said), "{error}");
+        }
+    };
+    let values = "must be one of shadow, active, imported, not";
+    refused(
+        "rust",
+        recall,
+        json!("improted"),
+        &[recall, values, "improted"],
+    );
+    refused("rust", recall, json!(true), &[values]);
+    let all = "engine.recall.contextWeighting";
+    refused("rust", all, json!("active"), &["must be an object"]);
+    refused(
+        "rust",
+        all,
+        json!({"list": "imported"}),
+        &["shadow, active, not"],
+    );
+    refused(
+        "rust",
+        "engine.recall.contextWeighting.lits",
+        json!("active"),
+        &["there are", "list"],
+    );
+    refused(
+        "rust",
+        "engine.recall",
+        json!({"contextWeighting": {"mode": "on"}}),
+        &["mode must be"],
+    );
+    let node = [
+        "only the Rust engine",
+        "plur1bus config set engine.implementation rust",
+    ];
+    refused("node", recall, json!("imported"), &node);
+    refused("node", all, json!({"recall": "imported"}), &node);
+
+    // One placeholder after another can be replaced, and other changes are not held up.
+    let mut old = base("rust");
+    let hold = cfg::BACKUP_PLACEHOLDER;
+    old["engine"]["recall"] = json!({"contextWeighting": {"mode": hold, "recall": hold}});
+    assert!(cfg::set(&old, recall, json!("active")).is_ok());
+    assert!(cfg::set(&old, "engine.language", json!("de")).is_ok());
 }

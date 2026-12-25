@@ -13,7 +13,7 @@
 //! [`REAPPLY_MARKER`] behind (written before the first swap, removed again by a clean roll-back); the next core start
 //! re-applies the committed tombstones to the restored rows before it serves a recall and removes the marker once that
 //! succeeded (`packages/core/src/restore-reapply.ts`).
-use super::archive::{verify, visit};
+use super::archive::{verify_and_read, visit};
 use super::create::{ensure_backups_dir, Cleanup};
 use super::manifest::{
     is_left_out, is_sqlite_name, redacted_config_keys, Kind, Manifest, REGISTRY, SQLITE_SIDECARS,
@@ -90,6 +90,15 @@ pub struct RestoreReport {
     /// What this archive does not have or what will not last (`media::notices`), for CLI stderr only, as above.
     #[serde(skip)]
     pub notices: Vec<String>,
+    /// The secrets the configuration in the archive uses, by name, with the setting. For CLI stderr only, as above.
+    #[serde(skip)]
+    pub secret_names: Vec<(String, String)>,
+    /// There are agents, which speak to somebody through a sign-in. For CLI stderr only, as above.
+    #[serde(skip)]
+    pub agents: bool,
+    /// There are approvals or permissions, which only the old computer's keys prove. For CLI stderr only, as above.
+    #[serde(skip)]
+    pub approvals: bool,
     /// The `--keep` of this run, for the human text only.
     #[serde(skip)]
     pub keep: Option<usize>,
@@ -432,7 +441,7 @@ pub fn restore(
     opts: &RestoreOpts,
 ) -> Result<RestoreReport, BackupError> {
     let home = &layout.home;
-    let manifest = verify(archive)?;
+    let (manifest, config) = verify_and_read(archive)?;
     let on_record = super::tombstones::check(home, &manifest.store_target)?;
     let (units, removed) = plan(&manifest, home);
     let mut report = RestoreReport {
@@ -450,6 +459,14 @@ pub fn restore(
         nothing_on_record: !on_record && !manifest.has_registry(),
         retention_warnings: Vec::new(),
         notices: super::media::notices(&manifest, now_ms()),
+        agents: config.as_ref().is_some_and(|config| {
+            let agents = config["agents"].as_object();
+            agents.is_some_and(|agents| !agents.is_empty())
+        }),
+        secret_names: config.map_or_else(Vec::new, |config| {
+            super::after::secret_names(layout, &config)
+        }),
+        approvals: true,
         keep: opts.keep,
     };
     if opts.dry_run {
@@ -483,6 +500,7 @@ pub fn restore(
     create_private_dirs(&staging)?;
     let mut cleanup = Cleanup(staging.clone());
     extract(archive, &staging, opts)?;
+    let opened = super::redact::open_staged_config(&staging)?;
     // A webhook secret `create` redacted gets a fresh value here, never the placeholder the archive carries.
     super::redact::refill_staged_config(&staging)?;
     // Under the fences: nobody adds to the live registries any more.
@@ -528,6 +546,10 @@ pub fn restore(
     }
     hold_point(opts, "done");
     report.applied = true;
+    report.redacted_config_keys.extend(opened);
+    report.redacted_config_keys.sort_unstable();
+    report.redacted_config_keys.dedup();
+    report.approvals = super::after::has_approvals(home);
     report.pre_restore = pre.exists().then(|| pre.display().to_string());
     if let Some(keep) = opts.keep {
         // Only after a swap that went through, under the fences. "A re-apply is still owed" is the marker existing before
@@ -549,6 +571,7 @@ pub fn restore(
 
 #[cfg(test)]
 mod tests {
+    use super::super::archive::verify;
     use super::super::create::{self, CreateOpts, SnapFile};
     use super::*;
     use std::collections::BTreeMap;

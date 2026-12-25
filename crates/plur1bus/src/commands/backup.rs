@@ -3,11 +3,11 @@
 //! `create` needs a running core (RULING R7: the engine snapshot goes through `admin.backup.snapshot`); `verify` and
 //! `restore` are offline, and `restore` refuses while a supervisor or core answers for the home (R5).
 use crate::audit;
+use crate::backup::after;
 use crate::backup::archive::verify;
 use crate::backup::create::{self, CreateOpts, Snapshot};
 use crate::backup::manifest::{redacted_config_keys, secrets_policy_note, Manifest};
 use crate::backup::media::{self, Media, State};
-use crate::backup::redact::PLACEHOLDER;
 use crate::backup::restore::{self, RestoreOpts, RestoreReport};
 use crate::backup::{now_ms, BackupError};
 use crate::cli::BackupCmd;
@@ -35,46 +35,6 @@ fn audit_line(layout: &Layout, action: &str, target: &Path, detail: Value) {
     if let Err(e) = audit::append(layout, action, &target.display().to_string(), detail) {
         eprintln!("plur1bus: could not write the audit log: {e}");
     }
-}
-
-/// What to do about the settings that are not in an archive and are no secrets, with the command for each.
-fn settings_notice(keys: &[String]) -> Option<String> {
-    let mut settings: Vec<_> = keys
-        .iter()
-        .filter_map(|key| plur1bus_config::engine_setting(key))
-        .collect();
-    settings.dedup_by(|one, other| one.key == other.key);
-    if settings.is_empty() {
-        return None;
-    }
-    let commands = settings.iter().map(|setting| {
-        let any = if setting.values.is_empty() {
-            "value".to_owned()
-        } else {
-            setting.values.join("|")
-        };
-        let value = if setting.list {
-            "'<the whole list as JSON>'".to_owned()
-        } else {
-            format!("<{any}>")
-        };
-        format!("  plur1bus config set {} {value} --yes", setting.key)
-    });
-    let mut text = format!(
-        "These engine settings are not in the archive and have to be set again after a restore. They are no secrets:\n{}\nThe Rust engine does not start until then. The Node engine starts all the same and takes {PLACEHOLDER:?} for their value",
-        commands.collect::<Vec<_>>().join("\n")
-    );
-    if settings.iter().any(|setting| setting.place) {
-        text.push_str(". DO NOT START IT BEFORE: one of them says where cards are kept, so it would not find the ones that are there and put new ones elsewhere");
-    }
-    Some(text)
-}
-
-/// The replaced keys that are secrets, or that nobody knows.
-fn secret_keys(keys: &[String]) -> Vec<&String> {
-    keys.iter()
-        .filter(|key| plur1bus_config::engine_setting(key).is_none())
-        .collect()
 }
 
 fn units_line(m: &Manifest) -> String {
@@ -237,9 +197,7 @@ fn create_cmd(out: &Out, layout: &Layout, dest: Option<PathBuf>, dry_run: bool, 
         json!({ "files": r.files, "bytes": r.bytes, "units": r.units }),
     );
     let keys = redacted_config_keys(&r.secrets_note).unwrap_or_else(|e| fail(out, e));
-    if let Some(notice) = settings_notice(&keys) {
-        crate::output::say_err(&format!("plur1bus: {notice}"));
-    }
+    say_notices(&after::settings(&keys));
     warn_unreadable(&r.media);
     let doc = json!({
         "path": r.path.display().to_string(), "bytes": r.bytes, "files": r.files, "units": r.units, "absent": r.absent,
@@ -337,22 +295,6 @@ fn restore_cmd(
     for w in &r.retention_warnings {
         crate::output::say_err(&format!("plur1bus: WARNING: {w}"));
     }
-    say_notices(&r.notices);
-    if r.nothing_on_record {
-        crate::output::say_err(&format!(
-            "plur1bus: WARNING: {}",
-            restore::NOTHING_ON_RECORD
-        ));
-    }
-    let secrets = secret_keys(&r.redacted_config_keys);
-    if !secrets.is_empty() {
-        crate::output::say_err(&format!(
-            "plur1bus: Re-enter secret for config keys: {} (Telegram webhook secrets are regenerated automatically)",
-            json!(secrets)
-        ));
-    }
-    if let Some(notice) = settings_notice(&r.redacted_config_keys) {
-        crate::output::say_err(&format!("plur1bus: {notice}"));
-    }
+    say_notices(&after::notices(&r, &layout.home));
     out.ok("backup.restore/1", &r, || describe_restore(&r));
 }

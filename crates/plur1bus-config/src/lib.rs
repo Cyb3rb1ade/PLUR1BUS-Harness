@@ -9,6 +9,7 @@ pub use model_context::errors as model_context_errors;
 use serde_json::{Map, Value};
 use std::{fs, io, path::Path};
 
+pub mod archive_texts;
 mod diagnostics;
 pub mod js_date;
 pub mod privacy_ack;
@@ -19,11 +20,14 @@ pub mod engine_settings;
 mod references;
 mod resolution;
 mod sensitive;
+pub use archive_texts::{
+    archive_setting, drop_refused_placeholders, keep_known_texts, load_without_placeholders,
+};
 pub use diagnostics::validation_constraint;
 pub use disclosure::supports_config_disclosure_policy;
 pub use engine_settings::{
-    broken_beside, engine_setting, engine_texts, placeholder_key, EngineSetting, EngineText,
-    BACKUP_PLACEHOLDER,
+    broken_beside, context_weighting_faults, engine_setting, engine_texts, placeholder_key,
+    EngineSetting, EngineText, BACKUP_PLACEHOLDER,
 };
 pub use references::{looks_like_pasted_key, reference_safety, reference_schema};
 pub use sensitive::{
@@ -929,6 +933,10 @@ pub fn set_many(config: &Config, changes: &[(String, Value)]) -> Result<Plan, Co
     }
     validate(&after).map_err(ConfigError::Invalid)?;
     validate_media_mutation(&after, changes).map_err(ConfigError::Invalid)?;
+    let faults = context_weighting_faults(&after, changes);
+    if !faults.is_empty() {
+        return Err(ConfigError::Invalid(faults));
+    }
     let plan = restart_plan(config, &after);
     Ok(Plan {
         before: config.clone(),

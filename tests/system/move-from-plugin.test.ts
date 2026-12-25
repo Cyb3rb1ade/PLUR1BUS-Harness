@@ -125,12 +125,20 @@ test("a move from the plugin 7.29.3 gives each person their own cards back", { s
 
   // The commands in the order of docs/import.md 10.8, with nothing running.
   const command = await pluginInstallation(join(source, "plugin"), AGENT, CARDS, [FORGOTTEN.id]);
-  const imported = await run(h, ...command, "--apply");
-  assert.equal(imported.stores[0].action, "taken-over", JSON.stringify(imported.stores));
+  const said = await call(h, [...command, "--apply"]);
+  assert.equal(said.code, 0, said.stdout + said.stderr);
+  assert.match(said.stdout, /import deletions --apply[^]*chat-account set[^]*contextWeighting\.recall imported/, "the next steps");
+  const verify = async () => (await call(h, ["import", "verify", "--store", join(h, "state/lancedb")])).stdout;
+  assert.match(await verify(), /NOT taken over[^]*import deletions --apply[^]*NOT take over:\n    tombstones/);
   const deletions = await run(h, "import", "deletions", "--apply");
   assert.equal(deletions.forgotten, 1, JSON.stringify(deletions));
+  const verified = await verify();
+  assert.match(verified, /: taken over[^]*contextWeighting\.recall imported[^]*NOT take over:\n    proposals/);
+  assert.doesNotMatch(verified, /import deletions/);
+  assert.match((await refusal(h, "config", "set", recallSetting, "imported", "--yes")).message, /only the Rust engine/);
   await run(h, "memory", "chat-account", "set", "--name", "main-bot", "--bot", String(BOT), "--apply");
   await set(h, "engine.implementation", "rust");
+  assert.match((await refusal(h, "config", "set", recallSetting, "improted", "--yes")).message, /one of shadow, active, imported/);
   await set(h, recallSetting, "imported");
   // What a user has set up anyway, and what only this test needs.
   edit(h, (config) => {
@@ -162,12 +170,25 @@ test("a move from the plugin 7.29.3 gives each person their own cards back", { s
 
   const archive = join(source, "backup.tar.gz");
   await run(h, "backup", "create", "--out", archive);
+  const keys = ["approvals.chain-key.v1", "approvals.signing-key.v1"];
+  const values = await Promise.all(keys.map(async (name) => {
+    const { code, stdout, stderr } = await call(h, ["secret", "get", name, "--reveal"]);
+    assert.equal(code, 0, name + stderr);
+    return stdout;
+  }));
   await stop!();
-  assert.equal((await run(other, "backup", "restore", "--yes", archive)).applied, true);
-  // KNOWN GAP: a backup replaces the chat ids of the allowlist as if they were secrets. Neither core nor engine starts with the
-  // placeholders, and `config set` refuses the file as a whole, so they have to be written into it by hand.
-  edit(other, (config) => { config.channels.telegram.allowlist = ALLOWED; });
+  // Nothing is to be set again, and what no archive has is named with the command that gives it.
+  const restored = await call(other, ["backup", "restore", "--yes", archive]);
+  assert.equal(restored.code, 0, restored.stderr);
+  assert.doesNotMatch(restored.stderr, /config set|Re-enter secret/);
+  for (const name of ["channels.telegram.botToken", ...keys]) assert.ok(restored.stderr.includes(name), restored.stderr);
+  // It starts as it is. The keys that prove the approvals count from the next start on.
+  await open(other, async () => {
+    for (const [at, name] of keys.entries()) assert.equal((await call(other, ["secret", "set", name], values[at])).code, 0, name);
+  });
+  await stop!();
   await open(other);
+  assert.equal((await call(other, ["approval", "verify"])).code, 0, "the approvals are proved again");
   assert.deepEqual([await asked(ANN), await asked(BEN)].map(cards), answers, "the same answers in another home");
   await closedInTheCli(other);
   await stop!();

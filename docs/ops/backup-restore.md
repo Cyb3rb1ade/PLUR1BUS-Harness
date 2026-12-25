@@ -41,11 +41,22 @@ deren Werte, im bestehenden Feld `secrets.note` als versionierte Zeile
 Einstellungen unter `engine`, die nur das Schema der Engine kennt, sind meist keine Secrets. `create` entscheidet je Feld:
 Werte aus festen Listen (etwa `engine.recall.contextWeighting.mode`), Sprache, Zeitzonen, Zeitpläne, Modellnamen,
 Namespaces, die aktive Generation und die Angaben zum Vektorraum (`engine.embedding.revision`, `dtype`,
-`normalization`, `prefixScheme` und unter `local` Revision und Präfixe) bleiben stehen. Pfade, Nutzer- und Chat-IDs sowie Freitext werden ersetzt, ebenso
+`normalization`, `prefixScheme` und unter `local` Revision und Präfixe) bleiben stehen. Pfade und Freitext werden ersetzt, ebenso
 ein Wert, der nicht in sein Feld passt, zum Beispiel eine Adresse statt eines Modellnamens. `create` und `restore`
 nennen auf stderr zu jeder ersetzten Einstellung den Befehl, mit dem du sie neu setzt, und die erlaubten Werte.
 Eine ersetzte `engine.embedding.instruction` oder ein eigenes Präfix musst du genau so wieder eintragen, wie es war:
 Mit einem anderen Text gilt der Vektorraum als ein anderer, und die Engine lehnt den vorhandenen Speicher ab.
+
+**Erlaubnislisten bleiben im Archiv.** Die IDs von Chats und Personen in `channels.*.allowlist`, `userAllowlist` und
+`dmAllowlist` sowie unter `engine.security` sind keine Secrets, und ohne sie erreicht nach einem Restore niemand den Bot.
+In der Konfiguration des Archivs stehen damit auch die IDs anderer Personen; ihre Gespräche enthält das Archiv ohnehin.
+Bewahre es entsprechend auf.
+
+Kein Platzhalter hält den Start auf, außer unter `engine`, wo die Rust-Engine das Feld nennt. Ein eigener Sprachkatalog
+(`voice.local.catalogOverride`) kommt ganz mit oder, wenn einer seiner Texte wie ein Secret aussieht, gar nicht.
+**Archive früherer Versionen** haben Platzhalter in den Erlaubnislisten, mit denen nichts startet. `restore` nimmt sie
+heraus und nennt die Liste mit ihrem Befehl; bis du sie neu setzt, erhält niemand eine Antwort, der darin fehlt. Hat eine frühere
+Version ein solches Archiv schon eingespielt, repariert derselbe `config set`-Befehl die Datei, auch bei laufendem Daemon.
 
 `backup restore` meldet diese Schlüssel ausdrücklich als **„Secret neu eintragen“** (in der englischen CLI:
 `Re-enter secret`), auch beim Probelauf und mit `--json` auf stderr; die JSON-Ergebnisstruktur bleibt unverändert.
@@ -245,6 +256,29 @@ den aktuellen Cache nicht; nach erfolgreichem Austausch liegt der bisherige Cach
    Falls eine Store-Migration erforderlich ist, beachte die [CLI-Anleitung zu `admin migrate`](../cli.md#plur1bus-admin-migrate):
    der Befehl benötigt die aktuelle und die Ziel-Schema-Version als `--from` und `--to`. Die ersetzten Dateien
    bleiben im genannten `pre-restore`-Verzeichnis.
+
+### Auf einem anderen Rechner
+
+Der Secret-Store ist in keinem gewöhnlichen Archiv. `restore` nennt am Ende, was fehlt, mit dem Befehl dazu, auch beim
+Probelauf. `secret set` und `login` brauchen einen laufenden Core, also zuerst `plur1bus daemon start`.
+
+| Es fehlt | Folge | Befehl |
+|---|---|---|
+| Token und Schlüssel, die die Konfiguration beim Namen nennt, etwa das Bot-Token | Der Kanal oder Anbieter ist nicht verbunden | `printf %s "$SECRET" \| plur1bus secret set channels.telegram.botToken` |
+| Anmeldungen bei Anbietern | Kein Agent antwortet | `plur1bus login <anbieter>` |
+| `approvals.chain-key.v1` und `approvals.signing-key.v1` | Der neue Core legt andere an. Alle Freigaben sind ausgesetzt, neue nicht möglich | siehe unten |
+
+Die beiden Schlüssel der Freigaben übernimmst du vom alten Rechner und startest danach neu:
+
+```sh
+plur1bus secret get approvals.chain-key.v1 --reveal                         # alter Rechner
+printf %s "$SECRET" | plur1bus secret set approvals.chain-key.v1            # neuer Rechner
+plur1bus daemon restart                                                     # wenn beide gesetzt sind
+```
+
+Gibt es den alten Rechner nicht mehr, verschiebe bei gestopptem Daemon `<home>/state/approvals.sqlite` an einen anderen
+Ort. Anfragen und dauerhafte Erlaubnisse beginnen dann von vorn. Danach meldet `plur1bus approval verify`, dass alles
+stimmt. Das [portable verschlüsselte Backup](../portable-backup.md) nimmt die Secrets mit.
 
 ### Neo nach einem Restore (Rust-Engine)
 

@@ -717,15 +717,17 @@ fn other_settings_of_the_engine_are_replaced_and_named() {
         "timezone":"Europe/Berlin", "healthWatch":{"gatewayLogDir":"/home/somebody/logs"},
         "reranker":{"model":"https://somebody.example.test/model"},
         "recall":{"contextWeighting":{"mode":"what somebody typed"}},
+        "obsidianBridge":{"agents":{"include":["somebody"]}},
         "security":{"allowedUserIds":["4711"]}
     });
     let d = tempfile::tempdir().unwrap();
     let archive = archive_with(d.path(), &engine).unwrap();
     let text = archived_config(&archive);
-    for hidden in ["somebody", "4711"] {
-        assert!(!text.contains(hidden), "{text}");
+    assert!(!text.contains("somebody"), "{text}");
+    // Without the ids of those who may write nothing starts, or everybody may.
+    for kept in ["Europe/Berlin", "4711"] {
+        assert!(text.contains(kept), "{text}");
     }
-    assert!(text.contains("Europe/Berlin"), "{text}");
     let note = verify(&archive).unwrap().secrets.note;
     assert_eq!(
         super::manifest::redacted_config_keys(&note).unwrap(),
@@ -734,9 +736,9 @@ fn other_settings_of_the_engine_are_replaced_and_named() {
             "engine.embedding.local.queryPrefix",
             "engine.embedding.revision",
             "engine.healthWatch.gatewayLogDir",
+            "engine.obsidianBridge.agents.include.0",
             "engine.recall.contextWeighting.mode",
-            "engine.reranker.model",
-            "engine.security.allowedUserIds.0"
+            "engine.reranker.model"
         ]
     );
 }
