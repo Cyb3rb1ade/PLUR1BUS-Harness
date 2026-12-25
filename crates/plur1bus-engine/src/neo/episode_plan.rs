@@ -195,14 +195,7 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
     let mut open = field(&previous, "openEpisode")
         .filter(|v| !matches!(v, Json::Null))
         .cloned();
-    // Before anything is taken out of the open episode: what was in it has been told.
-    let mut told: HashSet<_> = known.iter().cloned().collect();
-    if let Some(open) = &open {
-        validate_object(open)?;
-        for turn in array(open, "turns")? {
-            told.insert(journal_io::id(turn)?);
-        }
-    }
+    let told: HashSet<_> = known.iter().collect();
     let existing = journal_io::rows(dir, "episodes.jsonl", cancel)?;
     let mut withdrawn = false;
     if let Some(state) = open.as_mut() {
@@ -231,9 +224,12 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
     let workspace = JsString::from(ctx.workspace_key.as_str());
     let agent = JsString::from(ctx.agent_id.as_str());
     let raw_session = JsString::from(turn.session_key.as_deref().unwrap_or(""));
+    // The capture chose the IDs with the rows in mind that a cap has taken since.
+    let (history, owned) = super::append_history::read_owned(dir, ctx, cancel)?;
+    let taken = capture_plan::Known::of([(&history[0], &owned[0]), (&[], &[])], false);
     let holder = |id: &JsString| {
-        rows.get(id)
-            .map(|row| turn_batch::Holder::of(journal_io::owned(row, ctx)))
+        let live = |row| (turn_batch::Holder::of(journal_io::owned(row, ctx)), row);
+        rows.get(id).map(live).or_else(|| taken.holder(id))
     };
     let selected = turn_batch::for_person(
         &TurnBuilder::new()?,
@@ -250,6 +246,7 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
         0,
         Some(&turn_batch::PersonIds {
             owner: &ctx.owner_user_id,
+            run: turn.run_id.as_deref(),
             holder: &holder,
             separate: false,
         }),

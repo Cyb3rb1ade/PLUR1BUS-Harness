@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::{
     derived_fields::text,
-    merged_order::field,
+    merged_order::{date, field},
     turns::{normalize_statement, own_turn_id, stable_turn_id, Role, TurnBuilder, TurnInput},
 };
 use crate::{
@@ -90,7 +90,9 @@ impl Holder {
 /// the capture that writes the turns and the episodes that look them up both ask here.
 pub(super) struct PersonIds<'a> {
     pub owner: &'a str,
-    pub holder: &'a dyn Fn(&JsString) -> Option<Holder>,
+    pub run: Option<&'a str>,
+    /// Who has the row of an ID, with one row of it.
+    pub holder: &'a dyn Fn(&JsString) -> Option<(Holder, &'a Json)>,
     /// Messages that have no row yet all get the person's own ID.
     pub separate: bool,
 }
@@ -100,16 +102,77 @@ impl PersonIds<'_> {
     /// row is gone in the meantime.
     fn choose(&self, shared: JsString) -> JsString {
         let own = own_turn_id(&shared, self.owner);
-        if (self.holder)(&own) == Some(Holder::Own) {
+        let holder = |id| (self.holder)(id).map(|(holder, _)| holder);
+        if holder(&own) == Some(Holder::Own) {
             return own;
         }
-        match (self.holder)(&shared) {
+        match holder(&shared) {
             Some(Holder::Own) => shared,
             Some(Holder::Foreign) => own,
             None if self.separate => own,
             None => shared,
         }
     }
+
+    /// What the person said before with these words, by the IDs that `shared` gives them.
+    fn said(&self, shared: &dyn Fn(u32) -> JsString) -> Vec<Said> {
+        // What somebody else has under the shared ID is not looked at: the ID is another then.
+        let rows = (0..).map_while(|ordinal| (self.holder)(&self.choose(shared(ordinal))));
+        rows.map(|(_, row)| Said {
+            at: field(row, "createdAt")
+                .map(date)
+                .filter(|at| at.is_finite()),
+            of_run: self.run.is_some_and(|run| of_run(row, run)),
+            met: false,
+        })
+        .collect()
+    }
+}
+
+/// One time that a person said something.
+struct Said {
+    at: Option<f64>,
+    of_run: bool,
+    /// A message of this batch is the same one.
+    met: bool,
+}
+
+/// Which time of saying the same words a message is (RE-D63). `count` messages before it in the
+/// batch have the same words, and that is its number for a host that sends no times.
+///
+/// A message is one that is known if it has the time of one. It is another one only if it is
+/// later than all of them, and none of them is of the same run. Everything else is taken for a
+/// known one: a row too few is better than the same message twice.
+fn ordinal(said: &mut Vec<Said>, at: Option<i64>, count: u32) -> Result<u32, StoreError> {
+    let at = at.map(|at| at as f64);
+    let known = at.and_then(|at| {
+        said.iter()
+            .position(|said| !said.met && said.at == Some(at))
+    });
+    let later = at.is_some_and(|at| {
+        said.iter().all(|said| {
+            said.at.is_some_and(|before| {
+                // This message is not the one that was met before it in the batch.
+                (said.met && at >= before) || (!said.of_run && at > before)
+            })
+        })
+    });
+    let count = usize::try_from(count).map_err(|_| StoreError::InvalidInput)?;
+    // Ordinals have no gap, or the rows behind it would not be found again.
+    let ordinal = known.unwrap_or(if later {
+        said.len()
+    } else {
+        count.min(said.len())
+    });
+    match said.get_mut(ordinal) {
+        Some(said) => said.met = true,
+        None => said.push(Said {
+            at,
+            of_run: true,
+            met: true,
+        }),
+    }
+    u32::try_from(ordinal).map_err(|_| StoreError::InvalidInput)
 }
 
 /// Whether a turn row was written by this run.
@@ -196,7 +259,7 @@ pub(super) fn for_person(
     } else {
         0.
     };
-    let mut ordinals: HashMap<JsString, u32> = HashMap::new();
+    let mut counts: HashMap<JsString, (u32, Vec<Said>)> = HashMap::new();
     let mut previous_assistant = None;
     let mut events = Vec::new();
     for (message_index, message) in messages.iter().enumerate() {
@@ -231,21 +294,28 @@ pub(super) fn for_person(
         if let Some(id) = tool_ids.first() {
             key.extend(id.as_utf16_units());
         }
-        let ordinal = ordinals.entry(JsString::from_utf16_units(key)).or_default();
-        let id = stable_turn_id(
-            options.workspace_key,
-            options.agent_id,
-            identity,
-            role,
-            &content,
-            tool_ids,
-            *ordinal,
-        );
-        let id = match ids {
-            Some(ids) => ids.choose(id),
-            None => id,
+        let shared = |ordinal| {
+            stable_turn_id(
+                options.workspace_key,
+                options.agent_id,
+                identity,
+                role,
+                &content,
+                tool_ids,
+                ordinal,
+            )
         };
-        *ordinal = ordinal.checked_add(1).ok_or(StoreError::InvalidInput)?;
+        let (count, said) = counts
+            .entry(JsString::from_utf16_units(key))
+            .or_insert_with(|| (0, ids.map(|ids| ids.said(&shared)).unwrap_or_default()));
+        let id = match ids {
+            Some(ids) => {
+                let at = metadata.and_then(|item| item.timestamp_ms);
+                ids.choose(shared(ordinal(said, at, *count)?))
+            }
+            None => shared(*count),
+        };
+        *count = count.checked_add(1).ok_or(StoreError::InvalidInput)?;
         let replies: Vec<JsString> = if role != Role::Assistant {
             previous_assistant.iter().cloned().collect()
         } else {
@@ -334,4 +404,27 @@ fn truncate_tool(content: &JsString) -> JsString {
         .encode_utf16(),
     );
     JsString::from_utf16_units(prefix)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test assertions")]
+    use super::*;
+
+    /// A batch in which some messages have times and some do not.
+    #[test]
+    fn ordinals_have_no_gap() {
+        let row = |at: f64| Said {
+            at: Some(at),
+            of_run: false,
+            met: false,
+        };
+        let mut said = vec![row(1.), row(5.)];
+        let batch = [Some(5), None, Some(1), None, Some(9)];
+        let ordinals: Vec<_> = (0..)
+            .zip(batch)
+            .map(|(count, at)| ordinal(&mut said, at, count).unwrap())
+            .collect();
+        assert_eq!(ordinals, [1, 1, 0, 2, 3]);
+    }
 }

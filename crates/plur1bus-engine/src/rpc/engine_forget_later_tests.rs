@@ -1,11 +1,16 @@
 //! A tombstone that does not name the message of its card gets that later, in the background.
 //! It never hides less than before, unless the message is known for certain.
 use super::{
-    forget_neo::{call, card, journal, lines, long, open, say, scratch, turns, without_runs},
+    forget_neo::{
+        call, card, forget, journal, lines, long, open, say, scratch, turns, without_runs,
+    },
     *,
 };
 use crate::{
-    neo::{forgotten_source::message_key, merged::RecordKind, sources::Forgotten},
+    neo::{
+        forgotten_source::message_key, merged::RecordKind, sources::Forgotten,
+        turn_batch::MessageMetadata,
+    },
     ops::tombstone_refs::{MissingRefs, Run},
     store::{tombstone::content_fingerprint, RowPatch},
 };
@@ -311,6 +316,52 @@ fn without_the_card_no_person_is_guessed() {
             assert!(named(&refs).is_empty());
         }
         assert_eq!(hidden(root), expected);
+    }
+}
+
+/// A turn of this run that the host gives with the time of its message.
+fn hear(engine: &ProcessEngine, root: &Path, run: &str, text: &str, minute: i64) {
+    let turn = say(root, "owner-a", run, &[("user", text)]);
+    let time = MessageMetadata {
+        timestamp_ms: Some(1_768_000_000_000 + minute * 60_000),
+        ..MessageMetadata::default()
+    };
+    done(
+        &engine
+            .capture_host_turn(turn, options(), Some(vec![time]))
+            .unwrap(),
+    );
+}
+
+/// A sentence is said twice, its card is forgotten, and it is said once more. Both earlier
+/// messages are hidden. The later one is a new message and is there, unless the tombstone names
+/// no message for certain: then everything with that text stays hidden. No card comes back.
+#[test]
+fn what_is_said_again_after_forgetting_is_a_new_message() {
+    for certain in [true, false] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let engine = open(root);
+        hear(&engine, root, "run-1", USER, 1);
+        hear(&engine, root, "run-2", USER, 2);
+        let both = turns(root, "owner-a", "user", USER);
+        assert_eq!(both.len(), 2);
+        let mine = card(root, "owner-a", |row| row.text == USER);
+        if certain {
+            let refs = forget(&engine, root, "owner-a", &mine);
+            assert_eq!(named(&refs), sorted(both.clone()));
+        } else {
+            bury(root, &mine, &json!({}));
+        }
+        assert_eq!(hidden(root), sorted(both.clone()));
+        let cards = rows(root, "agent").len();
+        hear(&engine, root, "run-3", USER, 3);
+        let all = turns(root, "owner-a", "user", USER);
+        assert_eq!(all.len(), 3);
+        let expected = if certain { both } else { all };
+        assert_eq!(hidden(root), sorted(expected));
+        assert_eq!(rows(root, "agent").len(), cards);
+        engine.close(None).unwrap();
     }
 }
 

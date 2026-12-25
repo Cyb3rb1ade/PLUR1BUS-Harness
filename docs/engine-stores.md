@@ -713,6 +713,18 @@ hosts the whole conversation, or what is left of it. IDs are formed over everyth
 sends (RE-D63), which keeps repeated-content ordinals, assistant reply links and display
 positions of a whole conversation. Persistence looks up the actual source row of each ID.
 
+The same words said again in a session are another message (`turn_batch::ordinal`). The journal
+tells by the source time that the host sends with each message: the time of a row it has is that
+message once more, as after a crash or a second delivery; a time later than all rows with these
+words, from a run that has none of them, is a new one. Without a time, or in any doubt, no row is
+written. The Harness sends the times of its session store with every chat turn; it sends none for
+`memory add`, the memory journal and answers from other agents or tools, so there the same words
+still count once per session. Rows that the cap of the journal has taken keep their time in
+`native-append-history.json`; one written before this rule has none, which is a doubt too.
+
+A repeated wish or correction is another reaction and another behavior card. The prelude shows
+the same sentence once, the newest.
+
 ### Native episode/checkpoint publication (RX6 / RE-D64)
 
 `EpisodeStore` composes the actual capture journal, shared EmotionalPool and principal-bound
@@ -2090,6 +2102,12 @@ line `attempted` after `committed` is therefore no interrupted deletion.** A sec
 line would be counted by the Node plugin (`memory.state`, `reapply-tombstones`); it takes this
 one for an attempt and goes by the line before. S5 leaves an attempt alone if its card has a
 `committed` line. Who reads the registry must not judge a deletion by its last line alone.
+
+**The same words again.** `forget` names every message with the words of the card, of the person
+and role, so all that were said before are hidden. What is said again after that is a new message
+with an ID of its own: readers get it, although no card is made of it, because the fingerprint
+still refuses that. Only where the wider rule holds (`open`, `wide`, no `refs.neo`) it is hidden
+like the others, because that rule goes by the text.
 
 **Episodes** tell of messages in other words, so they need more than a filter:
 
