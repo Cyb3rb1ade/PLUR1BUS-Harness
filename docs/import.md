@@ -147,16 +147,30 @@ The reranker was missing from this document. It touches **no stored vector** (AD
 
 On import a reranker **mismatch is not fatal**: it becomes one report line with a recommendation (keep the harness default; or, for an NC model, run the licence gate first; or, for a remote reranker, note that the harness today forces a local reranker in `engine-config.ts` and remote rerankers need M2 provider profiles). Nothing is re-embedded and nothing is blocked because of it.
 
-### 2.4 Workspace/user binding → harness principal (fail-closed)
+### 2.4 Workspace and person bindings (today's state)
 
-Source-side identity fields: `channel`, `accountId`, `userId`, hashed as `userPrincipal = "user:v1:" + sha256([channel, accountId, userId])` (`lib/memory-request-context.js:300-306` @ `89148f9`, per plur1bus-crons-embedding-portability.md §3). Workspace identity: `workspace:v1:...` or a directory-derived `workspace-dir:v1:<canonicalDir>` fallback (`memory-request-context.js:27-28,173`).
+The store import copies the tables unchanged (§2.3). It does not read, link, translate or report the workspace and person fields of their rows, and it creates no principal from them. It does not take over `control/`, where the store keeps the workspaces with automatic capture switched off.
 
-| Binding present in source | Harness principal outcome |
-|---|---|
-| All three of `channel`/`accountId`/`userId` resolvable and stable | Bound to one harness principal per ADR-007's identity-linking model; the importer creates the link, an administrator or the user themself confirms it on first login (auftrag §5.1: "Zusammenführen nur mit Bestätigung") |
-| Only a directory-derived `workspace-dir:v1:<canonicalDir>` identity (no channel/account/user triple) | Bound to the harness workspace/project, not to any human principal — this is workspace-scope memory, and stays workspace-scoped after import |
-| Ambiguous, missing, or case/path-normalization-uncertain (e.g. `C:\Users\X` vs `c:\users\x` on a source captured pre-Windows-port, per plur1bus-crons-embedding-portability.md §4) | **Fail-closed: no principal created, no auto-merge.** The card/binding stays visible only to administrators as "unresolved source binding," never silently attached to an existing or guessed principal. This directly implements auftrag §4.2's "unklare Bindungen bleiben unsichtbar, fail-closed" |
-| A channel the harness does not yet support (source channel outside the harness's channel list) | Same fail-closed outcome — the binding is recorded in the report as unmapped, not dropped and not guessed |
+**What a row holds.** A plugin person is `user:v1:` plus the SHA-256 of `[channel, accountId, userId]` (`lib/memory-request-context.js`); a harness person is `user:v2:` plus the SHA-256 of the harness user id, and neither can be computed from the other. A workspace key is `workspace:v1:<name>` where the plugin's configuration names one, else `workspace-dir:v1:<real directory>`. The harness agent works in `agents/<id>/workspace`, so its directory key differs from the one in the imported rows. Which fields a row fills depends on how it was written:
+
+| Plugin row | Names | After the move: the store's read check allows it | Background jobs maintain it |
+|---|---|---|---|
+| captured automatically, private | the storing agent only | yes | no |
+| saved with the memory tool, private | agent | yes | no |
+| shared in the workspace | agent, old workspace key | no | no |
+| shared with the person | agent, `user:v1:` | only for a request that carries that `user:v1:` (a linked identity) | no |
+| reminder | storing agent, bare directory path, `user:v1:` or nothing | yes as a card; it never falls due as a reminder | no |
+| dream narrative | by the dream's partition | no, for none of the three partitions | no |
+
+"Allows" is the access rule alone. The Rust engine today refuses recall, listing and show on every table with plugin columns from 7.21.2 on (`native-recall-origin-unverified`), before that rule is asked; once that lock is lifted, the chat-origin and confidentiality check applies on top. What the Node engine serves from an imported 7.29.3 table has not been measured. Measured in `crates/plur1bus-engine/src/rpc/engine_moved_workspace_tests.rs` on synthetic data; the job column with the decay of `consolidate-daily`. A shared pool lies in a folder named by the hash of its key, so after the move the old workspace pool is not opened at all.
+
+**Capture switched off.** The switch is filed under the workspace key, and a missing entry means enabled. After an import it is therefore on again, and so it is after any later change of the workspace directory.
+
+**Identity links.** `plur1bus identity link` joins a channel identity to a person; recall then asks for the person's `user:v2:` and the linked `user:v1:`. `import backfill` (§10.6) rewrites `user:v1:` to `user:v2:` on active `scope = user` cards in an agent's table. It does not reach the person's shared pool or reminders.
+
+**`MEMORY.md` and `USER.md` cards.** `USER.md` content is imported only with a user binding; without one it is reported and not imported.
+
+There is no mapping of old workspace keys to harness agents, no step that asks who a channel identity is, and nothing that maintains rows which name no person or workspace.
 
 ### 2.5 `agentId` preservation
 
