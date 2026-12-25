@@ -304,7 +304,7 @@ fn a_decision_waits_while_nobody_has_said_which_key_the_agent_keeps() {
     let keys = control.join("workspace-keys.json");
     let (saved, notes) = (root.join("saved.json"), root.join("db/_workspace-keys"));
     fs::rename(&keys, &saved).unwrap();
-    fs::rename(&notes, root.join("saved-notes")).unwrap();
+    moved(&notes, &root.join("saved-notes"));
     // This process has met the file; a new root is one that it has not.
     let state = fs::read(state_file(&root)).unwrap();
     let (work, _) = crate::neo::capture_journal::pending_work(&root.join("db/_neo")).unwrap();
@@ -329,7 +329,7 @@ fn a_decision_waits_while_nobody_has_said_which_key_the_agent_keeps() {
         assert!(!keys.exists());
     }
     assert_eq!(audit(&root, &id), [Value::Null]);
-    fs::rename(root.join("saved-notes"), &notes).unwrap();
+    moved(&root.join("saved-notes"), &notes);
     fs::rename(&saved, &keys).unwrap();
     world.restart_only();
     world.stop();

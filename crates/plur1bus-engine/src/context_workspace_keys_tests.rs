@@ -650,6 +650,69 @@ fn a_recorded_key_is_shared_by_working_there_and_not_by_a_claim() {
     }
 }
 
+/// The engine writes the first entry while a request is between "there is no file" and "was there one?".
+/// The request is served, and with the file; only a file that is still missing after that is gone.
+#[test]
+fn a_file_written_while_a_request_looks_is_not_a_lost_one() {
+    for noted in [true, false] {
+        let home = home();
+        let base = home.root.join("db");
+        let key = home.natural("alpha");
+        let write = {
+            let (base, key) = (base.clone(), key.clone());
+            move || {
+                STOP_BEFORE_NOTES.set(!noted);
+                record(&base, &key, &["alpha".to_owned()], 1).unwrap();
+                STOP_BEFORE_NOTES.set(false);
+            }
+        };
+        AFTER_MISSING.set(Some(Box::new(write)));
+        let context = home.core_request("alpha").unwrap();
+        assert_eq!(context.workspace_key, key, "{noted}");
+        assert!(reported::take().is_empty(), "{noted}");
+        assert!(load(&home.host).unwrap().is_some());
+
+        fs::remove_file(home.file()).unwrap();
+        AFTER_MISSING.set(Some(Box::new(|| {})));
+        assert_eq!(refused(home.core_request("alpha")), UNUSABLE);
+        assert_eq!(reported::take(), [("workspace-keys", "file-gone")]);
+    }
+}
+
+/// The engine writes the entry of a second agent and its note after a request of that agent has read
+/// the file. The note is newer than what the request knows, and no sign that an entry was lost.
+#[test]
+fn an_entry_written_after_the_file_was_read_is_not_a_lost_one() {
+    let home = home();
+    let base = home.root.join("db");
+    let add = |agent: &str| {
+        record(&base, &home.natural(agent), &[agent.to_owned()], 1).unwrap();
+    };
+    add("alpha");
+    let earlier = load(&home.host).unwrap().unwrap();
+    let beta: AgentId = "beta".parse().unwrap();
+    add("beta");
+    earlier
+        .require_unclaimed(&home.host, &beta, &home.natural("beta"), true)
+        .unwrap();
+    assert!(reported::take().is_empty());
+
+    // Another key than the one that was written down is still refused.
+    let other = earlier.require_unclaimed(&home.host, &beta, &home.natural("gamma"), true);
+    assert_eq!(refusal(&other.unwrap_err()), Some(UNUSABLE));
+    assert_eq!(reported::take(), [("workspace-keys", "entry-gone")]);
+    // So is an entry that is really gone.
+    let alone = fs::read(home.file()).unwrap();
+    let mut alone: Value = serde_json::from_slice(&alone).unwrap();
+    alone["agents"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["agentId"] == "alpha");
+    StateFile::store(&home.file(), &alone).unwrap();
+    assert_eq!(refused(home.core_request("beta")), UNUSABLE);
+    assert_eq!(reported::take(), [("workspace-keys", "entry-gone")]);
+}
+
 /// `cargo test -p plur1bus-engine --release --lib -- --ignored --nocapture key_file_cost`
 #[test]
 #[ignore = "measurement"]

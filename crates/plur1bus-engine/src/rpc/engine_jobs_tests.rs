@@ -3408,7 +3408,8 @@ fn feedback_report_reads_real_capture_and_ignores_internal_and_foreign_replies()
     let raw = serde_json::to_value(host.config()).unwrap();
     let read = |who| {
         let subject = RequestContext::build(&principal(who), &foreground, host.as_ref()).unwrap();
-        crate::jobs::persona_evolve::read_voice(&base, &subject, &raw, &Cancel::never()).unwrap()
+        crate::jobs::persona_evolve::read_voice(&base, &subject, &raw, false, &Cancel::never())
+            .unwrap()
     };
     assert!(read(&owner)
         .to_utf8_lossy()
@@ -4830,6 +4831,31 @@ fn rs2_0a_every_single_plugin_column_skips_every_gated_job() {
         let open = open_jobs(&f);
         assert!(open.is_empty(), "{column}: {open:#?}");
     }
+}
+
+/// RS2-11a: where recall may read a plugin's table in a direct chat, the jobs still may not.
+#[test]
+fn an_open_recall_opens_no_job() {
+    let f = origin_jobs(true);
+    let mut config = serde_json::to_value(f.host.config()).unwrap();
+    config["recall"] = json!({"contextWeighting":{"recall":"imported"}});
+    f.host.set_config(serde_json::from_value(config).unwrap());
+    let base = f._temp.path().join("db");
+    let table = memories_table(&base).unwrap();
+    let place = table.strip_prefix(&base).unwrap().to_str().unwrap();
+    imported_tests::record(&base, &[place.to_owned()]);
+    let open = open_jobs(&f);
+    assert!(open.is_empty(), "{open:#?}");
+    let asked = json!({"query":{"query":"Who maintains the changelog?",
+        "principal":serde_json::to_value(&f.principal).unwrap(),
+        "agent":{"origin":"user","background":false}},"options":{"reranker":"off"}});
+    let recalled =
+        crate::rpc::methods::dispatch(&f.engine, "engine.recall", &asked, &Cancel::never());
+    assert!(
+        recalled.is_ok(),
+        "{:?}",
+        recalled.map_err(|error| error.reason)
+    );
 }
 
 /// R-RS2-0d: the job gate looks at the readable shared pools as well.

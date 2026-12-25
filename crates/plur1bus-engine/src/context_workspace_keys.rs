@@ -24,7 +24,7 @@ pub(crate) mod edit;
 
 use crate::{
     contract::{AgentId, Cancel, EngineError, HostServices, StoreError},
-    store::{paths::assert_trusted_path, state_file::StateFile},
+    store::{atomic_write::open_replaced, paths::assert_trusted_path, state_file::StateFile},
 };
 
 const FILE: &str = "control/workspace-keys.json";
@@ -198,28 +198,34 @@ fn load_at(base: PathBuf) -> Result<Option<WorkspaceKeys>, EngineError> {
         *loads.entry(base.clone()).or_default() += 1;
     }
     let path = base.join(FILE);
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            if met().contains(&base) {
-                return Err(unusable("file-gone"));
+    let mut found = fs::symlink_metadata(&path);
+    if is_missing(&found) {
+        #[cfg(test)]
+        if let Some(meanwhile) = AFTER_MISSING.take() {
+            meanwhile();
+        }
+        if !met().contains(&base) {
+            if unmarked().contains(&base) {
+                return Ok(None);
             }
-            // Only this process writes notes while it runs, and it writes the file first.
-            if !unmarked().contains(&base) {
-                if any_note(&base).map_err(unusable)? {
-                    return Err(unusable("file-gone"));
-                }
+            if !any_note(&base).map_err(unusable)? {
                 unmarked().insert(base);
-            }
-            return Ok(None);
-        }
-        Ok(_) => {
-            let mut met = met();
-            if !met.contains(&base) {
-                met.insert(base.clone());
+                return Ok(None);
             }
         }
-        // Reading it says what is wrong.
-        Err(_) => {}
+        // There was a file. Only this process writes while it runs, and it writes the file before
+        // anything that says so. So if it was written since the look above, it is there now.
+        found = fs::symlink_metadata(&path);
+        if is_missing(&found) {
+            return Err(unusable("file-gone"));
+        }
+    }
+    // Where it cannot be looked at, reading it says what is wrong.
+    if found.is_ok() {
+        let mut met = met();
+        if !met.contains(&base) {
+            met.insert(base.clone());
+        }
     }
     let bytes = read(&path).map_err(unusable)?;
     let agents = parse(&bytes).map_err(unusable)?;
@@ -228,6 +234,10 @@ fn load_at(base: PathBuf) -> Result<Option<WorkspaceKeys>, EngineError> {
         digest: Sha256::digest(&bytes).into(),
         agents,
     }))
+}
+
+fn is_missing(found: &std::io::Result<fs::Metadata>) -> bool {
+    matches!(found, Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
 fn any_note(base: &Path) -> Result<bool, &'static str> {
@@ -275,7 +285,7 @@ fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
         // No link, and no waiting for the writer of a pipe put in the file's place.
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path).map_err(|_| "unreadable")?;
+    let file = open_replaced(|| options.open(path)).map_err(|_| "unreadable")?;
     let metadata = file.metadata().map_err(|_| "unreadable")?;
     if !metadata.is_file() {
         return Err("untrusted-file");
@@ -476,7 +486,18 @@ impl WorkspaceKeys {
         if self.is_settled(agent, key) {
             return Ok(());
         }
-        self.require_note(agent, None)?;
+        if let Some(noted) = noted(&self.base, agent).map_err(unusable)? {
+            // The entry is gone, or the engine wrote entry and note after this file was read.
+            let now = load_at(self.base.clone())?;
+            let written = match &now {
+                Some(now) if noted == key => now.fixed(host, agent)?,
+                _ => None,
+            };
+            return match written {
+                Some(_) => Ok(()),
+                None => Err(unusable("entry-gone")),
+            };
+        }
         let directory = key.strip_prefix(WORKSPACE_DIR_PREFIX);
         if self.is_claimed(key) {
             match directory.filter(|_| at_home) {
@@ -637,6 +658,13 @@ pub(crate) fn undecided(
     Ok(directory_of(host, agent)?.is_some_and(|real| !names_directory(key, &real)))
 }
 
+/// Whether [`undecided`] could be true of such work, without a question to the host: nothing is
+/// written down for `agent`. A file that cannot be used is no answer.
+pub(crate) fn unrecorded(host: &dyn HostServices, agent: &AgentId, key: &str) -> bool {
+    key.starts_with(WORKSPACE_DIR_PREFIX)
+        && load(host).is_ok_and(|keys| keys.is_none_or(|keys| keys.entry(agent.as_str()).is_none()))
+}
+
 /// Write `key` down for `members`, in one replacement of the file: with those who hold the key
 /// already, each names all the others. Then write the notes. The caller holds the lock of the
 /// file and has just looked at [`standing`].
@@ -702,6 +730,9 @@ fn write_note(base: &Path, agent: &str, key: &str) -> Result<(), StoreError> {
 
 #[cfg(test)]
 thread_local! {
+    /// Runs once in [`load_at`] on this thread, after it has found no file.
+    pub(crate) static AFTER_MISSING: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
     /// End [`record`] and an operator's command on this thread between the file and the notes.
     pub(crate) static STOP_BEFORE_NOTES: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };

@@ -673,6 +673,65 @@ fn unfinished_work_from_another_directory_waits_for_the_key() {
     }
 }
 
+/// The engine closes each time an attempt has just been counted, before it is clear that the work
+/// waits for its key. That is no attempt either: five such starts do not use the work up.
+#[test]
+fn closing_in_the_middle_does_not_use_up_work_that_waits_for_its_key() {
+    for trace in ["capture", "plan"] {
+        let scratch = killed(if trace == "plan" {
+            "neo-plan"
+        } else {
+            "admitted-user"
+        });
+        let root = scratch.path();
+        let (old, new) = (root.join("workspace-agent"), root.join("new"));
+        let host = neo_host(root);
+        if trace == "plan" {
+            fs::remove_dir_all(root.join("db/_capture-admissions")).unwrap();
+        }
+        for gone in ["db/control", NOTES, "db/current/agent"] {
+            let _ = fs::remove_dir_all(root.join(gone));
+        }
+        crate::context::workspace_keys::forget_store(&root.join("db"));
+        place(&host, "agent", &new);
+        let (reached, counted) = mpsc::channel();
+        let reached = Mutex::new(reached);
+        let cutting = Arc::new(AtomicBool::new(true));
+        let still = cutting.clone();
+        crate::capture::retained::counted::at(root.join("state"), move |shutdown| {
+            if still.load(Ordering::SeqCst) {
+                let _ = reached.lock().unwrap().send(());
+                while !shutdown.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        for round in 0..5 {
+            let engine = engine(host.clone());
+            engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
+            counted
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("{trace} {round}: no attempt"));
+            engine.close(None).unwrap();
+            assert_eq!(open_work(root), 1, "{trace} {round}");
+        }
+        cutting.store(false, Ordering::SeqCst);
+        set_key(root, &key_of(&old)).unwrap_or_else(|failure| panic!("{}", failure.message));
+        let engine = engine(host);
+        engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
+        recovery_settled(&engine);
+        assert_eq!(open_work(root), 0, "{trace}");
+        assert_eq!(
+            keys::turn_ids(root).len(),
+            2,
+            "{trace}: not finished but dropped"
+        );
+        if trace == "capture" {
+            assert_eq!(rows(root, "agent").len(), 2);
+        }
+    }
+}
+
 fn subfolders(at: &Path) -> Vec<(String, PathBuf)> {
     fs::read_dir(at)
         .unwrap()

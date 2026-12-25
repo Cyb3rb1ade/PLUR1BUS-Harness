@@ -4115,7 +4115,35 @@ Recall, recall comparison, warm-up, `memory.list` and `memory.show` share one ch
 
 `recall.contextWeighting.mode` is `shadow` or `active`; `recall`, `warm`, `list`, `show` and `change` in the same object override it for one path, and comparison follows `recall`. `shadow` is the default: answers do not change, and one log line per request (`recall origin: …`) holds the path, the mode, the kind of chat and counts, without IDs, text or chat names. Where only the engine's own tables are asked, `shadow` does not read their origin columns, because that took 3.5 to 4.5 ms per recall in a release build; every card then counts as unjudged. `active` applies the check as soon as one private or shared table of the request has plugin columns, and then to all of them: a card that only tables without these columns hold has an unknown origin and stays back, and beside a plugin's table that includes the cards the engine's own tables hold from before their origin columns. Where only the engine's own tables are asked, the check applies to the cards written since they have the columns. Where no table has them nothing is applied. A shared table that is there and cannot be opened or read makes the request fail in `active`. There is no setting that turns the check off.
 
-The read lock on tables with plugin columns (`native-recall-origin-unverified`) is separate and does not depend on this setting. While it stands, these tables are refused before the check runs, so neither mode reads them. When the lock is removed, it has to stay for every path that is not `active`. A card on such a table that this engine corrected before a correction cleared the judgment can still carry `banal`/`llm` for a text nobody judged. Taking the table over (RS2-11) has to clear `banal` once on every row with a `previousVersion`.
+The read lock on tables with plugin columns (`native-recall-origin-unverified`) is separate, and neither mode opens it: these tables are refused before the check runs. The one word that opens it is `imported`, for recall alone (next section). A card on such a table that this engine corrected before a correction cleared the judgment can still carry `banal`/`llm` for a text nobody judged. Taking the table over (RS2-11) has to clear `banal` once on every row with a `previousVersion` before cards of other chats are ever served from it.
+
+### Recall from tables a plugin wrote (RS2-11a)
+
+`recall.contextWeighting.recall: "imported"` lets recall read tables with plugin columns in a proved direct chat, and serves the cards of that chat only. It is off unless an operator sets it. The value belongs to `recall`; `mode` and the other paths do not take it.
+
+| Request | Answer with `imported` |
+|---|---|
+| no table with plugin columns, private or shared | as in `shadow` |
+| such a table, a person writes in a proved direct chat | the cards of this chat |
+| such a table, any other request: group, channel, chat not proved, background | refused as before (`native-recall-origin-unverified`) |
+| warm-up, comparison, `memory.list`, `memory.show`, expanding a card, proposals, curation, `promote`, `share`, all jobs | refused as before |
+
+**One place opens the lock**, `EngineStores::admit_recall`. It asks the check of this request (`OriginFilter::open_imported`), not the configuration, and hands the same check on to retrieval. `Store::origin_unverified_now` answers as before, so an entry that is added later is shut.
+
+**What comes up in such a chat.**
+
+- Cards certainly made in it: same provider, bot account and peer, with the rules above. Cards of other chats stay away whoever judged them, also those of the same person in another direct chat, and so do cards whose key is missing, contradicts `origin` or names the account by a name (`cardsUnderAccountName` of the forecast counts these).
+- Patterns that rest on cards of this chat only, and lines of the learned voice profile that are known to come from it. The part of the voice that a person wrote stays.
+- The reminders of the person who asks, wherever they made them.
+- No knowledge file at all, neither `memory/KNOWLEDGE.md` nor the private one. A text without a card in it names no chat (the import puts the old `MEMORY.md` there), and a section with one is the copy of a card that the search finds itself.
+
+The search for further cards ends at 2000 rows here too. A direct chat with few cards in a large table can therefore miss some. With `recall.hybridEnabled`, the word statistics count all rows of the table, so cards of other chats can change the order of the cards served, never which chat they come from.
+
+Capture follows: beside such a table only a text this chat can find makes a new one a duplicate. Otherwise something said again in a direct chat would be dropped because a group has it, and recall would not find it.
+
+**The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import does not take over. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So whoever takes them over says so in `<store base>/control/imported-deletions.json` (RS2-11c; format and checks in `store/imported_deletions.rs`). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
+
+**Back:** set `recall` to `shadow` or remove it. Recall changes no card; reminders it has shown stay marked as shown.
 
 ### Fixed workspace keys (Z1 to Z3)
 
@@ -4146,9 +4174,9 @@ The process log gets one `engine.status.degraded` record per category and minute
 
 **How a lost file is noticed.** For each entry it writes, the engine leaves a note with the key in `<store base>/_workspace-keys/<agent>.json`. The file is written first. An entry without a note gets one; a note without the file or its entry, or with another key, refuses. This also holds after a restart and after a restore from a backup without the file. A backup from before both counts as a first start, and the search finds out if it was restored elsewhere. Whoever edits the file by hand has to change the notes as well; `workspace-key` does both.
 
-**Unfinished work that was begun under an earlier key** is not dropped as long as no entry says which key the agent keeps. It waits as during maintenance, no attempt is counted, and new turns go on. After `workspace-key set` with that key the next start finishes it. If the agent is to keep the key of its directory, the earlier one has to be set first, because the command does not give up unfinished work (`captures-pending`); the message names it. The seven-day limit on retained text still applies.
+**Unfinished work that was begun under an earlier key** is not dropped as long as no entry says which key the agent keeps. It waits as during maintenance, and new turns go on. No attempt is counted, also not when the engine closes in the middle of one. After `workspace-key set` with that key the next start finishes it. If the agent is to keep the key of its directory, the earlier one has to be set first, because the command does not give up unfinished work (`captures-pending`); the message names it. The seven-day limit on retained text still applies.
 
-**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, and `reembedding-state.json`, because a newer one could name a generation that was not copied. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
+**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, `reembedding-state.json`, because a newer one could name a generation that was not copied, and `imported-deletions.json`, because a newer one could vouch for deletion records that are not in the copy. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
 
 To find a conflict the engine asks the Core for the directories of the other agents it knows, which are those the file names and those with a folder in the store or in one of its namespaces. It does so once per agent and version of the file and keeps only the good answer; if the Core does not answer, the request fails as for any other missing host answer. An agent that comes into the directory later is judged on its own request.
 
@@ -4177,7 +4205,7 @@ A key contains a path and often the name of a person. Messages, the JSON documen
 
 **Changing to the Node engine and back.** While key and directory are the same, both engines file alike. After a move the Node engine files shared cards, journals and reminders under the directory, and this engine does not see them. It says so at the next opening of the agent (`cards-under-the-directory`) and joins nothing. `plur1bus config set engine.implementation` names these agents before it asks, and first those whose capture is off under the key only, because the Node engine would capture again. The web interface and a change by hand say nothing; there `1staid check` does, also with the Node engine selected.
 
-**The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. So do not give an agent the key of a plugin's workspace before the lock is lifted.
+**The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. `imported` opens only recall in direct chats. So do not give an agent the key of a plugin's workspace if it has to be served elsewhere too.
 
 ### A root is known by its ID
 

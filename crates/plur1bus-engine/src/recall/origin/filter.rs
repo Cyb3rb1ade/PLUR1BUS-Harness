@@ -24,7 +24,11 @@
 //! no `off`.
 //!
 //! The read lock of R-Ü9-5 is not touched by either mode: it refuses a table with plugin columns before
-//! anything here runs. Whoever removes it (RS2-11) must keep it for every surface that is not `active`.
+//! anything here runs. One word opens it, for recall alone (RS2-11a): `recall` at `imported`. The lock asks
+//! the check of the request ([`OriginFilter::open_imported`]) and hands the same check on to the reader,
+//! so nothing is read from such a table without it. It opens for a person who writes in a proved direct
+//! chat, and from then on this request is checked as in `active`, only stricter: no card of another chat
+//! is released, whoever judged it. A request without a plugin's table is answered as in `shadow`.
 //!
 //! In `active` a withheld card is as good as absent. A search goes on past it ([`OriginFilter::fetch`]),
 //! up to 2000 rows; behind more withheld cards than that, cards of this chat can be missing. A card
@@ -106,8 +110,12 @@ enum Mode {
 
 impl Mode {
     /// `recall.contextWeighting`: the surface's own word, else `mode`, else shadow. The configuration
-    /// schema refuses other words; one that arrives anyway is read as the stricter mode.
+    /// schema refuses other words; one that arrives anyway is read as the stricter mode. `imported` is
+    /// `shadow` until [`OriginFilter::open_imported`].
     fn resolve(config: &Value, surface: Surface) -> Self {
+        if asks_for_imported(config, surface) {
+            return Self::Shadow;
+        }
         let word = [surface.as_str(), "mode"]
             .into_iter()
             .map(|key| &config[key])
@@ -126,6 +134,12 @@ impl Mode {
     }
 }
 
+/// Whether tables that a plugin wrote are to be read here. A word of recall alone: neither `mode` nor
+/// another surface has it.
+fn asks_for_imported(config: &Value, surface: Surface) -> bool {
+    surface == Surface::Recall && config[surface.as_str()] == "imported"
+}
+
 /// What the rules say about one card.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,7 +152,8 @@ enum Outcome {
     Private,
     /// Of another chat, and nobody has judged it.
     Unjudged,
-    /// Of another chat, read in a group, with no current judgment of the Harness.
+    /// Of another chat, read where the judgments there are do not count: in a group, or in a table a
+    /// plugin wrote.
     NotCurrent,
 }
 
@@ -345,6 +360,10 @@ pub struct OriginFilter {
     request: RequestChat,
     surface: Surface,
     mode: Mode,
+    /// Whether this request may ask for the table of a plugin, by its setting and by who asks where.
+    may_open_imported: bool,
+    /// Serve the cards of the asking chat and no other. Set with the table of a plugin open.
+    own_chat_only: bool,
     base: PathBuf,
     /// `None` inside: the file is there and cannot be read.
     imported: OnceLock<Option<ImportedVerdicts>>,
@@ -362,12 +381,36 @@ impl OriginFilter {
         config: &Value,
         base: &Path,
     ) -> Self {
-        Self::asked_by(
-            RequestChat::from_request(context),
-            surface,
-            Mode::resolve(&config["recall"]["contextWeighting"], surface),
-            base,
-        )
+        let config = &config["recall"]["contextWeighting"];
+        let request = RequestChat::from_request(context);
+        // The kind of a chat is known only if it is proved.
+        let person_writes = request.kind() == ChatKind::Direct
+            && context.origin_wire() == "user"
+            && !context.background();
+        let mut filter = Self::asked_by(request, surface, Mode::resolve(config, surface), base);
+        filter.may_open_imported = person_writes && asks_for_imported(config, surface);
+        filter
+    }
+
+    /// Ask to read tables that a plugin wrote. After a yes the check is applied to this request, and
+    /// only the cards of the asking chat pass. After a no nothing has changed.
+    pub(crate) fn open_imported(&mut self) -> bool {
+        if self.may_open_imported {
+            self.mode = Mode::Active;
+            self.own_chat_only = true;
+        }
+        self.may_open_imported
+    }
+
+    /// Whether [`Self::open_imported`] would say yes.
+    pub(crate) fn may_open_imported(&self) -> bool {
+        self.may_open_imported
+    }
+
+    /// Whether only what certainly is from the asking chat may be served. A text that names no card,
+    /// or holds more than one, is not.
+    pub(crate) fn own_chat_only(&self) -> bool {
+        self.own_chat_only
     }
 
     /// For [`super::forecast`]: how a chat would be answered where the check is applied.
@@ -380,6 +423,8 @@ impl OriginFilter {
             request,
             surface,
             mode,
+            may_open_imported: false,
+            own_chat_only: false,
             base: base.to_owned(),
             imported: OnceLock::new(),
             known: Mutex::default(),
@@ -857,6 +902,10 @@ impl OriginFilter {
         Verdict {
             outcome: if relation == Relation::SameChat {
                 Outcome::SameChat
+            } else if self.own_chat_only {
+                // The one place that decides it (RS2-11a): beside a plugin's table no judgment lets a
+                // card out of its chat, so none is asked for.
+                Outcome::NotCurrent
             } else {
                 self.release(row, columns)
             },

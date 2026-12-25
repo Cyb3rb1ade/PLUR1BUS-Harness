@@ -30,6 +30,15 @@ const NEAREST: usize = 640;
 /// How many whole cards are read at once where the check needs them.
 const CARDS: usize = 40;
 
+/// Whether a plugin wrote one of these tables, or it cannot be told.
+fn from_plugin(tables: Option<&[Arc<Store>]>) -> bool {
+    tables.is_none_or(|tables| {
+        tables
+            .iter()
+            .any(|table| !matches!(table.origin_unverified_now(), Ok(false)))
+    })
+}
+
 /// The cards one request may be told it has already.
 pub(crate) struct KnownText<'a> {
     request: &'a RequestContext,
@@ -64,17 +73,30 @@ impl<'a> KnownText<'a> {
         self.check
             .get_or_init(|| {
                 let config = serde_json::to_value(self.host.config()).ok()?;
-                let filter = OriginFilter::new(self.request, Surface::Recall, &config, self.base);
-                if !filter.is_active() {
+                let mut filter =
+                    OriginFilter::new(self.request, Surface::Recall, &config, self.base);
+                let tables = || {
+                    let tables = self.sources?.sources(self.request).ok()?;
+                    let store = |table: crate::ops::memory::ReadSource| table.store;
+                    Some(tables.into_iter().map(store).collect::<Vec<Arc<Store>>>())
+                };
+                if filter.is_active() {
+                    if self.sources.is_some() {
+                        filter.attach(tables());
+                    }
+                    return Some(filter);
+                }
+                // A chat that reads a plugin's table finds only what it said itself (RS2-11a), so only
+                // that makes a text superfluous. The deletion records are not asked about: a text that
+                // is stored twice does no harm.
+                if self.sources.is_none() || !filter.may_open_imported() {
                     return None;
                 }
-                if let Some(sources) = self.sources {
-                    let tables = sources.sources(self.request).ok();
-                    filter.attach(tables.map(|tables| {
-                        let store = |table: crate::ops::memory::ReadSource| table.store;
-                        tables.into_iter().map(store).collect::<Vec<Arc<Store>>>()
-                    }));
+                let tables = tables();
+                if !from_plugin(tables.as_deref()) || !filter.open_imported() {
+                    return None;
                 }
+                filter.attach(tables);
                 Some(filter)
             })
             .as_ref()

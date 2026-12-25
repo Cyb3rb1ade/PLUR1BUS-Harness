@@ -104,6 +104,13 @@ pub(super) fn undecided(
     crate::context::workspace_keys::undecided(host, &principal.agent_id, &key.to_utf8_lossy())
 }
 
+/// [`crate::context::workspace_keys::unrecorded`] for what says this about its owner.
+pub(super) fn unrecorded(host: &dyn HostServices, principal: &Principal, ownership: &Json) -> bool {
+    str_field(ownership, "workspaceIdentity").is_ok_and(|key| {
+        crate::context::workspace_keys::unrecorded(host, &principal.agent_id, &key.to_utf8_lossy())
+    })
+}
+
 /// Who a binding belongs to, without any directory.
 pub(super) struct Owner {
     agent: String,

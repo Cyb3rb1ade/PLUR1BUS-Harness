@@ -9,6 +9,10 @@
 //! Capture, counting, status, backup, restore, re-embedding and maintenance
 //! are not gated here.
 //!
+//! RS2-11a opens it for one entry: recall by a person in a proved direct chat, where
+//! `recall.contextWeighting.recall` is `imported` (`EngineStores::admit_recall`). Every other
+//! entry in this file, sharing and the jobs keep refusing, whatever is configured.
+//!
 //! R-Ü9-5d: the lock never builds a request context of its own. Each read path
 //! builds its one context and hands it to the lock (memory ports through
 //! [`ReadGate`], recall, warm-up and comparison directly); where the path reads
