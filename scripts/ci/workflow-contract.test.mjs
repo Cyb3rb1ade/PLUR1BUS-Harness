@@ -208,7 +208,7 @@ test('the advisory Rust engine runs the same Linux system suites as Node', () =>
   assert.match(system, /if: matrix\.engine == 'rust'\n +run: cargo build --locked --release -p plur1bus-engine/);
   const runs = system.split(/(?=^      - )/m).filter(step =>
     /^      - (?:run|name):/m.test(step) && /node .*tests\/(?:system|e2e)\//.test(step));
-  const native = ['rust-job-ownership', 'backup'].map(suite => {
+  const native = ['rust-job-ownership', 'backup', 'move-from-plugin'].map(suite => {
     const steps = runs.filter(step => step.includes(`tests/system/${suite}.test.ts`));
     assert.equal(steps.length, 1, suite);
     assert.match(steps[0], /if: matrix\.engine == 'rust'/);
@@ -216,7 +216,8 @@ test('the advisory Rust engine runs the same Linux system suites as Node', () =>
   });
   // A test that takes longer than the step may would end without a name in the log.
   assert.match(native[1], /--test-timeout=600000 tests\/system\/backup\.test\.ts\n        timeout-minutes: 10\n/);
-  assert.match(native[1], /PLUR1BUS_CI_RECALL_HARD_MS: "3000"/);
+  assert.match(native[2], /--test-timeout=110000 tests\/system\/move-from-plugin\.test\.ts\n        timeout-minutes: 2\n/);
+  for (const step of native.slice(1)) assert.match(step, /PLUR1BUS_CI_RECALL_HARD_MS: "3000"/);
   const shared = runs.filter(step => !native.includes(step));
   assert.equal(shared.length, 4);
   assert.ok(shared.some(step => step.includes('tests/system/flip1-1-shadow.test.ts')));
