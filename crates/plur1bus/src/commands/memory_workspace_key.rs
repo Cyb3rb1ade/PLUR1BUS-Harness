@@ -1,4 +1,4 @@
-//! `plur1bus memory workspace-key show|set|clear`: the workspace key an agent keeps when its directory changes. The
+//! `plur1bus memory workspace-key show|set|clear|repair`: the workspace key an agent keeps when its directory changes. The
 //! engine binary reads and writes the store (`plur1bus-engine workspace-key`); this side holds the locks of the home,
 //! asks, and prints the one envelope line the engine answers with. No core and no network.
 //!
@@ -8,7 +8,7 @@
 use super::import::parse_envelope;
 use super::module::confirm;
 use crate::backup::{self, create::ensure_backups_dir};
-use crate::cli::WorkspaceKeyCmd;
+use crate::cli::{KeySource, WorkspaceKeyCmd};
 use crate::output::Out;
 use crate::paths::Layout;
 use serde_json::{json, Value};
@@ -40,6 +40,15 @@ fn engine_args(cmd: &WorkspaceKeyCmd) -> Vec<OsString> {
         WorkspaceKeyCmd::Clear { agent, .. } => {
             args.push("clear".into());
             args.push(format!("--agent={agent}").into());
+        }
+        WorkspaceKeyCmd::Repair { from, .. } => {
+            args.push("repair".into());
+            args.extend(from.map(|from| {
+                OsString::from(match from {
+                    KeySource::File => "--from=file",
+                    KeySource::Notes => "--from=notes",
+                })
+            }));
         }
     }
     args
@@ -96,9 +105,9 @@ pub(super) fn run(out: &Out, layout: &Layout, config: &Value, cmd: &WorkspaceKey
             let answer = engine(out, layout, &args, paths);
             return print(out, &answer, answer["value"].clone());
         }
-        WorkspaceKeyCmd::Set { dry_run, yes, .. } | WorkspaceKeyCmd::Clear { dry_run, yes, .. } => {
-            (*dry_run, *yes)
-        }
+        WorkspaceKeyCmd::Set { dry_run, yes, .. }
+        | WorkspaceKeyCmd::Clear { dry_run, yes, .. }
+        | WorkspaceKeyCmd::Repair { dry_run, yes, .. } => (*dry_run, *yes),
     };
     // Held over the question: what was shown is what is written.
     let fence = (!dry_run).then(|| {
@@ -151,7 +160,11 @@ pub(super) fn run(out: &Out, layout: &Layout, config: &Value, cmd: &WorkspaceKey
         "memory.workspace-key.{}",
         value["action"].as_str().unwrap_or("set")
     );
-    let detail = json!({ "agents": value["agents"], "backup": value["backup"] });
+    let mut detail = json!({ "agents": value["agents"], "backup": value["backup"] });
+    if value["action"] == "repair" {
+        detail["from"] = value["from"].clone();
+        detail["kept"] = value["kept"].clone();
+    }
     // Best effort, as for a restore: the change is made.
     if let Err(error) = crate::audit::append(layout, &action, agent, detail) {
         crate::output::say_err(&format!("could not write the audit log: {error}"));
@@ -185,13 +198,20 @@ fn print(out: &Out, answer: &Value, value: Value) {
 
 /// Ids only: without a terminal this is the text of an error.
 fn question(plan: &Value) -> String {
+    if plan["action"] == "repair" {
+        return repair_question(plan);
+    }
     let steps = plan["agents"].as_array().map_or(&[][..], Vec::as_slice);
     let changes: Vec<_> = steps
         .iter()
         .map(|step| {
             let id = |side: &str| step[side]["key"].as_str().unwrap_or("?").to_owned();
             let agent = step["agentId"].as_str().unwrap_or("?");
-            format!("{agent}: {} -> {}", id("from"), id("to"))
+            let unread = match step["filesNoLongerRead"].as_u64() {
+                None | Some(0) => String::new(),
+                Some(files) => format!(", {files} personal files no longer read"),
+            };
+            format!("{agent}: {} -> {}{unread}", id("from"), id("to"))
         })
         .collect();
     if changes.is_empty() {
@@ -200,9 +220,49 @@ fn question(plan: &Value) -> String {
     format!("change the workspace key ({})?", changes.join(", "))
 }
 
+/// Sharing is part of the question: the notes do not say that it was wanted, only that two of them name one key.
+fn repair_question(plan: &Value) -> String {
+    let kept = plan["kept"].as_array().map_or(&[][..], Vec::as_slice);
+    let kept: Vec<_> = kept
+        .iter()
+        .map(|entry| {
+            let text = |key: &str| entry[key].as_str().unwrap_or("?").to_owned();
+            let others = entry["sharedWith"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice);
+            let others: Vec<_> = others.iter().filter_map(Value::as_str).collect();
+            let shared = if others.is_empty() {
+                String::new()
+            } else {
+                format!(", shared with {}", others.join(" and "))
+            };
+            format!("{} keeps {}{shared}", text("agentId"), text("key"))
+        })
+        .collect();
+    if kept.is_empty() {
+        return "write a key file in which no agent keeps a key?".into();
+    }
+    format!("repair the key file and the notes ({})?", kept.join("; "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repair_asks_about_every_shared_workspace() {
+        let kept = json!([{"agentId": "a", "key": "wk-1", "sharedWith": ["b"]},
+            {"agentId": "b", "key": "wk-1", "sharedWith": ["a"]},
+            {"agentId": "c", "key": "wk-2", "sharedWith": []}]);
+        assert_eq!(
+            question(&json!({"action": "repair", "agents": [], "kept": kept})),
+            "repair the key file and the notes (a keeps wk-1, shared with b; b keeps wk-1, shared with a; c keeps wk-2)?"
+        );
+        assert_eq!(
+            question(&json!({"action": "repair", "agents": [], "kept": []})),
+            "write a key file in which no agent keeps a key?"
+        );
+    }
 
     #[test]
     fn the_question_names_ids_only() {
@@ -211,6 +271,12 @@ mod tests {
         assert_eq!(
             question(&json!({"agents": [step("a"), step("b")]})),
             "change the workspace key (a: wk-1 -> wk-2, b: wk-1 -> wk-2)?"
+        );
+        let mut unread = step("a");
+        unread["filesNoLongerRead"] = 2.into();
+        assert_eq!(
+            question(&json!({"agents": [unread]})),
+            "change the workspace key (a: wk-1 -> wk-2, 2 personal files no longer read)?"
         );
         assert_eq!(
             question(&json!({"agents": []})),

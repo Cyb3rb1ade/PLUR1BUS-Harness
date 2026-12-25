@@ -1,4 +1,4 @@
-//! `plur1bus memory workspace-key`: show, set and clear the workspace key an agent keeps
+//! `plur1bus memory workspace-key`: show, set, clear and repair the workspace key an agent keeps
 //! (`control/workspace-keys.json`). It runs without a Core; the CLI holds the locks of the home
 //! while something is changed. No card is rewritten.
 //!
@@ -6,6 +6,8 @@
 //! keys by [`id_of`]; the readable text shows the path only when it is asked for, which the CLI does
 //! for a terminal.
 
+mod check;
+pub(crate) mod findings;
 mod render;
 mod survey;
 
@@ -19,10 +21,11 @@ use std::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+pub use crate::context::workspace_keys::edit::Believe;
 use crate::{
     capture::retained_by_agent,
     context::workspace_keys::{
-        edit::{directory_key, files, Fault, KeyFile, Noted},
+        edit::{directory_key, files, Dispute, Fault, KeyFile, Noted, Remains},
         Directories,
     },
     contract::{AgentId, EngineError, StoreError},
@@ -58,6 +61,13 @@ pub enum Action {
         /// The agent.
         agent: String,
     },
+    /// Bring the file and the notes in line again after one of them was lost or damaged.
+    Repair {
+        /// Which of the two to believe where they contradict each other: `file` or `notes`.
+        from: Option<Believe>,
+    },
+    /// Say in what state the file is and what the engine found, without a look at the cards.
+    Check,
 }
 
 /// Do what the plan with this revision says.
@@ -155,18 +165,16 @@ impl Directories for Home {
     }
 }
 
-/// Everything the command looks at, once.
-struct Scene {
+/// Where a home keeps its memory, and the agents of its configuration.
+struct Place {
     home: Home,
     base: PathBuf,
+    root: PathBuf,
     neo: PathBuf,
-    keys: Result<KeyFile, Fault>,
-    survey: Survey,
-    /// The agents of the configuration, the store and the key file.
-    agents: BTreeSet<String>,
+    registered: BTreeSet<String>,
 }
 
-impl Scene {
+impl Place {
     fn open(home: &Path) -> Result<Self, Failure> {
         let unusable = || {
             failure(
@@ -182,15 +190,45 @@ impl Scene {
             .unwrap_or_else(|_| base.clone());
         let raw = serde_json::to_value(&config).map_err(|_| unusable())?;
         let neo = crate::rpc::engine::neo_directory(&raw["neo"], &base);
-        let survey = Survey::take(&base, &root, &neo);
-        let keys = KeyFile::load(&base);
         let registered =
             plur1bus_config::read(&home.join("config.json")).map_err(|_| unusable())?;
-        let mut agents: BTreeSet<String> = registered["agents"]
+        let registered = registered["agents"]
             .as_object()
             .into_iter()
             .flat_map(|agents| agents.keys().cloned())
             .collect();
+        Ok(Self {
+            home: Home(home),
+            base,
+            root,
+            neo,
+            registered,
+        })
+    }
+}
+
+/// Everything the command looks at, once.
+struct Scene {
+    home: Home,
+    base: PathBuf,
+    neo: PathBuf,
+    keys: Result<KeyFile, Fault>,
+    survey: Survey,
+    /// The agents of the configuration, the store and the key file.
+    agents: BTreeSet<String>,
+}
+
+impl Scene {
+    fn open(home: &Path) -> Result<Self, Failure> {
+        let Place {
+            home,
+            base,
+            root,
+            neo,
+            registered: mut agents,
+        } = Place::open(home)?;
+        let mut survey = Survey::take(&base, &root, &neo);
+        let keys = KeyFile::load(&base);
         agents.extend(survey.found.keys().cloned());
         agents.extend(survey.without_key.keys().cloned());
         if let Ok(keys) = &keys {
@@ -198,8 +236,31 @@ impl Scene {
             let known = keys.known_agents()?;
             agents.extend(known.into_iter().filter(|name| keys.fixed(name).is_some()));
         }
+        let mut assigned = BTreeSet::new();
+        for agent in &agents {
+            let own = directory_key(&home, agent)?;
+            let mut known: BTreeSet<_> = own.iter().cloned().collect();
+            known.extend(
+                survey
+                    .found
+                    .get(agent)
+                    .into_iter()
+                    .flatten()
+                    .map(|it| it.0.clone()),
+            );
+            if let Ok(keys) = &keys {
+                known.extend(keys.fixed(agent).map(|fixed| fixed.key.to_owned()));
+                if let Noted::Key(noted) = keys.noted(agent) {
+                    known.insert(noted);
+                }
+            }
+            let directory = own.as_deref();
+            let directory = directory.and_then(|key| key.strip_prefix("workspace-dir:v1:"));
+            survey.personal(&base, agent, &known, directory, &mut assigned);
+        }
+        survey.rest(&base, &assigned);
         Ok(Self {
-            home: Home(home),
+            home,
             base,
             neo,
             keys,
@@ -224,12 +285,12 @@ impl Scene {
             Fault::Gone => failure(
                 "E_CONFLICT",
                 "workspace-keys-gone",
-                "control/workspace-keys.json is gone from the store, but notes say that there was one; put it back from a backup first",
+                "control/workspace-keys.json is gone from the store, but notes say that there was one; put it back first: plur1bus memory workspace-key repair",
             ),
             Fault::Unusable => failure(
                 "E_CONFLICT",
                 "workspace-keys-unusable",
-                "control/workspace-keys.json in the store cannot be used; put it back from a backup first",
+                "control/workspace-keys.json in the store cannot be used; put it right first: plur1bus memory workspace-key repair",
             ),
         })
     }
@@ -253,8 +314,16 @@ impl Scene {
 /// # Errors
 /// [`Failure`] when nothing was done, or when a write failed; the same call then finishes it.
 pub fn run(request: &Request) -> Result<Outcome, Failure> {
-    let scene = Scene::open(&request.home)?;
+    let scene = match &request.action {
+        Action::Check => return check::run(&Place::open(&request.home)?),
+        _ => Scene::open(&request.home)?,
+    };
     match &request.action {
+        Action::Check => check::run(&Place::open(&request.home)?),
+        Action::Repair { from } => {
+            let change = plan_repair(&scene, *from)?;
+            finish(&scene, &change, request)
+        }
         Action::Show { agent } => show(&scene, agent.as_deref(), request.paths),
         Action::Set {
             agent,
@@ -272,8 +341,11 @@ pub fn run(request: &Request) -> Result<Outcome, Failure> {
 }
 
 fn counts_json(counts: Counts) -> Value {
+    let files = counts.files;
     json!({"private":counts.private, "reminders":counts.reminders, "shared":counts.shared,
-        "journalLines":counts.journal})
+        "journalLines":counts.journal, "waitingConversations":counts.waiting,
+        "personalFiles":{"knowledge":files.knowledge, "style":files.voice,
+            "skillProposals":files.skills, "mood":files.mood}})
 }
 
 fn show(scene: &Scene, only: Option<&str>, paths: bool) -> Result<Outcome, Failure> {
@@ -295,8 +367,9 @@ fn show(scene: &Scene, only: Option<&str>, paths: bool) -> Result<Outcome, Failu
     let agents: Vec<_> = views.iter().map(View::json).collect();
     Ok(Outcome {
         schema: "memory.workspace-key.show/1",
-        value: json!({"file":file, "agents":agents, "unreadable":scene.survey.unreadable}),
-        human: render::show(file, &views, scene.survey.unreadable, paths),
+        value: json!({"file":file, "agents":agents, "unreadable":scene.survey.unreadable,
+            "unassignedFolders":scene.survey.unassigned}),
+        human: render::show(file, &views, &scene.survey, paths),
     })
 }
 
@@ -391,10 +464,28 @@ struct Step {
     locked: bool,
 }
 
+/// What a repair says beside its steps.
+struct Repair {
+    /// Who was believed.
+    from: Believe,
+    /// Everyone who keeps a key afterwards.
+    kept: Vec<String>,
+    /// The note cannot be read and there is no entry: the engine goes on refusing these.
+    unknown: BTreeSet<String>,
+    /// Refused all the same, because the key of one is the directory of another.
+    refused: Vec<String>,
+    /// Unfinished captures of the agents in the steps.
+    waiting: Vec<String>,
+}
+
 struct Change {
     action: &'static str,
-    agent: String,
+    /// The one agent the command names; a repair names none.
+    agent: Option<String>,
+    repair: Option<Repair>,
     after: KeyFile,
+    /// The file has to be written.
+    rewrite: bool,
     /// The agents whose note is brought in line.
     notes: BTreeSet<String>,
     steps: Vec<Step>,
@@ -482,6 +573,106 @@ fn plan_clear(scene: &Scene, agent: &str) -> Result<Change, Failure> {
     )
 }
 
+/// Bring file and notes in line. Nothing is refused because the result is not yet perfect: whoever is
+/// refused now is not worse off, and `set` and `clear` need a file that can be used.
+fn plan_repair(scene: &Scene, from: Option<Believe>) -> Result<Change, Failure> {
+    let remains = Remains::read(&scene.base)?;
+    let disputes = remains.disputes();
+    let believe = match from {
+        Some(Believe::File) if !remains.has_file() && !remains.is_nothing() => {
+            return Err(failure(
+                "E_CONFLICT",
+                "workspace-keys-unreadable",
+                "control/workspace-keys.json is gone or cannot be read, so only the notes are left: --from notes",
+            ));
+        }
+        Some(believe) => believe,
+        None if !disputes.is_empty() => return Err(choose(&disputes)),
+        None if remains.has_file() => Believe::File,
+        None => Believe::Notes,
+    };
+    if !remains.is_nothing() && !remains.has_file() && !remains.has_note() {
+        return Err(failure(
+            "E_CONFLICT",
+            "workspace-keys-unreadable",
+            "neither control/workspace-keys.json nor a note in _workspace-keys/ can be read; put both back from a backup. Without one, move both out of the store: the engine then looks for the keys as on a first start",
+        ));
+    }
+    let after = remains.repaired(believe, now_ms());
+    let unknown = remains.unknown(&after);
+    let mut notes = after.agents();
+    notes.extend(remains.notes.keys().cloned());
+    notes.retain(|agent| !unknown.contains(agent));
+
+    let mut steps = Vec::new();
+    for Dispute { agent, file, note } in &disputes {
+        let to = scene.effective(&after, agent)?;
+        let own = scene.directory_key(agent)?;
+        let given_up = if believe == Believe::File { note } else { file };
+        let from = given_up.clone().unwrap_or(own);
+        if from != to {
+            steps.push(step(scene, agent, from, to, true)?);
+        }
+    }
+    if let Some(before) = remains.file().filter(|_| remains.usable) {
+        refuse_shut_out(scene, &before, &after, &BTreeSet::new())?;
+    }
+    let mut refused = Vec::new();
+    for agent in scene.agents.iter().chain(&after.agents()) {
+        if !refused.contains(agent) && !after.serves(&scene.home, agent)? {
+            refused.push(agent.clone());
+        }
+    }
+    let notes_behind = notes.iter().any(|agent| {
+        let noted = remains.notes.get(agent).cloned().flatten();
+        noted.as_deref() != after.fixed(agent).map(|fixed| fixed.key)
+            || remains.notes.get(agent).is_some_and(Option::is_none)
+    });
+    let same = remains
+        .file()
+        .is_some_and(|before| after.same_entries(&before));
+    let intact = remains.usable && same;
+    let rewrite = !(intact || remains.is_nothing());
+    let (waiting, unreadable) = waiting(scene, &steps)?;
+    Ok(Change {
+        action: "repair",
+        agent: None,
+        pending: rewrite || notes_behind,
+        rewrite,
+        repair: Some(Repair {
+            from: believe,
+            kept: after.agents().into_iter().collect(),
+            unknown,
+            refused,
+            waiting,
+        }),
+        undo: Vec::new(),
+        after,
+        notes,
+        steps,
+        unreadable: if disputes.is_empty() { 0 } else { unreadable },
+    })
+}
+
+/// File and notes contradict each other, and only a person can say who is right.
+fn choose(disputes: &[Dispute]) -> Failure {
+    let name = |key: &Option<String>| key.as_deref().map_or("no key".to_owned(), id_of);
+    let lines: Vec<_> = disputes
+        .iter()
+        .map(|Dispute { agent, file, note }| {
+            format!("{agent} (file: {}, note: {})", name(file), name(note))
+        })
+        .collect();
+    failure(
+        "E_CONFLICT",
+        "workspace-keys-contradicted",
+        format!(
+            "the key file and the notes do not agree about {}. Say whom to believe: --from file or --from notes; with --dry-run each shows what it would do",
+            lines.join(", ")
+        ),
+    )
+}
+
 fn share_flags<'a>(agents: impl Iterator<Item = &'a str>) -> String {
     let agents: BTreeSet<_> = agents.collect();
     let flags: Vec<_> = agents
@@ -537,7 +728,7 @@ fn change(
         let from = scene.effective(before, member)?;
         let to = scene.effective(&after, member)?;
         if from != to {
-            steps.push(step(scene, member, from, to)?);
+            steps.push(step(scene, member, from, to, false)?);
         }
     }
     refuse_shut_out(scene, before, &after, &notes)?;
@@ -554,10 +745,13 @@ fn change(
             Noted::Unreadable => true,
         }
     });
+    let rewrite = !after.same_entries(before);
     Ok(Change {
         action,
-        agent: agent.to_owned(),
-        pending: notes_behind || !after.same_entries(before),
+        agent: Some(agent.to_owned()),
+        repair: None,
+        rewrite,
+        pending: notes_behind || rewrite,
         undo: undo(scene, before, &after, &notes),
         after,
         notes,
@@ -566,7 +760,14 @@ fn change(
     })
 }
 
-fn step(scene: &Scene, agent: &str, from: String, to: String) -> Result<Step, Failure> {
+/// `refused`: the engine serves the agent nothing today, so there is nothing to lose.
+fn step(
+    scene: &Scene,
+    agent: &str,
+    from: String,
+    to: String,
+    refused: bool,
+) -> Result<Step, Failure> {
     let survey = &scene.survey;
     let directory = scene.directory_key(agent)?;
     let off = |key: &str| {
@@ -574,7 +775,7 @@ fn step(scene: &Scene, agent: &str, from: String, to: String) -> Result<Step, Fa
     };
     let pool_locked = |key: &str| survey.pools.get(key).is_some_and(|pool| pool.locked);
     let locked = survey.locked.contains(agent) || pool_locked(&from);
-    if pool_locked(&to) && !locked {
+    if pool_locked(&to) && !locked && !refused {
         return Err(failure(
             "E_CONFLICT",
             "workspace-pool-locked",
@@ -583,7 +784,7 @@ fn step(scene: &Scene, agent: &str, from: String, to: String) -> Result<Step, Fa
     }
     Ok(Step {
         keep_off: off(&from) && !off(&to),
-        locked,
+        locked: locked || pool_locked(&to),
         agent: agent.to_owned(),
         from,
         to,
@@ -623,6 +824,22 @@ fn refuse_shut_out(
 /// Refuse while an agent that gets another key has unfinished captures: they are bound to the old
 /// one and would be dropped.
 fn refuse_waiting(scene: &Scene, steps: &[Step]) -> Result<u64, Failure> {
+    let (waiting, unreadable) = waiting(scene, steps)?;
+    if waiting.is_empty() {
+        return Ok(unreadable);
+    }
+    Err(failure(
+        "E_CONFLICT",
+        "captures-pending",
+        format!(
+            "unfinished captures of {}. Start the core and let it finish them, at the latest after the next message of that person; then stop it and run this command again",
+            waiting.join(", ")
+        ),
+    ))
+}
+
+/// The agents in `steps` with unfinished captures, and how many files nobody can read.
+fn waiting(scene: &Scene, steps: &[Step]) -> Result<(Vec<String>, u64), Failure> {
     let (captures, unreadable) = retained_by_agent(&scene.base)?;
     let (plans, unreadable_plans) = pending_by_agent(&scene.neo)?;
     let waiting: Vec<_> = steps
@@ -633,17 +850,7 @@ fn refuse_waiting(scene: &Scene, steps: &[Step]) -> Result<u64, Failure> {
             (count > 0).then(|| format!("{} ({count} files)", step.agent))
         })
         .collect();
-    if waiting.is_empty() {
-        return Ok(unreadable + unreadable_plans);
-    }
-    Err(failure(
-        "E_CONFLICT",
-        "captures-pending",
-        format!(
-            "unfinished captures of {}. Start the core and let it finish them, at the latest after the next message of that person; then stop it and run this command again",
-            waiting.join(", ")
-        ),
-    ))
+    Ok((waiting, unreadable + unreadable_plans))
 }
 
 /// The commands that bring the entries back. One whose key left no trace cannot be named again.
@@ -715,7 +922,8 @@ impl Change {
         let steps = self.steps.iter().map(|step| {
             json!({"agentId":step.agent, "from":side(&step.agent, &step.from),
                 "to":side(&step.agent, &step.to), "captureStaysOff":step.keep_off,
-                "recallRefused":step.locked})
+                "recallRefused":step.locked,
+                "filesNoLongerRead":survey.counts(&step.agent, &step.from).files.total()})
         });
         steps.collect()
     }
@@ -741,17 +949,33 @@ fn finish(scene: &Scene, change: &Change, request: &Request) -> Result<Outcome, 
         }
     }
     let applied = request.apply.is_some() && change.pending;
-    let schema = if change.action == "set" {
-        "memory.workspace-key.set/1"
-    } else {
-        "memory.workspace-key.clear/1"
+    let schema = match change.action {
+        "set" => "memory.workspace-key.set/1",
+        "clear" => "memory.workspace-key.clear/1",
+        _ => "memory.workspace-key.repair/1",
     };
+    let mut value = json!({"action":change.action, "agentId":change.agent, "changes":change.pending,
+        "applied":applied, "backedUp":backed_up, "revision":revision,
+        "agents":change.steps_json(&scene.survey), "unreadablePending":change.unreadable,
+        "undo":change.undo});
+    if let Some(repair) = &change.repair {
+        let kept = repair.kept.iter().filter_map(|agent| {
+            let fixed = change.after.fixed(agent)?;
+            Some(json!({"agentId":agent, "key":id_of(fixed.key), "sharedWith":fixed.shared_with}))
+        });
+        value["from"] = if repair.from == Believe::File {
+            "file".into()
+        } else {
+            "notes".into()
+        };
+        value["kept"] = kept.collect();
+        value["unknown"] = json!(repair.unknown);
+        value["refused"] = json!(repair.refused);
+        value["waiting"] = json!(repair.waiting);
+    }
     Ok(Outcome {
         schema,
-        value: json!({"action":change.action, "agentId":change.agent, "changes":change.pending,
-            "applied":applied, "backedUp":backed_up, "revision":revision,
-            "agents":change.steps_json(&scene.survey), "unreadablePending":change.unreadable,
-            "undo":change.undo}),
+        value,
         human: render::change(change, &scene.survey, applied, request.paths),
     })
 }
@@ -784,7 +1008,10 @@ fn write(scene: &Scene, change: &Change, backup: &Path) -> Result<bool, Failure>
     if !lease.is_owned() {
         return Err(StoreError::Busy.into());
     }
-    change.after.store(scene.keys()?, &change.notes)?;
+    change.after.store(change.rewrite, &change.notes)?;
+    // What the engine said about these agents was about their keys of before. It is no part of the
+    // change, so a failure is none of it.
+    let _ = findings::replace(&scene.base, &change.notes, None);
     Ok(copied)
 }
 

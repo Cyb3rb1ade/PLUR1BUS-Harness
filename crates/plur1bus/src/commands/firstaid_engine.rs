@@ -10,9 +10,7 @@ use crate::paths::Layout;
 use plur1bus_rpc::RpcError;
 use serde_json::{json, Value};
 use std::{
-    io::Read,
     path::Path,
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -272,36 +270,12 @@ pub(super) fn reminders(layout: &Layout, deadline: Instant) -> Check {
 }
 
 fn count(root: &Path, deadline: Instant) -> Option<u64> {
-    let mut command = Command::new(crate::engine_process::executable().ok()?);
-    command
-        .arg("reminders-without-person")
-        .arg("--root")
-        .arg(root);
-    // stderr is dropped: a storage library error on a damaged file may quote its content.
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let ended = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
-    // One short line, so the pipe never fills before the process ends.
-    let mut answer = String::new();
-    child.stdout.take()?.read_to_string(&mut answer).ok()?;
-    let answer = ended.then(|| serde_json::from_str::<Value>(&answer).ok())??;
-    answer["remindersWithoutPerson"].as_u64()
+    let args = [
+        "reminders-without-person".as_ref(),
+        "--root".as_ref(),
+        root.as_os_str(),
+    ];
+    crate::engine_process::one_shot(&args, deadline)?["remindersWithoutPerson"].as_u64()
 }
 
 fn reminders_row(count: Option<u64>) -> Check {

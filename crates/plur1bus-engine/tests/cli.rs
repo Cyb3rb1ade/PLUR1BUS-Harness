@@ -65,6 +65,17 @@ fn workspace_key_answers_with_one_envelope_and_its_exit_code() {
     let (_, plan) = run(&["clear", "--agent=alpha"]);
     assert_eq!(plan["value"]["changes"], true);
 
+    let (code, state) = run(&["check"]);
+    assert_eq!((code, &state["value"]["file"]), (Some(0), &"ok".into()));
+    let notes = home.path().join("state/lancedb/_workspace-keys/alpha.json");
+    std::fs::write(notes, "{").unwrap();
+    for from in ["--from=file", "--from=notes"] {
+        let (code, plan) = run(&["repair", from]);
+        assert_eq!(code, Some(0), "{plan}");
+        assert_eq!(plan["schema"], "memory.workspace-key.repair/1");
+        assert_eq!(plan["value"]["changes"], true);
+    }
+
     let (code, refused) = run(&["set", "--agent=alpha", "--key=wk-none"]);
     assert_eq!(code, Some(1));
     assert_eq!(refused["reason"], "workspace-key-not-found");

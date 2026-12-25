@@ -53,6 +53,17 @@ impl Binding {
         )
     }
 }
+/// The file in `directory` that holds the mood of `agent` towards `owner` in this workspace.
+pub(crate) fn mood_file(agent: &str, owner: &str, workspace: &str, directory: &str) -> String {
+    let binding = Binding {
+        agent: agent.to_owned(),
+        workspace: workspace.to_owned(),
+        owner: owner.to_owned(),
+        directory: directory.to_owned(),
+    };
+    binding.files().0
+}
+
 struct Cached {
     disk: Option<String>,
     state: EmotionalState,

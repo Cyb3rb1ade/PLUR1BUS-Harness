@@ -57,8 +57,8 @@ enum Command {
         #[arg(long = "workspace")]
         workspaces: Vec<PathBuf>,
     },
-    /// Show, set or clear the workspace key an agent keeps (called by the CLI, which holds the
-    /// locks of the home); prints one JSON envelope line.
+    /// Show, set, clear, repair or check the workspace keys agents keep (called by the CLI, which
+    /// holds the locks of the home); prints one JSON envelope line.
     #[command(hide = true)]
     WorkspaceKey {
         #[command(subcommand)]
@@ -111,6 +111,19 @@ enum KeyAction {
         #[arg(long)]
         agent: String,
     },
+    /// Bring the key file and the notes in line again.
+    Repair {
+        #[arg(long)]
+        from: Option<KeySource>,
+    },
+    /// Say in what state the keys are, without a look at the cards.
+    Check,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KeySource {
+    File,
+    Notes,
 }
 
 fn run(command: Command) -> Result<(), (u8, String)> {
@@ -315,7 +328,7 @@ fn main() -> ExitCode {
             backup,
             paths,
         } => {
-            use plur1bus_engine::workspace_key::{Action, Apply, Request};
+            use plur1bus_engine::workspace_key::{Action, Apply, Believe, Request};
             let action = match action {
                 KeyAction::Show { agent } => Action::Show { agent },
                 KeyAction::Set {
@@ -328,6 +341,13 @@ fn main() -> ExitCode {
                     share_with,
                 },
                 KeyAction::Clear { agent } => Action::Clear { agent },
+                KeyAction::Repair { from } => Action::Repair {
+                    from: from.map(|from| match from {
+                        KeySource::File => Believe::File,
+                        KeySource::Notes => Believe::Notes,
+                    }),
+                },
+                KeyAction::Check => Action::Check,
             };
             let Some(home) = home else {
                 let _ = writeln!(io::stderr().lock(), "plur1bus-engine: --home is missing");

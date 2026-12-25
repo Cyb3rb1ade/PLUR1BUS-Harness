@@ -34,12 +34,16 @@ pub(crate) fn private_key(context: &RequestContext) -> Option<String> {
     {
         return None;
     }
-    let binding = serde_json::to_vec(&[
+    private_key_of(
         context.agent_id.as_str(),
         &context.owner_user_id,
         &context.workspace_key,
-    ])
-    .ok()?;
+    )
+}
+
+/// The folder name of what an agent keeps for one person in one workspace.
+pub(crate) fn private_key_of(agent: &str, owner: &str, workspace_key: &str) -> Option<String> {
+    let binding = serde_json::to_vec(&[agent, owner, workspace_key]).ok()?;
     Some(format!("{:x}", Sha256::digest(binding)))
 }
 

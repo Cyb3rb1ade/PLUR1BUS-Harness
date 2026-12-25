@@ -808,15 +808,15 @@ pub enum MemoryCmd {
     ExportText(MemoryExportTextArgs),
     /// [experimental] Re-embed the store into a new embedding model: plan, run, status, abort (M2)
     Reembed(ReembedArgs),
-    /// [experimental] The workspace key an agent keeps when its directory changes: show, set, clear (offline)
+    /// [experimental] The workspace key an agent keeps when its directory changes: show, set, clear, repair (offline)
     WorkspaceKey {
         #[command(subcommand)]
         sub: WorkspaceKeyCmd,
     },
 }
 
-/// `memory workspace-key`: reads and changes the key file of the store without a core. `set` and `clear` hold the locks
-/// of the home, so the core has to be stopped.
+/// `memory workspace-key`: reads and changes the key file of the store without a core. `set`, `clear` and `repair` hold
+/// the locks of the home, so the core has to be stopped.
 #[derive(Subcommand, Debug)]
 pub enum WorkspaceKeyCmd {
     /// [experimental] Show which key each agent keeps and what the store holds under which key; changes nothing
@@ -862,6 +862,31 @@ pub enum WorkspaceKeyCmd {
         #[arg(long)]
         yes: bool,
     },
+    /// [experimental] Put a lost or damaged key file right again; needs a stopped core
+    ///
+    /// The engine writes each key down twice: in the key file and in a note per agent. This rebuilds one from the other.
+    /// Where the two contradict each other, `--from` says whom to believe. Shows first who keeps which key and who shares
+    /// one, then asks; a script (or `--json`) needs `--yes`. If it is interrupted, run it again.
+    Repair {
+        /// whom to believe where the key file and the notes contradict each other
+        #[arg(long, value_enum)]
+        from: Option<KeySource>,
+        /// only show what would change
+        #[arg(long)]
+        dry_run: bool,
+        /// skip the confirmation prompt (required outside a terminal)
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// The two places a workspace key is written down in.
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum KeySource {
+    /// `control/workspace-keys.json`
+    File,
+    /// `_workspace-keys/`, one note per agent
+    Notes,
 }
 
 // Separate argument builders keep the unoptimized command-tree construction
