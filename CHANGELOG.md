@@ -225,7 +225,7 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   this home, and so is what servers entered by hand may start: a server that is known here by name and program keeps the
   arguments, environment and folder it has here, and one that is not known does not come back if its program could run. Other
   settings that name a program (`auth.openai.federated`, `providers.openaiVoice.federated`, `media.adapters.coreml.binary`,
-  `containers.image`) count as they are here. The restore names each with the command to switch it on, to set it or to
+  `containers.image`) count as they are here. A server at an address gets a secret only if this home knows it there. The restore names each with the command to switch it on, to set it or to
   install it from the package in the archive. In the same home nothing changes. `plugin install` of a package whose folder is gone
   now installs it again; before, it said that all was well.
 

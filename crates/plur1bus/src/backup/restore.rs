@@ -489,7 +489,11 @@ pub fn restore(
     };
     if opts.dry_run {
         let incoming = Incoming::listed(&manifest, extensions.as_deref(), archived);
-        report.allowed = approved::decide(layout, incoming).report;
+        let decision = approved::decide(layout, incoming);
+        if let Some(config) = &decision.config {
+            report.secret_names = super::after::secret_names(layout, config);
+        }
+        report.allowed = decision.report;
         approved::settle_keys(
             layout,
             &mut report.redacted_config_keys,
@@ -529,7 +533,11 @@ pub fn restore(
     // A webhook secret `create` redacted gets a fresh value here, never the placeholder the archive carries.
     super::redact::refill_staged_config(&staging)?;
     // The last word about the unpacked files: what may run is decided here, not in the archive.
-    let mut allowed = approved::apply(layout, &staging, &mut manifest)?;
+    let decision = approved::apply(layout, &staging, &mut manifest)?;
+    if let Some(config) = &decision.config {
+        report.secret_names = super::after::secret_names(layout, config);
+    }
+    let mut allowed = decision.report;
     // Under the fences: nobody adds to the live registries any more.
     let mut forgotten = super::tombstones::merge(home, &manifest.store_target, &staging)?;
 

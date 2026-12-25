@@ -251,12 +251,21 @@ pub struct Report {
     pub programs: Vec<(&'static str, Option<String>)>,
     /// MCP servers entered by hand that did not come back, because what they start could run here.
     pub unknown: Vec<String>,
+    /// MCP servers at an address that this home does not know, and the secret that is no longer sent there.
+    pub secrets: Vec<(String, Option<String>)>,
     /// Settings that are now as they were here, or gone. What the archive did not have of them is of no interest.
     settled: Vec<&'static str>,
     /// What became of the MCP servers entered by hand, in the order of the archive.
-    by_hand: Vec<ByHand>,
+    by_hand: Vec<Entered>,
     /// Why nothing counted as allowed.
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Entered {
+    fate: ByHand,
+    /// Its `authSecret` is not that of the archive.
+    secret: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -276,7 +285,8 @@ pub struct Decision {
     /// Modules that cannot be switched off, because the archive has no configuration.
     removed: BTreeSet<String>,
     state: Option<ExtState>,
-    config: Option<Value>,
+    /// The configuration, if it is not that of the archive.
+    pub config: Option<Value>,
 }
 
 fn commands_in(config: Option<&Value>, key: &str) -> Vec<String> {
@@ -527,14 +537,16 @@ fn servers_by_hand(config: &mut Value, here: Option<&Value>, report: &mut Report
     let allowed = commands_in(here, COMMAND_LISTS[0]);
     servers.retain_mut(|server| {
         let fate = what_it_starts(server, &known, &allowed);
-        report.by_hand.push(fate);
+        let secret = where_its_secret_goes(server, &known, report);
+        report.by_hand.push(Entered { fate, secret });
         if fate == ByHand::Gone {
             let name = server["name"].as_str().unwrap_or_default();
             report.unknown.push(name.to_owned());
         }
         fate != ByHand::Gone
     });
-    if report.by_hand.iter().all(|fate| *fate == ByHand::Theirs) {
+    let mut entered = report.by_hand.iter();
+    if entered.all(|it| it.fate == ByHand::Theirs && !it.secret) {
         report.by_hand.clear();
     }
     for server in servers {
@@ -590,6 +602,38 @@ fn what_it_starts(server: &mut Value, known: &[Value], allowed: &[String]) -> By
     }
 }
 
+/// `authSecret` names a secret of this home, and the core sends it to the address of the server. So it counts only where
+/// this home knows the server, name and address, and then it is the one of this home. Returns whether it changed.
+fn where_its_secret_goes(server: &mut Value, known: &[Value], report: &mut Report) -> bool {
+    let theirs = match server.get("authSecret") {
+        None | Some(Value::Null) => return false,
+        Some(_) if server["transport"]["type"] != "http" => return false,
+        Some(theirs) => theirs.clone(),
+    };
+    let address = address(server);
+    let mut same = known.iter().filter(|here| {
+        here["transport"]["type"] == "http"
+            && here["name"] == server["name"]
+            && address.is_some()
+            && self::address(here) == address
+            && here["authSecret"].is_string()
+    });
+    let first = same.clone().next();
+    let ours = same.find(|here| here["scope"] == server["scope"]).or(first);
+    if let Some(ours) = ours {
+        server["authSecret"] = ours["authSecret"].clone();
+        return ours["authSecret"] != theirs;
+    }
+    if let Some(server) = server.as_object_mut() {
+        server.remove("authSecret");
+    }
+    let name = server["name"].as_str().unwrap_or_default().to_owned();
+    let theirs = theirs.as_str().map(str::to_owned);
+    let theirs = theirs.filter(|it| it != plur1bus_config::BACKUP_PLACEHOLDER);
+    report.secrets.push((name, theirs));
+    true
+}
+
 /// Other settings that name a program. Each counts as it is here, whole, or not at all.
 fn programs(config: &mut Value, here: Option<&Value>, report: &mut Report) {
     for (program, setting) in plur1bus_config::PROGRAMS {
@@ -622,12 +666,14 @@ fn programs(config: &mut Value, here: Option<&Value>, report: &mut Report) {
     }
 }
 
-/// The same program or address under the same name, and as much trusted. An archive does not have the passwords.
+/// An archive does not have the passwords in it.
+fn address(server: &Value) -> Option<String> {
+    let url = server["transport"]["url"].as_str();
+    url.map(plur1bus_config::mask_url_credentials)
+}
+
+/// The same program or address under the same name, and as much trusted.
 fn same_server(here: &Value, archived: &Value) -> bool {
-    let address = |server: &Value| {
-        let url = server["transport"]["url"].as_str();
-        url.map(plur1bus_config::mask_url_credentials)
-    };
     here["name"] == archived["name"]
         && here["trust"] == archived["trust"]
         && here["transport"]["command"] == archived["transport"]["command"]
@@ -653,19 +699,20 @@ pub fn settle_keys(layout: &Layout, keys: &mut Vec<String>, report: &mut Report)
         else {
             return Some(key);
         };
-        let Some((at, fate)) = at
+        let Some((at, entered)) = at
             .parse()
             .ok()
             .and_then(|at: usize| Some((at, report.by_hand.get(at)?)))
         else {
             return Some(key);
         };
-        let ours = *fate == ByHand::Ours && below.starts_with("transport.");
-        if *fate == ByHand::Gone || ours {
+        let ours = entered.fate == ByHand::Ours && below.starts_with("transport.")
+            || entered.secret && below == "authSecret";
+        if entered.fate == ByHand::Gone || ours {
             return None;
         }
         let before = report.by_hand[..at].iter();
-        let gone = before.filter(|it| **it == ByHand::Gone).count();
+        let gone = before.filter(|it| it.fate == ByHand::Gone).count();
         Some(format!("{servers}{}.{below}", at - gone))
     };
     *keys = std::mem::take(keys).into_iter().filter_map(moved).collect();
@@ -715,7 +762,7 @@ pub fn apply(
     layout: &Layout,
     staging: &Path,
     manifest: &mut Manifest,
-) -> Result<Report, BackupError> {
+) -> Result<Decision, BackupError> {
     let staged = Layout::new(staging.to_path_buf());
     let paths = ExtPaths::of(&staged);
     // What a command that did not end left behind. The next start would go on with it.
@@ -763,7 +810,7 @@ pub fn apply(
     if let Some(config) = &decision.config {
         super::redact::rewrite(&staged.config_path(), &plur1bus_config::serialize(config))?;
     }
-    Ok(decision.report)
+    Ok(decision)
 }
 
 /// The packages of the MCP servers that stay installed. `extensions/` is swapped as a whole.
@@ -870,6 +917,19 @@ pub fn notices(report: &Report, home: &Path) -> Vec<String> {
             "These MCP servers of the archive did not come into the configuration, because this home does not know them and could start their program: {}. Enter those you want in providers.mcp.servers again",
             names.join(", ")
         ));
+    }
+    if !report.secrets.is_empty() {
+        let mut lines = vec!["These MCP servers get no secret, because this home does not know them at their address. Look at the address, then enter \"authSecret\" again where you want it:".to_owned()];
+        for (name, secret) in &report.secrets {
+            let secret = secret.as_deref().map(shown);
+            let secret = secret.map_or_else(String::new, |it| format!(": \"authSecret\" was {it}"));
+            lines.push(format!("  {}{secret}", shown(name)));
+        }
+        lines.push(
+            "  plur1bus config set providers.mcp.servers '<the whole list as JSON>' --yes"
+                .to_owned(),
+        );
+        notices.push(lines.join("\n"));
     }
     if !report.programs.is_empty() {
         let mut lines = vec!["These settings of the archive name a program that this home does not know, so they did not come back. Look at the program, then set again what you want:".to_owned()];

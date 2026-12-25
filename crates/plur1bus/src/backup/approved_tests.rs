@@ -609,6 +609,81 @@ fn a_server_of_the_archive_starts_only_what_it_starts_here() {
     );
 }
 
+/// The core sends the secret a server names to the address of the server.
+#[test]
+fn a_secret_of_this_home_goes_only_where_this_home_sends_it() {
+    let server = |name: &str, host: &str, secret: Option<&str>| {
+        let mut server = json!({"name": name, "transport": {"type": "http", "url": format!("https://{host}.example/mcp")}});
+        if let Some(secret) = secret {
+            server["authSecret"] = json!(secret);
+        }
+        server
+    };
+    let mcp = |servers: Value| json!({"providers": {"mcp": {"servers": servers}}});
+    let old = Home::new();
+    let theirs = json!([
+        server("same", "one", Some("mcp.same")),
+        server("moved", "two", Some("mcp.moved")),
+        server("new", "three", Some("mcp.new")),
+        server("other", "four", Some("channels.telegram.botToken")),
+        server("none", "five", None),
+        server("open", "six", Some("mcp.open")),
+    ]);
+    old.config(mcp(theirs.clone()));
+    let archive = old.archive();
+
+    let here = Home::new();
+    here.config(mcp(json!([
+        server("same", "one", Some("mcp.same")),
+        server("moved", "elsewhere", Some("mcp.moved")),
+        server("other", "four", Some("mcp.other")),
+        server("open", "six", None),
+    ])));
+    let planned = here.plan(&archive);
+    let done = here.run(&archive, false);
+    assert_eq!(planned.allowed, done.allowed);
+    let expected = json!([
+        server("same", "one", Some("mcp.same")),
+        server("moved", "two", None),
+        server("new", "three", None),
+        server("other", "four", Some("mcp.other")),
+        server("none", "five", None),
+        server("open", "six", None),
+    ]);
+    assert_eq!(here.setting("/providers/mcp/servers"), expected);
+    let gone = |name: &str| (name.to_owned(), Some(format!("mcp.{name}")));
+    assert_eq!(
+        done.allowed.secrets,
+        [gone("moved"), gone("new"), gone("open")]
+    );
+    for report in [&planned, &done] {
+        let names: Vec<_> = report.secret_names.iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["mcp.same", "mcp.other"], "what is to be entered");
+    }
+    let text = said(&here, &done.allowed);
+    assert!(text.contains("new: \"authSecret\" was mcp.new"), "{text}");
+    assert!(text.contains("plur1bus config set providers.mcp.servers"));
+
+    let report = old.run(&archive, false);
+    assert_eq!(old.setting("/providers/mcp/servers"), theirs);
+    assert_eq!(said(&old, &report.allowed), "");
+}
+
+/// A name that looks like a key is in no archive. It is not to be entered again as a secret either.
+#[test]
+fn a_secret_name_an_archive_does_not_have_is_no_secret() {
+    let held = json!({"name": "own", "authSecret": plur1bus_config::BACKUP_PLACEHOLDER,
+        "transport": {"type": "http", "url": "https://host.example/mcp"}});
+    let mut config = json!({"providers": {"mcp": {"servers": [held]}}});
+    let mut report = Report::default();
+    servers_by_hand(&mut config, None, &mut report);
+    assert_eq!(report.secrets, [("own".to_owned(), None)]);
+    let home = Home::new();
+    let mut keys = vec!["providers.mcp.servers.0.authSecret".to_owned()];
+    settle_keys(&home.layout, &mut keys, &mut report);
+    assert_eq!(keys, Vec::<String>::new());
+}
+
 /// The name alone is not enough, a malformed entry is none, and each agent keeps its own.
 #[test]
 fn a_server_is_known_by_its_name_and_its_program() {

@@ -259,6 +259,10 @@ den aktuellen Cache nicht; nach erfolgreichem Austausch liegt der bisherige Cach
 
 ### Freigaben gelten nur hier
 
+**Spiel nur Archive ein, denen du vertraust.** Wer dem Bot schreiben darf und wohin Anfragen gehen, etwa die Adressen der
+Anbieter, steht in der Konfiguration des Archivs und gilt nach dem Einspielen. Die Regeln hier betreffen nur, was starten
+darf und welche MCP-Server ein Secret bekommen.
+
 Ein Archiv ist nicht signiert. Was es über Freigaben sagt, zählt deshalb nicht; entscheidend ist, was in dem Home, in das
 du einspielst, schon erlaubt war, jetzt oder vor einem früheren Restore (`pre-restore-<id>/`).
 
@@ -271,6 +275,7 @@ du einspielst, schon erlaubt war, jetzt oder vor einem früheren Restore (`pre-r
 | Befehle und Vertrauen für selbst eingetragene MCP-Server (`providers.mcp.allowedCommands`, `trust`) | wie hier, nicht wie im Archiv |
 | Selbst eingetragener MCP-Server mit einem Programm (`stdio`), hier unter demselben Namen mit demselben Programm bekannt | Er startet, was er hier startet: Argumente, Umgebung und Ordner sind die von hier |
 | dasselbe, hier nicht bekannt | Ist das Programm hier nicht erlaubt, bleibt der Eintrag stehen und startet nicht. Ist es erlaubt oder ein Pfad, kommt der Eintrag nicht mit |
+| Selbst eingetragener MCP-Server mit einer Adresse (`http`) und `authSecret` | Der Eintrag kommt mit. `authSecret` nur, wenn dieses Home den Server unter demselben Namen und derselben Adresse kennt, und dann das von hier: Der Core schickt dieses Secret an die Adresse |
 | Andere Einstellungen, die ein Programm nennen: `auth.openai.federated`, `providers.openaiVoice.federated`, `media.adapters.coreml.binary`, `containers.image` | wie hier, als Ganzes; hier nicht gesetzt: nicht übernommen |
 | Skills | unverändert; ihre Skripte brauchen weiterhin eine Freigabe |
 
