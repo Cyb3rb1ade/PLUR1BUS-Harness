@@ -192,6 +192,11 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **Forgetting a memory also takes its copy out of `KNOWLEDGE.md` (Rust engine).** Dreams copy important cards into the
+  `KNOWLEDGE.md` of the workspace, or into that of their person. Recall no longer used the copy of a forgotten card, but
+  every chat could still read it with the file tools. Now it goes with the card, also for what was forgotten earlier and
+  after a restore. Your own notes below a copy stay, and so does a copy you changed.
+
 - **A morning or evening review with only some settings no longer stops the memory (Rust engine).** With, for example, only
   `engine.morningReview.cron` set, the engine started and then refused every new card with `invalid-input`.
 

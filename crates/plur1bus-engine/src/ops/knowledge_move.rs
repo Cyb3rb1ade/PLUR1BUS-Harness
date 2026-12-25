@@ -11,33 +11,27 @@
 //! can name a directory from another computer. If the command is cut off in between, the copy lies in both files, and the next
 //! run finds its marker and finishes. It takes the locks of a promotion, so the two never write at once.
 
-use super::conflict_file as io;
+use super::{
+    conflict_file as io,
+    promoted_copy::{copies, read, there, Copy, Locks, Rest, DOCUMENT, MARKER},
+};
 use crate::{
     contract::{Cancel, EngineError, StoreError},
     recall::{
-        knowledge::{
-            card_of, heading_of, private_key_of, CACHE_NAME, PRIVATE_MAX_BYTES, PRIVATE_ROOT,
-        },
+        knowledge::{private_key_of, CACHE_NAME, PRIVATE_MAX_BYTES, PRIVATE_ROOT},
         origin::forecast::{predict, Seen},
     },
-    store::{
-        directory::TrustedDirectory,
-        lock::{Lock, LockGuard},
-    },
+    store::directory::TrustedDirectory,
     workspace_key::Workplaces,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 const BACKUPS: &str = "_knowledge-backup";
-const DOCUMENT: &str = "KNOWLEDGE.md";
 const HEADER: &str = "# Knowledge\n";
-const MARKER: &str = "<!-- plur1bus-promotion:";
 
 /// What a run did, or without `apply` would do.
 #[derive(Default)]
@@ -58,20 +52,6 @@ struct Numbers {
     locked: usize,
     without_workspace: usize,
     without_file: usize,
-}
-
-/// One promoted copy as it stands in a file.
-struct Copy<'a> {
-    /// From the marker to the end of the quote.
-    text: &'a str,
-    start: usize,
-    digest: &'a str,
-    date: &'a str,
-    id: &'a str,
-    /// The card text the quote holds.
-    quoted: String,
-    /// Somebody wrote something below it.
-    note: bool,
 }
 
 /// Where the command may be cut off, for tests.
@@ -240,7 +220,7 @@ impl Run<'_> {
             return Ok(false);
         };
         let text = match there(root.open_child("memory"))? {
-            Some(memory) => read(&memory, DOCUMENT)?.map(|text| (memory, text)),
+            Some(memory) => read(&memory, DOCUMENT, &Cancel::never())?.map(|text| (memory, text)),
             None => None,
         };
         let Some((memory, text)) = text else {
@@ -257,17 +237,13 @@ impl Run<'_> {
                 return Ok(true);
             };
             // Asked again, now that nobody else writes.
-            let text = read(&memory, DOCUMENT)?.unwrap_or_default();
+            let text = read(&memory, DOCUMENT, &Cancel::never())?.unwrap_or_default();
             found = Numbers::default();
             plan = self.plan(&text, cards, &mut found)?;
             if let Some(plan) = &plan {
                 self.write(at, &memory, &text, plan, &locks)?;
                 // It holds the text of every section. Recall makes it anew.
-                match adaptive.remove_file(CACHE_NAME) {
-                    Ok(()) => {}
-                    Err(error) if missing(&error) => {}
-                    Err(error) => return Err(error.into()),
-                }
+                there(adaptive.remove_file(CACHE_NAME))?;
             }
         }
         numbers.changed_files += usize::from(plan.is_some());
@@ -283,11 +259,10 @@ impl Run<'_> {
         numbers: &mut Numbers,
     ) -> Result<Option<Plan>, EngineError> {
         let (copies, without_marker) = copies(text);
-        numbers.copies = copies.len() + without_marker;
-        numbers.without_marker = without_marker;
+        numbers.copies = copies.len() + without_marker.len();
+        numbers.without_marker = without_marker.len();
         let mut persons = BTreeMap::<String, (Option<String>, String)>::new();
-        let mut rest = String::with_capacity(text.len());
-        let mut done = 0;
+        let mut rest = Rest::of(text);
         for copy in &copies {
             let Some(card) = owner(copy, cards, numbers) else {
                 continue;
@@ -313,20 +288,12 @@ impl Run<'_> {
                 file.push_str(&added);
                 numbers.moved += 1;
             }
-            rest.push_str(&text[done..copy.start]);
-            done = copy.start + copy.text.len();
-            if copy.note {
-                numbers.notes += 1;
-                rest.push_str(&format!("## {}\n", copy.date));
-            } else if rest.ends_with("\n\n") {
-                // The empty line the promotion put in front.
-                rest.pop();
-            }
+            numbers.notes += usize::from(copy.note);
+            rest.leave_out(copy);
         }
-        if done == 0 {
+        let Some(rest) = rest.changed() else {
             return Ok(None);
-        }
-        rest.push_str(&text[done..]);
+        };
         persons.retain(|_, (old, new)| old.as_ref() != Some(new));
         Ok(Some(Plan {
             workspace: rest,
@@ -338,7 +305,7 @@ impl Run<'_> {
     fn person(&self, key: &str) -> Result<Option<String>, EngineError> {
         let place = self.base.open_child(PRIVATE_ROOT);
         match there(place.and_then(|root| root.open_child(key)))? {
-            Some(place) => read(&place, DOCUMENT),
+            Some(place) => read(&place, DOCUMENT, &Cancel::never()),
             None => Ok(None),
         }
     }
@@ -389,15 +356,7 @@ fn owner<'a>(copy: &Copy<'_>, cards: &Cards<'a>, numbers: &mut Numbers) -> Optio
         }
         return None;
     };
-    let written_for = |card: &&&Seen| {
-        let mut hash = Sha256::new();
-        for part in [card.whose.agent.as_str(), copy.id] {
-            hash.update(part.as_bytes());
-            hash.update([0]);
-        }
-        hash.update(copy.quoted.as_bytes());
-        format!("{:x}", hash.finalize()) == copy.digest
-    };
+    let written_for = |card: &&&Seen| copy.is_as_written_for(&card.whose.agent);
     let Some(card) = known.iter().find(written_for) else {
         numbers.changed += 1;
         return None;
@@ -413,104 +372,6 @@ fn owner<'a>(copy: &Copy<'_>, cards: &Cards<'a>, numbers: &mut Numbers) -> Optio
     Some(card)
 }
 
-/// The promoted copies in a file, and how many sections name a card but are not as a promotion writes them.
-fn copies(text: &str) -> (Vec<Copy<'_>>, usize) {
-    let mut lines = Vec::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        lines.push((at, line.strip_suffix('\n').unwrap_or(line)));
-        at += line.len();
-    }
-    let line = |index: usize| lines.get(index).map(|(_, line)| *line);
-    let mut copies = Vec::new();
-    let mut without_marker = 0;
-    let mut index = 0;
-    while let Some(first) = line(index) {
-        let head = digest_of(first).zip(line(index + 1).and_then(date_and_id));
-        let Some((digest, (date, id))) = head.filter(|_| line(index + 2) == Some("")) else {
-            let names_a_card = heading_of(first).is_some_and(|heading| card_of(&heading).is_some());
-            without_marker += usize::from(names_a_card);
-            index += 1;
-            continue;
-        };
-        let start = lines[index].0;
-        index += 3;
-        let mut quote = Vec::new();
-        while let Some(quoted) = line(index).and_then(|line| line.strip_prefix('>')) {
-            quote.push(quoted.strip_prefix(' ').unwrap_or(quoted));
-            index += 1;
-        }
-        let end = lines.get(index).map_or(text.len(), |(at, _)| *at);
-        let quoted = quote.join("\n").replace("&lt;", "<").replace("&gt;", ">");
-        let below = lines[index.min(lines.len())..]
-            .iter()
-            .map(|(_, line)| *line);
-        let note = below
-            .take_while(|line| heading_of(line).is_none() && digest_of(line).is_none())
-            .any(|line| !line.trim().is_empty());
-        copies.push(Copy {
-            text: &text[start..end],
-            start,
-            digest,
-            date,
-            id,
-            quoted: quoted.replace("&amp;", "&"),
-            note,
-        });
-    }
-    (copies, without_marker)
-}
-
-/// What the marker line of a copy holds.
-fn digest_of(line: &str) -> Option<&str> {
-    let digest = line.strip_prefix(MARKER)?.strip_suffix(" -->")?;
-    let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-    (digest.len() == 64 && digest.bytes().all(hex)).then_some(digest)
-}
-
-/// `## <date> · <id>`, exactly as a promotion writes it.
-fn date_and_id(line: &str) -> Option<(&str, &str)> {
-    let (date, id) = line.strip_prefix("## ")?.split_once(" · ")?;
-    let dated = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok();
-    (dated && uuid::Uuid::parse_str(id).is_ok()).then_some((date, id))
-}
-
-/// The locks of a promotion into this workspace.
-struct Locks {
-    directory: TrustedDirectory,
-    update: LockGuard,
-    pending: LockGuard,
-}
-
-impl Locks {
-    fn take(adaptive: &TrustedDirectory) -> Result<Option<Self>, StoreError> {
-        let take = |name: &str, stale: u64| {
-            let path = adaptive.path().join(name);
-            Lock::try_acquire(&path, Duration::from_secs(stale), None)
-        };
-        let Some(update) = take("knowledge-update.lock", 300)? else {
-            return Ok(None);
-        };
-        let Some(pending) = take("knowledge-pending.lock", 60)? else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
-            directory: TrustedDirectory::open(adaptive.path())?,
-            update,
-            pending,
-        }))
-    }
-
-    fn held(&self) -> Result<(), EngineError> {
-        self.directory.assert_unchanged()?;
-        if self.update.is_owned() && self.pending.is_owned() {
-            Ok(())
-        } else {
-            Err(StoreError::Busy.into())
-        }
-    }
-}
-
 impl Numbers {
     fn add(&mut self, other: &Self) {
         self.copies += other.copies;
@@ -524,28 +385,5 @@ impl Numbers {
         self.nobody += other.nobody;
         self.everywhere += other.everywhere;
         self.full += other.full;
-    }
-}
-
-fn read(directory: &TrustedDirectory, name: &str) -> Result<Option<String>, EngineError> {
-    let bytes = io::read(directory, name, io::MAX_BYTES, &Cancel::never())?;
-    let text = bytes.map(String::from_utf8).transpose();
-    text.map_err(|_| StoreError::Corrupt.into())
-}
-
-fn missing(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::Io {
-            kind: std::io::ErrorKind::NotFound
-        }
-    )
-}
-
-fn there<T>(found: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
-    match found {
-        Ok(found) => Ok(Some(found)),
-        Err(error) if missing(&error) => Ok(None),
-        Err(error) => Err(error),
     }
 }

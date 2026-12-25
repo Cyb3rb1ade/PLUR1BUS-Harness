@@ -2176,6 +2176,27 @@ entry again. The narrative is still in `dream-diary.jsonl`, like the messages in
   forgotten in between, the job takes the entry back.
 - The file is replaced as a whole, under the lease of the diary, and never through a link.
 
+**What was promoted from the card** (`KNOWLEDGE.md` in `memory/` of the workspace and of the persons below
+`_knowledge/`) goes with it (`ops::promoted_copy::take_out`). Recall leaves such a copy out anyway, but the
+workspace is open to the file tools of every chat.
+
+- **Only what the promotion wrote.** The marker of a copy is a hash over the agent, the ID and the text of
+  its card. If it still fits the quote below it, the copy goes from marker to quote, with either kind of line
+  break. What somebody wrote below stays under a heading with the date alone, and so does every other byte.
+  A copy with another text or without its marker stays (`changed-copies-kept`): the file tools show it as
+  before, recall does not.
+- **Which cards.** The forgotten one, those it replaced or was merged from, and the dreams and what was made
+  of them (`refs.neo.dreams`). While a corrected card is alive the copy of its earlier text stays.
+- **Which files.** Those of the persons, and the one in the directory the agent works in now. The key of a card
+  can name another directory, which is left alone. `knowledge-cache.json` has the text too and is dropped.
+- **When.** `forget` does it after its `committed` line, for one second at most, under the locks of a
+  promotion, and stands whatever comes of it. The recovery pass does what is left (`copies-not-taken-out`),
+  also with Neo switched off: for deletions from before, for those a restore added, and for a file that came
+  back. It looks again once the registry or one of the files changed. While `control/workspace-keys.json`
+  is damaged nothing is changed.
+- **What it does not reach:** `_knowledge-backup/` of `knowledge-to-person`, backups, and a version control
+  in the workspace.
+
 Persona lines and the notes of `proactive-check` (`proactive.json`) made before the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
 
 Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
@@ -4045,7 +4066,7 @@ A copy moves if it still is exactly what the promotion wrote below its marker, i
 | `notesKept` | moved copies with something written by hand below. That stays, under a heading with the date alone |
 | `stay.readInEveryChat` | recall shows the card in every chat, so its copy may lie there |
 | `stay.withoutProvedPerson` | the card names nobody the Harness knows, or its rows disagree |
-| `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not |
+| `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not. The copy of a forgotten card is only there until the engine has taken it out, or if somebody changed it |
 | `stay.cardOfAnotherWorkspace` | the card is alive, but filed under another key than the workspace has now. `plur1bus memory workspace-key show` says which keys an agent has cards under |
 | `stay.changedByHand`, `stay.withoutMarker` | the text is not the one that was promoted, or the marker is missing |
 | `stay.personFileFull` | the file of the person would grow beyond 2 MiB, more than recall reads |

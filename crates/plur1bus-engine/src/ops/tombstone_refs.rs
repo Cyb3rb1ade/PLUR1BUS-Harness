@@ -7,7 +7,10 @@
 //!
 //! Then the diaries: an entry of a dream that goes with a deletion is taken out, if `forget`
 //! could not do it, did not know of it yet, or a backup brought it back.
-use super::write::lineage;
+//!
+//! And the copies of forgotten cards in the `KNOWLEDGE.md` of the workspace and of the persons, for the same
+//! reasons ([`super::promoted_copy`]).
+use super::{promoted_copy, write::lineage};
 use crate::{
     contract::{Cancel, EngineError, HostServices},
     jobs::dream_diary,
@@ -15,7 +18,7 @@ use crate::{
         forgotten_later::{card_id, unnamed, wants_message, Journals},
         forgotten_source::ForgottenSources,
     },
-    recall::namespaces::NamespaceStores,
+    recall::{lifecycle::is_recall_entry_live, namespaces::NamespaceStores},
     store::{
         tombstone::{registry_owners, TombstoneRegistry},
         Store,
@@ -23,7 +26,7 @@ use crate::{
     text::json::TolerantJsonValue as Json,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
@@ -53,9 +56,10 @@ pub(crate) struct MissingRefs {
     stores: Arc<NamespaceStores>,
     /// The registries in which nothing is missing, as they were then.
     done: Mutex<HashMap<String, Option<(SystemTime, u64)>>>,
-    /// Whose diaries are looked after, and how they and the registry stood when that was done.
+    /// Whose diaries and copies are looked after, and how they and the registry stood when that was done.
     host: Option<Arc<dyn HostServices>>,
     cleared: Mutex<HashMap<String, Cleared>>,
+    copies: Mutex<HashMap<String, Cleared>>,
 }
 type Cleared = (Option<(SystemTime, u64)>, Vec<(PathBuf, SystemTime, u64)>);
 
@@ -68,6 +72,7 @@ impl MissingRefs {
             done: Mutex::default(),
             host: None,
             cleared: Mutex::default(),
+            copies: Mutex::default(),
         }
     }
 
@@ -91,10 +96,15 @@ impl MissingRefs {
             crate::rpc::diagnostics::degraded("neo", "forgotten-messages-not-all-named");
         }
         let (mut changed, mut left) = (0, false);
+        let (mut changed_copies, mut left_copies) = (0, false);
         for agent in registry_owners(&self.base).unwrap_or_default() {
             match self.clear_diaries(&agent, cancel) {
                 Ok(more) => changed += more,
                 Err(_) => left |= !cancel.is_cancelled(),
+            }
+            match self.clear_copies(&agent, cancel) {
+                Ok(more) => changed_copies += more,
+                Err(_) => left_copies |= !cancel.is_cancelled(),
             }
         }
         if changed > 0 {
@@ -103,6 +113,79 @@ impl MissingRefs {
         if left {
             crate::rpc::diagnostics::degraded("dream-diary", "entries-not-taken-out");
         }
+        if changed_copies > 0 {
+            crate::rpc::diagnostics::degraded("knowledge", "changed-copies-kept");
+        }
+        if left_copies {
+            crate::rpc::diagnostics::degraded("knowledge", "copies-not-taken-out");
+        }
+    }
+
+    /// How many copies of this agent's forgotten cards somebody changed, if anything is new since the last
+    /// time.
+    fn clear_copies(&self, agent: &str, cancel: &Cancel) -> Result<usize, EngineError> {
+        let Some(host) = self.host.as_deref() else {
+            return Ok(0);
+        };
+        cancel.check()?;
+        let registry = TombstoneRegistry::new(&self.base, agent)?;
+        let stamp = registry.stamp()?;
+        let stand =
+            || Ok::<Cleared, EngineError>((stamp, promoted_copy::stand(host, &self.base, agent)?));
+        let before = stand()?;
+        let cleared = || self.copies.lock().unwrap_or_else(PoisonError::into_inner);
+        if cleared().get(agent) == Some(&before) {
+            return Ok(0);
+        }
+        let mut done = dream_diary::TakenOut::default();
+        // Without a file nothing has to be known about the deletions.
+        if !before.1.is_empty() {
+            let mut gone = registry.gone()?;
+            self.add_earlier_cards(host, agent, &mut gone, cancel)?;
+            done = promoted_copy::take_out(host, &self.base, agent, &gone, cancel)?;
+        }
+        // A promotion that is written meanwhile changes the file, and it is looked at again.
+        let after = if done.removed > 0 { stand()? } else { before };
+        cleared().insert(agent.to_owned(), after);
+        Ok(done.changed)
+    }
+
+    /// Add the cards that a forgotten one replaced or was merged from. They are looked for only where a file
+    /// names a card that is neither forgotten nor alive.
+    fn add_earlier_cards(
+        &self,
+        host: &dyn HostServices,
+        agent: &str,
+        gone: &mut HashSet<String>,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        let Some(store) = self.stores.existing_write_store(agent)? else {
+            return Ok(());
+        };
+        let mut open = HashSet::new();
+        for id in promoted_copy::named(host, &self.base, agent, cancel)? {
+            if !gone.contains(&id) {
+                let card = store.get(&id)?;
+                if card.is_some_and(|card| !is_recall_entry_live(&card, host.now_ms(), None)) {
+                    open.insert(id);
+                }
+            }
+        }
+        let forgotten: Vec<_> = gone.iter().cloned().collect();
+        for id in forgotten {
+            if open.is_empty() {
+                break;
+            }
+            cancel.check()?;
+            if let Some(card) = store.get(&id)? {
+                for earlier in lineage(&card, &store) {
+                    if open.remove(&earlier.id) {
+                        gone.insert(earlier.id);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// How many entries of this agent somebody changed, if anything is new since the last time.

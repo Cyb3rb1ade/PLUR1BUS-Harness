@@ -225,6 +225,9 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
     `earlier-plan-superseded` (an open plan from then does not fit the files any more and was given up).
   - `dream-diary`: `changed-entries-kept` (somebody changed the entry of a dream that is hidden now, so it stays in
     the diary), `entries-not-taken-out` (a diary could not be read or written; it is tried again every hour).
+  - `knowledge`: `changed-copies-kept` (somebody changed the copy of a forgotten card in a `KNOWLEDGE.md`, so it stays
+    there and can be read with the file tools), `copies-not-taken-out` (a file or the key file could not be read or
+    written, or a promotion was writing; it is tried again every hour).
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
     written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and
