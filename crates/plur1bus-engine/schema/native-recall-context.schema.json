@@ -10,8 +10,8 @@
     },
     "recall": {
       "type": "string",
-      "enum": ["shadow", "active"],
-      "description": "Automatic recall and recall comparison."
+      "enum": ["shadow", "active", "imported"],
+      "description": "Automatic recall and recall comparison. Imported opens tables that a plugin wrote to recall in a proved direct chat, with the cards of that chat only; every other request is answered as in shadow."
     },
     "warm": {
       "type": "string",

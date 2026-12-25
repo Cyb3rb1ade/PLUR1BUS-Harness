@@ -28,7 +28,7 @@ use super::knowledge::{self, CanonicalHit};
 use super::lifecycle::{self, epoch};
 use super::namespace_observation::Observations;
 use super::namespace_trace::{NamespaceTrace, TraceLimits};
-use super::origin::{Batch, Refused};
+use super::origin::{Batch, OriginFilter, Refused};
 use super::score::{self, ScoreScale};
 use super::temporal::{self, range_from_anchor, Temporal};
 
@@ -98,7 +98,7 @@ pub struct StageInput<'a> {
     /// Committed-deletion mask applied after the ACL to every row source (RE-D153).
     pub tombstones: Option<&'a super::tombstone_mask::TombstoneMask>,
     /// Origin and confidentiality check applied after ACL and mask to every row source (RS2-3).
-    pub origin: Option<&'a super::origin::OriginFilter>,
+    pub origin: Option<&'a OriginFilter>,
     /// Numeric limits.
     pub limits: StageLimits,
     /// Stage switches.
@@ -886,6 +886,11 @@ fn canonical_hits(
     cancel: &Cancel,
 ) -> Vec<CanonicalHit> {
     if !input.flags.canonical {
+        return Vec::new();
+    }
+    // Beside a plugin's table no knowledge file is read (RS2-11a): nobody can say from which chat a text
+    // without a card is, and a section with one is the copy of a card that the search finds itself.
+    if input.origin.is_some_and(OriginFilter::own_chat_only) {
         return Vec::new();
     }
     let Some(workspace) = input.workspace_dir else {

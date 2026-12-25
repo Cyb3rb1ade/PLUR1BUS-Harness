@@ -300,6 +300,17 @@ fn the_mode_is_shadow_unless_the_configuration_says_active() {
             Surface::Show,
             Mode::Shadow,
         ),
+        // A word of recall alone, and `shadow` until a plugin's table is asked for.
+        (
+            json!({"mode":"active","recall":"imported"}),
+            Surface::Recall,
+            Mode::Shadow,
+        ),
+        (
+            json!({"mode":"active","recall":"imported"}),
+            Surface::List,
+            Mode::Active,
+        ),
         // What the schema refuses is read as the stricter mode, never as "do nothing".
         (json!({"mode":"off"}), Surface::Recall, Mode::Active),
         (json!({"mode":false}), Surface::Recall, Mode::Active),

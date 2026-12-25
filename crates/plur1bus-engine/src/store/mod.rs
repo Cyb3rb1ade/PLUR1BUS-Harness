@@ -12,6 +12,7 @@ pub mod filter;
 pub mod fragment_compactor;
 pub(crate) mod grown_columns;
 pub mod identity;
+pub(crate) mod imported_deletions;
 pub(crate) mod kernel_lease;
 pub mod lance;
 pub mod ledger;

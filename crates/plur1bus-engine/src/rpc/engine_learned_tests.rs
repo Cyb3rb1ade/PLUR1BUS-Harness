@@ -380,9 +380,15 @@ impl Fixture {
         let asked = crate::context::RequestContext::build(&principal, &agent, host).unwrap();
         let raw = serde_json::to_value(self.host.config()).unwrap();
         let base = self.root().join("db");
-        crate::jobs::persona_evolve::read_voice(&base, &asked, &raw, &Cancel::never())
-            .unwrap()
-            .to_utf8_lossy()
+        crate::jobs::persona_evolve::read_voice(
+            &base,
+            &asked,
+            &raw,
+            crate::recall::origin::recall_is_active(&raw),
+            &Cancel::never(),
+        )
+        .unwrap()
+        .to_utf8_lossy()
     }
     /// The voice block of a recall in the direct chat.
     fn voice(&self) -> Option<String> {

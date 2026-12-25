@@ -258,6 +258,50 @@ fn in_active_an_old_card_beside_a_plugin_table_is_no_duplicate() {
     assert!(without_read_lock(|| lists(&engine, &turn)));
 }
 
+/// RS2-11a: a direct chat that reads a plugin's table finds only what was said in it, so a card nobody
+/// knows the chat of is no reason there to drop what is said now. Elsewhere the card counts as before.
+#[test]
+fn what_is_said_beside_an_imported_card_can_be_recalled() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let vector = plugin_table(root, &PLUGIN);
+    let path = root.join("db/current/agent");
+    let host = core(root, "shadow");
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["recall"]["contextWeighting"] = json!({"recall":"imported"});
+    host.set_config(serde_json::from_value(config).unwrap());
+    let engine = telling(&host);
+    let identity = engine.embedding().identities().remove(0);
+    let said = [SAID.to_owned()];
+    let kind = EmbedKind::Passage;
+    let embedded = engine
+        .embedding()
+        .embed(&said, kind, &identity, &Cancel::never());
+    let mut row = crate::capture::row_defaults::schema_defaults(embedded.unwrap().remove(0));
+    assert_eq!(row.vector.len(), vector.len());
+    row.id = uuid::Uuid::new_v4().to_string();
+    row.text = SAID.into();
+    row.stored_by = "agent".into();
+    row.agent_id = "agent".into();
+    let store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+    store.upsert(std::slice::from_ref(&row)).unwrap();
+    drop(store);
+
+    // A group cannot read the table yet, so nothing changes for it.
+    assert_eq!(say(root, &engine, GROUP, "group"), skipped());
+    assert_eq!(say(root, &engine, DIRECT, "direct"), stored_once());
+    assert_eq!(say(root, &engine, DIRECT, "again"), skipped());
+    imported_tests::record(&root.join("db"), &["current/agent".to_owned()]);
+    let turn = DIRECT.turn(root, "ask", &Value::Null);
+    let request = json!({"query":{"query":SAID,"principal":turn["principal"],"agent":turn["agent"]},
+        "options":{"reranker":"off"}});
+    let recalled = call(&engine, "engine.recall", &request)
+        .unwrap()
+        .to_string();
+    assert_eq!(recalled.matches(SAID).count(), 1, "{recalled}");
+    assert!(!recalled.contains(&row.id), "{recalled}");
+}
+
 /// The check cannot answer: the text is stored rather than lost.
 #[test]
 fn in_active_a_check_that_fails_loses_nothing() {

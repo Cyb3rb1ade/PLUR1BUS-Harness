@@ -133,6 +133,16 @@ impl From<EngineError> for WireError {
                     super::engine::ORIGIN_UNVERIFIED,
                 )
             }
+            // What was forgotten in the plugin is not known here (RS2-11a).
+            EngineError::NotAvailable { reason }
+                if reason == crate::store::imported_deletions::UNVERIFIED =>
+            {
+                Self::application(
+                    "E_NOT_AVAILABLE",
+                    crate::store::imported_deletions::UNVERIFIED,
+                    "the deletion records of an imported table were not taken over",
+                )
+            }
             // Cards that are not certainly from one chat are not merged (R-Ü9-6, R-RS27-2).
             EngineError::NotAvailable { reason }
                 if reason == crate::store::lance::MERGE_BINDING_MISMATCH =>
