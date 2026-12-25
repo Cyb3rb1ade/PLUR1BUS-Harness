@@ -422,6 +422,25 @@ pub(crate) enum Raw {
     Publication,
 }
 
+/// The latest revision of a row decides for all of them: an earlier one is never left in its
+/// place.
+fn without_forgotten(
+    forgotten: &Forgotten,
+    kind: RecordKind,
+    rows: &mut Vec<Json>,
+) -> Result<(), StoreError> {
+    let mut hidden: HashSet<JsString> = HashSet::new();
+    for (id, row) in journal_io::latest_refs(rows)? {
+        if forgotten.hides(kind, row) {
+            hidden.insert(id);
+        }
+    }
+    if !hidden.is_empty() {
+        rows.retain(|row| journal_io::id(row).is_ok_and(|id| !hidden.contains(&id)));
+    }
+    Ok(())
+}
+
 /// The messages of one person in one workspace, without the forgotten ones.
 pub(crate) struct Sources<'a> {
     dir: &'a TrustedDirectory,
@@ -430,21 +449,12 @@ pub(crate) struct Sources<'a> {
     forgotten: Forgotten,
 }
 impl<'a> Sources<'a> {
-    /// The person's private rows of a journal, every revision in file order. The latest
-    /// revision decides for all of them: an earlier one is never left in its place.
+    /// The person's private rows of a journal, every revision in file order.
     pub(crate) fn rows(&self, kind: RecordKind) -> Result<Vec<Json>, EngineError> {
         let mut rows = journal_io::rows(self.dir, kind.file_name(), self.cancel)?;
         rows.retain(|row| private(row, self.ctx));
-        let mut hidden: HashSet<JsString> = HashSet::new();
-        for (id, row) in journal_io::latest_refs(&rows)? {
-            self.cancel.check()?;
-            if self.forgotten.hides(kind, row) {
-                hidden.insert(id);
-            }
-        }
-        if !hidden.is_empty() {
-            rows.retain(|row| journal_io::id(row).is_ok_and(|id| !hidden.contains(&id)));
-        }
+        self.cancel.check()?;
+        without_forgotten(&self.forgotten, kind, &mut rows)?;
         Ok(rows)
     }
     pub(crate) fn raw(&self, _why: Raw) -> &'a TrustedDirectory {

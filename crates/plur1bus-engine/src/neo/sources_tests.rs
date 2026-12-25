@@ -251,6 +251,26 @@ fn a_record_that_cannot_be_read_hides_the_rows_of_its_agent() {
     assert!(Forgotten::read(&base.0.path().join("db"), "agent").is_err());
 }
 
+/// The latest revision of a row decides for all of them. What a person corrected is not the
+/// forgotten text any more; what was corrected into it does not come back in its old words.
+#[test]
+fn the_latest_revision_decides_for_the_earlier_ones() {
+    let base = Base::new();
+    base.bury("agent", &json!({}));
+    let revision = |id: &str, at: u32, text: &str| {
+        row(&json!({"id":id,"ownerUserId":"anna","updatedAt":at,"statement":text}))
+    };
+    let mut rows = vec![
+        revision("corrected", 1, TEXT),
+        revision("into", 1, "The fence is grey."),
+        revision("corrected", 2, "The fence is green."),
+        revision("into", 2, TEXT),
+    ];
+    let kept = [rows[0].clone(), rows[2].clone()];
+    without_forgotten(&base.read(), RecordKind::Candidates, &mut rows).unwrap();
+    assert_eq!(rows, kept);
+}
+
 /// The files that read the journals without [`Sources`] or a reader that knows the deletions,
 /// and why each may; with the number of places where a file does other things too. A new place is a decision: whoever uses what a message says
 /// belongs behind [`Sources`].
