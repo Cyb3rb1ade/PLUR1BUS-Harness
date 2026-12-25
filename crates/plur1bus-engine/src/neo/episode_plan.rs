@@ -21,7 +21,7 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[path = "episode_plan_narrative.rs"]
 mod narrative;
@@ -123,6 +123,14 @@ pub(super) struct Build<'a> {
 pub(super) fn is_forgotten(forgotten: &Forgotten, turn: Option<&Json>) -> bool {
     turn.is_some_and(|turn| forgotten.hides(RecordKind::Turns, turn))
 }
+/// Whether this run brought the message (RE-D63). A host sends what was said in the run, or the
+/// whole conversation: then the rows of earlier messages are there, with the run that wrote
+/// them, or the cap of the journal has taken them. How many messages there were last time says
+/// nothing about that.
+fn is_of_run(row: Option<&Json>, turn: &TurnRecord) -> bool {
+    let run = turn.run_id.as_deref().filter(|run| !run.is_empty());
+    row.is_some_and(|row| run.is_none_or(|run| turn_batch::of_run(row, run)))
+}
 /// How often an episode is told anew because a message in it was forgotten meanwhile.
 pub(super) const ATTEMPTS: usize = 3;
 
@@ -177,9 +185,6 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
         ..
     } = *input;
     let watermark = watermark::read_session(state, session);
-    if watermark.known && watermark.count == turn.messages.len() as f64 {
-        return Ok(Attempt::Done(None));
-    }
     let forgotten = (input.forgotten)()?;
     let rows = sources(dir, cancel)?;
     let previous = entry(state, &watermark.key)?;
@@ -190,6 +195,14 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
     let mut open = field(&previous, "openEpisode")
         .filter(|v| !matches!(v, Json::Null))
         .cloned();
+    // Before anything is taken out of the open episode: what was in it has been told.
+    let mut told: HashSet<_> = known.iter().cloned().collect();
+    if let Some(open) = &open {
+        validate_object(open)?;
+        for turn in array(open, "turns")? {
+            told.insert(journal_io::id(turn)?);
+        }
+    }
     let existing = journal_io::rows(dir, "episodes.jsonl", cancel)?;
     let mut withdrawn = false;
     if let Some(state) = open.as_mut() {
@@ -234,7 +247,7 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
             start_turn_index: 0.,
             created_at: now,
         },
-        watermark.count as usize,
+        0,
         Some(&turn_batch::PersonIds {
             owner: &ctx.owner_user_id,
             holder: &holder,
@@ -244,14 +257,22 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
     )?;
     let mut required = Vec::new();
     let mut actual = Vec::new();
+    let mut nothing_new = true;
     for selected in selected {
         let id = journal_io::id(&selected)?;
+        if told.contains(&id) || !is_of_run(rows.get(&id), turn) {
+            continue;
+        }
+        nothing_new = false;
         let row = source(&rows, &id, ctx)?;
         if is_forgotten(&forgotten, Some(row)) {
             continue;
         }
         required.push(id);
         actual.push(row.clone());
+    }
+    if watermark.known && nothing_new {
+        return Ok(Attempt::Done(None));
     }
     if let Some(open) = open {
         validate_object(open)?;

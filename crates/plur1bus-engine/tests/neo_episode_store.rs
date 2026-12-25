@@ -230,6 +230,177 @@ fn repeated_content_ids_match_full_journal_and_incognito_writes_nothing() {
     assert_eq!(turns.len(), 3);
     assert_ne!(turns[0]["id"], turns[2]["id"]);
 }
+/// What each run said, in a session that goes on.
+fn said(f: &Fixture, run: &str, messages: &[(&str, &str)]) -> TurnRecord {
+    let mut turn = serde_json::to_value(&f.turn).unwrap();
+    turn["runId"] = json!(run);
+    turn["messages"] = messages
+        .iter()
+        .map(|(role, content)| json!({"role":role,"content":content}))
+        .collect();
+    serde_json::from_value(turn).unwrap()
+}
+/// The latest revision of each episode, as the messages it tells of.
+fn told(f: &Fixture) -> Vec<Vec<String>> {
+    let turns = rows(&f.directory, "turn-journal.jsonl");
+    let content = |id: &Value| {
+        let row = turns.iter().find(|row| row["id"] == *id).unwrap();
+        row["content"].as_str().unwrap().to_owned()
+    };
+    let mut latest: Vec<Value> = Vec::new();
+    for row in rows(&f.directory, "episodes.jsonl") {
+        latest.retain(|old| old["id"] != row["id"]);
+        latest.push(row);
+    }
+    let ids = |row: &Value| {
+        row["memoryIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(content)
+            .collect()
+    };
+    latest.iter().map(ids).collect()
+}
+const TALK: [[(&str, &str); 2]; 3] = [
+    [
+        ("user", "Which labels do the finished parcels get?"),
+        ("assistant", "The finished parcels get green labels."),
+    ],
+    [
+        ("user", "And the open ones on the second shelf?"),
+        ("assistant", "The open ones get yellow labels."),
+    ],
+    [
+        ("user", "Then order both colours for the archive."),
+        ("assistant", "Both colours are ordered."),
+    ],
+];
+fn all(talk: &[[(&str, &str); 2]]) -> Vec<String> {
+    let messages = talk.iter().flatten();
+    messages.map(|(_, text)| (*text).to_owned()).collect()
+}
+
+/// A host sends only what was said in the run, one that has as many messages as the one before.
+/// An earlier run that comes once more changes nothing.
+#[test]
+fn turns_of_the_same_length_are_all_told() {
+    let f = setup();
+    for (n, talk) in TALK.iter().enumerate() {
+        let turn = said(&f, &format!("run-{n}"), talk);
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+        assert_eq!(told(&f), [all(&TALK[..=n])]);
+    }
+    let before = fs::read(f.directory.join("episodes.jsonl")).unwrap();
+    for n in [2, 0, 1] {
+        let turn = said(&f, &format!("run-{n}"), &TALK[n]);
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+    }
+    assert_eq!(
+        fs::read(f.directory.join("episodes.jsonl")).unwrap(),
+        before
+    );
+    assert_eq!(rows(&f.directory, "turn-journal.jsonl").len(), 6);
+}
+
+/// A longer run used to lose as many of its messages as the one before had.
+#[test]
+fn a_longer_turn_is_told_from_its_beginning() {
+    let f = setup();
+    let first = said(&f, "run-0", &TALK[0]);
+    let second = said(&f, "run-1", &TALK[1..].concat());
+    for turn in [first, second] {
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+    }
+    assert_eq!(told(&f), [all(&TALK)]);
+}
+
+/// Another host sends the whole conversation each time, or what is left of it after it was
+/// shortened. Only what the run added is new.
+#[test]
+fn a_host_that_sends_the_whole_conversation_has_nothing_told_twice() {
+    let f = setup();
+    let whole = TALK.concat();
+    for (run, messages) in [
+        ("run-0", &whole[..2]),
+        ("run-1", &whole[..4]),
+        ("run-2", &whole[2..]),
+    ] {
+        let turn = said(&f, run, messages);
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+    }
+    assert_eq!(told(&f), [all(&TALK)]);
+    assert_eq!(rows(&f.directory, "turn-journal.jsonl").len(), 6);
+}
+
+/// The cap of the journal takes the oldest rows and keeps what tells them from new ones.
+fn cap(f: &Fixture, count: usize) {
+    let path = f.directory.join("turn-journal.jsonl");
+    let mut taken = rows(&f.directory, "turn-journal.jsonl");
+    let left = taken.split_off(count);
+    let left: String = left.iter().map(|row| format!("{row}\n")).collect();
+    fs::write(path, left).unwrap();
+    for row in &mut taken {
+        let keep = [
+            "id",
+            "ownerUserId",
+            "agentId",
+            "workspaceKey",
+            "scope",
+            "visibility",
+        ];
+        let keep = [
+            &keep[..],
+            &[
+                "origin",
+                "normalizedStatement",
+                "createdAt",
+                "captureContext",
+            ],
+        ];
+        let keep = keep.concat();
+        row.as_object_mut()
+            .unwrap()
+            .retain(|key, _| keep.contains(&key.as_str()));
+    }
+    let history = json!({"version":"1","records":[taken,[],[],[],[]]});
+    fs::write(
+        f.directory.join("native-append-history.json"),
+        format!("{history}\n"),
+    )
+    .unwrap();
+}
+
+/// The person has the session open for days: messages of earlier runs are not told again when
+/// their episode is long closed.
+#[test]
+fn an_earlier_message_does_not_open_a_new_episode() {
+    let f = setup();
+    let hour = 3_600_000;
+    let whole = TALK.concat();
+    for (n, end) in [2, 4, 6].into_iter().enumerate() {
+        if n == 2 {
+            cap(&f, 2);
+        }
+        f.host.time.fetch_add(5 * hour, Ordering::SeqCst);
+        let turn = said(&f, &format!("run-{n}"), &whole[..end]);
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+    }
+    assert_eq!(rows(&f.directory, "episodes.jsonl").len(), 3);
+    let path = f.directory.join("turn-journal.jsonl");
+    assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 4);
+}
+
 #[test]
 fn concurrent_writers_and_checkpoint_cas_do_not_duplicate_or_skip_episodes() {
     let f = setup();

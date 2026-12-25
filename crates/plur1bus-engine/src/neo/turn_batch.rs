@@ -5,8 +5,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use super::turns::{
-    normalize_statement, own_turn_id, stable_turn_id, Role, TurnBuilder, TurnInput,
+use super::{
+    derived_fields::text,
+    merged_order::field,
+    turns::{normalize_statement, own_turn_id, stable_turn_id, Role, TurnBuilder, TurnInput},
 };
 use crate::{
     capture::epistemic::is_injected_context,
@@ -108,6 +110,11 @@ impl PersonIds<'_> {
             None => shared,
         }
     }
+}
+
+/// Whether a turn row was written by this run.
+pub(super) fn of_run(row: &Json, run: &str) -> bool {
+    field(row, "captureContext").and_then(|context| field(context, "runId")) == Some(&text(run))
 }
 
 /// Select actual conversation messages, maintain duplicate ordinals and reply links, and construct

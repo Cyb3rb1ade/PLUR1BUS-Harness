@@ -706,11 +706,12 @@ is accessed. This constructor does not itself grant authority, continue an open 
 episodes or advance a checkpoint. Its timestamp boundary accepts ISO/RFC3339 strings and numeric
 epochs; nonstandard V8 date strings are not silently interpreted.
 
-`turn_batch::from_messages_since` selects episode work at a raw-message watermark after
-normalizing the complete prefix (RE-D63). This keeps repeated-content ordinals, assistant reply
-links and display positions identical to the full journal. A compacted history shorter than its
-watermark restarts selection at zero. Persistence must still look up the selected actual source
-rows under current authority and retain their durable timestamps; selection alone advances no state.
+Episodes are told of the messages that a run brought: those whose journal row this run wrote
+(`captureContext.runId`) and that are in no episode of the session yet. How many messages the
+host sent the last time does not matter, because the Harness sends one run at a time and other
+hosts the whole conversation, or what is left of it. IDs are formed over everything the host
+sends (RE-D63), which keeps repeated-content ordinals, assistant reply links and display
+positions of a whole conversation. Persistence looks up the actual source row of each ID.
 
 ### Native episode/checkpoint publication (RX6 / RE-D64)
 
