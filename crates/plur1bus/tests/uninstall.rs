@@ -387,3 +387,48 @@ fn the_json_result_has_the_documented_shape() {
     assert_eq!(v["plan"]["service"]["registered"], true);
     assert_eq!(v["plan"]["remove"][0]["kind"], "binary");
 }
+/// A supervisor that is there but does not answer keeps the installation as it is: nothing may be removed under it.
+#[test]
+fn a_frozen_supervisor_makes_uninstall_remove_nothing() {
+    let e = env();
+    install_service(&e);
+    let mut sup = common::start(&e.home);
+    let pid = sup.child.id().to_string();
+    let signal = |which: &str| {
+        assert!(Command::new("kill")
+            .args([which, pid.as_str()])
+            .status()
+            .unwrap()
+            .success());
+    };
+    signal("-STOP");
+    let before = tree(&e);
+    let (code, v) = uninstall(&e, &["--yes"]);
+    let after = tree(&e);
+    let alive = sup.child.try_wait().unwrap().is_none();
+    signal("-CONT");
+    assert_ne!(code, 0, "{v}");
+    assert!(alive, "uninstall must not end the process");
+    assert_eq!(before, after);
+    assert!(registered(&e));
+    assert!(e.bin.is_file());
+}
+
+/// A dead installation whose pid file names a process that lives (the number was given out again) is removable.
+#[test]
+fn a_reused_pid_in_the_pid_file_does_not_block_uninstall() {
+    let e = env();
+    install_service(&e);
+    std::fs::create_dir_all(e.home.join("run")).unwrap();
+    std::fs::write(e.home.join("run/supervisor.lock"), "").unwrap();
+    std::fs::write(
+        e.home.join("run/supervisor.pid"),
+        format!("{} x\n", std::process::id()),
+    )
+    .unwrap();
+    let (code, v) = uninstall(&e, &["--yes"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["plan"]["stopDaemon"], false, "{v}");
+    assert!(!e.bin.exists());
+    assert!(!e.home.join("run").exists());
+}

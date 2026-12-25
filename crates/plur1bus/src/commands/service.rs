@@ -128,8 +128,13 @@ pub fn run(out: &Out, layout: &Layout, cmd: ServiceCmd) {
             let name = service::service_name(layout, &paths::default_home());
             if manager == Manager::TaskScheduler {
                 // `/End` can only terminate the supervisor (and leaves its core to the grace timer): ask for a clean
-                // stop first, so the core is shut down too; `/End` then only catches a supervisor that did not answer.
-                let _ = super::daemon::stop_supervisor(layout, None);
+                // stop first, so the core is shut down too. A supervisor that does not answer stays: `/End` would
+                // end it the hard way.
+                if let super::daemon::Stop::Unresponsive { pid } =
+                    super::daemon::stop_supervisor(layout, None)
+                {
+                    super::daemon::fail_unresponsive(out, layout, pid);
+                }
             }
             let removed =
                 service::uninstall(r.as_ref(), layout).unwrap_or_else(|e| fail_service(out, &e));

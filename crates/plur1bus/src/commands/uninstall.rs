@@ -625,10 +625,15 @@ struct RealHost<'a> {
 
 impl Host for RealHost<'_> {
     fn stop_daemon(&mut self) -> Result<bool, String> {
+        use super::daemon::Stop;
         match super::daemon::stop_supervisor(self.layout, None) {
-            None => Ok(true), // stopped by itself since the plan was made
-            Some(Ok(stopped)) => Ok(stopped),
-            Some(Err(e)) => Err(e.to_string()),
+            Stop::NotRunning => Ok(true), // stopped by itself since the plan was made
+            Stop::Stopped(stopped) => Ok(stopped),
+            Stop::Refused(e) => Err(e.to_string()),
+            Stop::Unresponsive { pid } => Err(format!(
+                "{}; nothing was removed",
+                Stop::unresponsive_message(self.layout, pid)
+            )),
         }
     }
     fn remove_service(&mut self) -> Result<bool, String> {
@@ -715,7 +720,7 @@ pub fn run(out: &Out, layout: &Layout, args: UninstallArgs) {
         no_backup: args.no_backup,
         backup_out: args.backup_out.clone(),
         os: Os::current(),
-        supervisor_running: super::daemon::supervisor_answers(layout),
+        supervisor_running: super::daemon::supervisor_present(layout),
         service: ServicePlan {
             manager: st.manager,
             name: st.name,

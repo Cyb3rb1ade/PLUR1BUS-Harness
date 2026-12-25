@@ -13,7 +13,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(250);
 
 pub struct SystemHost {
-    /// The binary that runs `daemon stop`: the one that is running now.
+    /// The path `daemon stop` is run from: that of the program running now, taken before anything is swapped. After a
+    /// swap the file there is the new program.
     pub current: PathBuf,
     pub gate_timeout: Duration,
 }
@@ -102,6 +103,15 @@ fn failed(what: &str, r: &Ran) -> String {
     format!("{what} exited with {:?}: {detail}", r.code)
 }
 
+/// What a `daemon stop` document means for an update: whether the daemon was running, and an error when it still is.
+fn stop_verdict(doc: &Value) -> Result<bool, String> {
+    let was_running = doc["wasRunning"].as_bool().unwrap_or(false);
+    if was_running && doc["stopped"].as_bool() != Some(true) {
+        return Err("daemon stop: the supervisor is still running".into());
+    }
+    Ok(was_running)
+}
+
 impl Host for SystemHost {
     fn stop(&self, layout: &Layout) -> Result<bool, String> {
         let r = run(
@@ -115,7 +125,7 @@ impl Host for SystemHost {
         }
         let doc: Value =
             serde_json::from_str(&r.stdout).map_err(|e| format!("daemon stop: {e}"))?;
-        Ok(doc["wasRunning"].as_bool().unwrap_or(false))
+        stop_verdict(&doc)
     }
 
     fn start(&self, layout: &Layout, bin: &Path) -> Result<(), String> {
@@ -216,5 +226,19 @@ fn gate_once(bin: &Path, layout: &Layout) -> Result<(), String> {
             .filter_map(|x| x["id"].as_str().map(str::to_string))
             .collect();
         Err(format!("1staid check failed: {}", bad.join(", ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stop_verdict;
+    use serde_json::json;
+
+    #[test]
+    fn a_daemon_that_is_still_running_after_stop_is_an_error() {
+        let doc = |stopped, was| json!({ "stopped": stopped, "wasRunning": was });
+        assert_eq!(stop_verdict(&doc(true, true)), Ok(true));
+        assert_eq!(stop_verdict(&doc(false, false)), Ok(false));
+        assert!(stop_verdict(&doc(false, true)).is_err());
     }
 }

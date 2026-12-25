@@ -196,6 +196,7 @@ describe("E3 — CLI → daemon → core smoke", () => {
       const restored = cli(h2, ["backup", "restore", "--yes", archive]);
       assert.equal(restored.applied, true, JSON.stringify(restored));
       startDaemon(h2, FAKE);
+      await waitEngineReady(h2, REAL ? 60_000 : 30_000);
       assert.ok(JSON.stringify(cli(h2, ["agent", "list"])).includes("bernd"), "the agent came across");
       assert.deepEqual(memoryIds(h2), idsBefore, "the same memories");
       if ((created.units as string[]).includes("state/sessions.sqlite")) {

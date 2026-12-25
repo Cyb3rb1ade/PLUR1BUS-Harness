@@ -4,14 +4,33 @@
 //!
 //! A source is an `https://` URL, a `file://` URL or a plain path. Plain `http://` is accepted only for a loopback
 //! host (a local mirror or a test server); anything else is refused. Every read is capped (`max_bytes`) while it
-//! streams, and an HTTP call has one deadline for the whole exchange.
+//! streams. An HTTP call has one deadline for the whole exchange and, much shorter, a [`Patience`]: how long the
+//! connection may take and how long the server may send nothing. A slow line that keeps sending is not cut by it.
 //!
 //! This file uses nothing from the rest of the crate (`tests/install_archive.rs` includes it by path).
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
+
+/// How long an HTTP download waits for a silent peer before it gives up.
+#[derive(Debug, Clone, Copy)]
+pub struct Patience {
+    /// Until the connection (TCP and TLS) stands.
+    pub connect: Duration,
+    /// Between two pieces of data, the response headers included.
+    pub idle: Duration,
+}
+
+pub const PATIENCE: Patience = Patience {
+    connect: Duration::from_secs(30),
+    idle: Duration::from_secs(60),
+};
+
+/// What a failed connection most often is when other programs on the machine get through.
+const BLOCKED_HINT: &str = "a firewall or security software may be blocking plur1bus";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchError {
@@ -53,6 +72,8 @@ impl std::fmt::Display for FetchError {
         }
     }
 }
+
+impl std::error::Error for FetchError {}
 
 enum Source {
     Local(PathBuf),
@@ -130,7 +151,7 @@ struct Opened {
     remote: bool,
 }
 
-fn open(src: &str, deadline: Duration) -> Result<Opened, FetchError> {
+fn open(src: &str, deadline: Duration, patience: Patience) -> Result<Opened, FetchError> {
     match classify(src)? {
         Source::Local(path) => {
             let f = fs::File::open(&path)
@@ -147,6 +168,7 @@ fn open(src: &str, deadline: Duration) -> Result<Opened, FetchError> {
             let roots = if loopback { None } else { root_certs()? };
             let mut cfg = ureq::Agent::config_builder()
                 .timeout_global(Some(deadline))
+                .timeout_connect(Some(patience.connect))
                 .http_status_as_error(false)
                 .user_agent(concat!("plur1bus/", env!("CARGO_PKG_VERSION")));
             cfg = if loopback {
@@ -159,27 +181,136 @@ fn open(src: &str, deadline: Duration) -> Result<Opened, FetchError> {
                         .build(),
                 )
             };
-            let agent: ureq::Agent = cfg.build().into();
-            let resp = agent.get(&url).call().map_err(|e| match e {
-                ureq::Error::Timeout(_) => {
-                    FetchError::Unreachable(format!("no answer from {url} within {deadline:?}"))
+            receive(cfg.build().into(), url, deadline, patience)
+        }
+    }
+}
+
+/// What the thread that talks to the server reports.
+enum Wire {
+    Head(Option<u64>),
+    Data(Vec<u8>),
+    End,
+    Failed(FetchError),
+}
+
+/// Runs the request and reads the body on a thread of its own, so that the caller can give up on a server that sends
+/// nothing (`ureq` only bounds whole phases, which would also cut a slow download). An abandoned thread ends at the
+/// request's deadline at the latest, or with the process.
+fn receive(
+    agent: ureq::Agent,
+    url: String,
+    deadline: Duration,
+    patience: Patience,
+) -> Result<Opened, FetchError> {
+    let (tx, rx) = mpsc::sync_channel(4);
+    let target = url.clone();
+    std::thread::Builder::new()
+        .name("download".into())
+        .spawn(move || {
+            let resp = match agent.get(&target).call() {
+                Ok(r) => r,
+                Err(e) => {
+                    let what = match e {
+                        ureq::Error::Timeout(ureq::Timeout::Connect) => {
+                            format!("no connection to {target} within {:?}", patience.connect)
+                        }
+                        ureq::Error::Timeout(_) => {
+                            format!("no answer from {target} within {deadline:?}")
+                        }
+                        e => format!("{target}: {e}"),
+                    };
+                    let _ = tx.send(Wire::Failed(FetchError::Unreachable(format!(
+                        "{what}; {BLOCKED_HINT}"
+                    ))));
+                    return;
                 }
-                e => FetchError::Unreachable(format!("{url}: {e}")),
-            })?;
+            };
             let status = resp.status().as_u16();
             if !(200..300).contains(&status) {
-                return Err(FetchError::Http(status));
+                let _ = tx.send(Wire::Failed(FetchError::Http(status)));
+                return;
             }
             let len = resp
                 .headers()
                 .get("content-length")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.trim().parse::<u64>().ok());
-            Ok(Opened {
-                reader: Box::new(resp.into_body().into_reader()),
-                len,
-                remote: true,
+            if tx.send(Wire::Head(len)).is_err() {
+                return;
+            }
+            let mut body = resp.into_body().into_reader();
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let message = match body.read(&mut buf) {
+                    Ok(0) => Wire::End,
+                    Ok(n) => Wire::Data(buf[..n].to_vec()),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => Wire::Failed(FetchError::Unreachable(format!(
+                        "reading {target}: {e}; {BLOCKED_HINT}"
+                    ))),
+                };
+                let more = matches!(message, Wire::Data(_));
+                if tx.send(message).is_err() || !more {
+                    return;
+                }
+            }
+        })
+        .map_err(|e| FetchError::Io(format!("cannot start the download: {e}")))?;
+    let mut reader = WireReader {
+        rx,
+        url,
+        idle: patience.idle,
+        chunk: io::Cursor::new(Vec::new()),
+        ended: false,
+    };
+    match reader.next()? {
+        Wire::Head(len) => Ok(Opened {
+            reader: Box::new(reader),
+            len,
+            remote: true,
+        }),
+        Wire::Failed(e) => Err(e),
+        Wire::Data(_) | Wire::End => Err(FetchError::Io("the download lost its head".into())),
+    }
+}
+
+/// The caller's end of [`receive`].
+struct WireReader {
+    rx: Receiver<Wire>,
+    url: String,
+    idle: Duration,
+    chunk: io::Cursor<Vec<u8>>,
+    ended: bool,
+}
+
+impl WireReader {
+    fn next(&mut self) -> Result<Wire, FetchError> {
+        self.rx.recv_timeout(self.idle).map_err(|e| {
+            FetchError::Unreachable(match e {
+                RecvTimeoutError::Timeout => format!(
+                    "no data from {} for {:?}; check the network: {BLOCKED_HINT}",
+                    self.url, self.idle
+                ),
+                RecvTimeoutError::Disconnected => format!("reading {}: cut off", self.url),
             })
+        })
+    }
+}
+
+impl Read for WireReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let n = self.chunk.read(out)?;
+            if n > 0 || out.is_empty() || self.ended {
+                return Ok(n);
+            }
+            match self.next() {
+                Ok(Wire::Data(d)) => self.chunk = io::Cursor::new(d),
+                Ok(Wire::End) => self.ended = true,
+                Ok(Wire::Failed(e)) | Err(e) => return Err(io::Error::other(e)),
+                Ok(Wire::Head(_)) => return Err(io::Error::other("a second response head")),
+            }
         }
     }
 }
@@ -314,7 +445,12 @@ fn pump(opened: Opened, max_bytes: u64, sink: &mut dyn Write) -> Result<String, 
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) if remote => return Err(FetchError::Unreachable(format!("reading: {e}"))),
+            Err(e) if remote => {
+                return Err(match e.downcast::<FetchError>() {
+                    Ok(e) => e,
+                    Err(e) => FetchError::Unreachable(format!("reading: {e}")),
+                })
+            }
             Err(e) => return Err(FetchError::Io(format!("reading: {e}"))),
         };
         total += n as u64;
@@ -345,12 +481,24 @@ pub fn fetch_verified(
     max_bytes: u64,
     deadline: Duration,
 ) -> Result<(), FetchError> {
+    fetch_verified_within(src, dest, sha256, max_bytes, deadline, PATIENCE)
+}
+
+/// [`fetch_verified`] with another [`Patience`].
+pub fn fetch_verified_within(
+    src: &str,
+    dest: &Path,
+    sha256: &str,
+    max_bytes: u64,
+    deadline: Duration,
+    patience: Patience,
+) -> Result<(), FetchError> {
     let expected = sha256.trim().to_ascii_lowercase();
     if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)
             .map_err(|e| FetchError::Io(format!("{}: {e}", parent.display())))?;
     }
-    let opened = open(src, deadline)?;
+    let opened = open(src, deadline, patience)?;
     let tmp = temp_of(dest);
     let result = (|| {
         let mut f = fs::File::create(&tmp)
@@ -372,7 +520,7 @@ pub fn fetch_verified(
 
 /// Reads `src` into memory (release manifests, signatures), capped at `max_bytes` and bounded by `deadline`.
 pub fn fetch_bytes(src: &str, max_bytes: u64, deadline: Duration) -> Result<Vec<u8>, FetchError> {
-    let opened = open(src, deadline)?;
+    let opened = open(src, deadline, PATIENCE)?;
     let mut out = Vec::new();
     pump(opened, max_bytes, &mut out)?;
     Ok(out)
