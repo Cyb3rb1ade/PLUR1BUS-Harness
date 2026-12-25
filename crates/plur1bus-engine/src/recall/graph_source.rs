@@ -28,7 +28,7 @@ impl BoundGraphSource {
     /// Bind an existing trusted Neo root to the same canonical request as recall.
     pub fn open(root: &Path, context: &RequestContext) -> Result<Self, StoreError> {
         Ok(Self {
-            reader: MetadataReader::open(root, &context.workspace_key)?,
+            reader: MetadataReader::open_links(root, &context.workspace_key)?,
             context: context.clone(),
         })
     }

@@ -16,7 +16,7 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `speaker_mappings` | `store::sqlite` | Verbatim Node DDL including its legacy camelCase columns. |
 | `vectors.<gen>.f32`, `vector-index.json` | `store::neo_files` | Little-endian Float32 vectors; the index names the generation and records byte offsets, lengths and dimensions. The index is the commit point. |
 | `turn-journal.jsonl`, `record-index.json` | `store::neo_files`, `store::ledger_types` | Actual Node turn records retain `content`; the reader does not invent a `statement` field. |
-| `candidate-index.jsonl` | `neo::index`, `neo::candidate_index` | Vector-free latest-candidate metadata. Native projection preserves every D130 binding/contradiction field (RE-D61), including canonical origin bindings and root workspace aliases/aclBindings. Duplicate fields and malformed origins cannot be projected into access grants. Projection alone neither authorizes sources nor publishes an index. |
+| `candidate-index.jsonl` | `neo::index`, `neo::candidate_index` | Vector-free latest-candidate metadata. Native projection preserves every D130 binding/contradiction field (RE-D61), including canonical origin bindings and root workspace aliases/aclBindings, and `captureContext`. Duplicate fields and malformed origins cannot be projected into access grants. Projection alone neither authorizes sources nor publishes an index. |
 | `conflict-log.jsonl`, `conflict-resolved.jsonl`, `memory-candidates.jsonl`, `destructive-ops.jsonl` | `store::ledger`, `store::ledger_types` | Typed records through tolerant JSON; a lone UTF-16 surrogate stays an escaped surrogate when serialized. |
 | `behavior-cards.jsonl`, `retrieval-ledger.jsonl`, `reply-outcomes.jsonl`, `reconsolidation-events.jsonl`, `reaction-ledger.jsonl` | `store::ledger`, `store::ledger_types` | Node JSONL record shapes. |
 | `run-state.json`, `snapshot.json`, `.emotional-state.json`, `semantic-lens-index.json`, `hook-state.json`, re-embedding state | `store::state_file` | Tolerant JSON load and atomic replace. Invalid state remains a distinct failure; only an absent file returns no state. |
@@ -521,7 +521,8 @@ Recall renders the managed block of `persona-voice.md` in the agent's workspace 
 same `personaVoice.enabled`, `maxDirectiveChars` and `maxBullets` settings, and puts it before the learned profile of
 the private chat. A block describes how the agent speaks, so every chat gets its seed lines. The lines after the seed
 marker (without a marker: after the third bullet) are learned from replies and are rendered only in a proved private
-chat. A file that is missing, a link, larger than 128 KiB or otherwise unreadable is left out; recall goes on. The Rust
+chat, and not at all where recall applies the origin check (`active`), because nobody knows which chats the plugin
+learned them from. A file that is missing, a link, larger than 128 KiB or otherwise unreadable is left out; recall goes on. The Rust
 engine never writes or seeds this file.
 
 ## Recall rendering and maintenance (RE-04/T5)
@@ -874,15 +875,14 @@ Real Runtime → classifier → Lance → Neo tests cover eight configurations, 
 empty following turns, provider failures retaining deferred work, and assertions that every
 Neo embedding follows a real Lance commit and receives only the reduced remaining budget.
 
-A text on record as deleted is not embedded. `forget` writes `_tombstones/<agent>.jsonl` and
-leaves the Neo journals alone, so every drain asks that record, by the fingerprint and scope
-rule under which a capture refuses to store the text again (a media marker before the text,
-which the card leaves out and the Neo turn keeps, does not count): right before a text goes to the
+What is on record as deleted is not embedded. `forget` writes `_tombstones/<agent>.jsonl` and
+leaves the Neo journals alone, so every drain asks that record: whether the entry belongs to a
+forgotten message ("Who reads the messages of forgotten cards"), and, by the fingerprint and scope
+rule, whether a capture would refuse to store the text again (a media marker before the text,
+which the card leaves out and the Neo turn keeps, does not count). It asks right before a text goes to the
 provider, and once more before the drain publishes. The first settles the queue entry as
 `skipped` with the reason `deleted_target`; the second publishes neither a vector nor a word
-about the entry, and the next drain settles it. An unreadable record stops the drain. The rule
-compares whole texts: a card that holds a part of a longer message, or a statement Neo derived
-from one, does not match it.
+about the entry, and the next drain settles it. An unreadable record stops the drain.
 
 A drain holds the workspace lease while it chooses the entries and again while it publishes,
 not while the provider works, so a capture, a correction or a deletion does not wait for it. A
@@ -2025,7 +2025,7 @@ left, so `forget` looks for the turn while it still has the text, before it writ
 | Field | Holds |
 |---|---|
 | `v` | `1` |
-| `match` | `run`: found, and the turn names the run of the card. `text`: found by role and text. `none`: looked for and not found. `open`: a journal could not be read, so nobody knows |
+| `match` | `run`: found, and the turn names the run of the card. `text`: found by role and text. `none`: looked for and not found. `open`: a journal could not be read, so nobody knows. `wide`: looked for later, and not certain enough (below) |
 | `turns` | `{"id", "extent": "message"}` for each turn. A reader that does not know an extent withholds the whole message |
 | `derived` | IDs of the behavior cards of these turns. They name only the reaction they came from; memory candidates (`sourceTurnIds`), reactions (`turnId`) and episodes (`memoryIds`) name the turn |
 | `sources` | `{"runId", "role", "messageKey"}`: how to recognize a turn that reaches the journal only later, because its Neo step was put off. `messageKey` is the fingerprint of the first 100 UTF-16 units of the message |
@@ -2038,8 +2038,83 @@ run. A corrected or merged card is looked for with the cards it replaced (`previ
 Node plugin are found by text. The search takes five seconds at most and never keeps a card
 from being forgotten. The pinned plugin reads both files as before and ignores the new fields.
 
-Nothing reads `refs.neo` yet: dreams and jobs still use the message. A fact that is also in
-another message, such as the assistant's reply, is not covered.
+#### Who reads the messages of forgotten cards
+
+Nobody who uses what they say. `neo::sources` is the one way to the messages in the Neo
+journals; it leaves out the rows that belong to a forgotten message and those that were derived
+from it (memory candidates, reactions, behavior cards). Light dreams, the jobs that read
+conversations (`afterthought`, `feedback-report`, `meta-reflect`, `persona-evolve`,
+`proactive-check`), episodes, the Neo prelude with its global search, curation and the embedding
+drain get nothing of them. Nothing is removed: the rows stay in the journals.
+
+- **How a row is recognized.** Its turn is in `turns`; or it is in `derived`; or run, role,
+  beginning and person are those of an entry in `sources`. For the last one, rows derived from a
+  turn keep `captureContext` `{runId, role, messageKey}`. That never leaves the journals and the
+  candidate index: it is in no answer, no export and no prompt.
+- **How much goes.** The whole message, also when the card held a piece of it. `Gone::add` in
+  `neo/sources.rs` is the only place that would have to know another `extent`.
+- **All agents.** Each agent's registry speaks for the rows of that agent, because journals of
+  the Node plugin can let agents of a workspace read each other's messages. A registry that
+  cannot be read hides the rows of its agent; if it is the reader's own, the read fails.
+- **Until when a deletion counts.** The record is read again before a job publishes and after the
+  prelude has embedded its query. If a source is gone by then, the result is thrown away. What a
+  provider has already been given cannot be taken back.
+- **Tombstones without `refs.neo`** (from earlier versions and the Node plugin) and with `match`
+  `open` name no message. For these a wider rule holds: a message is hidden if its whole text is
+  the forgotten one, and with `open` also if it begins like the message of the card. A person or
+  role that the tombstone names is respected; one it does not name excludes nobody, so the
+  assistant's literal repetition goes too. The rule stands in until the message is found, and
+  stays where it is not certain (`wide`).
+
+**References found later** (`neo::forgotten_later`, `ops::tombstone_refs`). After the start and
+then every hour the recovery pass looks for the messages of such tombstones, also with Neo
+switched off:
+
+- With the card, which stays in its table, the search is the one of `forget`. Without it there is
+  only the fingerprint: all messages with that text are meant if they are of one person, the
+  tombstone's if it names one. Between two persons nobody is guessed.
+- What is found never hides less than the wider rule did, with one exception: if the run of the
+  card led to the message, a repetition of it is back. Otherwise, if a row would come back, the
+  turns that were found are named and the rule stays: `match` is `wide`. The same if nothing was
+  found, so a message that reaches the journal later is still hidden by its text.
+- Once is enough: whatever comes of it is on record. A run looks at the size and the time of each
+  registry and reads only those that changed. A journal that cannot be read is waited for, and
+  nothing is written about the messages that could be in it
+  (`engine.status.degraded`, `neo`: `forgotten-messages-not-all-named`). Before the first
+  message is in a journal nothing is searched, because a journal can still be moved here.
+- Written in parts, at most 50 deletions or what is done after ten seconds.
+
+The result is one more line of the same deletion: same `tombstoneId`, the new `refs.neo`,
+`"status": "attempted"` and `"purpose": "refs"`, after the `committed` line, which stays. **A
+line `attempted` after `committed` is therefore no interrupted deletion.** A second `committed`
+line would be counted by the Node plugin (`memory.state`, `reapply-tombstones`); it takes this
+one for an attempt and goes by the line before. S5 leaves an attempt alone if its card has a
+`committed` line. Who reads the registry must not judge a deletion by its last line alone.
+
+**Episodes** tell of messages in other words, so they need more than a filter:
+
+- New ones, also those that wait in the post-turn queue, are told without the forgotten message.
+  An open episode keeps the first 600 units of each of its messages in the state of the session
+  (`native-hook-state-*.json`). The next episode that is written for this person, in any session,
+  takes the forgotten ones out of that file; until then they stay in it, unused.
+- A stored one that names a forgotten message is hidden at once. `episodes-rebuild` tells it anew,
+  however old it is, from the messages that are left and never from its old text. If some of these
+  are gone as well, the episode gets shorter. With none left it is withdrawn: a last revision with
+  `deleted`, `status` `tombstoned` and no text. The job has no default schedule, so an episode can
+  stay hidden for long. Earlier revisions stay in `episodes.jsonl`, like the messages themselves.
+- One that names no turn anybody knows is found by its time.
+- A message that is forgotten while the provider works makes the result void, and the episode is
+  told again without it, three times at most. A plan that is already on disk is finished, and its
+  episode is hidden like any other: parts of it can be in the journal already.
+- A reader of `episodes.jsonl` hides by the turns that a tombstone names. For tombstones without
+  `refs.neo` only the rebuild knows better, because it sees the messages.
+
+Dreams, the diary, persona lines and the notes of `proactive-check` (`proactive.json`) made before
+the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
+
+Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
+written again. `neo/sources_tests.rs` lists every file that reads the journals directly, with the
+reason; a new one makes the test fail.
 
 The write guard of a table (`Store::upsert*`, `Store::patch`) used to derive the
 registry from the table's own directory instead, as the pin does
@@ -2707,6 +2782,7 @@ another owner wait here because of this owner's retained work.
 | Pass, binding attempt, workspace lookup (`EpisodeStore::resolved`; helper thread `neo-recovery`) | host | Neo budget; one of the agent's two places | no; asked before any lease |
 | Binding attempt under workspace lease and `.neo-write.lock` (assessment, replay), also `discard_plans` | policy file, file system; no host callback | Neo budget | same workspace, one Neo write step: as at the pin, which has the same write lock |
 | Sweep (`expire_retained`, hourly by the host's clock) | per pending scope its expire-only attempt, per expired binding its discard; directory listings for temporary files | per key its budget plus one second | no; holds nothing between keys |
+| Pass and sweep, messages of earlier deletions (`ops::tombstone_refs`), after the bindings | journal reads; the registry's lock for one append per part | shutdown | no; no lease and no gate while it searches |
 | Turn, place for an identity lookup (`HostCalls::begin`, on the turn's own thread) | one of the agent's two places, one of the runtime's 32 | caller, at most min(`captureTimeoutMs`, ten seconds) since the turn began to ask; the ticket is parked after one second at the latest | same agent: at most two lookups of an agent are out at a time, whoever its owners are; the agent's order is held for one second at most |
 | Turn before admission (`accept::execute`, ticket parked): identity lookup | host | caller, at most `captureTimeoutMs`; one of the agent's two places | no |
 | Turn before admission: its own scope's and binding's attempt (`recover_owner`), Neo binding lookup (`neo-identity`) | the attempt in flight; host | the key's budget; Neo budget; caller; shutdown | no |
@@ -2724,8 +2800,10 @@ another owner wait here because of this owner's retained work.
 Neo attempt counts. A binding's attempt count
 (`<neoRoot>/.native-recovery-attempts/`) is cleared when its plans are recovered
 or closed, and also when its owner's own journal write replays a prepared plan
-live and when a new plan is written for the binding. A count never outlives the
-plan it was counted for, so a later kill of the same binding starts at zero. A
+live and when a new plan is written for the binding. The file also names the
+content of the plan it was counted for: if it could not be removed, the next plan
+does not inherit it. A count never outlives the plan it was counted for, so a
+later kill of the same binding starts at zero. A
 count that cannot be read allows exactly one more attempt (it stands for the
 bound minus one): the plans are neither closed without an attempt nor retried
 without bound. The inventory's bound of 50 000 scanned entries holds per
@@ -3642,7 +3720,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `episodes-rebuild` | Owned episodes and bounded Neo turns | Episode revisions and rebuild checkpoint |
 | `post-turn-refine` | Bound owner queue, original Capture principal and authenticated turn metadata | Episode/checkpoint and queue acknowledgement. Current Core Capture uses the inline path |
 | `afterthought` | Latest completed owned foreground session revision | Private prepared reflection. Delivery pending |
-| `feedback-report`, `persona-evolve` | Owned foreground Neo turns and same-session user replies | Private aggregate report and validated persona voice |
+| `feedback-report`, `persona-evolve` | Owned foreground Neo turns and same-session user replies | Private aggregate report and validated persona voice, the voice from direct chats only |
 | `meta-reflect` | Latest owned foreground session and bounded owned Neo candidates | Private coverage report. Recall-dependent metrics require recall evidence |
 | `proactive-check` | Owned recent foreground turns and owner-local cooldown state | Private patterns and bounded nudge intents |
 | `auto-accept-stale`, `classify-recent` | Active, bound Lance cards and current visibility policy | Conditional critical expiry or type update. The configured direct classifier may cache validated labels by exact owner and route |
@@ -3651,7 +3729,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates | TTL, decay, retained journal archives, graph prune and workspace-budgeted private promotion |
 | `knowledge-update` | Owned Neo candidates, exact private source cards, tombstones and workspace promotion timestamps | Existing knowledge publication transaction, workspace-wide 24-hour reservations and pending-queue state |
 | `discover-semantic-links` | Live owned Lance source vectors and tombstones | Private `_semantic/<binding>/link-index.json` |
-| `reminder-dispatch` | Live owned reminders and scoped delivery receipts | Idempotency-keyed egress and durable acknowledgement/retry state |
+| `reminder-dispatch` | Live owned reminders and scoped delivery receipts; the number of open reminders without a person | Idempotency-keyed egress and durable acknowledgement/retry state |
 | `skill-miner`, `skill-benefit-backfill` | Owned live Lance evidence and scoped proposal history | Private `_skills/<binding>` proposal history and terminal decision memo. Benefit backfill changes the benefit field |
 | `light-dream`, `rem-dream` | Owned foreground Neo turns, episodes, REM patterns and scoped live recall neighbors | Private Neo narrative/pattern records, the agent Markdown diary and optional low-weight private Lance dream memory |
 
@@ -3814,9 +3892,33 @@ One scan of the table finds the cards that are near enough, the nearest 640 at m
 
 In `active` a card also counts only if the speaker's request could read it: alive, not forgotten, allowed by the ACL and kept by the origin check. What was just said can therefore always be found, and `skipped` does not tell of a card the speaker may not know. If the check cannot answer, the text is stored. **When a store is switched from `shadow` to `active`**, a text that `shadow` skipped because of a card without a chat cannot be found until it is said again.
 
-A reminder has a key of agent, workspace, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. In `shadow` a reminder with the same key counts from any chat, as before. In `active` the rule for cards applies to it.
+A reminder is not asked about its chat, see the next section.
 
 The normal store path finds duplicates by the same rule and proposes only cards for a merge that a fact of this request may be folded into. In `active` recall keeps the card of the asking chat of two that say nearly the same, wherever it ranked. `memory.propose` answers for a card that is held back as for one that does not exist, whatever text is proposed, and leaves no file, event or log line that a missing card would not leave.
+
+### Reminders and whose they are
+
+A reminder belongs to the person who made it. Capture stores agent, person and workspace with it, as with a card. Node stores no person, only the bare directory, and shows a due reminder to whoever asks first, in any chat. A request that proves no person makes no reminder; what was said is kept as a card.
+
+A due reminder comes up in the `reminder` block of a recall by its person in a direct chat: never for somebody else, never in a group, never for a speaker nobody can name. The chat it was made in does not matter, also in `active`, because only the person who made it can see it there. This exemption is the block's alone. The card with the same text follows the origin check like any other.
+
+A reminder comes up once. Recall marks it `presented` with `remindedAt`, as Node does, provided it is still as it was read. Recall does not wait for another change of the store: if the mark cannot be set at once, the reminder comes up again. A reminder shown while its webhook delivery is on the way counts as settled.
+
+The key of a reminder is made of agent, directory, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. It names no person, so capture also compares the person: the same reminder of two people is two.
+
+**Reminders without a person** come from Node and from earlier versions of this engine. One that says in which direct chat it was made comes up in that chat, which only one person has. Any other is shown to nobody. It is not deleted either: `reminder-dispatch` reports the number as `withoutPerson`, and `plur1bus 1staid check` warns in the row `engine.reminders`. Assigning them to a person is not part of this. Node does not find reminders made by this engine after a change back, because it looks for the bare directory.
+
+Neither engine runs `reminder-dispatch` on a schedule. Without it a reminder comes up the next time its person writes.
+
+### Patterns and the voice, learned from several chats (RS2-7e)
+
+A REM pattern is made of several cards. Where recall applies the origin check (`active`), it surfaces a pattern only if the check would keep every card in `memberIds`. A card that no table of the request has, or that the request may not read, counts as withheld. A withheld pattern is as good as absent: the next one takes its place, and neither the answer nor the trace shows it. If the cards of a pattern cannot be judged, that recall shows no pattern and serves its cards. `rem-dream` still makes patterns across chats.
+
+A new Neo turn names its chat in `captureContext`: `chatKind` (`direct`, `group`, `channel`) and `chatKey`, the chat as a card stores it. Both come from the request the host proved, never from the session key of the caller. A chat that is not proved leaves no field, and no field means unknown. Older turns stay readable. Node has neither field.
+
+`persona-evolve` learns from direct chats only, in both modes. A turn without `chatKind` does not count. The profile is `_reflection/<binding>/persona-voice-direct.json`. The one from before, `persona-voice.json`, was learned from all chats of the person. It is no longer written, the model does not see it, and in `active` recall does not speak it. In `shadow` both count as one profile: newer lines first, a line that is in both once, and together no more than `personaVoice.maxBullets`, for which the oldest earlier lines go first. Until something new is learned, the text is what it was. The new profile has a file of its own because an earlier build refuses a profile with a field it does not know.
+
+`proactive-check`, `feedback-report` and `meta-reflect` read the turns of a person from all chats, and `rem-dream` writes one diary about the cards of all chats. Recall reads none of these files. Whoever delivers one of them to a chat needs the origin check first.
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 

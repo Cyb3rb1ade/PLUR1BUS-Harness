@@ -5,12 +5,14 @@ use super::{
     journal_io::{self, FILES},
     journal_memo::{self, Owned},
     merged_order::field,
+    sources,
     turn_batch::{self, BatchOptions, Holder, PersonIds},
     turns::{self, TurnBuilder},
 };
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, StoreError, TurnRecord},
+    recall::origin::CardOrigin,
     store::directory::TrustedDirectory,
     text::{js::JsString, json::TolerantJsonValue as Json},
 };
@@ -137,6 +139,41 @@ pub(super) fn build(
     Err(StoreError::InvalidInput.into())
 }
 
+/// What is derived from a turn names the message too ([`sources::trace`]): a card can be
+/// forgotten before its turn is in the journal, and a behavior card does not name the turn.
+fn trace(turns: &[Json], run: &str, derived: &mut derived::Derived) {
+    let mut traces = HashMap::new();
+    for turn in turns {
+        if let Some(Json::String(id)) = field(turn, "id") {
+            traces.insert(id.clone(), sources::trace(turn, run));
+        }
+    }
+    let first = |row: &Json, key: &str| match field(row, key) {
+        Some(Json::Array(ids)) => ids.first().map(super::merged_order::string),
+        other => other.map(super::merged_order::string),
+    };
+    let groups = [
+        ("sourceTurnIds", &mut derived.candidates),
+        ("turnId", &mut derived.reactions),
+        ("sourceSignals", &mut derived.behavior),
+    ];
+    for (key, rows) in groups {
+        for row in rows {
+            let trace = first(row, key).and_then(|from| traces.get(&from)).cloned();
+            let Some(trace) = trace else { continue };
+            if let Json::Object(fields) = row {
+                fields.push((JsString::from("captureContext"), trace.clone()));
+            }
+            // A behavior card names the reaction.
+            if key == "turnId" {
+                if let Some(id) = first(row, "id") {
+                    traces.insert(id, trace);
+                }
+            }
+        }
+    }
+}
+
 /// The new rows of every journal, or `None` when one of them has the ID of somebody else's.
 fn plan(
     turn: &TurnRecord,
@@ -182,6 +219,15 @@ fn plan(
         ("origin", text(ctx.origin_wire())),
         ("background", Json::Bool(ctx.background())),
     ];
+    // RS2-7e: the chat as the host proved it. A session key a caller sends is free text, so a
+    // chat that is not proved leaves no field, and no field means unknown.
+    let chat = CardOrigin::of(ctx);
+    if let Some(kind) = chat.chat_kind() {
+        context.push(("chatKind", text(kind)));
+    }
+    if !chat.session_key().is_empty() {
+        context.push(("chatKey", text(chat.session_key())));
+    }
     // The card of a message names its run too: whoever forgets it finds this turn.
     if let Some(run) = turn.run_id.as_deref().filter(|run| !run.is_empty()) {
         context.push(("runId", text(run)));
@@ -189,7 +235,10 @@ fn plan(
     for row in &mut turns {
         set(row, "captureContext", object(context.clone()))?;
     }
-    let derived = derived::from_turns(&turns, time, cancel)?;
+    let mut derived = derived::from_turns(&turns, time, cancel)?;
+    if let Some(run) = turn.run_id.as_deref().filter(|run| !run.is_empty()) {
+        trace(&turns, run, &mut derived);
+    }
     let mut groups = Vec::new();
     for (index, input) in [
         turns,

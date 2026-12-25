@@ -73,7 +73,7 @@ impl JobBody for MetaReflect {
             now,
             cancel,
             &check,
-            |turns, source_dir, check| {
+            |turns, sources, check| {
                 let Some(last) = turns.first() else {
                     return Ok(skip("no_turns"));
                 };
@@ -98,8 +98,7 @@ impl JobBody for MetaReflect {
                     };
                     counts[index] += 1;
                 }
-                let candidates =
-                    job_turns::private_candidates(source_dir, authority.request(), cancel)?;
+                let candidates = job_turns::private_candidates(sources)?;
                 let gaps = coverage(&candidates, cancel)?;
                 let report = json!({
                     "generatedAt":chrono::DateTime::from_timestamp_millis(now).ok_or(StoreError::InvalidInput)?

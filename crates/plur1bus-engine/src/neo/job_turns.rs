@@ -1,16 +1,20 @@
 //! Bounded, versioned user turns for native jobs with explicit owner authority.
+//!
+//! The turns are those of one person from all their chats. Only the voice profile, which recall
+//! speaks, is limited to direct chats. What `proactive-check`, `feedback-report` and `meta-reflect`
+//! make of them mixes chats, and it lies in files that no chat reads. Whoever delivers it to a chat
+//! needs the origin check first (RS2-7e): `captureContext` names the chat of each turn.
 use super::{
     capture_journal::CaptureJournal,
     derived_fields::text,
-    dream_sources::private,
     journal_io,
+    merged::RecordKind,
     merged_order::{date, field},
+    sources::Sources,
 };
 use crate::{
-    context::RequestContext,
     contract::{Cancel, EngineError, JobName},
     jobs::authority::JobAuthority,
-    store::directory::TrustedDirectory,
     text::{
         js::{js_trim, utf16_slice, JsString},
         json::{write_json, TolerantJsonValue as Json},
@@ -36,7 +40,7 @@ pub(crate) fn with_conversation_turns<T>(
     check: &dyn Fn() -> Result<(), EngineError>,
     action: impl FnOnce(
         Vec<ConversationTurn>,
-        &TrustedDirectory,
+        &Sources<'_>,
         &dyn Fn() -> Result<(), EngineError>,
     ) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
@@ -50,11 +54,10 @@ pub(crate) fn with_conversation_turns<T>(
     };
     let (principal, agent) = authority.caller();
     let ctx = authority.request();
-    journal.with_operation_reader(principal, agent, ctx, cancel, check, |dir, check| {
-        let rows = journal_io::rows(dir, "turn-journal.jsonl", cancel)?;
-        let owned = rows.into_iter().filter(|row| private(row, ctx)).collect();
+    journal.with_sources(principal, agent, ctx, cancel, check, |sources, check| {
+        let rows = sources.rows(RecordKind::Turns)?;
         let mut turns = Vec::new();
-        for (index, row) in journal_io::latest(owned)?.into_iter().enumerate() {
+        for (index, row) in journal_io::latest(rows)?.into_iter().enumerate() {
             cancel.check()?;
             let role = match field(&row, "role") {
                 Some(role) if role == &text("user") => "user",
@@ -63,6 +66,10 @@ pub(crate) fn with_conversation_turns<T>(
             };
             let capture = field(&row, "captureContext");
             if (capture.is_some() || !user_only) && !foreground(capture) {
+                continue;
+            }
+            // What the voice learns is spoken in every direct chat of the person.
+            if authority.job() == JobName::PersonaEvolve && !direct(capture) {
                 continue;
             }
             if field(&row, "quality").and_then(|v| field(v, "promptInjectionSuspected"))
@@ -109,7 +116,7 @@ pub(crate) fn with_conversation_turns<T>(
         turns.sort_by_key(|(index, turn)| std::cmp::Reverse((turn.timestamp, *index)));
         action(
             turns.into_iter().take(500).map(|(_, turn)| turn).collect(),
-            dir,
+            sources,
             check,
         )
     })
@@ -122,19 +129,13 @@ fn foreground(context: Option<&Json>) -> bool {
     })
 }
 
-pub(crate) fn private_candidates(
-    dir: &TrustedDirectory,
-    ctx: &RequestContext,
-    cancel: &Cancel,
-) -> Result<Vec<Json>, EngineError> {
-    let mut owned = vec![];
-    for row in journal_io::rows(dir, "memory-candidates.jsonl", cancel)? {
-        cancel.check()?;
-        if private(&row, ctx) {
-            owned.push(row);
-        }
-    }
-    let mut latest = journal_io::latest(owned)?;
+/// Said in a direct chat. A row that names no chat, as all from before RS2-7e, may come from a group.
+fn direct(context: Option<&Json>) -> bool {
+    context.is_some_and(|context| field(context, "chatKind") == Some(&text("direct")))
+}
+
+pub(crate) fn private_candidates(sources: &Sources<'_>) -> Result<Vec<Json>, EngineError> {
+    let mut latest = journal_io::latest(sources.rows(RecordKind::Candidates)?)?;
     latest.sort_by(|a, b| {
         super::merged_order::time(b, true).total_cmp(&super::merged_order::time(a, true))
     });

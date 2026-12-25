@@ -1,0 +1,178 @@
+//! Tombstones that do not name the message of their card get that made up for.
+//!
+//! Runs with the recovery pass: once after the start and then every hour. Each deletion is
+//! looked for once, whatever comes of it; only one whose journal cannot be read waits for the
+//! next run. The registry keeps every line it has: what was found is one more record of the
+//! same deletion ([`crate::neo::forgotten_later`]).
+use super::write::lineage;
+use crate::{
+    contract::{Cancel, EngineError},
+    neo::{
+        forgotten_later::{card_id, unnamed, Journals},
+        forgotten_source::ForgottenSources,
+    },
+    recall::namespaces::NamespaceStores,
+    store::{
+        tombstone::{registry_owners, TombstoneRegistry},
+        Store,
+    },
+    text::json::TolerantJsonValue as Json,
+};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime},
+};
+
+/// How many deletions are written at once, and how long the ones that are done wait for more.
+const PART: usize = 50;
+const PART_TIME: Duration = Duration::from_secs(10);
+
+/// What one run did.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Run {
+    /// Registries that were read, because they changed since nothing was missing in them.
+    pub(crate) read: usize,
+    pub(crate) parts: usize,
+    pub(crate) written: usize,
+    /// Deletions that are left for the next run.
+    pub(crate) waiting: usize,
+}
+
+pub(crate) struct MissingRefs {
+    base: PathBuf,
+    neo: ForgottenSources,
+    stores: Arc<NamespaceStores>,
+    /// The registries in which nothing is missing, as they were then.
+    done: Mutex<HashMap<String, Option<(SystemTime, u64)>>>,
+}
+
+impl MissingRefs {
+    pub(crate) fn new(base: PathBuf, neo_root: PathBuf, stores: Arc<NamespaceStores>) -> Self {
+        Self {
+            base,
+            neo: ForgottenSources::new(neo_root),
+            stores,
+            done: Mutex::default(),
+        }
+    }
+
+    /// [`Self::make_up`] in the background, where only the log hears of what is left.
+    pub(crate) fn run(&self, cancel: &Cancel) {
+        let left = match self.make_up(cancel) {
+            Ok(run) => run.waiting > 0,
+            Err(_) => !cancel.is_cancelled(),
+        };
+        if left {
+            crate::rpc::diagnostics::degraded("neo", "forgotten-messages-not-all-named");
+        }
+    }
+
+    pub(crate) fn make_up(&self, cancel: &Cancel) -> Result<Run, EngineError> {
+        let mut run = Run::default();
+        let mut journals = None;
+        for agent in registry_owners(&self.base)? {
+            if self.agent(&agent, &mut journals, &mut run, cancel).is_err() {
+                cancel.check()?;
+                // The other agents do not wait for this one.
+                run.waiting += 1;
+            }
+        }
+        Ok(run)
+    }
+
+    fn agent(
+        &self,
+        agent: &str,
+        journals: &mut Option<Journals>,
+        run: &mut Run,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        cancel.check()?;
+        let registry = TombstoneRegistry::new(&self.base, agent)?;
+        // Before the read: a record that is written in between is read next time.
+        let stamp = registry.stamp()?;
+        if self.done().get(agent) == Some(&stamp) {
+            return Ok(());
+        }
+        run.read += 1;
+        let rows = registry.read(false)?;
+        if rows.corrupt_lines != 0 {
+            // It stops the writes of its agent and is reported there.
+            return Ok(());
+        }
+        let missing = unnamed(&rows.tombstones);
+        if missing.is_empty() {
+            self.done().insert(agent.to_owned(), stamp);
+            return Ok(());
+        }
+        if journals.is_none() {
+            *journals = self.neo.journals(cancel)?;
+        }
+        let Some(journals) = journals else {
+            return Ok(());
+        };
+        let search = Search {
+            registry,
+            store: self.stores.existing_write_store(agent)?,
+            journals,
+            cancel,
+        };
+        search.make_up(&missing, run)
+    }
+
+    fn done(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<(SystemTime, u64)>>> {
+        self.done.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The deletions of one agent.
+struct Search<'a> {
+    registry: TombstoneRegistry,
+    store: Option<Arc<Store>>,
+    journals: &'a Journals,
+    cancel: &'a Cancel,
+}
+impl Search<'_> {
+    fn make_up(&self, missing: &[&Json], run: &mut Run) -> Result<(), EngineError> {
+        let (mut part, mut since) = (Vec::new(), Instant::now());
+        for row in missing {
+            self.cancel.check()?;
+            match self.named(row)? {
+                Some(row) => part.push(row),
+                None => run.waiting += 1,
+            }
+            if part.len() >= PART || since.elapsed() >= PART_TIME {
+                self.write(&mut part, run)?;
+                since = Instant::now();
+            }
+        }
+        self.write(&mut part, run)
+    }
+
+    fn named(&self, row: &Json) -> Result<Option<Json>, EngineError> {
+        let card = match self.store.as_ref().map(|store| store.get(&card_id(row))) {
+            Some(Ok(card)) => card,
+            // It may be there, and it knows more than its tombstone.
+            Some(Err(_)) => return Ok(None),
+            None => None,
+        };
+        let cards = match (&card, &self.store) {
+            (Some(card), Some(store)) => lineage(card, store),
+            _ => Vec::new(),
+        };
+        self.journals.name_message(row, &cards, self.cancel)
+    }
+
+    fn write(&self, part: &mut Vec<Json>, run: &mut Run) -> Result<(), EngineError> {
+        if part.is_empty() {
+            return Ok(());
+        }
+        self.registry.append_all(part)?;
+        run.parts += 1;
+        run.written += part.len();
+        part.clear();
+        Ok(())
+    }
+}

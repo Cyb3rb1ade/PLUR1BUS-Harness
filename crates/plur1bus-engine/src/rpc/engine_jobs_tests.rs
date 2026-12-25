@@ -1687,18 +1687,17 @@ fn reminder_dispatch_reserves_once_and_caps_http_retries_for_the_bound_owner() {
     host.set_now_ms(NOW + 600_001);
     assert_eq!(run().counts["dispatched"].as_u64(), Some(1));
     let grant = grant();
-    let (due, pending) = reminder_dispatch::recall_rows(
+    let found = reminder_dispatch::recall_rows(
         engine.live_stores.as_ref(),
         grant.request(),
         &TombstoneMask::new(&base),
         NOW + 600_001,
         &Cancel::never(),
-        None,
     )
     .unwrap();
-    assert!(due.is_empty());
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0]["id"], future.id);
+    assert!(found.due.is_empty());
+    assert_eq!(found.pending.len(), 1);
+    assert_eq!(found.pending[0]["id"], future.id);
     let denied = row(30, &owner, "Never sent", NOW + 600_001);
     store.upsert(std::slice::from_ref(&denied)).unwrap();
     host.set_config(settings("webhook"));

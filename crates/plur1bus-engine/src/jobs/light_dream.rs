@@ -254,6 +254,7 @@ impl JobBody for LightDream {
             "agentId":request.agent_id,"workspaceKey":request.workspace_key,
             "ownerUserId":request.owner_user_id,"visibility":source.visibility,
             "createdAt":created,"atMs":context.now_ms,"turnCount":source.turns.len(),
+            "sourceTurnIds":source.turn_ids,
             "insights":insights,"narrative":narrative,"moodLabel":mood["label"],
             "moodEmoji":mood["emoji"],"moodDominant":mood["dominant"],
             "dreamIntensity":dream_intensity,"dreamImportance":dream_importance,

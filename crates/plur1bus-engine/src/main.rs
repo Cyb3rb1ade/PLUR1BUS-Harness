@@ -35,6 +35,11 @@ enum Command {
         #[arg(long)]
         store: PathBuf,
     },
+    /// Count the open reminders of a memory store tree that name no person and so come up nowhere.
+    RemindersWithoutPerson {
+        #[arg(long)]
+        root: PathBuf,
+    },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
         #[arg(long)]
@@ -69,6 +74,17 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             test_internals,
         } => (home, lifeline, instance, test_internals),
         Command::VerifyStore { .. } => return Err((2, "handled before".into())),
+        Command::RemindersWithoutPerson { root } => {
+            let count = plur1bus_engine::jobs::stranded_reminders(&root)
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(
+                io::stdout().lock(),
+                "{}",
+                serde_json::json!({"remindersWithoutPerson":count})
+            )
+            .map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
         Command::OwnerlessInventory { store } => {
             use plur1bus_engine::store::{OpenMode, Store};
             let store = Store::open(&store, OpenMode::ReadOnly, None)

@@ -146,7 +146,12 @@ impl MetadataReader {
             Some(index) => index,
             None => self.window(RecordKind::Candidates, maximum, ctx)?,
         };
-        window.rows.retain(|r| acl::visible(&r.metadata, Some(ctx)));
+        // The index is a projection of the candidates that knows no deletions.
+        let forgotten = self.forgotten(RecordKind::Candidates)?;
+        window.rows.retain(|r| {
+            acl::visible(&r.metadata, Some(ctx))
+                && !forgotten.hides(RecordKind::Candidates, &r.metadata)
+        });
         let scanned = window.rows.len();
         window.rows.retain(|r| record_id(&r.metadata).is_some());
         if from_index && window.rows.len() > maximum {

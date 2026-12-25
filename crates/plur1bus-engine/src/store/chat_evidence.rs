@@ -189,6 +189,42 @@ impl Store {
     }
 }
 
+impl Store {
+    /// What the open reminders without a person say about their chat, one value for each.
+    pub(crate) fn unnamed_reminders(&self) -> Result<Vec<Value>, StoreError> {
+        self.trusted()?;
+        let table = self.table.clone();
+        self.executor.run(async move {
+            let schema = table.schema().await.map_err(backend_error)?;
+            let has = |name: &&str| schema.index_of(name).is_ok();
+            // A table without these columns is older than reminders.
+            if !["memoryKind", "reminderStatus", "ownerUserId"]
+                .iter()
+                .all(has)
+            {
+                return Ok(Vec::new());
+            }
+            let columns = ["id", "origin", "sessionKey"].into_iter().filter(has);
+            let columns = columns.map(str::to_owned).collect::<Vec<_>>();
+            let batches = table
+                .query()
+                .select(Select::columns(&columns))
+                .only_if(super::UNNAMED_REMINDER)
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)?;
+            let mut rows = Vec::new();
+            for batch in &batches {
+                rows.extend(row::json_rows(batch)?);
+            }
+            Ok(rows)
+        })
+    }
+}
+
 /// The ids a version read by [`Store::versions`] was made from.
 pub(crate) fn made_from(version: &Value) -> impl Iterator<Item = &str> {
     ["previousVersion", "sourceMemoryId"]

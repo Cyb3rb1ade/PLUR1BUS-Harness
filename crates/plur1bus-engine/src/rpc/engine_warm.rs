@@ -8,7 +8,7 @@ use crate::{
         StoreError,
     },
     embedding::{identity::try_identity_id, EmbedKind, EmbeddingProvider, Reranker},
-    neo::{merged::MetadataReader, prelude},
+    neo::{merged::MetadataReader, prelude, sources::Forgotten},
     ops::{
         memory::ReadSource, reembedding::state::MigrationStateStore, workspace_policy::PolicyStore,
     },
@@ -400,19 +400,21 @@ fn compatible(store: &Store, identity: &str) -> bool {
         .is_none_or(|space| try_identity_id(space).is_ok_and(|found| found == identity))
 }
 
-struct NeoWarm<'a> {
-    base: &'a Path,
-    context: &'a RequestContext,
-    config: &'a Value,
-    embedder: &'a dyn EmbeddingProvider,
-    cancel: &'a Cancel,
-    now: i64,
+pub(super) struct NeoWarm<'a> {
+    pub(super) base: &'a Path,
+    pub(super) context: &'a RequestContext,
+    pub(super) config: &'a Value,
+    pub(super) embedder: &'a dyn EmbeddingProvider,
+    pub(super) cancel: &'a Cancel,
+    pub(super) now: i64,
 }
 
 impl NeoPrelude for NeoWarm<'_> {
     fn read(&self, request: &NeoRequest<'_>) -> Result<JsString, RenderError> {
         let root = neo_root(self.config, self.base);
-        let reader = match MetadataReader::open(&root, &self.context.workspace_key) {
+        let forgotten = Forgotten::read(self.base, self.context.agent_id.as_str())
+            .map_err(|_| unavailable("deletion state unavailable"))?;
+        let reader = match MetadataReader::open(&root, &self.context.workspace_key, forgotten) {
             Ok(reader) => reader,
             Err(StoreError::Io {
                 kind: std::io::ErrorKind::NotFound,

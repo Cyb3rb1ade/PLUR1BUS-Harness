@@ -204,7 +204,7 @@ impl CorrectionEffects for NativeCorrectionEffects {
                 .parent()
                 .and_then(|path| path.parent())
                 .ok_or(StoreError::InvalidInput)?;
-            let reader = MetadataReader::open(root, &ctx.workspace_key)?;
+            let reader = MetadataReader::open_links(root, &ctx.workspace_key)?;
             let edges = reader.read_metadata(RecordKind::Graph, 10_000, ctx)?;
             for edge in edges {
                 check()?;

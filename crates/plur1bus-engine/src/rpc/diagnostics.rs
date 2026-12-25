@@ -923,7 +923,7 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .collect();
-        assert!(pairs.len() >= 19, "{pairs:?}");
+        assert!(pairs.len() >= 21, "{pairs:?}");
         // Reasons that reach a call through a variable.
         for (component, reasons) in [
             (

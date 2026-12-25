@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{AgentContext, Principal, StoreError},
@@ -57,7 +58,7 @@ fn actual_sidecar_bytes_match_node_or_the_explicit_integrity_exception() {
                 });
             fs::write(dir.join(file["name"].as_str().unwrap()), bytes).unwrap();
         }
-        let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+        let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
         let out = reader.read_records(RecordKind::Candidates, 10, &ctx);
         let exception = &e["cases"][c["name"].as_str().unwrap()];
         if exception["error"] == "Corrupt" {
@@ -107,7 +108,7 @@ fn vector_and_manifest_memory_bounds_are_explicit() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     let dir = setup(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let file = fs::File::create(dir.join("vector-index.json")).unwrap();
     file.set_len(64 * 1024 * 1024 + 1).unwrap();
     assert!(matches!(
@@ -132,7 +133,7 @@ fn invalid_generation_paths_and_ambiguous_entries_are_rejected() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     let dir = setup(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let mut manifest = index(4);
     manifest["file"] = json!("../outside.f32");
     fs::write(dir.join("vector-index.json"), manifest.to_string()).unwrap();
@@ -154,7 +155,7 @@ fn link_targets_are_never_opened_for_vectors_and_acl_precedes_index_reads() {
     let host = support::TestHost::new(root.path().join("state"));
     let ctx = context(&host);
     let dir = setup(root.path());
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let outside = root.path().join("outside");
     fs::write(&outside, index(4).to_string()).unwrap();
     symlink(&outside, dir.join("vector-index.json")).unwrap();

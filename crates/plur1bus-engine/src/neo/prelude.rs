@@ -164,10 +164,12 @@ impl<'a> NativePrelude<'a> {
             .reader
             .read_records(RecordKind::Candidates, 500, self.context)?;
         self.cancel.check()?;
+        let mut kinds = vec![RecordKind::Candidates; items.len()];
         items.extend(
             self.reader
                 .read_records(RecordKind::Behavior, 200, self.context)?,
         );
+        kinds.resize(items.len(), RecordKind::Behavior);
         self.cancel.check()?;
         let (query, embedding) = self.query(request.prompt)?;
         outcome.embedding = embedding;
@@ -206,6 +208,15 @@ impl<'a> NativePrelude<'a> {
             }
         }
         self.cancel.check()?;
+        // The provider took its time: what was forgotten meanwhile goes no further.
+        kinds.resize(items.len(), RecordKind::Candidates);
+        let forgotten = self.reader.forgotten(RecordKind::Candidates)?.refreshed()?;
+        let mut kinds = kinds.into_iter();
+        items.retain(|item| {
+            kinds
+                .next()
+                .is_some_and(|kind| !forgotten.hides(kind, &item.metadata))
+        });
         let mut lanes = routing::route(
             &items,
             request.prompt,

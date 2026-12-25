@@ -1,6 +1,6 @@
 //! Trusted C4 metadata reads: latest revision, then D130 ACL, then result limit.
 //! Vectors are deliberately not projected here: sidecar attachment is a separate operation.
-use super::{acl, merged_order, tail, vectors};
+use super::{acl, merged_order, sources::Forgotten, tail, vectors};
 use crate::{
     context::RequestContext,
     contract::StoreError,
@@ -124,15 +124,36 @@ pub struct MetadataReader {
     pub(super) root: TrustedDirectory,
     pub(super) layout: Layout,
     pub(super) index_cache: Mutex<super::index::Cache>,
+    /// `None` for a reader that must not read messages.
+    forgotten: Option<Forgotten>,
 }
 impl MetadataReader {
-    /// Bind a trusted existing Neo root and a host-proven workspace storage key.
-    pub fn open(root: &Path, key: &str) -> Result<Self, StoreError> {
+    /// Bind a trusted existing Neo root and a host-proven workspace storage key. No row of a
+    /// forgotten message is read.
+    pub fn open(root: &Path, key: &str, forgotten: Forgotten) -> Result<Self, StoreError> {
+        Ok(Self {
+            forgotten: Some(forgotten),
+            ..Self::open_links(root, key)?
+        })
+    }
+    /// A reader for graph edges and patterns alone. They name cards, not messages, and whoever
+    /// uses them asks the tombstones about those; it refuses to read messages.
+    pub fn open_links(root: &Path, key: &str) -> Result<Self, StoreError> {
         Ok(Self {
             root: TrustedDirectory::open(root)?,
             layout: Layout::for_key(key),
             index_cache: Mutex::new(super::index::Cache::default()),
+            forgotten: None,
         })
+    }
+    /// The deletions this reader knows, for a journal of this kind.
+    pub(super) fn forgotten(&self, kind: RecordKind) -> Result<&Forgotten, StoreError> {
+        static NONE: Forgotten = Forgotten::none();
+        match (&self.forgotten, kind) {
+            (Some(forgotten), _) => Ok(forgotten),
+            (None, RecordKind::Graph | RecordKind::Patterns) => Ok(&NONE),
+            (None, _) => Err(StoreError::InvalidInput),
+        }
     }
     /// Read the newest distinct accessible metadata in stable creation-time order.
     /// Each source scans at most 50,000 tail lines and 64 MiB per window. Requests above
@@ -178,6 +199,7 @@ impl MetadataReader {
         if limit > tail::MAX_LINES {
             return Err(StoreError::InvalidInput);
         }
+        let forgotten = self.forgotten(kind)?;
         self.root.assert_unchanged()?;
         if limit == 0 {
             return Ok(Window::empty());
@@ -199,7 +221,9 @@ impl MetadataReader {
             let b = tail::read(legacy.as_ref(), kind.file_name(), window)?;
             let exhausted = a.len() < window && b.len() < window;
             let mut rows = merged_order::merge(&a, &b);
-            rows.retain(|row| acl::visible(&row.metadata, Some(ctx)));
+            rows.retain(|row| {
+                acl::visible(&row.metadata, Some(ctx)) && !forgotten.hides(kind, &row.metadata)
+            });
             if rows.len() >= limit || exhausted || window == tail::MAX_LINES {
                 self.root.assert_unchanged()?;
                 workspaces.assert_unchanged()?;

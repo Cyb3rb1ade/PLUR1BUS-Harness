@@ -73,7 +73,18 @@ fn stored(result: ReminderCapture) -> (MemoryRow, bool) {
         _ => panic!("expected reminder"),
     }
 }
-fn normalized(mut row: MemoryRow) -> String {
+/// The row as Node would have stored it: it leaves out whose reminder it is (R3 of the delivery).
+fn normalized(f: &Fixture, mut row: MemoryRow) -> String {
+    let workspace = format!(
+        "workspace-dir:v1:{}",
+        f.dir.path().join("workspace").display()
+    );
+    assert_eq!(row.owner_user_id, harness_user_principal("fixture-user"));
+    assert_eq!(row.agent_id, "alpha");
+    assert_eq!([&row.workspace_id, &row.workspace_key], [&workspace; 2]);
+    row.owner_user_id.clear();
+    row.agent_id.clear();
+    row.workspace_id.clear();
     row.id = "volatile-id".into();
     row.workspace_key = "/fixture-workspace".into();
     row.reminder_key = reminder_key(
@@ -118,7 +129,7 @@ fn a_reminder_sentence_yields_actual_node_lance_columns_and_reuses_active_rows()
             .scan(&RowFilter::default(), 20)
             .unwrap()
             .into_iter()
-            .map(normalized)
+            .map(|row| normalized(&f, row))
             .collect::<Vec<_>>();
         let mut expected = case["rowLines"]
             .as_array()
@@ -174,25 +185,28 @@ fn source_key_matches_node_and_parallel_native_captures_commit_only_one_row() {
 }
 #[test]
 fn foreign_shared_and_invalidated_existing_rows_are_not_returned_or_replaced() {
-    for kind in ["foreign-owner", "foreign-scope", "invalidated"] {
+    for kind in ["foreign-owner", "own-shared", "invalidated"] {
         let f = fixture();
         let (mut row, _) = stored(capture(&f).unwrap());
         match kind {
-            "foreign-owner" => row.owner_user_id = "foreign".into(),
-            "foreign-scope" => {
-                row.scope = "user".into();
-                row.owner_user_id = "foreign".into();
-            }
+            "foreign-owner" => row.owner_user_id = harness_user_principal("somebody-else"),
+            "own-shared" => row.scope = "user".into(),
             _ => row.epistemic_status = "invalidated".into(),
         }
         let store = f.stores.get("alpha").unwrap();
         store.upsert(std::slice::from_ref(&row)).unwrap();
-        assert!(capture(&f).is_err());
+        // The key names no person, so the same one of somebody else stands beside the own.
+        let beside = kind == "foreign-owner";
+        match capture(&f) {
+            Ok(own) => assert!(beside && stored(own).1, "{kind}"),
+            Err(_) => assert!(!beside, "{kind}"),
+        }
         assert_eq!(
             row_builder::to_node_json(&store.get(&row.id).unwrap().unwrap()).unwrap(),
             row_builder::to_node_json(&row).unwrap()
         );
-        assert_eq!(store.count(&RowFilter::default()).unwrap(), 1);
+        let count = store.count(&RowFilter::default()).unwrap();
+        assert_eq!(count, 1 + usize::from(beside), "{kind}");
     }
 }
 #[test]
@@ -301,7 +315,14 @@ impl plur1bus_engine::capture::pipeline::CapturePostStore for EffectJournal {
 }
 #[test]
 fn prepared_reminder_replays_one_original_id_and_preserves_terminal_acknowledgement() {
-    for terminal in ["scheduled", "acknowledged", "cancelled"] {
+    for terminal in [
+        "scheduled",
+        "pending",
+        "failed",
+        "presented",
+        "acknowledged",
+        "cancelled",
+    ] {
         let f = fixture();
         let mut journal = EffectJournal {
             at: NOW - 60_000,
@@ -359,6 +380,79 @@ fn prepared_reminder_replays_one_original_id_and_preserves_terminal_acknowledgem
             1
         );
     }
+}
+
+/// A reminder an earlier version prepared, without its person, is written as it was prepared.
+#[test]
+fn a_prepared_reminder_without_a_person_is_finished_as_it_was_prepared() {
+    let f = fixture();
+    let mut journal = EffectJournal {
+        at: NOW,
+        effects: Default::default(),
+        stop_after_plan: true,
+    };
+    let call = |journal: &mut EffectJournal| {
+        f.service.capture_recoverable(
+            plur1bus_engine::capture::reminder_store::ReminderInput {
+                text: &JsString::from(TEXT),
+                role: "user",
+                enabled: true,
+                principal: &f.principal,
+                agent: &agent(),
+            },
+            0,
+            journal,
+            &Cancel::never(),
+        )
+    };
+    assert!(call(&mut journal).is_err());
+    journal.stop_after_plan = false;
+    let row = &mut journal.effects.get_mut(&0).unwrap().row;
+    row.owner_user_id.clear();
+    row.agent_id.clear();
+    row.workspace_id.clear();
+    row.workspace_key = f.dir.path().join("workspace").display().to_string();
+    let prepared = row_builder::to_node_json(row).unwrap();
+    for created in [true, false] {
+        let (row, new) = stored(call(&mut journal).unwrap());
+        assert_eq!(new, created);
+        assert_eq!(row_builder::to_node_json(&row).unwrap(), prepared);
+    }
+}
+
+/// What was prepared for somebody else is not finished by this person's request.
+#[test]
+fn a_reminder_prepared_for_somebody_else_is_refused() {
+    let f = fixture();
+    let mut journal = EffectJournal {
+        at: NOW,
+        effects: Default::default(),
+        stop_after_plan: true,
+    };
+    let call = |journal: &mut EffectJournal| {
+        f.service.capture_recoverable(
+            plur1bus_engine::capture::reminder_store::ReminderInput {
+                text: &JsString::from(TEXT),
+                role: "user",
+                enabled: true,
+                principal: &f.principal,
+                agent: &agent(),
+            },
+            0,
+            journal,
+            &Cancel::never(),
+        )
+    };
+    assert!(call(&mut journal).is_err());
+    journal.stop_after_plan = false;
+    let row = &mut journal.effects.get_mut(&0).unwrap().row;
+    row.owner_user_id = harness_user_principal("somebody-else");
+    assert!(matches!(
+        call(&mut journal),
+        Err(EngineError::Store(StoreError::Corrupt))
+    ));
+    let store = f.stores.get("alpha").unwrap();
+    assert_eq!(store.count(&RowFilter::default()).unwrap(), 0);
 }
 
 fn registry(f: &Fixture, text: &str) -> std::path::PathBuf {

@@ -414,6 +414,7 @@ fn check_json_validates_the_document_shape() {
         "engine.store",
         "engine.runtime",
         "jobs.background-work",
+        "engine.reminders",
     ];
     let ids: Vec<String> = v["checks"]
         .as_array()
@@ -446,7 +447,7 @@ fn check_json_lists_the_installer_ids_after_the_first_seventeen() {
         .iter()
         .map(|c| c["id"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(ids.len(), 40, "{v}");
+    assert_eq!(ids.len(), 41, "{v}");
     assert_eq!(
         &ids[17..20],
         &["runtime.node", "runtime.core", "models.cache"],
@@ -1028,7 +1029,7 @@ fn check_ids_are_append_only() {
         .iter()
         .map(|c| c["id"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(ids.len(), 40, "{v}");
+    assert_eq!(ids.len(), 41, "{v}");
     assert_eq!(
         &ids[17..20],
         &["runtime.node", "runtime.core", "models.cache"]
@@ -1060,6 +1061,7 @@ fn check_ids_are_append_only() {
         "{v}"
     );
     assert_eq!(ids[39], "jobs.background-work", "{v}");
+    assert_eq!(ids[40], "engine.reminders", "{v}");
     for row in &v["checks"].as_array().unwrap()[36..] {
         assert_eq!(row["status"], "skip", "{row}");
     }

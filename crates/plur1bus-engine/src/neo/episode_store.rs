@@ -212,6 +212,7 @@ impl EpisodeStore {
                                 names: &names,
                                 narrative: self.narrative.as_deref(),
                                 check,
+                                forgotten: &|| self.journal.forgotten(context),
                             };
                             episode_plan::build(&input, checkpoint.state(), &cancel)?
                         } else {

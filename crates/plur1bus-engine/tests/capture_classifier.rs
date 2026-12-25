@@ -21,7 +21,7 @@ use plur1bus_engine::{
         shared_scope::WorkspaceCapturePolicy,
     },
     config,
-    context::RequestContext,
+    context::{harness_user_principal, RequestContext},
     contract::{
         Cancel, CaptureOptions, EngineError, HostError, HostServices, LlmParams, LlmPort,
         LlmResult, TurnRecord,
@@ -176,6 +176,12 @@ impl Rig {
         serde_json::from_value(json!({"agentId":"capture-agent","principal":{"agentId":"capture-agent","workspace":format!("workspace-dir:v1:{}",self.root.path().join("workspace").canonicalize().unwrap().display()),"channel":"telegram","accountId":"default","chat":{"id":"capture-chat","kind":"direct"},"trust":"proved"},"agent":{"origin":"user","background":false},"messages":[{"role":if index%2==1{"assistant"}else{"user"},"content":text}],"runId":format!("classifier-{index}"),"sessionKey":"classification-session","incognito":false})).unwrap()
     }
 }
+/// The same turn from a person the host can name: only such a one gets a reminder.
+fn named(turn: TurnRecord) -> TurnRecord {
+    let mut value = serde_json::to_value(turn).unwrap();
+    value["principal"]["user"] = json!(harness_user_principal("fixture-person"));
+    serde_json::from_value(value).unwrap()
+}
 fn compare_columns(actual: &Value, expected: &Value, name: &str) {
     for (key, value) in expected.as_object().unwrap() {
         if let Some(number) = value.as_f64() {
@@ -224,7 +230,7 @@ fn real_capture_classification_and_reminders_match_node_lance_rows() {
             .as_array()
             .unwrap();
         for (index, text) in texts.iter().enumerate() {
-            let turn = rig.turn(index, text.as_str().unwrap());
+            let turn = named(rig.turn(index, text.as_str().unwrap()));
             let handle = runtime
                 .0
                 .accept(
@@ -362,7 +368,7 @@ fn forged_context_cancel_and_foreign_mood_refuse_before_route_binding() {
 #[test]
 fn media_without_host_ownership_fails_closed_but_independent_reminder_is_stored() {
     let rig = Rig::new(&json!({"config":{}}));
-    let turn=rig.turn(0,"<!-- media-output-id: abcd -->\nRemind me in 5 minutes to check the public fixture release checklist.");
+    let turn=named(rig.turn(0,"<!-- media-output-id: abcd -->\nRemind me in 5 minutes to check the public fixture release checklist."));
     let context = RequestContext::build(&turn.principal, &turn.agent, rig.host.as_ref()).unwrap();
     assert!(rig
         .classifier
@@ -521,9 +527,7 @@ fn no_workspace_mood_is_transient_and_isolated_by_agent_and_owner() {
     ))
     .unwrap();
     value["principal"]["workspace"] = json!("workspace:v1:fixture-a");
-    value["principal"]["user"] = json!(plur1bus_engine::context::harness_user_principal(
-        "fixture-owner-a"
-    ));
+    value["principal"]["user"] = json!(harness_user_principal("fixture-owner-a"));
     let turn: TurnRecord = serde_json::from_value(value.clone()).unwrap();
     let read = |turn: &TurnRecord| {
         pool.read(
@@ -545,9 +549,7 @@ fn no_workspace_mood_is_transient_and_isolated_by_agent_and_owner() {
         .unwrap();
     assert!(!result.display_written);
     assert_ne!(read(&turn), initial);
-    value["principal"]["user"] = json!(plur1bus_engine::context::harness_user_principal(
-        "fixture-owner-b"
-    ));
+    value["principal"]["user"] = json!(harness_user_principal("fixture-owner-b"));
     let other: TurnRecord = serde_json::from_value(value.clone()).unwrap();
     assert_ne!(
         RequestContext::build(&turn.principal, &turn.agent, host.as_ref())
