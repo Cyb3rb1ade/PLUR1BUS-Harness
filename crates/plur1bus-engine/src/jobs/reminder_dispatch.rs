@@ -227,6 +227,7 @@ impl JobBody for ReminderDispatch {
         let mut delivered = 0;
         let mut failed = 0;
         let mut unsettled = 0;
+        let mut unconfirmed = 0;
         for row in store.reminders_for_dispatch(&filter, now)? {
             if !owned(&row, request) {
                 continue;
@@ -266,7 +267,7 @@ impl JobBody for ReminderDispatch {
                 // lost its response. Preserve pending and the local recall path.
                 Err(DeliveryFailure::BeforeSend) => false,
                 Err(DeliveryFailure::MayHaveSent) => {
-                    unsettled += usize::from(!shown(&store, &row.id));
+                    unconfirmed += usize::from(!shown(&store, &row.id));
                     continue;
                 }
             };
@@ -306,16 +307,20 @@ impl JobBody for ReminderDispatch {
             ("delivered", delivered),
             ("failed", failed),
             ("unsettled", unsettled),
+            ("unconfirmed", unconfirmed),
         ] {
             context.note_count(name, count)?;
         }
-        if unsettled > 0 {
-            return Ok(JobReport {
-                outcome: JobOutcome::Incomplete,
-                reason: Some("reminder_status_write_failed".into()),
-            });
-        }
-        Ok(JobReport::completed())
+        let reason = match (unsettled, unconfirmed) {
+            (0, 0) => return Ok(JobReport::completed()),
+            // The webhook may have delivered it; nothing is wrong with the store.
+            (0, _) => "reminder_delivery_unconfirmed",
+            _ => "reminder_status_write_failed",
+        };
+        Ok(JobReport {
+            outcome: JobOutcome::Incomplete,
+            reason: Some(reason.into()),
+        })
     }
 }
 

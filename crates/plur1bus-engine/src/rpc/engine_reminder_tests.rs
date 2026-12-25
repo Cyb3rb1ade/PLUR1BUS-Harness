@@ -490,7 +490,9 @@ fn a_reminder_shown_during_its_delivery_is_settled() {
             run
         });
         assert_eq!(run["outcome"], "completed", "{run}");
-        assert_eq!(run["counts"]["unsettled"], 0, "{run}");
+        for open in ["unsettled", "unconfirmed"] {
+            assert_eq!(run["counts"][open], 0, "{run}");
+        }
         assert_eq!(run["counts"]["failed"], usize::from(answers), "{run}");
         assert_eq!(reminders(root).remove(0).reminder_status, "presented");
         assert_eq!(dispatch(&engine, &host, root)["counts"]["dispatched"], 0);
@@ -511,7 +513,9 @@ fn a_reminder_without_an_answer_from_its_webhook_comes_up_once_in_the_chat() {
         run
     });
     assert_eq!(run["outcome"], "incomplete", "{run}");
-    assert_eq!(run["counts"]["unsettled"], 1, "{run}");
+    assert_eq!(run["reason"], "reminder_delivery_unconfirmed", "{run}");
+    assert_eq!(run["counts"]["unconfirmed"], 1, "{run}");
+    assert_eq!(run["counts"]["unsettled"], 0, "{run}");
     assert_eq!(reminders(root).remove(0).reminder_status, "pending");
     host.set_now_ms(host.now_ms() + 24 * 3_600_000);
     let next = dispatch(&engine, &host, root);
