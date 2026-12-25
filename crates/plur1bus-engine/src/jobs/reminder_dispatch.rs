@@ -102,9 +102,7 @@ impl Reminders {
             .try_mutation()
             .and_then(|_mutation| store.present_reminders(&shown, now).ok());
         if noted != Some(shown.len()) {
-            log::warn!(
-                "recall: a reminder that was shown is not noted as shown and can come up again"
-            );
+            crate::rpc::diagnostics::degraded("reminders", "not-noted-as-shown");
         }
     }
 }
@@ -278,7 +276,7 @@ impl JobBody for ReminderDispatch {
                         saved = count == 1;
                         break;
                     }
-                    Err(_) => log::warn!("reminder-dispatch: status write failed"),
+                    Err(_) => crate::rpc::diagnostics::degraded("reminders", "status-write-failed"),
                 }
             }
             // Shown in a recall meanwhile: that is noted, and nothing is left to do.

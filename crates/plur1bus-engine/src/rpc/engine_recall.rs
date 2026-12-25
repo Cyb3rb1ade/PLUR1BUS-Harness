@@ -508,7 +508,7 @@ fn serve(
             Ok((mood, pending)) => (Some(mood), pending),
             Err(EngineError::Cancelled(_)) => (None, None),
             Err(_) => {
-                log::warn!("recall: mood state unavailable");
+                crate::rpc::diagnostics::degraded("recall", "mood-unavailable");
                 (None, None)
             }
         };
@@ -556,7 +556,7 @@ fn serve(
         // with, the next turn starts from the last committed state. A request cancelled
         // before the first write commits nothing, as before, and is not a storage failure.
         if !matches!(committed, Ok(()) | Err(EngineError::Cancelled(_))) {
-            log::warn!("recall: mood state not persisted");
+            crate::rpc::diagnostics::degraded("recall", "mood-not-persisted");
         }
         served
     })
@@ -704,8 +704,7 @@ fn retrieve(
     render.timezone = host_timezone();
     render.has_workspace = workspace.is_some();
     render.additions.persona =
-        crate::jobs::persona_evolve::read_voice(base, context, raw, &control.cancel)
-            .unwrap_or_default();
+        crate::jobs::persona_evolve::persona(base, workspace, context, raw, &control.cancel);
     let mut reminded = reminder_dispatch::Reminders::default();
     if let Some(reminders) = &reminders {
         let cancel = &control.cancel;
@@ -746,7 +745,7 @@ fn retrieve(
         Ok(stats) => {
             let counted = runtime::run_with_stats(runtime_request, &stats, host)?;
             if counted.statistics_error.is_some() {
-                log::warn!("recall: statistics sidecar unavailable");
+                crate::rpc::diagnostics::degraded("recall", "statistics-unavailable");
             }
             counted.outcome
         }

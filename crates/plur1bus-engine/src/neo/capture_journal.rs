@@ -9,7 +9,7 @@ use super::{
     merged::{optional, Layout},
 };
 use crate::{
-    capture::{shared_scope::CapturePolicy, wal::kernel_lock},
+    capture::{pipeline::strip_media_leading, shared_scope::CapturePolicy, wal::kernel_lock},
     context::{is_user_principal, RequestContext},
     contract::{
         AgentContext, Cancel, EngineError, HostServices, Principal, StoreError, TurnRecord,
@@ -570,12 +570,15 @@ impl CaptureJournal {
         action(&check)
     }
     /// Whether a text is on record as deleted for this caller ([`CapturePolicy::forgotten`]).
+    /// The card of a message leaves out a media marker at its beginning, the Neo turn does not.
     pub(in crate::neo) fn forgotten(
         &self,
         context: &RequestContext,
         text: &str,
     ) -> Result<bool, EngineError> {
-        self.policy.forgotten(context, text)
+        let marked = strip_media_leading(text);
+        Ok(self.policy.forgotten(context, text)?
+            || (marked != text && self.policy.forgotten(context, marked)?))
     }
     /// Run `action` as the only embedding drain of this caller's workspace, in this process
     /// or another; `None` when another one works there. Only a caller that brings a `wait`

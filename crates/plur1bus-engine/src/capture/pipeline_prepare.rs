@@ -41,7 +41,8 @@ fn extract_url(text: &JsString) -> JsString {
     JsString::default()
 }
 
-fn strip_media_leading(text: &str) -> &str {
+/// The text of a message without the media marker the host may put before it.
+pub(crate) fn strip_media_leading(text: &str) -> &str {
     let prefix = "<!-- media-output-id: ";
     let Some(head) = text.get(..prefix.len()) else {
         return text;

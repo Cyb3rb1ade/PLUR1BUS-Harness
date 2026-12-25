@@ -16,11 +16,12 @@ use crate::{
     neo::{capture_journal::CaptureJournal, job_turns},
     recall::{knowledge::private_key, locale::LocaleMessage, origin::recall_is_active},
     store::{directory::TrustedDirectory, kernel_lease},
-    text::js::{js_trim, utf16_slice, JsString},
+    text::js::{is_js_whitespace, js_trim, utf16_len, utf16_slice, JsString},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
+    io::Read as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -451,6 +452,120 @@ pub(crate) fn read_voice(
         0,
         max,
     ))
+}
+
+/// What recall says about the agent's voice: the workspace file first, as Node renders it, then
+/// the learned profile of this private chat.
+pub(crate) fn persona(
+    base: &Path,
+    workspace: Option<&Path>,
+    request: &RequestContext,
+    raw: &Value,
+    cancel: &Cancel,
+) -> JsString {
+    let mut units = read_directive(workspace, request, raw).into_utf16_units();
+    let profile = read_voice(base, request, raw, cancel).unwrap_or_default();
+    if !units.is_empty() && !profile.is_empty() {
+        units.extend("\n\n".encode_utf16());
+    }
+    units.extend(profile.into_utf16_units());
+    JsString::from_utf16_units(units)
+}
+
+/// The voice file in the agent's workspace, as the pinned Node plugin reads it.
+const VOICE_FILE: &str = "persona-voice.md";
+const BEGIN: &str = "<!-- persona:begin -->";
+const END: &str = "<!-- persona:end -->";
+const SEED_END: &str = "<!-- persona:seed-end -->";
+/// Bullets that count as seed in a block written before the seed marker existed.
+const LEGACY_SEED_BULLETS: usize = 3;
+const DIRECTIVE: &str = "Deine Grundstimme (befolge sie, ohne sie zu benennen): ";
+
+/// Node's `loadPersonaDirective` over the workspace's `persona-voice.md`. The block describes how
+/// the agent speaks, so every chat gets it; the lines after the seed boundary are learned from
+/// replies, private chats included, and stay in private chats. Nobody knows which chats the plugin
+/// learned them from, so where the origin check is applied they are not spoken at all (RS2-7e): it has
+/// no rule yet that shows the owner what came without a chat. A file that is missing, linked,
+/// too large or otherwise unreadable gives no directive and never fails the recall.
+fn read_directive(workspace: Option<&Path>, request: &RequestContext, raw: &Value) -> JsString {
+    let config = &raw["personaVoice"];
+    if request.background() || config["enabled"] == false {
+        return JsString::default();
+    }
+    let Some(content) = workspace.and_then(read_voice_file) else {
+        return JsString::default();
+    };
+    directive(
+        &content,
+        request.chat_kind() == "private" && !recall_is_active(raw),
+        directive_limit(config),
+    )
+    .unwrap_or_default()
+}
+
+fn read_voice_file(workspace: &Path) -> Option<String> {
+    let file = TrustedDirectory::open(workspace)
+        .ok()?
+        .open_file(VOICE_FILE)
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `personaDirectiveMaxChars`: the configured limit, else room for `maxBullets` lines.
+fn directive_limit(config: &Value) -> usize {
+    let at_least = |name: &str, minimum: f64| {
+        config[name]
+            .as_f64()
+            .filter(|value| *value >= minimum)
+            .map(|value| value.floor() as usize)
+    };
+    at_least("maxDirectiveChars", 200.0).unwrap_or_else(|| {
+        at_least("maxBullets", 6.0)
+            .unwrap_or(24)
+            .saturating_mul(130)
+            .saturating_add(80)
+    })
+}
+
+fn directive(content: &str, learned: bool, limit: usize) -> Option<JsString> {
+    let begin = content.find(BEGIN)?;
+    let block = content.get(begin + BEGIN.len()..content.find(END)?)?;
+    let lines = js_trim(block).split('\n').map(js_trim).collect::<Vec<_>>();
+    let bullets = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("- "));
+    let boundary = lines.iter().position(|line| *line == SEED_END);
+    let markers = bullets
+        .enumerate()
+        .filter(|(ordinal, (index, _))| {
+            learned || boundary.map_or(*ordinal < LEGACY_SEED_BULLETS, |end| *index < end)
+        })
+        .map(|(_, (_, line))| {
+            js_trim(&line[2..]).trim_end_matches(|c| c == '.' || c == ';' || is_js_whitespace(c))
+        })
+        .collect::<Vec<_>>();
+    if markers.is_empty() {
+        return None;
+    }
+    let text = format!("{DIRECTIVE}{}.", markers.join("; "));
+    if utf16_len(&text) <= limit {
+        return Some(JsString::from_utf8_str(&text));
+    }
+    let head = utf16_slice(&text, 0, limit - 1);
+    let mut units = head.into_utf16_units();
+    while units
+        .last()
+        .is_some_and(|unit| char::from_u32(u32::from(*unit)).is_some_and(is_js_whitespace))
+    {
+        units.pop();
+    }
+    units.extend("…".encode_utf16());
+    Some(JsString::from_utf16_units(units))
 }
 
 fn report(outcome: JobOutcome, reason: &str) -> JobReport {

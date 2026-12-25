@@ -38,11 +38,11 @@ impl Store {
         match self.add_origin_columns() {
             Ok(true) => Step::Done,
             Ok(false) => {
-                self.keeps_its_form("its file format takes no columns");
+                self.keeps_its_form("chat-not-stored-old-format");
                 Step::Done
             }
             Err(_) => {
-                self.keeps_its_form("the columns could not be added");
+                self.keeps_its_form("chat-not-stored-columns-not-added");
                 Step::Later
             }
         }
@@ -95,14 +95,14 @@ impl Store {
     }
 
     /// One line per table and process, without its path.
-    fn keeps_its_form(&self, why: &str) {
+    fn keeps_its_form(&self, reason: &'static str) {
         static TOLD: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
         let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
         if told
             .get_or_insert_with(HashSet::new)
             .insert(self.path.clone())
         {
-            log::warn!("store: new cards of one table are stored without their chat: {why}");
+            crate::rpc::diagnostics::degraded("store", reason);
             #[cfg(test)]
             warnings::push(&self.path);
         }

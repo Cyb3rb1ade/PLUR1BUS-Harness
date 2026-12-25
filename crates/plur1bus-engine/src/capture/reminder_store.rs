@@ -134,7 +134,7 @@ impl ReminderStore {
         };
         // A reminder comes up for its person only. The text itself is kept as a card all the same.
         if context.owner_user_id.is_empty() || context.workspace_key.is_empty() {
-            log::warn!("capture: a reminder was not made, as the request proves no person for it");
+            crate::rpc::diagnostics::degraded("reminders", "no-person");
             return Ok(ReminderCapture::Skipped("no_person"));
         }
         let timestamp = intent

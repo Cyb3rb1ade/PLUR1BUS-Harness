@@ -5,6 +5,7 @@ use crate::{
     context::{harness_user_principal, RouteVocabulary},
     contract::{AddressRules, AgentContext, Decision, JobName, Principal},
     jobs::{authority::JobAuthority, stranded_reminders},
+    rpc::diagnostics::reported,
 };
 
 const SAID: &str = "Bitte Testbericht in 2 Minuten prüfen.";
@@ -225,8 +226,12 @@ fn a_reminder_that_cannot_be_noted_as_shown_comes_up_again() {
     wait_until_due(&host);
     {
         let _busy = engine.operations.mutation().unwrap();
+        reported::take();
         assert!(reminded(&engine, root, Me, DIRECT));
         assert!(reminded(&engine, root, Me, DIRECT));
+        let mut said = reported::take();
+        said.retain(|(component, _)| *component == "reminders");
+        assert_eq!(said, [("reminders", "not-noted-as-shown"); 2]);
     }
     assert!(reminded(&engine, root, Me, DIRECT));
     assert!(!reminded(&engine, root, Me, DIRECT));

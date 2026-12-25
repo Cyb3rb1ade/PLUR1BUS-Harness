@@ -127,6 +127,7 @@ fn actual_five_turn_files_match_declared_node_projection_and_replay() {
             }
             if key == "turns" {
                 row["captureContext"] = json!({"origin":"user","background":false,
+                    "runId":case["event"]["runId"],
                     "chatKind":"direct","chatKey":"agent:alpha:telegram:fixture:direct:fixture"});
             }
             if key == "candidateIndex" {

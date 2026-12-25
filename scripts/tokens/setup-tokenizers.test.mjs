@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -123,8 +124,100 @@ test("propagates HTTP and transport failures rather than silently omitting an ar
     await assert.rejects(setupTokenizers({ manifest: manifest(), directory,
       fetchImpl: async () => new Response("not found", { status: 404 }) }), /HTTP 404.*o200k-test/i);
     await assert.rejects(setupTokenizers({ manifest: manifest(), directory,
-      fetchImpl: async () => { throw new Error("transport unavailable"); } }), /transport unavailable/);
+      fetchImpl: async () => { throw new Error("transport unavailable"); }, sleep: async () => {} }),
+    /transport unavailable/);
   });
+});
+
+/** A local server that answers request `n` with `answers[n]`, then keeps to the last one. */
+async function serving(answers, run) {
+  const seen = [];
+  const server = createServer((request, response) => {
+    const answer = answers[Math.min(seen.length, answers.length - 1)];
+    seen.push(request.url);
+    if (answer === "reset") return request.socket.destroy();
+    if (answer === "cut") {
+      response.writeHead(200, { "content-length": String(CONTENT.length + 1) });
+      return response.write(CONTENT, () => request.socket.destroy());
+    }
+    if (answer === "silent") return undefined;
+    response.writeHead(answer.status, answer.headers);
+    return response.end(answer.body);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const fetchImpl = (url, options) =>
+    fetch(`http://127.0.0.1:${server.address().port}${new URL(url).pathname}`, options);
+  const waits = [];
+  const sleep = async (milliseconds) => { waits.push(milliseconds); };
+  try {
+    return await scratch((directory) => run({ seen, waits, directory,
+      install: (changes = {}) => setup().then(({ setupTokenizers }) =>
+        setupTokenizers({ manifest: manifest(), directory, fetchImpl, sleep, ...changes })) }));
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+const unavailable = { status: 503 };
+const fine = { status: 200, body: CONTENT };
+const stored = (directory) => join(directory, "o200k-test", "tokenizer.json");
+
+test("retries 429, 5xx, a dropped connection and a cut body with growing pauses", async () => {
+  for (const first of [unavailable, { status: 429 }, { status: 500 }, "reset", "cut"]) {
+    await serving([first, first, fine], async ({ install, seen, waits, directory }) => {
+      assert.equal((await install())[0].state, "downloaded", String(first.status ?? first));
+      assert.equal(await readFile(stored(directory), "utf8"), CONTENT);
+      assert.equal(seen.length, 3);
+      assert.equal(waits.length, 2);
+      assert.ok(waits[0] > 0 && waits[1] > waits[0], String(waits));
+    });
+  }
+});
+
+test("gives up after four attempts on a lasting 503 and stores nothing", async () => {
+  await serving([unavailable], async ({ install, seen, waits, directory }) => {
+    await assert.rejects(install(), /HTTP 503: o200k-test/);
+    assert.equal(seen.length, 4);
+    assert.ok(waits.reduce((sum, wait) => sum + wait, 0) <= 120_000, String(waits));
+    await assert.rejects(readFile(stored(directory)), { code: "ENOENT" });
+  });
+});
+
+test("waits as long as Retry-After asks, and not at all when that is beyond the two minutes", async () => {
+  await serving([{ status: 429, headers: { "retry-after": "45" } }, fine], async ({ install, waits }) => {
+    await install();
+    assert.deepEqual(waits, [45_000]);
+  });
+  const date = new Date(Date.now() + 60_000).toUTCString();
+  await serving([{ status: 503, headers: { "retry-after": date } }, fine], async ({ install, waits }) => {
+    await install();
+    assert.ok(waits.length === 1 && waits[0] > 50_000 && waits[0] <= 60_000, String(waits));
+  });
+  await serving([{ status: 503, headers: { "retry-after": "600" } }, fine], async ({ install, seen, waits }) => {
+    await assert.rejects(install(), /HTTP 503: o200k-test/);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(waits, []);
+  });
+});
+
+test("retries an attempt that runs into its time limit", async () => {
+  await serving(["silent", fine], async ({ install, seen }) => {
+    await install({ attemptMs: 2_000 });
+    assert.equal(seen.length, 2);
+  });
+});
+
+test("fails at once on another 4xx and on wrong content", async () => {
+  for (const [answer, message] of [[{ status: 404 }, /HTTP 404: o200k-test/],
+    [{ status: 200, body: "wrong bytes" }, /sha256 mismatch: o200k-test/]]) {
+    await serving([answer, fine], async ({ install, seen, waits, directory }) => {
+      await assert.rejects(install(), message);
+      assert.equal(seen.length, 1);
+      assert.deepEqual(waits, []);
+      await assert.rejects(readFile(stored(directory)), { code: "ENOENT" });
+    });
+  }
 });
 
 test("rejects unsafe paths, unpinned files and pending or restricted licenses before fetching", async () => {

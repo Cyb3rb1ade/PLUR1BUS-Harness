@@ -275,7 +275,7 @@ fn a_neo_turn_names_its_chat() {
         for row in turns {
             assert_eq!(
                 row["captureContext"],
-                json!({"origin":"user","background":false,"chatKind":chat.kind,"chatKey":chat.key}),
+                json!({"origin":"user","background":false,"runId":"run","chatKind":chat.kind,"chatKey":chat.key}),
                 "{chat:?}"
             );
         }
@@ -381,6 +381,28 @@ fn an_old_turn_is_read_and_teaches_no_voice() {
     assert_eq!(report["counts"]["totalEntries"], 1, "{report}");
     let done = f.learn("- Prefers brief, direct explanations.");
     assert_eq!(done["reason"], "too_few_outcomes", "{done}");
+}
+
+/// Nobody knows from which chats the lines a plugin learned came. Where the check is applied only the
+/// seed of the file in the workspace is spoken; in `shadow` the direct chat has the learned lines too.
+#[test]
+fn the_voice_file_gives_only_its_seed_in_active() {
+    const VOICE: &str = "<!-- persona:begin -->\n- dry and brief\n<!-- persona:seed-end -->\n\
+        - mentions the party playlist\n<!-- persona:end -->\n";
+    for mode in ["shadow", "active"] {
+        let f = Fixture::new(mode, &json!({}));
+        fs::write(f.root().join("workspace-agent/persona-voice.md"), VOICE).unwrap();
+        f.say(
+            DIRECT,
+            "run",
+            &json!([{"role":"user","content":CARDS[0].1}]),
+        );
+        for (chat, learned) in [(DIRECT, mode == "shadow"), (GROUP, false)] {
+            let shown = f.recall(chat);
+            assert!(shown.contains("dry and brief"), "{mode} {chat:?}: {shown}");
+            assert_eq!(shown.contains("playlist"), learned, "{mode} {chat:?}");
+        }
+    }
 }
 
 /// A profile from before RS2-7e may hold lines from groups. Where the check is applied it rests; in

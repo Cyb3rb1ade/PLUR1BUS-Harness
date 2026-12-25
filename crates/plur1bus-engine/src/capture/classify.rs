@@ -359,7 +359,7 @@ impl NativeCaptureClassifier {
                 // an invalidated or foreign key match, a tombstone) drops only this reminder.
                 if let super::failure::FailureClass::Terminal(_) = super::failure::classify(&error)
                 {
-                    log::warn!("capture: reminder refused");
+                    crate::rpc::diagnostics::degraded("capture", "reminder-refused");
                     continue;
                 }
                 if journal.is_some() {

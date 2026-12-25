@@ -10,6 +10,7 @@ use crate::{
         AgentContext, EngineError, MemoryForgetResult, MemoryOpErrorCode, MemoryRow, Principal,
         StoreError,
     },
+    neo::forgotten_source::ForgottenSources,
     recall::{acl, lifecycle::is_recall_entry_live},
     store::{
         tombstone::{content_fingerprint, TombstoneRegistry},
@@ -41,6 +42,7 @@ pub struct MemoryWriter {
     pub(super) base: PathBuf,
     pub(super) corrections: Option<super::correction::CorrectionServices>,
     pub(super) sharing: Option<super::sharing::ShareServices>,
+    neo: Option<ForgottenSources>,
     tombstone_id: Box<dyn Fn() -> Uuid + Send + Sync>,
 }
 impl MemoryWriter {
@@ -56,8 +58,23 @@ impl MemoryWriter {
             base,
             corrections: None,
             sharing: None,
+            neo: None,
             tombstone_id: Box::new(Uuid::new_v4),
         }
+    }
+    /// Name the message of a forgotten card in its tombstone, from the Neo journals below
+    /// `root`. Nothing is created there, and Neo need not be enabled any more.
+    #[must_use]
+    pub fn with_neo_root(mut self, root: PathBuf) -> Self {
+        self.neo = Some(ForgottenSources::new(root));
+        self
+    }
+    /// `refs` of a tombstone for this card.
+    fn refs(&self, row: &MemoryRow, store: &Store, ctx: &RequestContext) -> Value {
+        let Some(neo) = &self.neo else {
+            return json!({});
+        };
+        json!({"neo":neo.refs(&lineage(row, store), ctx)})
     }
     /// Process parity substitutes only the source of newly allocated receipt IDs.
     pub(crate) fn set_tombstone_id_source(
@@ -126,6 +143,7 @@ impl MemoryWriter {
                 already_committed = true;
             } else {
                 tombstone = build_tombstone(&row, ctx, "", now, (self.tombstone_id)())?;
+                tombstone["refs"] = self.refs(&row, &store, ctx);
                 append(&registry, &tombstone)?;
             }
         } else {
@@ -138,6 +156,7 @@ impl MemoryWriter {
             .to_string_lossy()
             .into_owned();
             tombstone = build_tombstone(&row, ctx, &archive_path, now, (self.tombstone_id)())?;
+            tombstone["refs"] = self.refs(&row, &store, ctx);
             tombstone["status"] = json!("attempted");
             append(&registry, &tombstone)?;
             if store
@@ -168,6 +187,33 @@ impl MemoryWriter {
         )?;
         serde_json::from_value(json!({"id":id,"archived":!deleted,"tombstoneId":tombstone["tombstoneId"],"alreadyForgotten":deleted})).map_err(|_|error(MemoryOpErrorCode::Storage))
     }
+}
+/// The card and the cards of this caller it replaced or was merged from, as far as they are
+/// still in its table.
+fn lineage(row: &MemoryRow, store: &Store) -> Vec<MemoryRow> {
+    const MOST: usize = 64;
+    let mut cards = vec![row.clone()];
+    let mut at = 0;
+    while at < cards.len() && cards.len() < MOST {
+        let merged = serde_json::from_str::<Vec<Value>>(&cards[at].merged_from).unwrap_or_default();
+        let earlier: Vec<_> = merged
+            .iter()
+            .filter_map(Value::as_str)
+            .chain([cards[at].previous_version.as_str()])
+            .filter(|id| valid_id(id) && cards.iter().all(|card| card.id != *id))
+            .map(str::to_owned)
+            .collect();
+        for id in earlier {
+            if let Ok(Some(card)) = store.get(&id) {
+                if card.owner_user_id == row.owner_user_id && card.agent_id == row.agent_id {
+                    cards.push(card);
+                }
+            }
+        }
+        at += 1;
+    }
+    cards.truncate(MOST);
+    cards
 }
 fn append(registry: &TombstoneRegistry, value: &Value) -> Result<(), EngineError> {
     let value = parse_json(&value.to_string()).map_err(|_| error(MemoryOpErrorCode::Storage))?;

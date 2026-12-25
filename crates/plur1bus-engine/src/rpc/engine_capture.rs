@@ -332,7 +332,7 @@ impl ProcessCapture {
             Err(error) => {
                 let (slot, error) = classify_failure(error, state.closed);
                 if slot.is_some() {
-                    log::warn!("capture: startup composition incomplete");
+                    crate::rpc::diagnostics::degraded("capture", "composition-incomplete");
                 }
                 state.slot = slot.map_or(Slot::Idle, Slot::Failed);
                 Err(error)
@@ -356,7 +356,7 @@ impl ProcessCapture {
         while matches!(state.slot, Slot::Composing) {
             let left = budget.saturating_sub(started.elapsed());
             if left.is_zero() {
-                log::warn!("capture: close budget exceeded during composition");
+                crate::rpc::diagnostics::degraded("capture", "close-budget-exceeded-composing");
                 return false;
             }
             state = self
@@ -384,7 +384,7 @@ impl ProcessCapture {
             .join(budget.saturating_sub(started.elapsed()))
             && drained;
         if !drained {
-            log::warn!("capture: close budget exceeded; work still settling");
+            crate::rpc::diagnostics::degraded("capture", "close-budget-exceeded");
         }
         drained
     }

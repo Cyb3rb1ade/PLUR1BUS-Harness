@@ -211,33 +211,74 @@ fn continuation_uses_saved_prefixes_and_handles_only_the_proven_split_pair() {
     assert_eq!(episodes[1]["revision"], 1);
 }
 
+/// The first turn row belongs to somebody else from now on.
+fn first_row_becomes_foreign(f: &Fixture, text: Option<&str>) -> Value {
+    let source = f.directory.join("turn-journal.jsonl");
+    let mut entries = rows(&f.directory, "turn-journal.jsonl");
+    entries[0]["ownerUserId"] = json!("foreign-owner");
+    if let Some(text) = text {
+        entries[0]["content"] = json!(text);
+    }
+    let text: String = entries.iter().map(|v| v.to_string() + "\n").collect();
+    fs::write(source, text).unwrap();
+    entries.remove(0)
+}
+
+/// An open episode that names the row is refused before the provider sees anything.
 #[test]
 fn a_foreign_actual_source_is_refused_before_provider_disclosure() {
+    let mut f = setup();
+    let model = model();
+    f.journal = f.journal.with_narrative(model.clone());
+    let all = f.turn.messages.clone();
+    f.turn.messages.truncate(3);
+    f.journal
+        .process(&f.turn, &f.context, &Cancel::never())
+        .unwrap();
+    let (calls, episodes) = (
+        model.calls.lock().unwrap().len(),
+        rows(&f.directory, "episodes.jsonl"),
+    );
+    // Only the owner differs, so nothing but the owner can be the reason.
+    first_row_becomes_foreign(&f, None);
+    f.turn.messages = all;
+    assert!(f
+        .journal
+        .process(&f.turn, &f.context, &Cancel::never())
+        .is_err());
+    assert_eq!(model.calls.lock().unwrap().len(), calls);
+    assert_eq!(rows(&f.directory, "episodes.jsonl"), episodes);
+}
+
+/// A new episode is made of this person's rows. Somebody else's row under the ID of one of
+/// their messages gives neither its text to the provider nor its ID to the episode.
+#[test]
+fn a_foreign_row_under_the_same_id_is_never_shown_to_the_provider() {
     let mut f = setup();
     let model = model();
     f.journal = f.journal.with_narrative(model.clone());
     f.journal
         .record(&f.turn, &f.context, &Cancel::never())
         .unwrap();
-    let source = f.directory.join("turn-journal.jsonl");
-    let old = fs::read_to_string(&source).unwrap();
-    let mut entries = old
-        .lines()
-        .map(|v| serde_json::from_str::<Value>(v).unwrap())
-        .collect::<Vec<_>>();
-    entries[0]["ownerUserId"] = json!("foreign-owner");
-    fs::write(
-        source,
-        entries
-            .iter()
-            .map(|v| v.to_string() + "\n")
-            .collect::<String>(),
-    )
-    .unwrap();
-    assert!(f
-        .journal
+    let foreign = first_row_becomes_foreign(&f, Some("Foreign synthetic secret"));
+    f.journal
         .process(&f.turn, &f.context, &Cancel::never())
-        .is_err());
-    assert!(model.calls.lock().unwrap().is_empty());
-    assert!(!f.directory.join("episodes.jsonl").exists());
+        .unwrap();
+    let calls = model.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    for message in &calls[0].messages {
+        assert!(!message.content.contains("Foreign synthetic secret"));
+    }
+    let turns = rows(&f.directory, "turn-journal.jsonl");
+    assert_eq!(turns[0], foreign);
+    let episodes = rows(&f.directory, "episodes.jsonl");
+    assert_eq!(episodes.len(), 1);
+    assert_eq!(episodes[0]["memoryIds"].as_array().unwrap().len(), 5);
+    for text in [
+        episodes[0].to_string(),
+        turns[1..].iter().map(Value::to_string).collect(),
+    ] {
+        assert!(!text.contains(foreign["id"].as_str().unwrap()));
+        assert!(!text.contains("Foreign synthetic secret"));
+    }
 }

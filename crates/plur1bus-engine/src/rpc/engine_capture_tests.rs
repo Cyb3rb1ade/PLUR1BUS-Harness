@@ -61,7 +61,9 @@ fn options() -> CaptureOptions {
 }
 
 fn done(handle: &CaptureHandle) -> Value {
-    let result: CaptureResult = handle.done.recv_timeout(Duration::from_secs(60)).unwrap();
+    // A ceiling against a capture that never answers, not a speed requirement: on a slow
+    // Windows runner a twelve-row capture has needed more than a minute and finished.
+    let result: CaptureResult = handle.done.recv_timeout(Duration::from_secs(180)).unwrap();
     serde_json::to_value(result).unwrap()
 }
 
@@ -159,6 +161,9 @@ mod durability;
 
 #[path = "engine_drain_tests.rs"]
 mod drain;
+
+#[path = "engine_forget_neo_tests.rs"]
+mod forget_neo;
 
 #[path = "engine_capture_sync_tests.rs"]
 mod sync;

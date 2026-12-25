@@ -510,7 +510,8 @@ impl ProcessEngine {
             };
             proposal_sharing = Some(sharing());
             let writer = MemoryWriter::new(operations.clone(), live_stores.clone(), base.clone())
-                .with_sharing(sharing());
+                .with_sharing(sharing())
+                .with_neo_root(engine_warm::neo_root(&raw["neo"], &base));
             let importer = Importer::new(
                 operations.clone(),
                 live_stores.clone(),
