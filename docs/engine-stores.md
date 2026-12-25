@@ -4102,6 +4102,7 @@ The old files are kept first in `_knowledge-backup/<time>/` below the store base
 | `cards.readIn` | where they could be read: `everyChat`, `everyDirectChat` (a model judged them banal), `ownChatOnly`, `noChat` |
 | `cardsWithoutPerson` | cards that name no person |
 | `cardsUnderAccountName` | cards from a direct chat whose key has a name for the bot account where the Harness has the id of the bot, as the plugin's host writes it. No chat of the Harness is that one, also where `readIn` says `ownChatOnly`. Counted for Telegram, Discord, Slack, Signal and Matrix, whose ids have a form of their own |
+| `accountNames` | for Telegram, the names that could be assigned to a bot and what that shows ("Account names of a plugin"): `names`, `cards` that recall would show in their direct chat with every name assigned, `assignedNames` and `assignedCards` with the file as it is, and `file` (`none`, `ok`, `unusable`) |
 | `sharedCopies` | the same for the copies in shared tables, as an agent without the original sees them |
 | `chats` | different chats in which a card would be kept |
 | `promotedInWorkspace` | `KNOWLEDGE.md` files found, copies of cards in them, and those recall would not show in every chat (`notInEveryChat`) |
@@ -4132,7 +4133,7 @@ The read lock on tables with plugin columns (`native-recall-origin-unverified`) 
 
 **What comes up in such a chat.**
 
-- Cards certainly made in it: same provider, bot account and peer, with the rules above. Cards of other chats stay away whoever judged them, also those of the same person in another direct chat, and so do cards whose key is missing, contradicts `origin` or names the account by a name (`cardsUnderAccountName` of the forecast counts these).
+- Cards certainly made in it: same provider, bot account and peer, with the rules above. Cards of other chats stay away whoever judged them, also those of the same person in another direct chat, and so do cards whose key is missing, contradicts `origin` or names the account by a name that nobody has assigned to this bot (next section).
 - Patterns that rest on cards of this chat only, and lines of the learned voice profile that are known to come from it. The part of the voice that a person wrote stays.
 - The reminders of the person who asks, wherever they made them.
 - No knowledge file at all, neither `memory/KNOWLEDGE.md` nor the private one. A text without a card in it names no chat (the import puts the old `MEMORY.md` there), and a section with one is the copy of a card that the search finds itself.
@@ -4144,6 +4145,33 @@ Capture follows: beside such a table only a text this chat can find makes a new 
 **The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import does not take over. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So whoever takes them over says so in `<store base>/control/imported-deletions.json` (RS2-11c; format and checks in `store/imported_deletions.rs`). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
 
 **Back:** set `recall` to `shadow` or remove it. Recall changes no card; reminders it has shown stay marked as shown.
+
+### Account names of a plugin (RS2-12c)
+
+The host of a plugin writes a direct chat as `agent:<agent>:telegram:<account name>:direct:<user id>`, where somebody chose the name in its configuration; without one it is `default`. The Harness has the id of the bot in that place. Nothing in a store says which name is which bot, so such a card is not in the chat of its person until somebody says so. `<store base>/control/chat-accounts.json` holds the answer:
+
+```json
+{"schemaVersion":1,"accounts":[{"channel":"telegram","name":"default","botId":"123456","recordedAt":1796083200000}]}
+```
+
+**The request is translated, never the card.** Where recall opens a plugin's table (`imported`), `OriginFilter::open_imported` reads the file and gives the asking chat the names of its bot. A card under such a name is then from this chat if it is a direct chat with the same user id. Everything else in the check stays: a contradicting `origin`, a copy from another chat and a deletion record still hold it back. Two cards are never compared by such names, and no other path reads the file. Capture follows recall: what a card under an assigned name says already is not stored again.
+
+**It joins bots, never persons.** Telegram gives a user one id, which is the same for every bot and in a private chat also the id of the chat (<https://core.telegram.org/api/bots/ids>). The host writes that id into the key, so a wrong name can show a person at most what they themselves said to another bot. The bot may be a new one that the plugin never had. Two cases to know:
+
+- With `identityLinks` the host writes a chosen name in place of the user id. Such a chat is assigned to nobody. If somebody chose the id of one person as the name for several, the plugin kept them as one person, and so does this.
+- With `session.dmScope` at `main`, the default of the host, direct chats have the key `agent:<agent>:main`, which names neither bot nor person. Those cards stay back, and no assignment helps.
+
+**Nothing is guessed.** Without the file no name stands for anything. The file counts as a whole or not at all: if it is damaged, of another version, a link, not this user's or open to others (Unix), names another channel, holds something that is no name or no bot id, or has two entries for one name, the cards stay back and the log says `chat-accounts-unusable`. A bot may have several names. A name that is itself a number of up to 20 digits is read as the id of a bot and cannot be assigned.
+
+**The command** `plur1bus memory chat-account` writes it (`ops/chat_accounts.rs`; the CLI takes the locks of a restore, `plur1bus-engine chat-account` reads and writes).
+
+- `show` lists the names in the direct chats of the store with their cards, chats and bot. If the direct chats of the store name only one bot id, it is suggested; nobody assigns it but the person who runs the command.
+- `set --name <name> --bot <id>` and `clear [--name <name>]` show what would change. `--apply` does it, with the Core stopped. Only a name the store has can be set. `clear` without a name takes the file away, also a damaged one, and everything is as before.
+- It prints names, bot ids and numbers. The audit log holds numbers only.
+
+An import replaces the store with its `control/`, so the names have to be set again after it. A backup holds the file.
+
+**Other channels** are not covered. Signal writes the same two things, a name and a person, but a phone number can pass to another person. On Discord, Slack and Matrix the host names the user and the Harness the room, so the account is not the only difference.
 
 ### Fixed workspace keys (Z1 to Z3)
 

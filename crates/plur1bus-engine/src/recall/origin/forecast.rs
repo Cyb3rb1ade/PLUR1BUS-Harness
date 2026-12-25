@@ -8,6 +8,7 @@
 //! workspace. A shared copy is judged in its pool alone, as an agent without the original sees it.
 
 use super::{
+    accounts::{self, ChatAccounts},
     filter::{Version, Versions},
     ChatKey, ChatKind, OriginFilter, RequestChat, RowOrigin,
 };
@@ -50,6 +51,9 @@ pub(crate) struct Seen {
     pub person: bool,
     /// It names a direct chat under a name for the account of its bot.
     pub account_name: bool,
+    /// The direct chat it is from, where a name for its bot could be assigned (RS2-12c): recall would
+    /// show it there beside a plugin's table.
+    pub own_direct: Option<ChatKey>,
     pub whose: Whose,
     /// The chats it names in which it is kept.
     pub chats: Vec<ChatKey>,
@@ -260,6 +264,7 @@ fn judge(
             made,
             person: !row.owner_user_id.is_empty(),
             account_name,
+            own_direct: None,
             whose: Whose {
                 agent: own.name.clone(),
                 person: row.owner_user_id.clone(),
@@ -277,9 +282,18 @@ fn judge(
     for (chat, places) in named {
         let rows = places.iter().map(|&place| rows[place]).collect::<Vec<_>>();
         let verdicts = ask(RequestChat::of(chat.clone()), &rows)?;
-        for (place, verdict) in places.into_iter().zip(verdicts) {
+        for (&place, verdict) in places.iter().zip(verdicts) {
             if verdict.keeps() {
                 seen[place].chats.push(chat.clone());
+            }
+        }
+        if chat.assignable_account().is_some() {
+            let verdicts = OriginFilter::in_imported(RequestChat::of(chat.clone()), base)
+                .decide_over(&own.store, own.columns, &columns, &versions, &rows)?;
+            for (place, verdict) in places.into_iter().zip(verdicts) {
+                if verdict.keeps() {
+                    seen[place].own_direct = Some(chat.clone());
+                }
             }
         }
     }
@@ -382,6 +396,57 @@ fn promoted(
     Ok(promoted)
 }
 
+/// The accounts of the bots in the direct chats of a store, by name or by id.
+#[derive(Debug, Default)]
+pub(crate) struct Accounts {
+    /// The cards and chats under each name.
+    pub names: BTreeMap<String, (usize, BTreeSet<ChatKey>)>,
+    /// The ids under which cards were made, by the Harness or by a plugin.
+    pub bots: BTreeSet<String>,
+}
+
+impl Accounts {
+    fn of(cards: &[Seen]) -> Self {
+        let mut found = Self::default();
+        for chat in cards.iter().filter_map(|card| card.own_direct.as_ref()) {
+            let Some(account) = chat.assignable_account() else {
+                continue;
+            };
+            if accounts::is_bot(account) {
+                found.bots.insert(account.to_owned());
+            } else {
+                let (cards, chats) = found.names.entry(account.to_owned()).or_default();
+                *cards += 1;
+                chats.insert(chat.clone());
+            }
+        }
+        found
+    }
+
+    /// The accounts of the live cards of a store base.
+    pub(crate) fn read(base: &Path, now: i64) -> Result<Self, StoreError> {
+        Ok(Self::of(&predict(base, now)?.cards))
+    }
+
+    /// What a mapping makes of them, in numbers.
+    fn numbers(&self, assigned: &Result<Option<ChatAccounts>, StoreError>) -> Value {
+        let known = assigned.as_ref().ok().and_then(Option::as_ref);
+        let cards = |name: &&String| self.names[*name].0;
+        let stands = |name: &&String| known.is_some_and(|known| known.bot(name).is_some());
+        json!({
+            "names": self.names.len(),
+            "cards": self.names.keys().map(|name| cards(&name)).sum::<usize>(),
+            "assignedNames": self.names.keys().filter(stands).count(),
+            "assignedCards": self.names.keys().filter(stands).map(|name| cards(&name)).sum::<usize>(),
+            "file": match assigned {
+                Ok(None) => "none",
+                Ok(Some(_)) => "ok",
+                Err(_) => "unusable",
+            },
+        })
+    }
+}
+
 /// Numbers for the operator before `recall.contextWeighting` is switched to `active`: how many cards
 /// name which kind of chat, where they could be read then, and what needs looking after before.
 ///
@@ -400,6 +465,7 @@ pub fn forecast(base: &Path, now: i64) -> Result<Value, EngineError> {
         "cards": numbers(&prediction.cards),
         "cardsWithoutPerson": prediction.cards.iter().filter(|card| !card.person).count(),
         "cardsUnderAccountName": prediction.cards.iter().filter(|card| card.account_name).count(),
+        "accountNames": Accounts::of(&prediction.cards).numbers(&ChatAccounts::read(base)),
         "sharedCopies": numbers(&prediction.copies),
         "chats": chats.len(),
         "promotedInWorkspace": {

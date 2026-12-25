@@ -104,8 +104,12 @@ impl<'a> KnownText<'a> {
 
     /// Whether `card`, which says the same, counts for this request.
     pub(crate) fn counts(&self, store: &Store, card: &MemoryRow, session_key: &str) -> bool {
-        !elsewhere(&RowOrigin::new(session_key, &card.origin), &self.chat)
-            && self.readable(store, card)
+        !self.elsewhere(&RowOrigin::new(session_key, &card.origin)) && self.readable(store, card)
+    }
+
+    /// Whether a card was certainly made in another chat. The check may know this one by more names.
+    fn elsewhere(&self, card: &RowOrigin) -> bool {
+        elsewhere(card, &self.chat) && self.check().is_none_or(|filter| !filter.same_chat(card))
     }
 
     /// Whether this request could read `card`; always where the check is not applied.
@@ -131,7 +135,7 @@ impl<'a> KnownText<'a> {
         let same = near.iter().filter(|card| {
             let score = dedupe::distance_to_score(card["_distance"].as_f64());
             dedupe::score_is_duplicate(score, threshold)
-                && !elsewhere(&RowOrigin::from_json_row(card), &self.chat)
+                && !self.elsewhere(&RowOrigin::from_json_row(card))
         });
         let ids = same
             .filter_map(|card| card["id"].as_str())

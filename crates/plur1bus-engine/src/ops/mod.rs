@@ -1,5 +1,7 @@
 //! Foreground memory operations, sharing, import and administration.
 mod archive;
+/// Which bot an account name of a plugin stands for, as a person says it.
+pub mod chat_accounts;
 pub mod context;
 pub mod correction;
 mod correction_dynamics;

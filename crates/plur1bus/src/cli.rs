@@ -813,6 +813,47 @@ pub enum MemoryCmd {
         #[command(subcommand)]
         sub: WorkspaceKeyCmd,
     },
+    /// [experimental] Which Telegram bot an account name from an imported store stands for: show, set, clear (offline)
+    ChatAccount {
+        #[command(subcommand)]
+        sub: ChatAccountCmd,
+    },
+}
+
+/// `memory chat-account`: reads and changes one file of the store without a core. No card is changed.
+#[derive(Subcommand, Debug)]
+pub enum ChatAccountCmd {
+    /// [experimental] Show the account names in the direct chats of the store and what each stands for; changes nothing
+    ///
+    /// Prints names, bot ids and numbers, no person and no card. A bot it suggests is a hint: only you know whether the
+    /// old installation used that one.
+    Show,
+    /// [experimental] Say that a name stands for a bot, so that the cards of its direct chats can come up there
+    ///
+    /// Shows what would change; `--apply` does it and needs a stopped core. Each person still sees only what came from
+    /// their own direct chat. It counts where `recall.contextWeighting.recall` is `imported`.
+    Set {
+        /// the account name, as `show` lists it
+        #[arg(long)]
+        name: String,
+        /// the id of the bot: the number before the colon of its token, never the token itself
+        #[arg(long, value_name = "BOT_ID")]
+        bot: String,
+        /// write it; without this only the preview
+        #[arg(long)]
+        apply: bool,
+    },
+    /// [experimental] Take an assignment back; without `--name` all of them, also from a damaged file
+    ///
+    /// Shows what would change; `--apply` does it and needs a stopped core.
+    Clear {
+        /// only this account name
+        #[arg(long)]
+        name: Option<String>,
+        /// write it; without this only the preview
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 /// `memory workspace-key`: reads and changes the key file of the store without a core. `set`, `clear` and `repair` hold

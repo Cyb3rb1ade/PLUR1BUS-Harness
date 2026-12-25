@@ -207,6 +207,11 @@ impl Place {
     }
 }
 
+/// The store base of a home, for a command that needs nothing else of it.
+pub(crate) fn store_base(home: &Path) -> Result<PathBuf, Failure> {
+    Ok(Place::open(home)?.base)
+}
+
 /// Where the agents of a home work now and the keys they file their cards under now, for a command that changes a file
 /// in a workspace.
 pub(crate) struct Workplaces {

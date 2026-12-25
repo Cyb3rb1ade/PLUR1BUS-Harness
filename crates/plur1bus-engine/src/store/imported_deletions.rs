@@ -19,13 +19,16 @@
 //! there. The import replaces the store as a whole, `control/` with it, and so begins without the file.
 //!
 //! The engine only reads it. Whatever is wrong with it counts as no word.
-use super::{directory::TrustedDirectory, tombstone::TombstoneRegistry, Store};
+use super::{
+    control_file::{self, text},
+    directory::TrustedDirectory,
+    tombstone::TombstoneRegistry,
+    Store,
+};
 use crate::contract::StoreError;
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
-    fs::File,
-    io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::SystemTime,
@@ -109,11 +112,8 @@ fn tables(base: &Path) -> Result<Arc<BTreeSet<String>>, StoreError> {
 fn look(base: &Path) -> Result<Known, StoreError> {
     let path = base.join("control").join(NAME);
     let mut files = vec![(path.clone(), stamp(&path))];
-    let directory = TrustedDirectory::open(base)?;
-    let file = directory.open_child("control")?.open_file(NAME)?;
-    of_this_user(&file)?;
-    let record: Record =
-        serde_json::from_str(&text(file, MAX_BYTES)?).map_err(|_| StoreError::Corrupt)?;
+    let record = control_file::read(base, NAME, MAX_BYTES)?.unwrap_or_default();
+    let record: Record = serde_json::from_str(&record).map_err(|_| StoreError::Corrupt)?;
     if record.schema_version != 1 {
         return Err(StoreError::Corrupt);
     }
@@ -126,7 +126,7 @@ fn look(base: &Path) -> Result<Known, StoreError> {
     if record.verdict_lines > 0 {
         let path = base.join("_sensitivity/verdicts.jsonl");
         files.push((path.clone(), stamp(&path)));
-        let verdicts = directory
+        let verdicts = TrustedDirectory::open(base)?
             .open_child("_sensitivity")?
             .open_file("verdicts.jsonl")?;
         let verdicts = text(verdicts, MAX_VERDICT_BYTES)?;
@@ -148,31 +148,4 @@ fn look(base: &Path) -> Result<Known, StoreError> {
 fn stamp(path: &Path) -> Stamp {
     let file = std::fs::symlink_metadata(path).ok()?;
     Some((file.modified().ok()?, file.len()))
-}
-
-fn text(file: File, limit: u64) -> Result<String, StoreError> {
-    let mut content = String::new();
-    file.take(limit + 1).read_to_string(&mut content)?;
-    if content.len() as u64 > limit {
-        return Err(StoreError::Corrupt);
-    }
-    Ok(content)
-}
-
-/// Written by this user and open to nobody else, as the file of the workspace keys beside it.
-#[cfg(unix)]
-fn of_this_user(file: &File) -> Result<(), StoreError> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata()?;
-    // SAFETY: geteuid has no preconditions and does not fail.
-    let user = unsafe { libc::geteuid() };
-    if metadata.uid() != user || metadata.mode() & 0o077 != 0 {
-        return Err(StoreError::UntrustedPath);
-    }
-    Ok(())
-}
-#[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps, reason = "Unix checks owner and mode here")]
-fn of_this_user(_: &File) -> Result<(), StoreError> {
-    Ok(())
 }
