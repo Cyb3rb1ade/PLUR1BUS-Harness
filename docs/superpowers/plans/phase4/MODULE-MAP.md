@@ -3560,7 +3560,7 @@ Neither `src` nor tests; kept visible so nothing hides.
 | `tests/system/model-discovery.test.ts` | P4-44 |  |
 | `tests/system/model-switch.test.ts` | P4-43 |  |
 | `tests/system/modules.test.ts` | P4-10 | named in the P4-10 PR |
-| `tests/system/move-from-plugin.test.ts` | unassigned | no entry in SYSTEM_SUITES |
+| `tests/system/move-from-plugin.test.ts` | P4-51 | a plugin's store taken over, recalled in two direct chats, backed up and restored elsewhere |
 | `tests/system/move-node-to-rust.test.ts` | P4-51 | one installation started on the Node engine and then on the native one |
 | `tests/system/oauth.test.ts` | P4-80b |  |
 | `tests/system/portable-backup.test.ts` | P4-51 |  |
