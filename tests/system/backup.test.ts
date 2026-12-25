@@ -271,16 +271,15 @@ describe("M8 — backup and restore against a real core", () => {
   }, async () => {
     const h = home(), other = home(), later = home(), archive = join(h, "snap.tar.gz"), old = join(h, "old.tar.gz");
     const model = "provider/org/name:free", timezone = "Europe/Berlin", cron = "0 3 * * *";
-    // Whole: with a part of it the engine takes no card, because its defaults then differ between the two places of a review.
-    const review = { enabled: false, cron, timezone, delivery: "announce", session: "isolated", applyMode: "manual", status: "pending_setup" };
+    const review = { cron, timezone };
     const settings = {
       language: "de", timezone, captureChunkingMode: "geteilt", chatModels: { bernd: model },
       namespaces: { activeWriteNamespace: "garden", activeRecallNamespaces: ["garden"], legacyReadOnlyNamespaces: ["shed"] },
       recall: { scoreScale: "legacy", contextWeighting: { mode: "active" } }, neo: { mode: "augment" },
       emotion: { tier: "t1", t3: { model } }, llmRouter: { defaultModel: model, agentModels: { bernd: { merging: model } } },
       afterthought: { timezone }, styleDirective: { timezone }, dreaming: { frequency: cron, timezone },
-      morningReview: { ...review, writeReviewBundle: true }, eveningReview: review, personaVoice: { cron, timezone },
-      obsidianBridge: { morningReview: { ...review, writeReviewBundle: true }, eveningReview: review },
+      morningReview: review, eveningReview: review, personaVoice: { cron, timezone },
+      obsidianBridge: { morningReview: review, eveningReview: review },
       skillMiner: { cron, timezone, model }, criticalPush: { model }, captureChunkingJev: { model }, schicht15: { model },
       reranker: { model, fallbackModel: model, local: { model } },
     };
