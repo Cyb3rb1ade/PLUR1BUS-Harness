@@ -14,7 +14,7 @@ impl World {
         self.root().join("db/control/chat-accounts.json")
     }
     /// Which cards of the chats come up for `asker`, as (chat, number).
-    fn cards(&self, asker: Asker) -> Vec<(usize, usize)> {
+    pub(super) fn cards(&self, asker: Asker) -> Vec<(usize, usize)> {
         let text = self.recall(asker).unwrap().to_string();
         assert!(!text.contains(OTHERS), "{asker:?}: {text}");
         let all = (0..ASKERS.len()).flat_map(|chat| (0..3).map(move |n| (chat, n)));

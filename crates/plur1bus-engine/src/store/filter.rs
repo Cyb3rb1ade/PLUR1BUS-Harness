@@ -1,6 +1,7 @@
 //! Typed predicates for the persisted memory columns.
 use crate::contract::MemoryScope;
 use crate::text::js;
+use std::sync::Arc;
 /// The pinned capture duplicate predicate differs from ordinary active-row listing.
 /// This fixed SQL is never constructed from caller text.
 pub const CAPTURE_DUPLICATE_FILTER: &str =
@@ -38,6 +39,46 @@ pub struct RowFilter {
     pub emotion: Option<String>,
     /// Minimum persisted memory strength.
     pub min_importance: Option<f64>,
+    /// Only what one chat wrote.
+    pub written_in: Option<Arc<WrittenIn>>,
+}
+
+/// The rows of one chat, by what their origin columns hold. A chat is written in many ways, and no
+/// predicate knows the rules for them, so whoever knows them names every text that occurs.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WrittenIn {
+    /// The texts of `sessionKey`, exactly as they are stored.
+    pub session_keys: Vec<String>,
+    /// The texts of `origin` beside them.
+    pub origins: Vec<String>,
+    /// `origin` may be NULL beside them.
+    pub without_origin: bool,
+    /// Rows in which `sessionKey` is NULL as well, whatever their `origin`.
+    pub unstamped: bool,
+}
+
+impl WrittenIn {
+    fn to_sql(&self) -> String {
+        let one_of = |column: &str, texts: &[String]| {
+            if texts.is_empty() {
+                return "false".to_owned();
+            }
+            let texts = texts.iter().map(|text| sql_string(text));
+            format!("{column} IN ({})", texts.collect::<Vec<_>>().join(", "))
+        };
+        let mut origin = one_of("origin", &self.origins);
+        if self.without_origin {
+            origin.push_str(" OR origin IS NULL");
+        }
+        let mut sql = format!(
+            "({} AND ({origin}))",
+            one_of("sessionKey", &self.session_keys)
+        );
+        if self.unstamped {
+            sql = format!("({sql} OR sessionKey IS NULL)");
+        }
+        sql
+    }
 }
 
 /// Quote a Lance SQL string literal. In this dialect only the quote is an escape.
@@ -114,6 +155,9 @@ impl RowFilter {
             } else {
                 format!("id IN ({})", values.join(","))
             });
+        }
+        if let Some(chat) = &self.written_in {
+            clauses.push(chat.to_sql());
         }
         if clauses.is_empty() {
             "true".into()
