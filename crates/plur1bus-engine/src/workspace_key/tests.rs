@@ -87,11 +87,9 @@ fn imported() -> Imported {
 
 impl Imported {
     fn directory(&self, agent: &str) -> String {
-        let workspace = self.home.join("agents").join(agent).join("workspace");
-        format!(
-            "workspace-dir:v1:{}",
-            workspace.canonicalize().unwrap().display()
-        )
+        directory_key(&Home(self.home.clone()), agent)
+            .unwrap()
+            .unwrap()
     }
 
     fn call(&self, action: Action, apply: Option<Apply>, paths: bool) -> Result<Outcome, Failure> {

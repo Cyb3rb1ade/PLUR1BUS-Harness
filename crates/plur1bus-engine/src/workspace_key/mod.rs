@@ -175,7 +175,7 @@ impl Scene {
                 "the configuration of this home cannot be used (see `plur1bus 1staid check`)",
             )
         };
-        let home = home.canonicalize().map_err(|_| unusable())?;
+        let home = crate::rpc::layout::trusted_home(home).map_err(|_| unusable())?;
         let (config, _) = crate::rpc::config::load(&home).map_err(|_| unusable())?;
         let base = crate::contract::configured_base(&config).ok_or_else(unusable)?;
         let root = crate::recall::namespace_routes::layout_root(&base, &config)
