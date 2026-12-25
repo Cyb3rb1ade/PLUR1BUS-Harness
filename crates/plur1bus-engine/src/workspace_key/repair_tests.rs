@@ -276,6 +276,19 @@ fn a_repair_shuts_nobody_out() {
     assert!(home.all_served());
 }
 
+/// `set` does not take recall away from an agent that is served. One that is refused has none to lose,
+/// so its own key is not kept from it; the answer says what to expect.
+#[test]
+fn a_repair_gives_a_key_back_whose_shared_cards_are_locked() {
+    let home = kept();
+    home.write_note(GAMMA, &home.old);
+    let done = home.apply(|| repair(Some(Believe::Notes))).unwrap();
+    assert_eq!(done.value["agents"][0]["agentId"], GAMMA);
+    assert_eq!(done.value["agents"][0]["recallRefused"], true);
+    assert_eq!(home.note(GAMMA), Some(home.old.clone()));
+    assert!(home.all_served());
+}
+
 /// Off under either of the two keys is off under the one that is kept.
 #[test]
 fn a_repair_keeps_capture_switched_off() {
