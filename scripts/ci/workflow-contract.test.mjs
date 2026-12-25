@@ -208,9 +208,16 @@ test('the advisory Rust engine runs the same Linux system suites as Node', () =>
   assert.match(system, /if: matrix\.engine == 'rust'\n +run: cargo build --locked --release -p plur1bus-engine/);
   const runs = system.split(/(?=^      - )/m).filter(step =>
     /^      - (?:run|name):/m.test(step) && /node .*tests\/(?:system|e2e)\//.test(step));
-  const [ownership] = runs.filter(step => step.includes('tests/system/rust-job-ownership.test.ts'));
-  assert.match(ownership ?? '', /if: matrix\.engine == 'rust'/);
-  const shared = runs.filter(step => step !== ownership);
+  const native = ['rust-job-ownership', 'backup'].map(suite => {
+    const steps = runs.filter(step => step.includes(`tests/system/${suite}.test.ts`));
+    assert.equal(steps.length, 1, suite);
+    assert.match(steps[0], /if: matrix\.engine == 'rust'/);
+    return steps[0];
+  });
+  // A test that takes longer than the step may would end without a name in the log.
+  assert.match(native[1], /--test-timeout=600000 tests\/system\/backup\.test\.ts\n        timeout-minutes: 10\n/);
+  assert.match(native[1], /PLUR1BUS_CI_RECALL_HARD_MS: "3000"/);
+  const shared = runs.filter(step => !native.includes(step));
   assert.equal(shared.length, 4);
   assert.ok(shared.some(step => step.includes('tests/system/flip1-1-shadow.test.ts')));
   for (const step of shared) assert.doesNotMatch(step, /matrix\.engine/, step);
