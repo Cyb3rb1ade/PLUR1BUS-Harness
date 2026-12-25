@@ -228,12 +228,15 @@ impl World {
         let card = card(self.root(), "owner-a", |row| {
             row.text.contains("number 12") && !row.text.contains(self.marker)
         });
+        self.forget_card(&card.id);
+    }
+    fn forget_card(&self, id: &str) {
         call(
             &self.engine,
             self.root(),
             "owner-a",
             "engine.memory.forget",
-            json!({"id":card.id}),
+            json!({ "id": id }),
         );
     }
     fn run(&self, job: JobName) -> JobRun {
@@ -471,6 +474,42 @@ fn the_key_of_a_message_leaves_the_journals_nowhere() {
     ];
     assert_eq!(files, journals);
     world.engine.close(None).unwrap();
+}
+
+/// With every card of the message forgotten nothing of it goes to a model or an embedder, from
+/// no job at all: neither from those that read messages nor from those that read cards.
+#[test]
+fn a_message_without_cards_goes_to_no_model_from_any_job() {
+    let marker = "Mandelspeicher";
+    for forgotten in [false, true] {
+        let mut world = world(marker, false);
+        let cards = rows(world.root(), "agent").into_iter().filter(|row| {
+            row.status == "active" && (row.text.contains(marker) || row.text.contains("number"))
+        });
+        let cards: Vec<_> = cards.map(|row| row.id).collect();
+        assert!(cards.len() > 2, "{cards:?}");
+        for id in cards.iter().filter(|_| forgotten) {
+            world.forget_card(id);
+        }
+        let embedded = Arc::new(Mutex::new(0));
+        let handed = embedded.clone();
+        let _hook = EmbedHook::on(marker, move |_, _| *handed.lock().unwrap() += 1);
+        for spec in crate::jobs::catalog() {
+            world.restart();
+            world.prompts();
+            *embedded.lock().unwrap() = 0;
+            let run = world.run_when_due(spec.name);
+            let prompts = world.prompts();
+            let used =
+                prompts.iter().any(|text| text.contains(marker)) || *embedded.lock().unwrap() > 0;
+            if forgotten {
+                assert!(!used, "{}: {run:?}", spec.name);
+            } else if meets(spec.name) == Meets::Provider {
+                assert!(used, "{}: {run:?}", spec.name);
+            }
+        }
+        world.engine.close(None).unwrap();
+    }
 }
 
 /// Every journal still has the message: without the tombstone it is back.
