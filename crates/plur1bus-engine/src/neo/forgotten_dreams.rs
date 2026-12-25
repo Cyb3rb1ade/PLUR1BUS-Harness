@@ -19,8 +19,8 @@ use super::{
 };
 use crate::{
     contract::{Cancel, EngineError, MemoryRow, StoreError},
-    jobs::dream_memory,
-    store::Store,
+    jobs::{dream_diary::Told, dream_memory},
+    store::{directory::TrustedDirectory, Store},
     text::json::{parse_json, TolerantJsonValue as Json},
 };
 use serde::Deserialize;
@@ -61,13 +61,9 @@ impl Dreams {
             return Ok(dreams);
         }
         let there: HashSet<_> = turns.ids().collect();
-        // What follows the last line break is an append that was cut off.
-        let end = bytes.iter().rposition(|byte| *byte == b'\n').unwrap_or(0);
-        for line in bytes[..end].split(|byte| *byte == b'\n') {
+        for line in lines(&bytes) {
             cancel.check()?;
-            if !line.trim_ascii().is_empty() {
-                dreams.add(line, &there)?;
-            }
+            dreams.add(line, &there)?;
         }
         Ok(dreams)
     }
@@ -129,6 +125,45 @@ impl Dreams {
     pub(super) const fn is_empty(&self) -> bool {
         self.all.is_empty()
     }
+}
+
+/// The whole lines. What follows the last line break is an append that was cut off.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let end = bytes.iter().rposition(|byte| *byte == b'\n').unwrap_or(0);
+    let lines = bytes[..end].split(|byte| *byte == b'\n');
+    lines.filter(|line| !line.trim_ascii().is_empty())
+}
+
+/// What the dreams with these cards told, as their records keep it.
+pub(super) fn told(
+    dir: &TrustedDirectory,
+    cards: &HashSet<String>,
+    cancel: &Cancel,
+) -> Result<Vec<Told>, EngineError> {
+    let bytes = journal_io::bytes(dir, DREAMS, cancel)?.unwrap_or_default();
+    let mut told = Vec::new();
+    for line in lines(&bytes) {
+        cancel.check()?;
+        let mut one = Dreams::default();
+        one.add(line, &HashSet::new())?;
+        let Some(dream) = one.all.pop().filter(|dream| cards.contains(&dream.card)) else {
+            continue;
+        };
+        let line = std::str::from_utf8(line).map_err(|_| StoreError::Corrupt)?;
+        let row = parse_json(line).map_err(|_| StoreError::Corrupt)?;
+        // A REM dream without a narrative wrote nothing.
+        if let Some(Json::String(narrative)) = field(&row, "narrative") {
+            told.push(Told {
+                light: name(&row, "type") == "light_dream",
+                run_key: name(&row, "id"),
+                narrative: narrative.to_utf8_lossy(),
+                at_ms: dream.at as i64,
+                agent: dream.agent,
+                owner: dream.owner,
+            });
+        }
+    }
+    Ok(told)
 }
 
 /// Borrowed from the line, unless something in it is escaped: a path on Windows is.
