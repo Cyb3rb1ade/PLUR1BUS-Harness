@@ -747,6 +747,28 @@ The checkpoint is not advanced by retry exhaustion. Once committed, absent episo
 corruption, not permission to regenerate an acknowledged episode. Readers can observe individual
 rows during publication; this does not promise atomic batch visibility.
 
+An open episode goes on in the group of messages that holds its own. A turn that comes late, more
+than 30 minutes older than the open episode, gets an episode of its own and leaves the open one as
+it is. This differs from the Node plugin on purpose (ruling of 25 December 2026): there the late
+turn gets the ID of the open episode, and one of the two is lost. The recorded Node case `gap--100` in
+`tests/neo_episode_state.rs` checks both results.
+The open episode does not go on if the limit of 50 messages would part it, or if it ends more than
+30 minutes after the present time and the new turn does not belong to it: then the clock was set
+back, and the new episode is the open one.
+
+Before this rule a late turn could leave a session whose state is behind its episode:
+the newest line has only the late messages. If the stored lines are whole and the line that the
+state was written with is there, the session goes on with a new episode, and the engine reports
+`episode-state-behind`. The stored lines are not repaired: the messages missing
+in the newest one are in the journal and in the cards, and no reader of the Rust engine needs them
+from an episode. A damaged line, a missing one and a state
+that is ahead of the file stay errors. Turns from the time when the session stood still are in the
+journal and in no episode.
+
+If a message of an open plan was forgotten meanwhile, the plan is made again from the messages that
+are left, without a provider. It is given up (`episode-plan-given-up`) only if it does not fit the
+files any more.
+
 Open episodes and remembered turn IDs live in `agentEnd.episodeSessions`, keyed by the same
 opaque prefixed session key as `sessionWatermarks`. Eviction follows the existing 500-session
 map, the ID suffix remains 2,000, and the full private checkpoint retains its 4 MiB limit. The
@@ -4049,19 +4071,22 @@ The Core asks as origin `system` where no person asks: dreams choose cards, an i
 
 What was promoted into the workspace before stays there and stays open to the file tools. The file belongs to the user as well, so nothing moves or removes it by itself.
 
-**`plur1bus-engine knowledge-to-person --root <store base>`** moves these copies to the file of their person. Without `--apply` it reads only and prints what it would do, as numbers. It is meant for after the switch to `active`: in `shadow` the workspace is still where dreams write and recall reads. Stop the Harness before `--apply`. The command takes the locks of a promotion, but the file tools of a running agent do not know them.
+**`plur1bus-engine knowledge-to-person --home <Harness home>`** moves these copies to the file of their person. Without `--apply` it reads only and prints what it would do, as numbers. The home says where each agent works and under which key its cards are filed now. The key on a card can name a directory of another computer, so **`--root <store base>`** looks in the directories the cards name and only counts. It is meant for after the switch to `active`: in `shadow` the workspace is still where dreams write and recall reads. Stop the Harness before `--apply`. The command takes the locks of a promotion, but the file tools of a running agent do not know them.
 
 A copy moves if it still is exactly what the promotion wrote below its marker, its card is alive and certainly the private card of one agent, one person and this workspace, and the forecast does not show the card in every chat. Everything else stays, and `stay` counts why:
 
 | Field | Counts |
 |---|---|
-| `files`, `changedFiles` | `KNOWLEDGE.md` files found in the workspaces the cards name, and those that change |
+| `files`, `changedFiles` | `KNOWLEDGE.md` files found, and those that change |
+| `workspacesWithoutFile`, `workspacesNotFound` | workspaces in which nothing was promoted, and those whose directory is not there |
+| `agentsWithoutWorkspace` | the names of the agents without a directory. Empty with `--root`, which knows no agents |
 | `copies` | sections that name a card |
 | `moved`, `alreadyInPersonFile` | copies that go to the file of their person, and those it holds already. Both leave the workspace |
 | `notesKept` | moved copies with something written by hand below. That stays, under a heading with the date alone |
 | `stay.readInEveryChat` | recall shows the card in every chat, so its copy may lie there |
 | `stay.withoutProvedPerson` | the card names nobody the Harness knows, or its rows disagree |
 | `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not |
+| `stay.cardOfAnotherWorkspace` | the card is alive, but filed under another key than the workspace has now. `plur1bus memory workspace-key show` says which keys an agent has cards under |
 | `stay.changedByHand`, `stay.withoutMarker` | the text is not the one that was promoted, or the marker is missing |
 | `stay.personFileFull` | the file of the person would grow beyond 2 MiB, more than recall reads |
 | `busyFiles` | files somebody else was writing to. Run it again |
@@ -4164,6 +4189,6 @@ Plans, checkpoints and open captures are only good for the store they were writt
 
 **A lost or damaged ID** refuses all work on that root and is reported (`root-id`: `root-id-missing`, `root-id-damaged`). The engine never writes a new one beside files that name another, because that would cut them off. Open plans and captures wait, and no attempt is counted. To repair it, stop the Core and put `root-id.json` back from the backup. Without one the ID stands in every file that names it, as `neoRootId` or `rootId`: write `{"version":1,"id":"<that ID>","adopting":false}` with mode `0600`.
 
-**What was forgotten meanwhile stays forgotten.** A plan or a capture that waited asks the tombstones before it writes, also those that a restore added. Journal rows of a forgotten message and their queue entries are left out; an embedding plan that has one is given up and the rest is embedded again. An episode plan that has one is given up, too; its other messages stay in the journal and are told when the host sends them again.
+**What was forgotten meanwhile stays forgotten.** A plan or a capture that waited asks the tombstones before it writes, also those that a restore added. Journal rows of a forgotten message and their queue entries are left out; an embedding plan that has one is given up and the rest is embedded again. An episode plan that has one is made again from its other messages, for the checkpoint that there is then.
 
 **Not covered.** The directory of an agent may be deleted and made anew under the same path; its old checkpoint then goes on, like its cards and journals, which hang on the key as well. Two copies of one home have the same ID, which does no harm while each runs for itself. A version of the engine from before the ID does not see the new files: it begins its sessions at zero and does not embed. What it writes is not taken over afterwards. The receipt of a job-ledger migration still names inodes; it only exists while the migration runs and is in no backup. Merges, inserts, duplicates, interferences and confirmed conflicts are not connected to the running engine. A receipt of theirs from before the ID is skipped and keeps nobody waiting; what they need before they are connected stands at `NativeMerge`, `NativeInterference` and `ConflictLedger`.

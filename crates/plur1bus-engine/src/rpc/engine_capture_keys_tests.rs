@@ -68,7 +68,7 @@ fn journal_rows(root: &Path) -> Vec<(String, String, Vec<Value>)> {
     found
 }
 
-fn turn_ids(root: &Path) -> Vec<String> {
+pub(super) fn turn_ids(root: &Path) -> Vec<String> {
     journal_rows(root)
         .into_iter()
         .filter(|(_, name, _)| name == "turn-journal.jsonl")
@@ -79,7 +79,7 @@ fn turn_ids(root: &Path) -> Vec<String> {
 
 /// The turns every episode is made of, episode by episode. An open episode that goes on has a row
 /// for each time it grew; the last one counts.
-fn episode_turns(root: &Path) -> Vec<String> {
+pub(super) fn episode_turns(root: &Path) -> Vec<String> {
     let rows = journal_rows(root)
         .into_iter()
         .filter(|(_, name, _)| name == "episodes.jsonl")

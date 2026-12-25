@@ -57,11 +57,14 @@ enum Command {
     /// the origin check would not show the card in every chat. Without --apply it reads only and prints
     /// numbers.
     KnowledgeToPerson {
-        /// The configured store base, beside which the deletion registries lie.
+        /// The Harness home. Its agents say which workspaces there are.
+        #[arg(long, required_unless_present = "root", conflicts_with = "root")]
+        home: Option<PathBuf>,
+        /// Only count, in the workspaces the cards of this store base name.
         #[arg(long)]
-        root: PathBuf,
+        root: Option<PathBuf>,
         /// Move them. The old files are kept below the store base.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "root")]
         apply: bool,
     },
     /// Say whether Neo and the open captures can work on this store. Reads only and prints one line.
@@ -210,9 +213,15 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             writeln!(io::stdout().lock(), "{state}").map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }
-        Command::KnowledgeToPerson { root, apply } => {
-            let numbers = plur1bus_engine::ops::knowledge_to_person(&root, now_ms()?, apply)
-                .map_err(|error| (2, error.to_string()))?;
+        Command::KnowledgeToPerson { home, root, apply } => {
+            use plur1bus_engine::ops::{knowledge_to_person, knowledge_to_person_forecast};
+            let numbers = match (home, root) {
+                (Some(home), _) => knowledge_to_person(&home, now_ms()?, apply),
+                (None, Some(root)) => knowledge_to_person_forecast(&root, now_ms()?)
+                    .map_err(|error| error.to_string()),
+                (None, None) => Err("--home or --root is required".to_owned()),
+            }
+            .map_err(|error| (2, error))?;
             writeln!(io::stdout().lock(), "{numbers}").map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }

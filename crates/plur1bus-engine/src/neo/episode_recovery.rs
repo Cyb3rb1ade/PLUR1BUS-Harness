@@ -4,7 +4,10 @@ use crate::capture::retained::Bounds;
 use crate::contract::{
     AgentId, EgressGate, EngineConfig, HostError, JournalBacklog, PlatformCapabilities, SecretPort,
 };
-use crate::neo::capture_journal::REVISION;
+use crate::neo::{
+    capture_journal::REVISION, derived_fields::set, merged_order::field, session_store::Checkpoint,
+};
+use crate::text::json::TolerantJsonValue as Json;
 
 /// A host whose workspace answer for one agent was taken before any lease (RE-D163). The
 /// replay of that agent's binding asks it nothing that could fail to return: under the
@@ -454,9 +457,7 @@ impl EpisodeStore {
         check: &dyn Fn() -> Result<(), EngineError>,
         cancel: &Cancel,
     ) -> Result<bool, EngineError> {
-        use crate::neo::{
-            derived_fields::set, episode_plan, journal_io, merged_order::field, root_adoption,
-        };
+        use crate::neo::{journal_io, root_adoption};
         let own = name
             .strip_prefix(root_adoption::EPISODE)
             .and_then(|name| name.strip_suffix(".json"))
@@ -527,9 +528,8 @@ impl EpisodeStore {
             return Ok(0);
         };
         let session = str_field(&plan, "session")?;
-        let caller = crate::neo::caller::decode(
-            crate::neo::merged_order::field(&plan, "caller").ok_or(StoreError::Corrupt)?,
-        )?;
+        let caller =
+            crate::neo::caller::decode(field(&plan, "caller").ok_or(StoreError::Corrupt)?)?;
         let context = self.journal.authorize_caller(&caller, proof, cancel)?;
         let original_check = || -> Result<(), EngineError> {
             check()?;
@@ -539,13 +539,7 @@ impl EpisodeStore {
             Ok(())
         };
         let forgotten = self.journal.forgotten_of_plan(&context)?;
-        if episode_plan::tells_forgotten(&plan, dir, &forgotten, cancel)? {
-            // The checkpoint stays before its turns. What is left of them is told when the
-            // host sends them again, and stands in the journal in any case.
-            original_check()?;
-            episode_io::write(dir, name, proof, crate::text::json::TolerantJsonValue::Null)?;
-            return Ok(0);
-        }
+        let void = episode_plan::tells_forgotten(&plan, dir, &forgotten, cancel)?;
         let publication = Publication {
             dir,
             proof,
@@ -559,7 +553,81 @@ impl EpisodeStore {
             session,
             cancel,
             &original_check,
-            |checkpoint| episode_io::replay(&publication, &plan, checkpoint, cancel),
+            |checkpoint| {
+                if !void {
+                    return episode_io::replay(&publication, &plan, checkpoint, cancel);
+                }
+                let anew = self.told_anew(&publication, &plan, &caller, checkpoint, cancel)?;
+                original_check()?;
+                let Some(anew) = anew else {
+                    let settled = crate::text::json::TolerantJsonValue::Null;
+                    episode_io::write(dir, name, proof, settled)?;
+                    return Ok(0);
+                };
+                episode_io::write(dir, name, proof, anew.clone())?;
+                episode_io::replay(&publication, &anew, checkpoint, cancel)
+            },
         )
+    }
+    /// The plan again for what is left of its messages, without the forgotten ones and without a
+    /// provider. `None` when an episode tells all of them by now, or when the plan does not fit
+    /// the files any more: then it is given up, and the checkpoint stays before its turns.
+    fn told_anew(
+        &self,
+        publication: &Publication<'_>,
+        plan: &Json,
+        caller: &crate::neo::caller::Caller,
+        checkpoint: &Checkpoint<'_>,
+        cancel: &Cancel,
+    ) -> Result<Option<Json>, EngineError> {
+        let Publication {
+            dir,
+            proof,
+            ctx,
+            check,
+            ..
+        } = *publication;
+        let state = checkpoint.state();
+        if Some(state) == field(plan, "next") {
+            return Ok(None);
+        }
+        let told = || -> Result<Option<Json>, EngineError> {
+            if Some(state) != field(plan, "previous") {
+                return Err(StoreError::Corrupt.into());
+            }
+            let now = self.now()?;
+            let mood =
+                self.mood
+                    .read(&caller.principal, &caller.agent, cancel, |state, time| {
+                        state.describe(time)
+                    })?;
+            let input = Build {
+                messages: Messages::Plan(plan),
+                ctx,
+                dir,
+                session: str_field(plan, "session")?,
+                now: &now,
+                mood: &mood,
+                names: &|| names(proof, ctx, check, cancel),
+                narrative: None,
+                check,
+                forgotten: &|| self.journal.forgotten_of_plan(ctx),
+            };
+            let Some(mut anew) = episode_plan::build(&input, state, cancel)? else {
+                return Ok(None);
+            };
+            let caller = field(plan, "caller").ok_or(StoreError::Corrupt)?;
+            set(&mut anew, "caller", caller.clone())?;
+            checkpoint.validate(field(&anew, "next").ok_or(StoreError::Corrupt)?)?;
+            episode_io::preflight(dir, &anew, ctx, cancel)?;
+            Ok(Some(anew))
+        };
+        match told() {
+            Err(EngineError::Store(StoreError::Corrupt | StoreError::InvalidInput)) => {
+                crate::rpc::diagnostics::degraded("neo", "episode-plan-given-up");
+                Ok(None)
+            }
+            told => told,
+        }
     }
 }

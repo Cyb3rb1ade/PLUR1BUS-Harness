@@ -69,6 +69,9 @@ pub(super) fn snapshot(turn: &Json) -> Json {
 /// Plan the normal capture path. UUIDs are allocated exactly when Node creates an episode,
 /// including groups the outer postprocessor will later skip. Allocation failure/cancellation
 /// returns no partial plan. No checkpoint or source authorization is implied by this result.
+///
+/// Unlike Node, which gives the ID of the open episode to the earliest group, that episode goes
+/// on in the group that holds its messages. Turns that come late get an episode of their own.
 pub fn extract(
     turns: &[Json],
     options: &Options<'_>,
@@ -139,12 +142,33 @@ pub fn extract(
         && !novel.is_empty()
         && end.is_some_and(|end| first as f64 - end as f64 <= gap)
         && old_turns.len() < cap;
+    let now = episodes::time(&Json::String(options.now.clone()))?;
     let combined = if continuing {
         old_turns.iter().cloned().chain(novel).collect::<Vec<_>>()
     } else {
-        fresh
+        fresh.clone()
     };
-    let groups = episodes::group(&combined, options.max_gap_minutes, cap, cancel)?;
+    let mut groups = episodes::group(&combined, options.max_gap_minutes, cap, cancel)?;
+    let mut goes_on = None;
+    let mut stays_open = false;
+    if continuing {
+        let is_old = |turn: &Json| known.contains(&field(turn, "id"));
+        let holding: Vec<_> = (0..groups.len())
+            .filter(|index| groups[*index].iter().any(is_old))
+            .collect();
+        match holding[..] {
+            [index] if groups[index].iter().all(is_old) => {
+                // Nothing new belongs to it. It stays the open one, except when it ends after
+                // now: then the clock was set back, and it would stay in the way of every turn.
+                groups.remove(index);
+                stays_open =
+                    index == groups.len() && end.is_some_and(|end| end as f64 - now as f64 <= gap);
+            }
+            [index] => goes_on = Some(index),
+            // The cap would part its messages, and the next revision would lose some.
+            _ => groups = episodes::group(&fresh, options.max_gap_minutes, cap, cancel)?,
+        }
+    }
     let user = JsString::from("Nutzer");
     let agent = if options.agent_id.is_empty() {
         JsString::from("agent")
@@ -153,7 +177,6 @@ pub fn extract(
     };
     let names = options.participant_names.unwrap_or((&user, &agent));
     let seen: HashSet<_> = options.episoded_turn_ids.iter().collect();
-    let now = episodes::time(&Json::String(options.now.clone()))?;
     let mut episodes = Vec::new();
     let mut skipped = 0;
     let mut last_known = false;
@@ -172,7 +195,7 @@ pub fn extract(
         };
         let mut episode =
             episodes::create(group, &build, cancel)?.ok_or(StoreError::InvalidInput)?;
-        if continuing && index == 0 {
+        if goes_on == Some(index) {
             let open = open.ok_or(StoreError::InvalidInput)?;
             continued = prop(open, "id");
             set(&mut episode, "id", continued.clone())?;
@@ -198,7 +221,7 @@ pub fn extract(
         cancel.check()?;
         episodes.push(episode);
     }
-    let next = if last_known {
+    let next = if last_known || stays_open {
         previous
     } else if let (Some(last), Some(group)) = (episodes.last(), groups.last()) {
         let vault = if field(last, "id") == Some(&continued) {

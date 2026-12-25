@@ -700,6 +700,95 @@ fn the_same_words_of_two_people_stay_apart_when_they_are_repeated() {
     assert_eq!(written(&f), turns);
 }
 
+/// No later line of an episode has fewer messages than the one before.
+fn nothing_lost(f: &Fixture) {
+    let mut known = std::collections::BTreeMap::<String, Vec<Value>>::new();
+    for row in rows(&f.directory, "episodes.jsonl") {
+        let ids = row["memoryIds"].as_array().unwrap().clone();
+        let before = known.insert(row["id"].as_str().unwrap().to_owned(), ids.clone());
+        assert!(before.unwrap_or_default().iter().all(|id| ids.contains(id)));
+    }
+}
+fn sorted(mut told: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    told.sort();
+    told
+}
+
+/// A turn that waited comes when the session has gone on for hours. It gets an episode of its own,
+/// and the session goes on with the open one.
+#[test]
+fn a_turn_that_comes_hours_late_leaves_the_open_episode_alone() {
+    const HOUR: i64 = 3_600_000;
+    let more = [
+        ("user", "And who puts the labels on the parcels?"),
+        ("assistant", "The night shift does that."),
+    ];
+    for (late, together) in [
+        (0, false),
+        (5 * HOUR - 1_801_000, false),
+        (5 * HOUR - 600_000, true),
+    ] {
+        let f = setup();
+        f.host
+            .time
+            .store(1_794_000_000_000 + 6 * HOUR, Ordering::SeqCst);
+        at(&f, "run-b", &TALK[1], &[5 * HOUR, 5 * HOUR + 1000]);
+        at(&f, "run-a", &TALK[0], &[late, late + 1]);
+        at(
+            &f,
+            "run-c",
+            &TALK[2],
+            &[5 * HOUR + 60_000, 5 * HOUR + 61_000],
+        );
+        at(
+            &f,
+            "run-d",
+            &more,
+            &[5 * HOUR + 120_000, 5 * HOUR + 121_000],
+        );
+        let open = [all(&TALK[1..]), all(&[more])].concat();
+        let expected = if together {
+            vec![[all(&TALK[..1]), open].concat()]
+        } else {
+            vec![all(&TALK[..1]), open]
+        };
+        assert_eq!(sorted(told(&f)), sorted(expected), "{late}");
+        nothing_lost(&f);
+        // It is not told again.
+        let before = fs::read(f.directory.join("episodes.jsonl")).unwrap();
+        at(&f, "run-a", &TALK[0], &[late, late + 1]);
+        let after = fs::read(f.directory.join("episodes.jsonl")).unwrap();
+        assert_eq!(after, before);
+    }
+}
+
+/// The clock of the computer was ahead and is set right while the session goes on.
+#[test]
+fn a_session_goes_on_when_the_clock_is_set_back() {
+    for (back, together) in [(3 * 3_600_000, false), (600_000, true)] {
+        let f = setup();
+        for (n, talk) in [1, 0, 2].into_iter().enumerate() {
+            f.journal
+                .process(
+                    &said(&f, &format!("run-{n}"), &TALK[talk]),
+                    &f.context,
+                    &Cancel::never(),
+                )
+                .unwrap();
+            let step = if n == 0 { -back } else { 60_000 };
+            f.host.time.fetch_add(step, Ordering::SeqCst);
+        }
+        let later = [all(&TALK[..1]), all(&TALK[2..])].concat();
+        if together {
+            assert_eq!(told(&f).len(), 1);
+            assert_eq!(told(&f)[0].len(), 6);
+        } else {
+            assert_eq!(told(&f), [all(&TALK[1..2]), later]);
+        }
+        nothing_lost(&f);
+    }
+}
+
 #[test]
 fn concurrent_writers_and_checkpoint_cas_do_not_duplicate_or_skip_episodes() {
     let f = setup();

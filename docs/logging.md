@@ -217,7 +217,10 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
     `recovery-sweep-panicked`, `contradiction-check-unavailable`.
   - `neo`: `drain-panicked` (entries stay pending), `forgotten-messages-not-all-named` (a journal, a
     table or a registry could not be read; it is tried again every hour), `dreams-hidden-by-their-time`
-    (nothing says when a forgotten message was said, so earlier light dreams that do not name their messages are hidden). `neo-plans`: any reason means that prepared
+    (nothing says when a forgotten message was said, so earlier light dreams that do not name their messages are hidden),
+    `episode-state-behind` (an earlier late turn had stopped the episodes of a session; it goes on with a new one),
+    `episode-plan-given-up` (an open episode plan with a message forgotten since does not fit the files any more; what
+    it would have told is in the journal and in no episode). `neo-plans`: any reason means that prepared
     plans were discarded for good.
   - `root-id`: `root-id-missing`, `root-id-damaged` (the ID of the Neo root or of the open captures is gone or cannot
     be read; its work waits until the file is put back, see `docs/engine-stores.md`). `neo-root`: `earlier-file-left` (a
