@@ -1196,6 +1196,8 @@ impl CapturePipeline {
         admission: &mut Admission<'_>,
         cancel: &Cancel,
     ) -> Result<CaptureResult, EngineError> {
+        #[cfg(test)]
+        post_point(self.host.state_dir(), PostPoint::Unacknowledged, cancel);
         let result = admission.record.result.clone().ok_or(StoreError::Corrupt)?;
         let store = self.store(context)?;
         let ids: Vec<_> = admission
@@ -1222,6 +1224,8 @@ impl CapturePipeline {
         } else {
             replay.on_rows_kept()?;
         }
+        #[cfg(test)]
+        post_point(self.host.state_dir(), PostPoint::Acknowledged, cancel);
         if !admission.record.classifier_done {
             let resuming = admission.record.classifier_started;
             admission.record.classifier_started = true;
@@ -1281,7 +1285,48 @@ impl CapturePipeline {
         if admission.record.classifier_done && admission.record.neo_done {
             admission.complete(cancel)?;
         }
+        #[cfg(test)]
+        post_point(self.host.state_dir(), PostPoint::Answering, cancel);
         Ok(result)
+    }
+}
+
+/// Where `finish_post` stands, for tests whose caller gives up exactly there.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PostPoint {
+    /// Every row is stored, the turn is not acknowledged.
+    Unacknowledged,
+    /// The turn is acknowledged, the post-store steps are still to run.
+    Acknowledged,
+    /// Nothing is left that could be cut off.
+    Answering,
+}
+#[cfg(test)]
+type PostHook = Arc<dyn Fn(PostPoint, &Cancel) + Send + Sync>;
+/// By state directory: tests that capture side by side share this process.
+#[cfg(test)]
+static POST_HOOKS: std::sync::Mutex<Vec<(PathBuf, PostHook)>> = std::sync::Mutex::new(Vec::new());
+/// Run `hook` at every [`PostPoint`] of the host at `state`, with the attempt's own
+/// cancellation.
+#[cfg(test)]
+pub(crate) fn at_post_points(
+    state: PathBuf,
+    hook: impl Fn(PostPoint, &Cancel) + Send + Sync + 'static,
+) {
+    let mut hooks = POST_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    hooks.push((state, Arc::new(hook)));
+}
+#[cfg(test)]
+fn post_point(state: &std::path::Path, point: PostPoint, cancel: &Cancel) {
+    let hook = POST_HOOKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(of, _)| of == state)
+        .map(|(_, hook)| hook.clone());
+    if let Some(hook) = hook {
+        hook(point, cancel);
     }
 }
 

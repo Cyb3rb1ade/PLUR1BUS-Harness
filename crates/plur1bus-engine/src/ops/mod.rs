@@ -28,12 +28,14 @@ pub mod routes;
 mod shared_mutation;
 /// Explicit sharing with identity-routed embeddings and source revalidation.
 pub mod sharing;
+pub(crate) mod tombstone_refs;
 pub mod tombstones;
 /// Per-run write-ahead rollback markers, fenced by the shared import lease.
 pub mod unimport_ledger;
 pub mod write;
 
 mod proposal_store;
+pub use proposal_store::proposals_without_chat;
 /// Durable shared-copy proposals and resolution.
 pub mod proposals;
 

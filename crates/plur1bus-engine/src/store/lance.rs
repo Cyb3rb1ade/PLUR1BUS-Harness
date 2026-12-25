@@ -511,12 +511,13 @@ impl Store {
     pub(crate) fn capture_reminders(
         &self,
         agent: &str,
-        workspace: &str,
+        workspaces: &[&str],
         key: &str,
     ) -> Result<Vec<MemoryRow>, StoreError> {
         use super::filter::sql_string;
-        self.scan_where(format!("memoryKind = 'reminder' AND storedBy = {} AND workspaceKey = {} AND reminderKey = {}",
-            sql_string(agent), sql_string(workspace), sql_string(key)), 20)
+        let workspaces = workspaces.iter().map(|name| sql_string(name));
+        self.scan_where(format!("memoryKind = 'reminder' AND storedBy = {} AND workspaceKey IN ({}) AND reminderKey = {}",
+            sql_string(agent), workspaces.collect::<Vec<_>>().join(", "), sql_string(key)), 20)
     }
 
     pub(crate) fn reminders_for_dispatch(
@@ -564,18 +565,47 @@ impl Store {
         self.search_where(vector, limit, rem_candidate_predicate(scope, week))
     }
 
+    /// What is due of the reminders `scope` names and of those made in the chat with the key `chat`
+    /// before reminders named their person.
     pub(crate) fn reminders_for_recall(
         &self,
         scope: &RowFilter,
+        chat: Option<&str>,
         now: i64,
     ) -> Result<Vec<MemoryRow>, StoreError> {
+        let mut whose = format!("({})", scope.to_sql());
+        if let Some(chat) = chat.filter(|_| self.schema.index_of("sessionKey").is_ok()) {
+            let chat = super::filter::sql_string(chat);
+            whose = format!("({whose} OR ({UNNAMED_REMINDER} AND sessionKey = {chat}))");
+        }
         self.scan_where(
             format!(
-                "{} AND ({} OR (reminderStatus = 'pending' AND remindAt > 0 AND remindAt <= {now}))",
-                scope.to_sql(), reminder_due(now)
+                "{whose} AND ({} OR (reminderStatus = 'pending' AND remindAt > 0 AND remindAt <= {now}))",
+                reminder_due(now)
             ),
             50,
         )
+    }
+
+    /// Note that these reminders were shown. One that changed since it was read stays as it is.
+    pub(crate) fn present_reminders(
+        &self,
+        rows: &[&MemoryRow],
+        now: i64,
+    ) -> Result<usize, StoreError> {
+        self.writable()?;
+        if rows.is_empty() || !rows.iter().all(|row| super::filter::uuid(&row.id)) {
+            return Err(StoreError::InvalidInput);
+        }
+        let unchanged = rows
+            .iter()
+            .map(|row| format!("({})", unchanged_reminder(row)));
+        let patch = RowPatch {
+            reminder_status: Some("presented".into()),
+            reminded_at: Some(now as f64),
+            ..RowPatch::default()
+        };
+        self.patch_where(unchanged.collect::<Vec<_>>().join(" OR "), &patch, None)
     }
 
     pub(crate) fn dispatch_reminder(
@@ -585,26 +615,13 @@ impl Store {
         patch: &RowPatch,
         due_at: Option<i64>,
     ) -> Result<usize, StoreError> {
-        use super::filter::{sql_string, uuid};
         self.writable()?;
-        if !uuid(&row.id) {
+        if !super::filter::uuid(&row.id) {
             return Err(StoreError::InvalidInput);
         }
-        let binding = [
-            ("id", row.id.as_str()),
-            ("storedBy", row.stored_by.as_str()),
-            ("workspaceKey", row.workspace_key.as_str()),
-            ("text", row.text.as_str()),
-            ("reminderStatus", row.reminder_status.as_str()),
-        ]
-        .map(|(column, value)| format!("{column} = {}", sql_string(value)))
-        .join(" AND ");
         let due = due_at.map_or_else(|| "true".into(), reminder_due);
-        let predicate = format!(
-            "{} AND {due} AND {binding} AND remindAt = {} AND COALESCE(dispatchCount, 0) = {} AND versionNumber = {} AND updatedAt = {}",
-            scope.to_sql(), number(&row.remind_at), number(&row.dispatch_count),
-            number(&row.version_number), number(&row.updated_at),
-        );
+        let unchanged = unchanged_reminder(row);
+        let predicate = format!("{} AND {due} AND {unchanged}", scope.to_sql());
         self.patch_where(predicate, patch, Some(row))
     }
 
@@ -1612,6 +1629,32 @@ fn gc_predicate(scope: &RowFilter) -> String {
 }
 
 const REFINE_PENDING: &str = "(emotionStatus = 'pending_t3' OR importanceStatus = 'pending')";
+
+/// An open reminder that does not say whose it is, as Node and earlier versions made them.
+pub(crate) const UNNAMED_REMINDER: &str = "memoryKind = 'reminder' AND
+    (ownerUserId IS NULL OR ownerUserId = '') AND (status = 'active' OR status IS NULL) AND
+    (reminderStatus IS NULL OR
+      reminderStatus NOT IN ('presented', 'dispatched', 'acknowledged', 'cancelled'))";
+
+/// That a reminder still is as it was read.
+fn unchanged_reminder(row: &MemoryRow) -> String {
+    let texts = [
+        ("id", row.id.as_str()),
+        ("storedBy", row.stored_by.as_str()),
+        ("workspaceKey", row.workspace_key.as_str()),
+        ("text", row.text.as_str()),
+        ("reminderStatus", row.reminder_status.as_str()),
+    ]
+    .map(|(column, value)| format!("{column} = {}", super::filter::sql_string(value)))
+    .join(" AND ");
+    format!(
+        "{texts} AND remindAt = {} AND COALESCE(dispatchCount, 0) = {} AND versionNumber = {} AND updatedAt = {}",
+        number(&row.remind_at),
+        number(&row.dispatch_count),
+        number(&row.version_number),
+        number(&row.updated_at),
+    )
+}
 
 fn reminder_due(now: i64) -> String {
     format!(

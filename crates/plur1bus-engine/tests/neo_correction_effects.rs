@@ -15,11 +15,15 @@ use plur1bus_engine::{
     ops::{
         context::OperationContext,
         correction::{CorrectionEffects, CorrectionServices},
-        safe_update::{UpdateEvidence, UpdatePatch, UpdateRequest},
+        safe_update::{UpdateEvidence, UpdatePatch, UpdateRequest, UpdateResult},
         write::{MemoryWriter, MutationStores},
     },
     recall::hash_embed::HashEmbedder,
-    store::{RowPatch, Store},
+    store::{
+        tombstone::{content_fingerprint, TombstoneRegistry},
+        RowPatch, Store,
+    },
+    text::json::parse_json,
 };
 use serde_json::{json, Value};
 use std::{
@@ -60,6 +64,7 @@ impl CapturePolicy for Policy {
 struct Fixture {
     _root: tempfile::TempDir,
     directory: PathBuf,
+    base: PathBuf,
     workspace: PathBuf,
     host: Arc<support::TestHost>,
     store: Arc<Store>,
@@ -158,14 +163,19 @@ fn fixture_config(case_name: &str, config: Value) -> Fixture {
     fs::create_dir_all(&directory).unwrap();
     let edge = json!({"source":original.id,"target":peer.id,"kind":"related","weight":0.5,"scope":"agent_private","agentId":"agent","ownerUserId":context.owner_user_id,"workspaceKey":context.workspace_key});
     fs::write(directory.join("memory-graph.jsonl"), format!("{edge}\n")).unwrap();
-    let writer = MemoryWriter::new(Arc::new(OperationContext::new(host.clone())), stores, base)
-        .with_corrections(CorrectionServices {
-            embedder: Arc::new(Provider(identity)),
-            effects: Some(effects.clone()),
-        });
+    let writer = MemoryWriter::new(
+        Arc::new(OperationContext::new(host.clone())),
+        stores,
+        base.clone(),
+    )
+    .with_corrections(CorrectionServices {
+        embedder: Arc::new(Provider(identity)),
+        effects: Some(effects.clone()),
+    });
     Fixture {
         _root: root,
         directory,
+        base,
         workspace,
         host,
         store,
@@ -181,22 +191,22 @@ fn fixture_config(case_name: &str, config: Value) -> Fixture {
         now: golden["now"].as_i64().unwrap(),
     }
 }
-fn update(f: &Fixture) -> plur1bus_engine::ops::safe_update::UpdateResult {
-    f.writer
-        .safe_update_at(
-            &UpdateRequest {
-                id: &f.original.id,
-                patch: serde_json::from_value::<UpdatePatch>(f.case["patch"].clone()).unwrap(),
-                evidence: serde_json::from_value::<UpdateEvidence>(f.case["evidence"].clone())
-                    .unwrap(),
-                skip_drift_gate: false,
-            },
-            &f.principal,
-            &f.agent,
-            &Cancel::never(),
-            f.now,
-        )
-        .unwrap()
+fn update(f: &Fixture) -> UpdateResult {
+    try_update(f).unwrap()
+}
+fn try_update(f: &Fixture) -> Result<UpdateResult, EngineError> {
+    f.writer.safe_update_at(
+        &UpdateRequest {
+            id: &f.original.id,
+            patch: serde_json::from_value::<UpdatePatch>(f.case["patch"].clone()).unwrap(),
+            evidence: serde_json::from_value::<UpdateEvidence>(f.case["evidence"].clone()).unwrap(),
+            skip_drift_gate: false,
+        },
+        &f.principal,
+        &f.agent,
+        &Cancel::never(),
+        f.now,
+    )
 }
 fn rows(f: &Fixture, name: &str) -> Vec<Value> {
     fs::read_to_string(f.directory.join(name))
@@ -439,6 +449,32 @@ fn a_restored_live_peer_remains_excluded_by_the_actual_tombstone_registry() {
         .unwrap();
     update(&f);
     assert_eq!(rows(&f, "memory-graph.jsonl").len(), 1);
+}
+
+/// A card that was made of a dream goes with it (A4): the deletion of the source names it.
+#[test]
+fn a_card_that_goes_with_a_forgotten_source_is_neither_a_peer_nor_corrected() {
+    for peer in [true, false] {
+        let f = fixture("version");
+        let id = if peer { &f.peer.id } else { &f.original.id };
+        let row = json!({"schemaVersion":1,"tombstoneId":"00000000-0000-4000-8000-00000000000b",
+            "memoryId":"00000000-0000-4000-8000-00000000000a",
+            "canonicalOriginId":"00000000-0000-4000-8000-00000000000a","agentId":"agent",
+            "scope":"agent-private","status":"committed","deletedAt":"2026-01-01T00:00:00.000Z",
+            "contentFingerprint":content_fingerprint("something else"),
+            "refs":{"neo":{"v":1,"match":"none","dreams":[id]}}});
+        TombstoneRegistry::new(&f.base, "agent")
+            .unwrap()
+            .append(&parse_json(&row.to_string()).unwrap())
+            .unwrap();
+        if peer {
+            update(&f);
+            assert_eq!(rows(&f, "memory-graph.jsonl").len(), 1);
+        } else {
+            let error = try_update(&f).err().unwrap();
+            assert!(format!("{error:?}").contains("not-found"), "{error:?}");
+        }
+    }
 }
 
 #[test]

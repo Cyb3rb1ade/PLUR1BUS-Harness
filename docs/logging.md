@@ -215,9 +215,10 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `capture`: `reminder-refused` (that reminder is not stored), `composition-incomplete`,
     `close-budget-exceeded`, `close-budget-exceeded-composing`, `recovery-first-pass-panicked`,
     `recovery-sweep-panicked`, `contradiction-check-unavailable`.
-  - `neo`: `drain-panicked` (entries stay pending); `attempt-count-not-cleared` (the next plans of
-    that owner may be discarded early). `neo-plans`: any reason means that prepared plans were
-    discarded for good.
+  - `neo`: `drain-panicked` (entries stay pending), `forgotten-messages-not-all-named` (a journal, a
+    table or a registry could not be read; it is tried again every hour), `dreams-hidden-by-their-time`
+    (nothing says when a forgotten message was said, so earlier light dreams that do not name their messages are hidden). `neo-plans`: any reason means that prepared
+    plans were discarded for good.
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
     written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and
@@ -225,9 +226,16 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `store-compaction`: a table is not being compacted.
   - `jobs`: `root-not-bound`, `session-start-incomplete`, `classify-completion-failed`.
   - `recall`: `imported-verdicts-unreadable` (imported cards stay in their chat),
-    `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`.
-  - `reminders`: `status-write-failed`. `deferred-dynamics`: deferred work after a turn did not run.
-    `correction-neo`: a correction's Neo edges or event are missing.
+    `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`,
+    `patterns-not-checked` (the cards of a pattern could not be judged; that recall shows no pattern).
+  - `memory`: `export-incomplete` (an agent export would miss cards that the origin check withholds, and
+    the Core refuses it); `break-glass-incomplete` (the same for a list read by break-glass, which says
+    that it is truncated).
+  - `reminders`: `status-write-failed`; `no-person` (the request proves no person, so no reminder was
+    made; what was said is kept as a card); `not-noted-as-shown` (a reminder that was shown can come up
+    again).
+  - `deferred-dynamics`: deferred work after a turn did not run. `correction-neo`: a correction's Neo
+    edges or event are missing.
   - `engine` or `dependency` with `panic`: a part of the process panicked, in the engine's own code or
     in a library. The panic's text and location are not written.
 

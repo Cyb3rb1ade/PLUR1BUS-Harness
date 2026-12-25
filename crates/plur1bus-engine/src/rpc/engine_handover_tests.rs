@@ -38,7 +38,7 @@ fn say(root: &Path, engine: &ProcessEngine, chat: Chat, run: &str, text: &str) -
     assert_eq!(done["stored"], 1, "{done}");
     id_of(root, text)
 }
-fn id_of(root: &Path, text: &str) -> String {
+pub(super) fn id_of(root: &Path, text: &str) -> String {
     let mut found = rows(root, "agent")
         .into_iter()
         .filter(|row| row.text == text && row.status == "active");
@@ -56,6 +56,16 @@ pub(super) fn share(
     let more = json!({"id":id,"target":target,"opts":{"allowSensitive":true}});
     let shared = call(engine, "engine.memory.share", &asks(root, chat, &more)).unwrap();
     shared["sharedId"].as_str().unwrap().to_owned()
+}
+/// The one table of cards shared with a person. Files lie beside it, in no certain order.
+pub(super) fn user_pool(root: &Path) -> PathBuf {
+    let pools = fs::read_dir(root.join("db/.plur1bus-shared/users")).unwrap();
+    let mut pools = pools
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("memories.lance").is_dir())
+        .collect::<Vec<_>>();
+    assert_eq!(pools.len(), 1, "{pools:?}");
+    pools.remove(0)
 }
 /// `sessionKey`, `origin`, `sensitivity`, `sensitivitySource` of a row wherever it lies. Every column
 /// is there and none of them NULL.
@@ -181,7 +191,7 @@ const NOTED: [Chat; 2] = [
     },
 ];
 
-fn files_under(path: &Path, found: &mut Vec<PathBuf>) {
+pub(super) fn files_under(path: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(path).into_iter().flatten() {
         let path = entry.unwrap().path();
         if path.is_dir() {
@@ -290,8 +300,8 @@ fn the_chat_a_shared_copy_notes_is_in_nothing_anybody_sees() {
             ] {
                 assert!(worked.contains(method), "{mode}: {method} {said:#?}");
             }
-            // Correcting and forgetting a copy archives it.
-            let owner = &readers[1];
+            // Correcting and forgetting a copy archives it. In `active` that takes the chat of the card.
+            let owner = &readers[0];
             for (method, more) in [
                 (
                     "engine.memory.correct",

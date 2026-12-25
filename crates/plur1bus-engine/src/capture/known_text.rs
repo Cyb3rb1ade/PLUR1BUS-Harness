@@ -80,11 +80,6 @@ impl<'a> KnownText<'a> {
             .as_ref()
     }
 
-    /// Whether the origin check is applied to what this request reads.
-    pub(crate) fn is_checked(&self) -> bool {
-        self.check().is_some()
-    }
-
     /// Whether `card`, which says the same, counts for this request.
     pub(crate) fn counts(&self, store: &Store, card: &MemoryRow, session_key: &str) -> bool {
         !elsewhere(&RowOrigin::new(session_key, &card.origin), &self.chat)
@@ -119,7 +114,7 @@ impl<'a> KnownText<'a> {
         let ids = same
             .filter_map(|card| card["id"].as_str())
             .collect::<Vec<_>>();
-        if !self.is_checked() {
+        if self.check().is_none() {
             return Ok(!ids.is_empty());
         }
         for ids in ids.chunks(CARDS) {

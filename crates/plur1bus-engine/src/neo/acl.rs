@@ -89,23 +89,15 @@ fn collect(
     }
     Ok(result)
 }
-pub(super) fn bindings(record: &Json, ctx: &RequestContext) -> Result<Visibility, StoreError> {
+/// The agent and the person of a record, both empty where it names none.
+pub(super) fn owner(record: &Json) -> Result<(String, String), StoreError> {
     let visibility = nested(record, "visibility")?;
     let origin = nested(record, "origin")?;
     let acl = nested(record, "aclBindings")?;
-    let scopes = collect(&[Some(record), visibility, origin, acl], &["scope"], |v| {
-        normalize_scope(v).map(str::to_owned)
-    })?;
     let nodes = [Some(record), visibility, origin, acl];
     let agent = collect(&nodes, &["agentId"], |v| {
         safe_agent_id(v).map_err(|_| invalid())
     })?
-    .unwrap_or_default();
-    let workspace = collect(
-        &nodes,
-        &["workspaceIdentity", "workspaceKey", "workspaceId"],
-        |v| canonical_stored_workspace(v, ctx.aliases()).map_err(|_| invalid()),
-    )?
     .unwrap_or_default();
     let owner = collect(&nodes, &["ownerUserId"], |v| {
         if is_user_principal(v) {
@@ -119,6 +111,23 @@ pub(super) fn bindings(record: &Json, ctx: &RequestContext) -> Result<Visibility
     if legacy.is_some_and(|legacy| owner.is_empty() || legacy != owner) {
         return Err(invalid());
     }
+    Ok((agent, owner))
+}
+pub(super) fn bindings(record: &Json, ctx: &RequestContext) -> Result<Visibility, StoreError> {
+    let (agent, owner) = owner(record)?;
+    let visibility = nested(record, "visibility")?;
+    let origin = nested(record, "origin")?;
+    let acl = nested(record, "aclBindings")?;
+    let nodes = [Some(record), visibility, origin, acl];
+    let scopes = collect(&nodes, &["scope"], |v| {
+        normalize_scope(v).map(str::to_owned)
+    })?;
+    let workspace = collect(
+        &nodes,
+        &["workspaceIdentity", "workspaceKey", "workspaceId"],
+        |v| canonical_stored_workspace(v, ctx.aliases()).map_err(|_| invalid()),
+    )?
+    .unwrap_or_default();
     let scope = scopes.unwrap_or_else(|| "agent_private".into());
     Ok(Visibility {
         scope,

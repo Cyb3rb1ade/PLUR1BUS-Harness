@@ -221,6 +221,15 @@ impl OperationContext {
             Ok(())
         }
     }
+    /// The mutation gate if it is free now, for a write that can as well be left out.
+    pub(crate) fn try_mutation(&self) -> Option<MutationGuard<'_>> {
+        let mut state = self.lock();
+        if state.closed || state.held {
+            return None;
+        }
+        state.held = true;
+        Some(MutationGuard(self))
+    }
     /// Take the engine-wide mutation gate, waiting at most the gate wait ([`MUTATION_WAIT`]).
     /// A gate still held then answers `engine-busy`, and so does a caller beyond
     /// [`MAX_MUTATION_WAITERS`] at once; a close during the wait answers like a closed context.

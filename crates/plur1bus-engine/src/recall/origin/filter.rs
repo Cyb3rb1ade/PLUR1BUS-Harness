@@ -37,6 +37,7 @@
 use super::sensitivity::{self, Card, ImportedVerdicts, Origins, SensitivityColumns};
 use super::{relation, ChatKind, Relation, RequestChat, RowOrigin};
 use crate::{
+    capture::row_defaults::schema_defaults,
     context::RequestContext,
     contract::{MemoryRow, StoreError},
     recall::{acl, lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask},
@@ -80,6 +81,8 @@ pub(crate) enum Surface {
     Warm,
     List,
     Show,
+    /// Forget, correct, share and the proposals (RS2-7f). Asked in `active` only.
+    Change,
 }
 
 impl Surface {
@@ -89,6 +92,7 @@ impl Surface {
             Self::Warm => "warm",
             Self::List => "list",
             Self::Show => "show",
+            Self::Change => "change",
         }
     }
 }
@@ -376,6 +380,20 @@ impl OriginFilter {
     /// Whether the check is applied to this surface, not only counted.
     pub(crate) fn is_active(&self) -> bool {
         self.mode == Mode::Active
+    }
+
+    pub(crate) fn surface(&self) -> Surface {
+        self.surface
+    }
+
+    /// Whether a card was held back from this request so far.
+    pub(crate) fn withholds(&self) -> bool {
+        self.known().values().any(|verdict| !verdict.keeps())
+    }
+
+    /// Whether a text was certainly said in the asking chat, by the rule the cards follow.
+    pub(crate) fn same_chat(&self, row: &RowOrigin) -> bool {
+        relation(row, &self.request, None) == Relation::SameChat
     }
 
     /// Read the imported verdicts now, where the check is applied. They are read when a card needs them,
@@ -733,6 +751,63 @@ impl OriginFilter {
         Ok(self.judge(store, &[row])?.iter().all(|v| v.keeps()))
     }
 
+    /// Ask the tables about an id without a card as about a card that is held back, so that the time an
+    /// answer takes does not tell the two apart. The answer itself does not depend on it.
+    pub(crate) fn ask_in_vain(&self, store: &Store, id: &str) {
+        let mut nothing = schema_defaults(Vec::new());
+        nothing.id = id.to_owned();
+        let _ = self.judge(store, &[&nothing]);
+    }
+
+    /// Whether a text made from these cards may be read here: only if every one of them may
+    /// (RS2-7e). A card that no table of the request has, or that the ACL refuses, says nothing about
+    /// its chat, so it counts as withheld, and so does a text that names no card.
+    pub(crate) fn keeps_all(
+        &self,
+        ids: &[&str],
+        context: &RequestContext,
+    ) -> Result<bool, StoreError> {
+        if !self.is_active() {
+            return Ok(true);
+        }
+        let tables = match self.sources.get() {
+            Some(Some(tables)) => tables.as_slice(),
+            Some(None) => return Err(StoreError::Unavailable),
+            None => &[],
+        };
+        let Some(first) = tables.first() else {
+            return Ok(false);
+        };
+        if !self.applies_to(first)? {
+            return Ok(true);
+        }
+        // What this request judged already needs no second look: a verdict is the strictest over all its
+        // tables, and only a card the ACL let through has one.
+        let mut found = HashSet::new();
+        for ((_, id, _), verdict) in self.known().iter() {
+            if ids.contains(&id.as_str()) {
+                if !verdict.keeps() {
+                    return Ok(false);
+                }
+                found.insert(id.clone());
+            }
+        }
+        let open = ids.iter().filter(|id| !found.contains(**id));
+        let open = open.copied().collect::<Vec<_>>();
+        for table in tables {
+            let rows = table.get_many(&open)?;
+            let rows = rows
+                .values()
+                .filter(|row| acl::allowed(row, context).is_ok())
+                .collect::<Vec<_>>();
+            if self.judge(table, &rows)?.iter().any(|v| !v.keeps()) {
+                return Ok(false);
+            }
+            found.extend(rows.into_iter().map(|row| row.id.clone()));
+        }
+        Ok(!ids.is_empty() && ids.iter().all(|id| found.contains(*id)))
+    }
+
     fn decide(&self, row: &MemoryRow, columns: &Value, enforced: bool) -> Verdict {
         // The owner's direct chat needs a proof nobody can give yet (RS2-5).
         let relation = relation(&RowOrigin::from_json_row(columns), &self.request, None);
@@ -913,6 +988,11 @@ impl OriginFilter {
         #[cfg(test)]
         reports::push(line);
     }
+}
+
+/// Whether recall applies the check with this configuration, for a source that holds no cards.
+pub(crate) fn recall_is_active(config: &Value) -> bool {
+    Mode::resolve(&config["recall"]["contextWeighting"], Surface::Recall) == Mode::Active
 }
 
 /// Whether a `{entry, score}` wrapper holds a card of another chat to which the check is applied.

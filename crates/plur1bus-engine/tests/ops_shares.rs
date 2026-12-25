@@ -891,7 +891,7 @@ fn proposal_oracles_preserve_pool_acl_staleness_events_and_durable_resolution() 
                 .unwrap(),
             );
         }
-        let records = std::fs::read_dir(root.path().join("_proposals/agent"))
+        let mut records = std::fs::read_dir(root.path().join("_proposals/agent"))
             .map(|entries| {
                 entries
                     .map(|entry| {
@@ -914,8 +914,15 @@ fn proposal_oracles_preserve_pool_acl_staleness_events_and_durable_resolution() 
                 ids.insert(row.id, "new-shared".into());
             }
         }
-        for record in &records {
+        for record in &mut records {
             ids.insert(record["id"].as_str().unwrap().to_owned(), "proposal".into());
+            // The declared additions (RS2-7f): the chat the proposal was made in. Node has neither.
+            for (name, value) in exception["chat"].as_object().unwrap() {
+                assert_eq!(
+                    record.as_object_mut().unwrap().remove(name).as_ref(),
+                    Some(value)
+                );
+            }
         }
         let mut actual = json!({"results":results,"records":records,"lists":lists,"events":host.events.lock().unwrap().clone()});
         let mut expected = json!({"results":case["results"],"records":case["records"],"lists":case["lists"],"events":case["events"]});

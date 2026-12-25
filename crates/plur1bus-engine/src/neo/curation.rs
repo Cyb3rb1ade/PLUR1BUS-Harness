@@ -1,5 +1,8 @@
 //! Pure human curation selection. Callers own store acquisition and durable C4 mutation.
-use super::merged_order::{field, string, truthy};
+use super::{
+    merged::RecordKind,
+    merged_order::{field, string, truthy},
+};
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, MemoryOpError, MemoryOpErrorCode, StoreError},
@@ -66,14 +69,25 @@ pub fn queue(
     ctx: &RequestContext,
     cancel: &Cancel,
 ) -> Result<Vec<Json>, EngineError> {
+    queue_of(candidates, behavior, &|_, _| false, ctx, cancel)
+}
+/// [`queue`] without the rows whose latest revision is `hidden`.
+pub(super) fn queue_of(
+    candidates: &[Json],
+    behavior: &[Json],
+    hidden: &dyn Fn(RecordKind, &Json) -> bool,
+    ctx: &RequestContext,
+    cancel: &Cancel,
+) -> Result<Vec<Json>, EngineError> {
     human(ctx, cancel)?;
     if candidates.len() > 10_000 || behavior.len() > 10_000 {
         return Err(StoreError::InvalidInput.into());
     }
     let mut positions: HashMap<JsString, usize> = HashMap::new();
-    let mut latest: Vec<(&Json, f64)> = Vec::new();
+    let mut latest: Vec<(&Json, f64, RecordKind)> = Vec::new();
     let mut bytes = 0;
-    for row in candidates.iter().chain(behavior) {
+    let rows = candidates.iter().map(|row| (row, RecordKind::Candidates));
+    for (row, kind) in rows.chain(behavior.iter().map(|row| (row, RecordKind::Behavior))) {
         crate::capture::interference::bounded(row, cancel, &mut (0, 0))?;
         let size = write_json(row).len();
         bytes += size;
@@ -89,15 +103,15 @@ pub fn queue(
         let time = timestamp(row)?;
         if let Some(&index) = positions.get(id) {
             if time >= latest[index].1 {
-                latest[index] = (row, time);
+                latest[index] = (row, time, kind);
             }
         } else {
             positions.insert(id.clone(), latest.len());
-            latest.push((row, time));
+            latest.push((row, time, kind));
         }
     }
     let mut result = Vec::new();
-    for (row, _) in latest {
+    for (row, _, kind) in latest {
         cancel.check()?;
         if !field(row, "hardDeleted").is_some_and(truthy)
             && !is_text(field(row, "epistemicStatus"), "invalidated")
@@ -105,6 +119,7 @@ pub fn queue(
             && ["candidate", "conflict", "stale"]
                 .iter()
                 .any(|v| is_text(field(row, "status"), v))
+            && !hidden(kind, row)
         {
             result.push(row.clone());
         }
@@ -120,12 +135,23 @@ pub fn list(
     limit: Option<f64>,
     cancel: &Cancel,
 ) -> Result<Json, EngineError> {
+    list_of(candidates, behavior, &|_, _| false, ctx, limit, cancel)
+}
+/// [`list`] over [`queue_of`].
+pub(super) fn list_of(
+    candidates: &[Json],
+    behavior: &[Json],
+    hidden: &dyn Fn(RecordKind, &Json) -> bool,
+    ctx: &RequestContext,
+    limit: Option<f64>,
+    cancel: &Cancel,
+) -> Result<Json, EngineError> {
     human(ctx, cancel)?;
     let limit = limit.unwrap_or(100.);
     if !limit.is_finite() || limit.fract() != 0. || !(1. ..=100.).contains(&limit) {
         return Err(MemoryOpError::new(MemoryOpErrorCode::InvalidInput).into());
     }
-    let rows = queue(candidates, behavior, ctx, cancel)?;
+    let rows = queue_of(candidates, behavior, hidden, ctx, cancel)?;
     let items = rows
         .iter()
         .take(limit as usize)

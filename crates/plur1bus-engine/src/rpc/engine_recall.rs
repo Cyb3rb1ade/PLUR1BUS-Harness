@@ -18,6 +18,7 @@ use crate::{
         Cancel, EngineError, HostServices, MemoryRow, Message, RecallOptions,
         RecallOptionsReranker, RecallQuery, RecallResult, StoreError,
     },
+    jobs::reminder_dispatch,
     recall::namespaces::NamespaceStores,
     recall::{
         acl::{AclSubject, DenialSink},
@@ -601,7 +602,8 @@ fn retrieve(
         return empty(control, Value::Null).map(Served::Announced);
     }
     let pools;
-    // RS2-3: one check for the block, the reminders, the private knowledge and the comparison.
+    // RS2-3: one check for the block, the private knowledge and the comparison. A person's own reminders
+    // are not asked about.
     let origin = OriginFilter::new(context, Surface::Recall, raw, base);
     let (routes, reminders, diagnostic): (&dyn StoreRoutes, _, _) = match access {
         RecallAccess::Foreground {
@@ -710,21 +712,15 @@ fn retrieve(
     render.has_workspace = workspace.is_some();
     render.additions.persona =
         crate::jobs::persona_evolve::persona(base, workspace, context, raw, &control.cancel);
+    let mut reminded = reminder_dispatch::Reminders::default();
     if let Some(reminders) = &reminders {
-        match crate::jobs::reminder_dispatch::recall_rows(
-            reminders,
-            context,
-            &tombstones,
-            now,
-            &control.cancel,
-            Some(&origin),
-        ) {
-            Ok((due, pending)) => {
-                render.due_reminders = due;
-                render.pending_reminders = pending;
-            }
+        let cancel = &control.cancel;
+        match reminder_dispatch::recall_rows(reminders, context, &tombstones, now, cancel) {
+            Ok(found) => reminded = found,
             Err(_) => log::debug!("recall: scoped reminders unavailable"),
         }
+        render.due_reminders = std::mem::take(&mut reminded.due);
+        render.pending_reminders = std::mem::take(&mut reminded.pending);
     }
     render.temporal_enabled = raw["temporalContext"]["enabled"] != false;
     render.trace_enabled = trace;
@@ -765,6 +761,12 @@ fn retrieve(
             runtime::run(runtime_request)?
         }
     };
+    // The renderer names what it put into the block, and nothing after a stop.
+    let effects = &outcome.rendered.effects;
+    let shown = [effects.reminder_ids.as_slice(), &effects.pending_keys].concat();
+    if !shown.is_empty() && caller.check().is_ok() {
+        reminded.note_shown(&shown, &engine.operations, now);
+    }
     // The pin's RecallResult never carries the internal decision trace.
     outcome.trace = None;
     note_drain_wait(&mut outcome.timing, drain_wait);

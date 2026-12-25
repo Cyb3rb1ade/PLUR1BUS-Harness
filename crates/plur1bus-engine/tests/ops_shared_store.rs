@@ -141,13 +141,25 @@ fn rust_shared_writes_keep_node_schema_and_fence_original_tombstones() {
     );
     let registry = TombstoneRegistry::new(&base, "agent").unwrap();
     let tombstone = json!({"schemaVersion":1,"memoryId":sharing.source_memory_id,"canonicalOriginId":sharing.source_memory_id,"agentId":"agent","storedBy":"agent","scope":"agent-private","status":"committed","contentFingerprint":content_fingerprint("changed original text")});
-    registry
-        .append(&parse_json(&tombstone.to_string()).unwrap())
-        .unwrap();
-    assert!(matches!(
-        store.upsert_shared(&[(row.clone(), sharing.clone())], &base),
-        Err(StoreError::TombstoneBlocked)
-    ));
+    // The original is a card that was made of a dream, and goes with that (A4).
+    let mut dream = tombstone.clone();
+    for key in ["memoryId", "canonicalOriginId"] {
+        dream[key] = json!("00000000-0000-4000-8000-00000000000a");
+    }
+    dream["refs"] = json!({"neo":{"dreams":[sharing.source_memory_id]}});
+    for tombstone in [dream, tombstone] {
+        registry
+            .append(&parse_json(&tombstone.to_string()).unwrap())
+            .unwrap();
+        assert!(matches!(
+            store.upsert_shared(&[(row.clone(), sharing.clone())], &base),
+            Err(StoreError::TombstoneBlocked)
+        ));
+        std::fs::remove_file(registry.path()).unwrap();
+        store
+            .upsert_shared(&[(row.clone(), sharing.clone())], &base)
+            .unwrap();
+    }
     // A registry that cannot be read is an error, not a deletion.
     std::fs::write(registry.path(), "{}\n").unwrap();
     assert!(matches!(

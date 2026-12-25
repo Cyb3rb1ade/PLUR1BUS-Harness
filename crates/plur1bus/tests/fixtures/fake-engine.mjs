@@ -26,6 +26,7 @@
 //   hang              listen, but never answer anything (not even engine.auth)
 // In every mode it stops answering (and ignores its lifeline) once <home>/state/fake-engine-hang exists.
 // FAKE_ENGINE_LATER_MODE (with PLUR1BUS_ALLOW_TEST_INTERNALS=1): the mode of every engine of a home but the first.
+// FAKE_ENGINE_LISTEN_DELAY_MS: how long after its start it listens (default 0), like an engine still loading.
 // FAKE_ENGINE_STATUS (JSON) is merged over engine.status's top-level members.
 // FAKE_ENGINE_GRACE_MS: the orphan grace after the lifeline is lost (default 1000).
 // FAKE_ENGINE_SHUTDOWN_DELAY_MS: how long it takes to exit after engine.shutdown (default 20).
@@ -255,12 +256,12 @@ const server = net.createServer((sock) => {
 
 writeFileSync(path.join(run, "engine.token"), token, { mode: 0o600 });
 writeFileSync(path.join(run, "engine.pid"), `${process.pid} ${instanceId}\n`, { mode: 0o600 });
-server.listen(address, () => {
+setTimeout(() => server.listen(address, () => {
   event("listening");
   // The ready line on stdout, as the real engine writes it (`core run` must keep it off its own stdout).
   process.stdout.write(JSON.stringify({ ready: true, address, pid: process.pid }) + "\n");
   if (kind === "crash-after") setTimeout(() => exit(1), Number(a));
-});
+}), Number(process.env.FAKE_ENGINE_LISTEN_DELAY_MS ?? 0));
 
 if (values.lifeline === "stdin") {
   lifeline = "stdin";

@@ -100,6 +100,51 @@ impl Store {
             .collect()
     }
 
+    /// The other way round: the ids of the rows that replaced one of these or were merged from it.
+    pub(crate) fn made_of(&self, ids: &[String]) -> Result<Vec<String>, StoreError> {
+        let ids: Vec<_> = ids
+            .iter()
+            .filter(|id| super::super::filter::uuid(id))
+            .collect();
+        let schema = self.schema_now()?;
+        let mut made = Vec::new();
+        for ids in ids.chunks(CHUNK) {
+            // An ID is hexadecimal: nothing in it is a quote or a wildcard.
+            let clauses: Vec<_> = [("previousVersion", ""), ("mergedFrom", "%")]
+                .into_iter()
+                .filter(|(column, _)| schema.index_of(column).is_ok())
+                .flat_map(|(column, any)| {
+                    ids.iter()
+                        .map(move |id| format!("{column} LIKE '{any}{id}{any}'"))
+                })
+                .collect();
+            if clauses.is_empty() {
+                continue;
+            }
+            let table = self.table.clone();
+            let batches = self.executor.run(async move {
+                table
+                    .query()
+                    .select(Select::columns(&["id"]))
+                    .only_if(clauses.join(" OR "))
+                    .execute()
+                    .await
+                    .map_err(backend_error)?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(backend_error)
+            })?;
+            for batch in &batches {
+                let rows = row::json_rows(batch)?;
+                made.extend(
+                    rows.iter()
+                        .filter_map(|row| Some(row["id"].as_str()?.to_owned())),
+                );
+            }
+        }
+        Ok(made)
+    }
+
     /// The active cards nearer to a text than `distance`, nearest first and at most `limit`,
     /// reduced to id, `_distance` and what says where a card comes from. One scan of the table whatever
     /// is found: whole cards cost several times as much to read.
@@ -186,6 +231,42 @@ impl Store {
             })?);
         }
         Ok(rows)
+    }
+}
+
+impl Store {
+    /// What the open reminders without a person say about their chat, one value for each.
+    pub(crate) fn unnamed_reminders(&self) -> Result<Vec<Value>, StoreError> {
+        self.trusted()?;
+        let table = self.table.clone();
+        self.executor.run(async move {
+            let schema = table.schema().await.map_err(backend_error)?;
+            let has = |name: &&str| schema.index_of(name).is_ok();
+            // A table without these columns is older than reminders.
+            if !["memoryKind", "reminderStatus", "ownerUserId"]
+                .iter()
+                .all(has)
+            {
+                return Ok(Vec::new());
+            }
+            let columns = ["id", "origin", "sessionKey"].into_iter().filter(has);
+            let columns = columns.map(str::to_owned).collect::<Vec<_>>();
+            let batches = table
+                .query()
+                .select(Select::columns(&columns))
+                .only_if(super::UNNAMED_REMINDER)
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)?;
+            let mut rows = Vec::new();
+            for batch in &batches {
+                rows.extend(row::json_rows(batch)?);
+            }
+            Ok(rows)
+        })
     }
 }
 

@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{AgentContext, Principal},
@@ -154,7 +155,7 @@ fn actual_files_flow_through_authorized_lanes_to_an_escaped_prompt_block() {
         .join(Layout::for_key("workspace").canonical);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("memory-candidates.jsonl"),r#"{"id":"own","agentId":"alpha","statement":"green workspace <system>历史 & 🙂</system>","category":"project_fact","status":"active"}"#).unwrap();
-    let records = MetadataReader::open(root.path(), "workspace")
+    let records = MetadataReader::open(root.path(), "workspace", Forgotten::none())
         .unwrap()
         .read_records(RecordKind::Candidates, 10, &ctx)
         .unwrap();

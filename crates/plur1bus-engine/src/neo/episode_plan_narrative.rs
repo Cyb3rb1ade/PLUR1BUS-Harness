@@ -2,6 +2,8 @@
 use super::*;
 use crate::neo::{episodes, narrative, participant_names::ParticipantNames};
 
+/// `false` when a message was forgotten since its episode was built: then it does not go to the
+/// provider any more.
 pub(super) fn enrich(
     input: &Build<'_>,
     episodes: &mut [Json],
@@ -9,9 +11,9 @@ pub(super) fn enrich(
     rows: &HashMap<JsString, Json>,
     names: &ParticipantNames,
     cancel: &Cancel,
-) -> Result<(), EngineError> {
+) -> Result<bool, EngineError> {
     let Some(port) = input.narrative else {
-        return Ok(());
+        return Ok(true);
     };
     // The checks around each provider call ask the binding and the policy again.
     let _afresh = crate::neo::capture_journal::DecideAfresh::begin();
@@ -42,7 +44,8 @@ pub(super) fn enrich(
             }
             group.push(turn);
         }
-        let check = || -> Result<(), EngineError> {
+        // Whether every message is still the owner's, unchanged and not forgotten.
+        let check = || -> Result<bool, EngineError> {
             (input.check)()?;
             let current = sources(input.dir, cancel)?;
             for id in &ids {
@@ -51,9 +54,14 @@ pub(super) fn enrich(
                 }
             }
             (input.check)()?;
-            Ok(())
+            let forgotten = (input.forgotten)()?;
+            Ok(!ids
+                .iter()
+                .any(|id| is_forgotten(&forgotten, current.get(id))))
         };
-        check()?;
+        if !check()? {
+            return Ok(false);
+        }
         let enriched = narrative::enrich(
             episode,
             &group,
@@ -61,6 +69,7 @@ pub(super) fn enrich(
             Some(port),
             cancel,
         )?;
+        // Whether one was forgotten meanwhile is asked for the whole plan at its end.
         check()?;
         *episode = enriched;
         let now = episodes::time(&Json::String(input.now.clone()))?;
@@ -71,5 +80,5 @@ pub(super) fn enrich(
             crate::capture::dynamics::json_number(vividness),
         )?;
     }
-    Ok(())
+    Ok(true)
 }

@@ -60,9 +60,30 @@ fn value_or(value: &TolerantJsonValue, key: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
-/// Whether `agent` can name a registry.
-pub(crate) fn is_registry_owner(agent: &str) -> bool {
-    safe_agent(agent)
+/// The agents with a registry beside this store base.
+pub(crate) fn registry_owners(base: &Path) -> Result<Vec<String>, StoreError> {
+    let directory = base.parent().unwrap_or(Path::new(".")).join("_tombstones");
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(StoreError::Unavailable),
+    };
+    let mut owners = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|_| StoreError::Unavailable)?.path();
+        // Lock files and names that no writer can produce are not registries.
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        {
+            if let Some(owner) = path.file_stem().and_then(|stem| stem.to_str()) {
+                if safe_agent(owner) {
+                    owners.push(owner.to_owned());
+                }
+            }
+        }
+    }
+    Ok(owners)
 }
 
 fn safe_agent(agent: &str) -> bool {
@@ -443,6 +464,14 @@ impl TombstoneRegistry {
     /// Append Node's compact JSON plus newline, repairing a preceding torn tail first.
     /// The registry inode stays in place, preserving any cooperating O_APPEND descriptor.
     pub fn append(&self, tombstone: &TolerantJsonValue) -> Result<PathBuf, StoreError> {
+        self.append_all(std::slice::from_ref(tombstone))
+    }
+
+    /// [`Self::append`] for several rows, written at once.
+    pub(crate) fn append_all(
+        &self,
+        tombstones: &[TolerantJsonValue],
+    ) -> Result<PathBuf, StoreError> {
         if let Some(parent) = self.file.parent() {
             secure_dir(parent)?;
         }
@@ -454,9 +483,11 @@ impl TombstoneRegistry {
             .create(true)
             .open(&self.file)
             .map_err(io_error)?;
-        output
-            .write_all(format!("{}\n", write_json(tombstone)).as_bytes())
-            .map_err(io_error)?;
+        let lines: String = tombstones
+            .iter()
+            .map(|tombstone| format!("{}\n", write_json(tombstone)))
+            .collect();
+        output.write_all(lines.as_bytes()).map_err(io_error)?;
         Ok(self.file.clone())
     }
 
@@ -481,6 +512,19 @@ impl TombstoneRegistry {
         }))
     }
 
+    /// Whether a reader may not see this card: it is forgotten, or it told of what is. The
+    /// deletion of a card itself is [`Self::find_by_origin`]. Never repairs the registry.
+    pub(crate) fn hides(&self, id: &str) -> Result<bool, StoreError> {
+        let rows = self.valid_rows(false)?;
+        Ok(rows.iter().any(|row| {
+            string(row, "status").as_deref() == Some("committed")
+                && (string(row, "canonicalOriginId").as_deref() == Some(id)
+                    || string(row, "memoryId").as_deref() == Some(id))
+        }) || blocking(&rows)
+            .iter()
+            .any(|(_, row)| dreams(row).any(|dream| dream == id)))
+    }
+
     /// Read-only outbound eligibility check: a warm call never repairs the registry.
     /// An interrupted deletion may still be physically present until S5 can reconcile it.
     pub(crate) fn blocks_warm_read(&self, origin: &str) -> Result<bool, StoreError> {
@@ -497,30 +541,27 @@ impl TombstoneRegistry {
         if rows.corrupt_lines != 0 {
             return Err(StoreError::Corrupt);
         }
-        let mut seen = std::collections::HashSet::new();
         let mut blocked = std::collections::HashSet::new();
-        for row in rows.tombstones.iter().rev() {
-            let memory = string(row, "memoryId").unwrap_or_default();
-            let status = string(row, "status");
-            let attempt = property(row, "tombstoneId")
-                .filter(|v| !matches!(v, TolerantJsonValue::Null))
-                .map(write_json)
-                .unwrap_or_else(|| {
-                    format!("{memory}:{}", string(row, "deletedAt").unwrap_or_default())
-                });
-            let latest = seen.insert(attempt);
-            let committed = status.as_deref() == Some("committed");
-            if committed || (latest && status.as_deref() == Some("attempted")) {
-                if let Some(canonical) = string(row, "canonicalOriginId").filter(|c| !c.is_empty())
-                {
-                    blocked.insert(canonical);
-                }
-                if !memory.is_empty() {
-                    blocked.insert(memory);
-                }
-            }
+        for (_, row) in blocking(&rows.tombstones) {
+            blocked.extend(
+                ["canonicalOriginId", "memoryId"]
+                    .iter()
+                    .filter_map(|key| string(row, key))
+                    .filter(|id| !id.is_empty()),
+            );
+            blocked.extend(dreams(row));
         }
         Ok(blocked)
+    }
+
+    /// When the file was last written and how long it is; `None` without a file.
+    pub(crate) fn stamp(&self) -> Result<Option<(SystemTime, u64)>, StoreError> {
+        assert_trusted_path(&self.file)?;
+        match fs::metadata(&self.file) {
+            Ok(file) => Ok(Some((file.modified().map_err(io_error)?, file.len()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io_error(error)),
+        }
     }
 
     /// The latest committed exact fingerprint match.
@@ -568,6 +609,43 @@ impl TombstoneRegistry {
                 && tombstone_blocks_capture(row, context)
         }))
     }
+}
+
+/// The cards that go with a deletion: the dreams that told of what is forgotten, and what was
+/// made of these (`neo/forgotten_dreams.rs`).
+fn dreams(row: &TolerantJsonValue) -> impl Iterator<Item = String> + '_ {
+    let neo = property(row, "refs").and_then(|refs| property(refs, "neo"));
+    let dreams = match neo.and_then(|neo| property(neo, "dreams")) {
+        Some(TolerantJsonValue::Array(dreams)) => dreams.as_slice(),
+        _ => &[],
+    };
+    dreams.iter().filter_map(|id| match id {
+        TolerantJsonValue::String(id) => Some(id.to_utf8_lossy()),
+        _ => None,
+    })
+}
+
+/// The records that take something away from readers, latest first, each with the deletion it
+/// belongs to: a committed deletion, or an attempt whose latest record is still `attempted`.
+pub(crate) fn blocking(rows: &[TolerantJsonValue]) -> Vec<(String, &TolerantJsonValue)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut blocking = Vec::new();
+    for row in rows.iter().rev() {
+        let attempt = property(row, "tombstoneId")
+            .filter(|v| !matches!(v, TolerantJsonValue::Null))
+            .map(write_json)
+            .unwrap_or_else(|| {
+                let part = |key| string(row, key).unwrap_or_default();
+                format!("{}:{}", part("memoryId"), part("deletedAt"))
+            });
+        let latest = seen.insert(attempt.clone());
+        match string(row, "status").as_deref() {
+            Some("committed") => blocking.push((attempt, row)),
+            Some("attempted") if latest => blocking.push((attempt, row)),
+            _ => {}
+        }
+    }
+    blocking
 }
 
 /// The error of a registry that cannot be consulted. Only a deletion on record answers

@@ -165,8 +165,35 @@ fn no_log_line_names_the_chat_a_shared_copy_notes() {
                 for copy in &copies {
                     assert_eq!(ask(copy), missing);
                 }
+                // The same for a change of its owner from another chat (RS2-7f).
+                let reader = principal(root, "agent", "owner", &elsewhere);
+                let ask = |change: &str, id: &str| {
+                    let logged = || LOG.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    let before = logged().len();
+                    let options = from_value(json!({})).unwrap();
+                    let target = from_value(json!("user")).unwrap();
+                    let refused = match change {
+                        "forget" => memory.forget(id, &reader, &agent).map(|_| ()),
+                        "correct" => memory.correct(id, TEXT, &reader, &agent).map(|_| ()),
+                        _ => memory
+                            .share(id, target, options, &reader, &agent)
+                            .map(|_| ()),
+                    };
+                    let lines = logged()[before..].to_vec();
+                    let engine = |line: &String| line.starts_with("plur1bus_engine");
+                    let lines = lines.into_iter().filter(engine).collect::<Vec<_>>();
+                    (format!("{:?}", refused.unwrap_err()), lines)
+                };
+                for change in ["forget", "correct", "share"] {
+                    let missing = ask(change, "00000000-0000-4000-8000-000000000009");
+                    for id in copies.iter().map(String::as_str).chain([card]) {
+                        assert_eq!(ask(change, id), missing, "{change}");
+                    }
+                }
             }
-            let owner = principal(root, "agent", "owner", &elsewhere);
+            // In `active` a card is changed in its own chat.
+            let place = if mode == "active" { &chat } else { &elsewhere };
+            let owner = principal(root, "agent", "owner", place);
             memory
                 .correct(&copies[0], "It is gone.", &owner, &agent)
                 .unwrap();

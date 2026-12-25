@@ -181,7 +181,7 @@ impl RowOrigin {
     /// Whether both rows were certainly made in one chat, as strict as [`relation`]: a chat that is not
     /// known, contradicted or without its bot account is the same as no other.
     pub(crate) fn same_chat(&self, other: &Self) -> bool {
-        self.certain() && other.certain() && self.chat == other.chat
+        self.certain() && other.certain() && one_chat(&self.chat, &other.chat)
     }
 
     /// Whether it is certain which chat the row was made in.
@@ -190,6 +190,11 @@ impl RowOrigin {
             && !self.contradicts()
             && self.origin != OriginColumn::Unreadable
             && (self.chat.kind() != ChatKind::Direct || self.chat.has_account())
+    }
+
+    /// Whether the row was certainly made in a direct chat, which one person has with the agent.
+    pub(crate) fn certainly_direct(&self) -> bool {
+        self.certain() && self.chat.kind() == ChatKind::Direct
     }
 
     /// Whether the two columns disagree on direct versus group. The plugin's backfill allows `dm` with
@@ -203,14 +208,22 @@ impl RowOrigin {
     }
 }
 
-/// Whether a card was certainly made in another chat than the one that asks. This is the one place that
-/// says when two chats are different for storing a text (RS2-7d); an unknown chat never is.
+/// Whether two known chats are one. Every rule asks here: what a chat reads and changes ([`relation`]),
+/// which proposals it knows, which texts are stored twice ([`elsewhere`]) and which cards may become one
+/// ([`RowOrigin::same_chat`]).
 ///
 /// Open with the owner: whether the direct chats of one person, such as the terminal and Telegram, are
-/// one chat. Until that is decided they are two. The answer changes this function and nothing else.
+/// one chat. Until that is decided they are two, also for two agents of the same person. The answer
+/// changes this function. The keys do not name the person, so a yes has to bring the proof of that along.
+fn one_chat(own: &ChatKey, other: &ChatKey) -> bool {
+    own == other
+}
+
+/// Whether a card was certainly made in another chat than the one that asks, for storing a text
+/// (RS2-7d). An unknown chat never is another one. What is one chat, [`one_chat`] decides.
 pub(crate) fn elsewhere(row: &RowOrigin, request: &RequestChat) -> bool {
     let asked = request.chat();
-    row.certain() && asked.is_known() && row.chat != *asked
+    row.certain() && asked.is_known() && !one_chat(&row.chat, asked)
 }
 
 /// What a readable key says on its own (R2).
@@ -219,12 +232,12 @@ fn by_key(own: &ChatKey, asked: &ChatKey) -> Relation {
         // Whose chat it is cannot be told when either side has no account (R-RS2-g).
         if own.same_direct_peer(asked) && !(own.has_account() && asked.has_account()) {
             Relation::Unknown
-        } else if own == asked {
+        } else if one_chat(own, asked) {
             Relation::SameChat
         } else {
             Relation::ForeignDirect
         }
-    } else if own == asked {
+    } else if one_chat(own, asked) {
         Relation::SameChat
     } else if asked.kind() == ChatKind::Direct {
         Relation::GroupInDirect

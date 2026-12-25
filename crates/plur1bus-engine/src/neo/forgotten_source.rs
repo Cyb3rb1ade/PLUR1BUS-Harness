@@ -11,20 +11,23 @@
 //! another role, or with the same beginning and another rest is not taken.
 //!
 //! Nothing here decides who may read a turn, and nothing of the text is written down.
+//!
+//! Tombstones without these references get them later, see [`super::forgotten_later`].
 use super::{
     acl,
-    derived_fields::{slice, text},
+    derived_fields::slice,
+    forgotten_dreams::{made_in, taken, Cause, Dreams},
     journal_io,
     merged::{optional, Layout},
     merged_order::{field, string},
 };
 use crate::{
     capture::pipeline::strip_media_leading,
-    context::RequestContext,
     contract::{Cancel, EngineError, MemoryRow},
     store::{
         directory::TrustedDirectory,
         tombstone::{content_fingerprint, normalize_content_for_fingerprint},
+        Store,
     },
     text::{
         js::{js_trim, JsString},
@@ -33,8 +36,10 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    cell::OnceCell,
     collections::BTreeSet,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -48,14 +53,89 @@ const TIME: Duration = Duration::from_secs(5);
 
 /// The Neo journals below one state root.
 pub(crate) struct ForgottenSources {
-    root: PathBuf,
+    pub(super) root: PathBuf,
 }
 
 #[derive(Default)]
-struct Found {
-    turns: BTreeSet<String>,
-    derived: BTreeSet<String>,
-    by_run: bool,
+pub(super) struct Found {
+    pub(super) turns: BTreeSet<String>,
+    pub(super) derived: BTreeSet<String>,
+    pub(super) by_run: bool,
+    /// The dreams that go with them; `None` if they were not looked for.
+    pub(super) dreams: Option<BTreeSet<String>>,
+}
+impl Found {
+    pub(super) fn how(&self) -> &'static str {
+        if self.turns.is_empty() {
+            "none"
+        } else if self.by_run {
+            "run"
+        } else {
+            "text"
+        }
+    }
+    pub(super) fn refs(&self, how: &str, sources: &Value) -> Value {
+        let turns: Vec<_> = self
+            .turns
+            .iter()
+            .map(|id| json!({"id":id,"extent":"message"}))
+            .collect();
+        let mut refs =
+            json!({"v":1,"match":how,"turns":turns,"derived":self.derived,"sources":sources});
+        if let Some(dreams) = &self.dreams {
+            refs["dreams"] = json!(dreams);
+        }
+        refs
+    }
+}
+
+/// The turn journal of one directory. What is compared of a turn is worked out once, however
+/// many cards are looked for.
+pub(super) struct Turns {
+    pub(super) dir: TrustedDirectory,
+    pub(super) rows: Arc<Vec<Json>>,
+    said: Vec<Said>,
+}
+struct Said {
+    id: String,
+    /// Agent and person; `None` for a row that contradicts itself.
+    of: Option<(String, String)>,
+    role: String,
+    run: String,
+    /// The normalized message without its media marker, and as it is where that differs.
+    texts: OnceCell<Vec<String>>,
+}
+impl Turns {
+    pub(super) fn read(dir: TrustedDirectory, cancel: &Cancel) -> Result<Self, EngineError> {
+        let rows = journal_io::shared_rows(&dir, journal_io::FILES[0], cancel)?;
+        let said = rows
+            .iter()
+            .map(|turn| Said {
+                id: name(turn, "id"),
+                of: acl::owner(turn).ok(),
+                role: name(turn, "role"),
+                run: field(turn, "captureContext")
+                    .map(|context| name(context, "runId"))
+                    .unwrap_or_default(),
+                texts: OnceCell::new(),
+            })
+            .collect();
+        Ok(Self { dir, rows, said })
+    }
+    pub(super) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.said.iter().map(|turn| turn.id.as_str())
+    }
+    fn texts(&self, at: usize) -> &[String] {
+        self.said[at].texts.get_or_init(|| {
+            let content = name(&self.rows[at], "content");
+            let marked = strip_media_leading(&content);
+            let mut texts = vec![normalize_content_for_fingerprint(marked)];
+            if marked != content {
+                texts.push(normalize_content_for_fingerprint(&content));
+            }
+            texts
+        })
+    }
 }
 
 /// How a card quotes its message.
@@ -104,59 +184,49 @@ impl ForgottenSources {
     /// `refs.neo` for a tombstone. `cards` are the forgotten card and the ones it replaced or
     /// was merged from. A journal that cannot be read does not keep anybody from forgetting:
     /// `match` is `open` then, and the search can be made up for from the card, whose text
-    /// stays in its table.
-    pub(crate) fn refs(&self, cards: &[MemoryRow], ctx: &RequestContext) -> Value {
+    /// stays in its table. The same goes for the dreams: without `dreams` they are looked for
+    /// later. `store` is the table of the cards.
+    pub(crate) fn refs(
+        &self,
+        cards: &[MemoryRow],
+        agent: &str,
+        workspace_key: &str,
+        store: &Store,
+    ) -> Value {
         let cancel = Cancel::with_deadline(Instant::now() + TIME);
         // Writers append whole lines or replace a file as a whole; a read that such a
         // replacement hits fails once.
         let found = self
-            .find(cards, ctx, &cancel)
-            .or_else(|_| self.find(cards, ctx, &cancel));
-        let how = match &found {
-            Err(_) => "open",
-            Ok(found) if found.turns.is_empty() => "none",
-            Ok(found) if found.by_run => "run",
-            Ok(_) => "text",
+            .find(cards, agent, workspace_key, &cancel)
+            .or_else(|_| self.find(cards, agent, workspace_key, &cancel));
+        let Ok((mut found, journals)) = found else {
+            return Found::default().refs("open", &sources(cards));
         };
-        let found = found.unwrap_or_default();
-        let turns: Vec<_> = found
-            .turns
-            .iter()
-            .map(|id| json!({"id":id,"extent":"message"}))
-            .collect();
-        let mut sources: Vec<Value> = Vec::new();
-        for card in cards.iter().filter(|card| {
-            !card.source_turn_id.is_empty()
-                && !card.source_message_role.is_empty()
-                && !card.evidence_quote.is_empty()
-        }) {
-            let source = json!({"runId":card.source_turn_id,"role":card.source_message_role,
-                "messageKey":message_key(&card.evidence_quote)});
-            if !sources.contains(&source) {
-                sources.push(source);
-            }
-        }
-        json!({"v":1,"match":how,"turns":turns,"derived":found.derived,"sources":sources})
+        let dreams = || dreams(&journals, &found, cards, agent, store, &cancel);
+        let dreams = dreams().or_else(|_| dreams()).ok();
+        found.dreams = dreams;
+        found.refs(found.how(), &sources(cards))
     }
 
     fn find(
         &self,
         cards: &[MemoryRow],
-        ctx: &RequestContext,
+        agent: &str,
+        workspace_key: &str,
         cancel: &Cancel,
-    ) -> Result<Found, EngineError> {
-        let mut found = Found::default();
+    ) -> Result<(Found, Vec<Turns>), EngineError> {
+        let (mut found, mut journals) = (Found::default(), Vec::new());
         let Some(root) = optional(TrustedDirectory::open(&self.root))? else {
-            return Ok(found);
+            return Ok((found, journals));
         };
         let Some(workspaces) = optional(root.open_child("workspaces"))? else {
-            return Ok(found);
+            return Ok((found, journals));
         };
         let keys: BTreeSet<_> = cards
             .iter()
             .map(|card| {
                 if card.workspace_key.is_empty() {
-                    ctx.workspace_key.as_str()
+                    workspace_key
                 } else {
                     card.workspace_key.as_str()
                 }
@@ -166,21 +236,49 @@ impl ForgottenSources {
             let layout = Layout::for_key(key);
             for name in std::iter::once(layout.canonical).chain(layout.legacy) {
                 if let Some(dir) = optional(workspaces.open_child(&name))? {
-                    search(&dir, cards, ctx, &mut found, cancel)?;
+                    let turns = Turns::read(dir, cancel)?;
+                    search(&turns, cards, agent, &mut found, cancel)?;
+                    journals.push(turns);
                 }
             }
         }
         root.assert_unchanged()?;
-        Ok(found)
+        Ok((found, journals))
     }
 }
 
-/// A row of the card's agent that is the card owner's or nobody's in particular.
-fn of_owner(row: &Json, card: &MemoryRow, ctx: &RequestContext) -> bool {
-    acl::bindings(row, ctx).is_ok_and(|binding| {
-        binding.agent_id == ctx.agent_id.as_str()
-            && (binding.owner_user_id.is_empty() || binding.owner_user_id == card.owner_user_id)
-    })
+/// The dreams that told of these cards or their messages.
+fn dreams(
+    journals: &[Turns],
+    found: &Found,
+    cards: &[MemoryRow],
+    agent: &str,
+    store: &Store,
+    cancel: &Cancel,
+) -> Result<BTreeSet<String>, EngineError> {
+    let turns: Vec<_> = journals.iter().collect();
+    let read = |turns: &&Turns| Dreams::read(turns, cancel);
+    let dreams = turns.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+    let cause = Cause::of_cards(cards, agent, &found.turns, &turns);
+    let dreams: Vec<_> = dreams.iter().collect();
+    Ok(taken(&dreams, &cause, cancel, &made_in(Some(store)))?.cards)
+}
+
+/// How to recognize the messages of these cards when they reach a journal later.
+pub(super) fn sources(cards: &[MemoryRow]) -> Value {
+    let mut sources: Vec<Value> = Vec::new();
+    for card in cards.iter().filter(|card| {
+        !card.source_turn_id.is_empty()
+            && !card.source_message_role.is_empty()
+            && !card.evidence_quote.is_empty()
+    }) {
+        let source = json!({"runId":card.source_turn_id,"role":card.source_message_role,
+            "messageKey":message_key(&card.evidence_quote)});
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+    sources.into()
 }
 
 fn name(row: &Json, key: &str) -> String {
@@ -190,53 +288,75 @@ fn name(row: &Json, key: &str) -> String {
         .to_utf8_lossy()
 }
 
-fn search(
-    dir: &TrustedDirectory,
+/// The normalized text of a card. The Node plugin (from 7.29) begins that of a group card with
+/// who said it where (`Anna in „Garden“: `), which is not in the message.
+fn texts(card: &MemoryRow) -> Vec<String> {
+    const HEAD: usize = 300;
+    let mut texts = vec![card.text.as_str()];
+    if card.origin == "group" {
+        let body = card
+            .text
+            .split_once(": ")
+            .filter(|(head, body)| head.ends_with('“') && head.len() <= HEAD && !body.is_empty());
+        texts.extend(body.map(|(_, body)| body));
+    }
+    let texts = texts.into_iter();
+    texts.map(normalize_content_for_fingerprint).collect()
+}
+
+/// The turns of these cards, and what was derived from them.
+pub(super) fn search(
+    turns: &Turns,
     cards: &[MemoryRow],
-    ctx: &RequestContext,
+    agent: &str,
     found: &mut Found,
     cancel: &Cancel,
 ) -> Result<(), EngineError> {
-    let turns = journal_io::shared_rows(dir, journal_io::FILES[0], cancel)?;
     let mut here = BTreeSet::new();
     for card in cards {
         let Some(quote) = Quote::of(card) else {
             continue;
         };
-        let role = text(&card.source_message_role);
-        let forgotten = normalize_content_for_fingerprint(&card.text);
+        let forgotten = texts(card);
         // Turns that hold the card's text, and those of its run that merely begin alike: a
         // corrected card has another text than its message.
         let (mut holding, mut alike) = (Vec::new(), Vec::new());
-        for turn in turns.iter() {
+        for (at, turn) in turns.said.iter().enumerate() {
             cancel.check()?;
-            if field(turn, "role") != Some(&role) || !of_owner(turn, card, ctx) {
+            // A row of the card's agent that is the card owner's or nobody's in particular.
+            let of_owner = turn.of.as_ref().is_some_and(|(by, owner)| {
+                by == agent && (owner.is_empty() || *owner == card.owner_user_id)
+            });
+            if !of_owner || turn.role != card.source_message_role {
                 continue;
             }
-            let content = name(turn, "content");
-            let message = [strip_media_leading(&content), &content]
-                .into_iter()
-                .map(normalize_content_for_fingerprint)
-                .find(|message| quote.fits(message));
-            let Some(message) = message else {
+            let mut texts = turns.texts(at).iter();
+            let Some(message) = texts.find(|message| quote.fits(message)) else {
                 continue;
             };
-            let same_run = !card.source_turn_id.is_empty()
-                && field(turn, "captureContext").map(|context| name(context, "runId"))
-                    == Some(card.source_turn_id.clone());
-            let turn = (name(turn, "id"), same_run);
-            if quote.whole || message.contains(&forgotten) {
-                holding.push(turn);
+            let same_run = !card.source_turn_id.is_empty() && turn.run == card.source_turn_id;
+            if quote.whole || forgotten.iter().any(|text| message.contains(text)) {
+                holding.push((&turn.id, same_run));
             } else if same_run {
-                alike.push(turn);
+                alike.push((&turn.id, same_run));
             }
         }
         let chosen = if holding.is_empty() { alike } else { holding };
         for (id, same_run) in chosen {
             found.by_run |= same_run;
-            here.insert(id);
+            here.insert(id.clone());
         }
     }
+    add(&turns.dir, here, found, cancel)
+}
+
+/// Add the turns of one journal, with the behavior cards of theirs.
+pub(super) fn add(
+    dir: &TrustedDirectory,
+    here: BTreeSet<String>,
+    found: &mut Found,
+    cancel: &Cancel,
+) -> Result<(), EngineError> {
     if here.is_empty() {
         return Ok(());
     }

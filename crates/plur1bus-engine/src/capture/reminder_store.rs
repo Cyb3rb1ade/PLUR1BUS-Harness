@@ -1,7 +1,6 @@
 //! Host-authorized reminder capture. Dispatch and acknowledgement belong to their later stages.
 use super::pipeline::{CapturePostStore, ReminderEffect};
 use super::{
-    known_text::KnownText,
     output_unicode::external,
     reminders::{self, ReminderPlan},
     row_defaults,
@@ -14,16 +13,12 @@ use crate::{
         StoreError,
     },
     embedding::{batch::validate_vectors, EmbeddingProvider},
-    ops::memory::ReadStores,
     recall::origin::CardOrigin,
-    store::{directory::TrustedDirectory, origin_stamp::OriginStamp, Store, StorePool},
+    store::{directory::TrustedDirectory, origin_stamp::OriginStamp, StorePool},
     text::js::JsString,
 };
 use sha2::{Digest, Sha256};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 /// A skipped extraction or a durable existing/new reminder.
 pub enum ReminderCapture {
@@ -61,8 +56,6 @@ pub struct ReminderStore {
     host: Arc<dyn HostServices>,
     stores: Arc<StorePool>,
     embedder: Arc<dyn EmbeddingProvider>,
-    /// The store base and the tables a request reads. Without them no reminder is checked.
-    reads: Option<(PathBuf, Arc<dyn ReadStores>)>,
 }
 impl ReminderStore {
     /// Compose against the same active store/embedding identity as the capture pipeline.
@@ -75,46 +68,7 @@ impl ReminderStore {
             host,
             stores,
             embedder,
-            reads: None,
         }
-    }
-    /// Name the store base and the tables requests read from.
-    #[must_use]
-    pub fn with_reads(mut self, base: &Path, sources: Arc<dyn ReadStores>) -> Self {
-        self.reads = Some((base.to_owned(), sources));
-        self
-    }
-    /// Leave the reminders that count for this request. In `shadow` that is every one, as before: two
-    /// reminders of one thing would both come up in every chat. In `active` a reminder of another chat
-    /// comes up there only, so it does not stand for one made here (RS2-7d).
-    fn counting(
-        &self,
-        context: &RequestContext,
-        store: &Store,
-        reminders: Vec<MemoryRow>,
-    ) -> Vec<MemoryRow> {
-        let Some((base, sources)) = &self.reads else {
-            return reminders;
-        };
-        let known = KnownText::new(context, self.host.as_ref(), base, Some(sources.as_ref()));
-        if reminders.is_empty() || !known.is_checked() {
-            return reminders;
-        }
-        let ids = reminders
-            .iter()
-            .map(|row| row.id.as_str())
-            .collect::<Vec<_>>();
-        let keys = match store.merge_columns(&ids) {
-            Ok(Some(columns)) => columns.into_iter().map(|card| card.session_key).collect(),
-            Ok(None) => vec![String::new(); ids.len()],
-            Err(_) => return Vec::new(),
-        };
-        reminders
-            .into_iter()
-            .zip(keys)
-            .filter(|(row, key)| known.counts(store, row, key))
-            .map(|(row, _)| row)
-            .collect()
     }
     /// Parse one actual capture item and store only a user reminder with a usable time/topic.
     pub fn capture(
@@ -178,6 +132,11 @@ impl ReminderStore {
             ReminderPlan::Candidate { intent, text } => (intent, text),
             ReminderPlan::Skip(reason) => return Ok(ReminderCapture::Skipped(reason)),
         };
+        // A reminder comes up for its person only. The text itself is kept as a card all the same.
+        if context.owner_user_id.is_empty() || context.workspace_key.is_empty() {
+            crate::rpc::diagnostics::degraded("reminders", "no-person");
+            return Ok(ReminderCapture::Skipped("no_person"));
+        }
         let timestamp = intent
             .remind_at
             .filter(|v| v.is_finite() && *v >= 0. && *v <= 1e15)
@@ -235,11 +194,17 @@ impl ReminderStore {
                 created: true,
             });
         }
-        let existing = store.capture_reminders(context.agent_id.as_str(), &workspace, &key)?;
+        let existing = store.capture_reminders(
+            context.agent_id.as_str(),
+            &[&workspace, &context.workspace_key],
+            &key,
+        )?;
         let mut active = existing
             .into_iter()
             .filter(|row| {
-                !matches!(row.status.as_str(), "archived" | "deleted" | "superseded")
+                // The key names no person: one person's reminder is no other person's.
+                (row.owner_user_id.is_empty() || row.owner_user_id == context.owner_user_id)
+                    && !matches!(row.status.as_str(), "archived" | "deleted" | "superseded")
                     && !matches!(row.reminder_status.as_str(), "acknowledged" | "cancelled")
             })
             .collect::<Vec<_>>();
@@ -249,15 +214,9 @@ impl ReminderStore {
                 .unwrap_or(0.)
                 .total_cmp(&b.created_at.as_f64().unwrap_or(0.))
         });
-        let active = self.counting(&context, &store, active);
         if let Some(row) = active.into_iter().next() {
             // A key match never grants access to a shared/foreign ownership tuple.
-            if row.scope != "agent-private"
-                || !row.owner_user_id.is_empty()
-                || !row.workspace_id.is_empty()
-                || (!row.agent_id.is_empty() && row.agent_id != context.agent_id.as_str())
-                || row.epistemic_status == "invalidated"
-            {
+            if !bound(&row, &context, &workspace) || row.epistemic_status == "invalidated" {
                 return Err(StoreError::Corrupt.into());
             }
             store.assert_card_write_allowed(&row)?;
@@ -300,7 +259,11 @@ impl ReminderStore {
         row.created_at = now.into();
         row.source_timestamp = now.into();
         row.stored_by = context.agent_id.to_string();
-        row.workspace_key = workspace;
+        // Whose reminder it is. Node leaves these empty and shows a reminder to whoever asks first.
+        row.agent_id = context.agent_id.to_string();
+        row.owner_user_id.clone_from(&context.owner_user_id);
+        row.workspace_id.clone_from(&context.workspace_key);
+        row.workspace_key.clone_from(&context.workspace_key);
         row.importance = serde_json::Number::from_f64(0.9).ok_or(StoreError::InvalidInput)?;
         row.memory_class = "working".into();
         row.confirmed = true;
@@ -344,6 +307,21 @@ pub fn reminder_key(agent: &str, workspace: &str, text: &JsString, timestamp: i6
         .to_owned()
 }
 
+/// Whether a reminder is one of this request's person, or one made before reminders named their person:
+/// then nothing but its `directory` says whose it is.
+fn bound(row: &MemoryRow, ctx: &RequestContext, directory: &str) -> bool {
+    let agent = ctx.agent_id.as_str();
+    let named = row.agent_id == agent
+        && row.owner_user_id == ctx.owner_user_id
+        && row.workspace_id == ctx.workspace_key
+        && row.workspace_key == ctx.workspace_key;
+    let unnamed = (row.agent_id.is_empty() || row.agent_id == agent)
+        && row.owner_user_id.is_empty()
+        && row.workspace_id.is_empty()
+        && row.workspace_key == directory;
+    row.scope == "agent-private" && (named || unnamed)
+}
+
 fn validate_receipt(
     row: &MemoryRow,
     ctx: &RequestContext,
@@ -355,11 +333,7 @@ fn validate_receipt(
     if row.id.len() != 36
         || uuid::Uuid::parse_str(&row.id).is_err()
         || row.stored_by != ctx.agent_id.as_str()
-        || row.scope != "agent-private"
-        || !row.owner_user_id.is_empty()
-        || !row.workspace_id.is_empty()
-        || (!row.agent_id.is_empty() && row.agent_id != ctx.agent_id.as_str())
-        || row.workspace_key != workspace
+        || !bound(row, ctx, workspace)
         || row.reminder_key != key
         || row.text != text
         || row.remind_at.as_f64() != Some(timestamp as f64)
@@ -376,7 +350,14 @@ fn validate_replay_row(expected: &MemoryRow, current: &MemoryRow) -> Result<(), 
     // Body, vector, authority, provenance and scheduled time remain exact.
     if matches!(
         current.reminder_status.as_str(),
-        "scheduled" | "dispatched" | "acknowledged" | "cancelled"
+        "scheduled"
+            | "due"
+            | "pending"
+            | "failed"
+            | "dispatched"
+            | "presented"
+            | "acknowledged"
+            | "cancelled"
     ) {
         stable.reminder_status = expected.reminder_status.clone();
         stable.reminded_at = expected.reminded_at.clone();

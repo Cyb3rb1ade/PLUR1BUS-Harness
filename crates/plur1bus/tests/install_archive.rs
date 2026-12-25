@@ -10,7 +10,7 @@ mod archive;
 mod fetch;
 
 use archive::{extract, sha256_file, verify_and_extract, ArchiveError, PayloadError};
-use fetch::{fetch_bytes, fetch_verified, FetchError};
+use fetch::{fetch_bytes, fetch_verified, fetch_verified_within, FetchError, Patience};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -514,4 +514,126 @@ fn fetch_bytes_honours_the_deadline() {
         "took {took:?} for a {deadline:?} deadline"
     );
     assert!(took >= deadline / 2, "gave up too early: {took:?}");
+}
+
+/// A loopback server that reads the request, sends `first`, then each of `drip` after `pause`, and either closes or
+/// holds the connection open without another byte.
+fn misbehaving(first: &[u8], drip: Vec<Vec<u8>>, pause: Duration, hold: bool) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let first = first.to_vec();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { return };
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(&first);
+            for piece in &drip {
+                std::thread::sleep(pause);
+                let _ = s.write_all(piece);
+            }
+            if hold {
+                held.push(s);
+            }
+        }
+    });
+    format!("127.0.0.1:{}", addr.port())
+}
+
+const SHORT: Patience = Patience {
+    connect: Duration::from_secs(2),
+    idle: Duration::from_millis(500),
+};
+
+/// Downloads from `url` with [`SHORT`] patience and a total deadline far beyond it; returns the error and checks that
+/// nothing is left behind.
+fn gives_up(url: &str) -> String {
+    let dl = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let e = fetch_verified_within(
+        url,
+        &dl.path().join("node.tar.gz"),
+        &"0".repeat(64),
+        MIB,
+        Duration::from_secs(60),
+        SHORT,
+    )
+    .unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "took {:?}: {e}",
+        started.elapsed()
+    );
+    assert_eq!(e.reason(), "release-unreachable", "{e}");
+    assert!(names(dl.path()).is_empty(), "{:?}", names(dl.path()));
+    let text = e.to_string();
+    assert!(text.contains(url), "the address: {text}");
+    assert!(text.contains("firewall"), "the hint: {text}");
+    text
+}
+
+#[test]
+fn a_server_that_sends_nothing_is_given_up_on() {
+    let server = misbehaving(b"", Vec::new(), Duration::ZERO, true);
+    let e = gives_up(&format!("http://{server}/node.tar.gz"));
+    assert!(e.contains("no data from"), "{e}");
+}
+
+#[test]
+fn a_download_that_stops_halfway_is_given_up_on() {
+    let server = misbehaving(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\nabc",
+        Vec::new(),
+        Duration::ZERO,
+        true,
+    );
+    let e = gives_up(&format!("http://{server}/node.tar.gz"));
+    assert!(e.contains("no data from"), "{e}");
+}
+
+#[test]
+fn a_server_that_hangs_up_at_once_is_reported() {
+    let server = misbehaving(b"", Vec::new(), Duration::ZERO, false);
+    gives_up(&format!("http://{server}/node.tar.gz"));
+}
+
+/// The TCP connection stands and the TLS handshake never gets an answer.
+#[test]
+fn a_handshake_nobody_answers_is_given_up_on() {
+    let server = misbehaving(b"", Vec::new(), Duration::ZERO, true);
+    gives_up(&format!("https://{server}/node.tar.gz"));
+}
+
+/// The idle limit is on silence, not on the duration: a slow download that keeps sending outlasts it many times.
+#[test]
+fn a_slow_download_that_keeps_sending_is_not_cut() {
+    let pieces = vec![b"ab".to_vec(); 12];
+    let server = misbehaving(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 24\r\nConnection: close\r\n\r\n",
+        pieces,
+        Duration::from_millis(150),
+        false,
+    );
+    let dl = tempfile::tempdir().unwrap();
+    let dest = dl.path().join("slow");
+    let started = Instant::now();
+    fetch_verified_within(
+        &format!("http://{server}/slow"),
+        &dest,
+        &sha256_hex(&b"ab".repeat(12)),
+        MIB,
+        Duration::from_secs(60),
+        SHORT,
+    )
+    .unwrap();
+    assert!(started.elapsed() > SHORT.idle * 3);
+    assert_eq!(fs::read(&dest).unwrap(), b"ab".repeat(12));
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("bytes");
+    fs::write(&file, bytes).unwrap();
+    sha256_file(&file).unwrap()
 }

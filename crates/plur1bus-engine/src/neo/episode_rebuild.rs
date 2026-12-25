@@ -5,8 +5,10 @@ use super::super::{
     capture_plan,
     derived_fields::{set, text},
     episode_io, episode_plan, episodes, journal_io,
+    merged::RecordKind,
     merged_order::{field, time},
     participant_names,
+    sources::Forgotten,
 };
 use crate::{
     capture::dynamics::json_number,
@@ -30,7 +32,10 @@ const TURN_LIMIT: usize = 5000;
 const DAY_MS: i64 = 86_400_000;
 
 impl super::EpisodeStore {
-    /// Rebuild recent episodes in the exact private workspace that supplied the original turns.
+    /// Rebuild recent episodes in the exact private workspace that supplied the original turns,
+    /// and every episode that tells of a forgotten message, however old it is. Such an episode
+    /// is made from the messages that are left and never from its old text; with none left it is
+    /// withdrawn.
     pub(crate) fn rebuild_for_job(
         &self,
         authority: &JobAuthority,
@@ -67,13 +72,16 @@ impl super::EpisodeStore {
                     return Ok(0);
                 };
                 let turns = journal_io::parse_rows(&turn_bytes, cancel)?;
-                let mut selected = latest(&turns, ctx, false, cancel)?;
-                selected.truncate(TURN_LIMIT);
-                let by_id = selected
-                    .iter()
-                    .copied()
-                    .map(|row| Ok((journal_io::id(row)?, row)))
-                    .collect::<Result<HashMap<_, _>, StoreError>>()?;
+                let every = latest(&turns, ctx, false, cancel)?;
+                let recent = &every[..every.len().min(TURN_LIMIT)];
+                let (every_id, recent_id) = (by_id(&every)?, by_id(recent)?);
+                let hidden = |forgotten: &Forgotten| {
+                    let rows = every.iter().copied();
+                    rows.filter(|row| forgotten.hides(RecordKind::Turns, row))
+                        .collect::<Vec<_>>()
+                };
+                let mut forgotten = self.journal.forgotten(ctx)?;
+                let mut gone = hidden(&forgotten);
                 let path = self
                     .host
                     .workspace_dir(&ctx.agent_id)?
@@ -93,14 +101,49 @@ impl super::EpisodeStore {
                 };
                 let mut next = before.clone();
                 let mut count = 0;
-                for old in current.into_iter().take(EPISODE_LIMIT) {
+                let mut ordinary = 0;
+                let mut used = HashSet::new();
+                for old in current {
                     cancel.check()?;
-                    if created(old).is_none_or(|created| created < now.saturating_sub(DAY_MS)) {
-                        continue;
+                    let mut told = None;
+                    for _ in 0..episode_plan::ATTEMPTS {
+                        let affected = tells_of(old, &gone, &every_id, &forgotten);
+                        let new = created(old)
+                            .is_some_and(|created| created >= now.saturating_sub(DAY_MS));
+                        if !affected && (!new || ordinary >= EPISODE_LIMIT) {
+                            break;
+                        }
+                        let (turns, ids) = if affected {
+                            (&every[..], &every_id)
+                        } else {
+                            (recent, &recent_id)
+                        };
+                        let mut sources = episode_turns(old, turns, ids);
+                        sources.retain(|row| !forgotten.hides(RecordKind::Turns, row));
+                        check()?;
+                        let row = if affected && sources.is_empty() {
+                            Some(withdrawn(old, ctx)?)
+                        } else {
+                            rebuild.row(old, &sources, cancel)?
+                        };
+                        // The provider took its time: what it told of a message that was
+                        // forgotten meanwhile is void.
+                        forgotten = self.journal.forgotten(ctx)?;
+                        if sources
+                            .iter()
+                            .any(|row| forgotten.hides(RecordKind::Turns, row))
+                        {
+                            gone = hidden(&forgotten);
+                            continue;
+                        }
+                        ordinary += usize::from(!affected);
+                        for row in &sources {
+                            used.insert(journal_io::id(row)?);
+                        }
+                        told = row;
+                        break;
                     }
-                    let sources = episode_turns(old, &selected, &by_id);
-                    check()?;
-                    let Some(row) = rebuild.row(old, sources, cancel)? else {
+                    let Some(row) = told else {
                         continue;
                     };
                     let encoded = write_json(&row);
@@ -121,6 +164,14 @@ impl super::EpisodeStore {
                         if journal_io::bytes(dir, "turn-journal.jsonl", cancel)?.as_deref()
                             != Some(turn_bytes.as_slice())
                         {
+                            return Err(StoreError::Unavailable.into());
+                        }
+                        let forgotten = self.journal.forgotten(ctx)?;
+                        let gone = |id| {
+                            let turn = every_id.get(id).copied();
+                            episode_plan::is_forgotten(&forgotten, turn)
+                        };
+                        if used.iter().any(gone) {
                             return Err(StoreError::Unavailable.into());
                         }
                         check()
@@ -197,21 +248,83 @@ fn created(row: &Json) -> Option<i64> {
     timestamp(row, "createdAt").or_else(|| timestamp(row, "startTime"))
 }
 
+fn by_id<'a>(rows: &[&'a Json]) -> Result<HashMap<JsString, &'a Json>, StoreError> {
+    let rows = rows.iter().copied();
+    rows.map(|row| Ok((journal_io::id(row)?, row))).collect()
+}
+
+fn told_ids(old: &Json) -> impl Iterator<Item = &JsString> {
+    let ids = match field(old, "memoryIds") {
+        Some(Json::Array(ids)) => ids.as_slice(),
+        _ => &[],
+    };
+    ids.iter().filter_map(|id| match id {
+        Json::String(id) => Some(id),
+        _ => None,
+    })
+}
+
+/// Whether an episode tells of a forgotten message: by the turns it names, or, where it names
+/// none that is known, by its time.
+fn tells_of(
+    old: &Json,
+    gone: &[&Json],
+    by_id: &HashMap<JsString, &Json>,
+    forgotten: &Forgotten,
+) -> bool {
+    let known = || told_ids(old).filter_map(|id| by_id.get(id).copied());
+    forgotten.hides(RecordKind::Episodes, old)
+        || known().any(|turn| episode_plan::is_forgotten(forgotten, Some(turn)))
+        || (known().next().is_none() && !episode_turns(old, gone, by_id).is_empty())
+}
+
+/// The last revision of an episode that has no message left: none of its old text.
+fn withdrawn(old: &Json, ctx: &RequestContext) -> Result<Json, EngineError> {
+    let mut row = Json::Object(Vec::new());
+    for key in ["id", "startTime", "endTime", "createdAt", "location"] {
+        if let Some(value) = field(old, key) {
+            set(&mut row, key, value.clone())?;
+        }
+    }
+    for key in ["title", "summary", "turningPoint"] {
+        set(&mut row, key, text(""))?;
+    }
+    for key in [
+        "memoryIds",
+        "topics",
+        "participants",
+        "mentioned",
+        "voiceSpeakers",
+    ] {
+        set(&mut row, key, Json::Array(Vec::new()))?;
+    }
+    set(&mut row, "turnCount", json_number(0.))?;
+    set(&mut row, "status", text("tombstoned"))?;
+    set(&mut row, "deleted", Json::Bool(true))?;
+    set(&mut row, "revision", next_revision(old)?)?;
+    set(&mut row, "rebuilt", Json::Bool(true))?;
+    let hash = episode_plan::fingerprint(&text("episode-withdrawn-v1"));
+    set(&mut row, "nativeRebuildSourceHash", hash)?;
+    capture_plan::stamp(&mut row, ctx)?;
+    Ok(row)
+}
+
+fn next_revision(old: &Json) -> Result<Json, StoreError> {
+    let revision = episode_io::revision(old)?
+        .checked_add(1)
+        .filter(|revision| *revision <= 9_007_199_254_740_991)
+        .ok_or(StoreError::Corrupt)?;
+    Ok(Json::Number(revision.to_string()))
+}
+
 fn episode_turns<'a>(
     old: &Json,
     turns: &[&'a Json],
     by_id: &HashMap<JsString, &'a Json>,
 ) -> Vec<&'a Json> {
-    let mut rows = Vec::new();
-    if let Some(Json::Array(ids)) = field(old, "memoryIds") {
-        rows.extend(ids.iter().filter_map(|id| {
-            if let Json::String(id) = id {
-                by_id.get(id).copied()
-            } else {
-                None
-            }
-        }));
-    }
+    let mut rows: Vec<_> = told_ids(old)
+        .filter_map(|id| by_id.get(id).copied())
+        .collect();
     if rows.is_empty() {
         if let (Some(start), Some(end)) = (timestamp(old, "startTime"), timestamp(old, "endTime")) {
             let from = start.saturating_sub(2000);
@@ -240,7 +353,7 @@ impl Rebuild<'_> {
     fn row(
         &self,
         old: &Json,
-        sources: Vec<&Json>,
+        sources: &[&Json],
         cancel: &Cancel,
     ) -> Result<Option<Json>, EngineError> {
         let Self {
@@ -253,7 +366,7 @@ impl Rebuild<'_> {
         if sources.is_empty() {
             return Ok(None);
         }
-        let sources: Vec<_> = sources.into_iter().cloned().collect();
+        let sources: Vec<_> = sources.iter().copied().cloned().collect();
         let fingerprint = episode_plan::fingerprint(&Json::Array(vec![
             text("episode-rebuild-v1"),
             Json::Bool(narrative.is_some()),
@@ -290,11 +403,7 @@ impl Rebuild<'_> {
                 set(&mut row, key, value.clone())?;
             }
         }
-        let revision = episode_io::revision(old)?
-            .checked_add(1)
-            .filter(|revision| *revision <= 9_007_199_254_740_991)
-            .ok_or(StoreError::Corrupt)?;
-        set(&mut row, "revision", Json::Number(revision.to_string()))?;
+        set(&mut row, "revision", next_revision(old)?)?;
         set(&mut row, "rebuilt", Json::Bool(true))?;
         set(&mut row, "nativeRebuildSourceHash", fingerprint)?;
         if narrative.is_some() && sources.len() >= 2 {

@@ -2,8 +2,8 @@
 
 use crate::context::RequestContext;
 use crate::contract::{EngineError, StoreError};
+use crate::neo::sources::Forgotten;
 use crate::ops::workspace_policy::PolicyStore;
-use crate::store::tombstone::{unreadable, TombstoneContext, TombstoneRegistry};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,12 +33,10 @@ pub trait CapturePolicy: Send + Sync {
         })
     }
 
-    /// Whether this text is on record as deleted for the caller's private cards, by the rule
-    /// under which a capture refuses to store it again. Work that hands a stored text to a
-    /// provider leaves it out; an unreadable record is an error. Policies without a record of
-    /// deletions know of none.
-    fn forgotten(&self, _context: &RequestContext, _text: &str) -> Result<bool, EngineError> {
-        Ok(false)
+    /// The deletions on record, for whoever uses stored messages. An unreadable record is an
+    /// error. Policies without a record of deletions know of none.
+    fn forgotten(&self, _context: &RequestContext) -> Result<Forgotten, EngineError> {
+        Ok(Forgotten::none())
     }
 }
 
@@ -85,17 +83,8 @@ impl CapturePolicy for WorkspaceCapturePolicy {
         }
     }
 
-    fn forgotten(&self, context: &RequestContext, text: &str) -> Result<bool, EngineError> {
-        let agent = context.agent_id.as_str();
-        let private = TombstoneContext {
-            agent_id: agent,
-            scope: "agent-private",
-            workspace_identity: &context.workspace_key,
-            owner_user_id: &context.owner_user_id,
-        };
-        let found = TombstoneRegistry::new(&self.base_db, agent)
-            .and_then(|registry| registry.find_blocking_readonly(text, private));
-        Ok(found.map_err(|error| unreadable(&error))?.is_some())
+    fn forgotten(&self, context: &RequestContext) -> Result<Forgotten, EngineError> {
+        Ok(Forgotten::read(&self.base_db, context.agent_id.as_str())?)
     }
 
     /// The same decision as [`CapturePolicy::decision`]: only `Allowed` allows.
@@ -132,12 +121,20 @@ mod tests {
     /// its normalisation. A part of a longer text is not on record.
     #[test]
     fn a_text_is_forgotten_by_the_rule_that_refuses_to_store_it_again() {
-        use crate::store::tombstone::content_fingerprint;
+        use crate::{
+            neo::merged::RecordKind,
+            store::tombstone::{content_fingerprint, TombstoneRegistry},
+        };
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let policy = WorkspaceCapturePolicy::new(root.path().join("db"));
         let (agent, other) = (context(root.path(), "agent"), context(root.path(), "other"));
         let text = "The harbor project ships on Friday.";
-        let asked = |context: &RequestContext, text: &str| policy.forgotten(context, text).unwrap();
+        let asked = |context: &RequestContext, text: &str| {
+            let row =
+                crate::text::json::parse_json(&json!({"statement":text}).to_string()).unwrap();
+            let forgotten = policy.forgotten(context).unwrap();
+            forgotten.refuses(context.agent_id.as_str(), RecordKind::Candidates, &row)
+        };
         assert!(!asked(&agent, text));
         let record = |scope: &str, status: &str| {
             let registry = TombstoneRegistry::new(&root.path().join("db"), "agent").unwrap();

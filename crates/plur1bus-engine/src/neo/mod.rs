@@ -29,6 +29,8 @@ pub mod episode_store;
 mod episode_text;
 mod episode_words;
 pub mod episodes;
+mod forgotten_dreams;
+pub(crate) mod forgotten_later;
 pub(crate) mod forgotten_source;
 pub mod format;
 pub mod global;
@@ -52,6 +54,7 @@ mod revision_plan;
 pub mod revisions;
 pub mod routing;
 pub mod session_store;
+pub mod sources;
 pub mod status;
 /// Configured append bounds and release-compatible record time, without a maintenance job.
 pub mod store_policy;
