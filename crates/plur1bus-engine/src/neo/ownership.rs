@@ -165,6 +165,16 @@ fn digest(fields: Vec<(&str, Json)>) -> String {
         Sha256::digest(write_json(&object(fields)).as_bytes())
     )
 }
+/// Whether a receipt is from before the roots had an ID. Nothing that runs today writes one,
+/// so none is taken over. It is no work of this store and keeps nobody waiting.
+pub(crate) fn receipt_from_before(receipt: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        proof: serde_json::Map<String, serde_json::Value>,
+    }
+    serde_json::from_slice::<Receipt>(receipt)
+        .is_ok_and(|receipt| !receipt.proof.contains_key("neoRootId"))
+}
 /// Whether a file names the ID of a root.
 pub(super) fn marked(ownership: &Json) -> bool {
     field(ownership, "neoRootId").is_ok()

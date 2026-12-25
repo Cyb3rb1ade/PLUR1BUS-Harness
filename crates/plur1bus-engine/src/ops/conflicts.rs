@@ -54,6 +54,9 @@ pub struct ConflictLedger {
     #[cfg(feature = "testkit")]
     application_observer: Option<ApplicationObserver>,
 }
+/// Not connected to the running engine yet. **Before it is:** an open receipt keeps every Neo
+/// writer of the workspace waiting, and nothing finishes one after a restart. Something has to
+/// call [`Self::recover_applications`] at the start, also in a restored or moved store.
 impl ConflictLedger {
     /// Bind existing source/lifecycle and workspace-policy services without writing files.
     pub fn new(reader: Arc<MemoryReader>, journal: Arc<CaptureJournal>) -> Self {

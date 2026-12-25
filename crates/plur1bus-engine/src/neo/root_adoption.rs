@@ -10,6 +10,9 @@
 //!   The one that fits stays. What the others would have derived is derived again: the
 //!   checkpoint is not past those turns, and the queue entries are still pending.
 //!
+//! An open revision (a decision about a card) goes on as it is. It and an open plan keep each
+//! other waiting, and no store writes both; if two sets bring them together, the plans stay.
+//!
 //! New files are written before the old ones go, so this can be cut off and done again.
 //! A file that cannot be read, or that does not belong where it lies, stays and is reported.
 use super::{
@@ -22,6 +25,7 @@ use super::{
     merged_order,
     ownership::{marked, Owner},
     postprocessing::merge_episoded_ids,
+    revision_io::STATE,
     watermark,
 };
 use crate::{
@@ -56,7 +60,7 @@ impl Files for NeoFiles {
         let mut holds = Holds::Nothing;
         for directory in workspaces(root)?.into_iter().flatten() {
             for name in names(&directory)? {
-                if name != SPACE && split(&name).is_none() {
+                if ![SPACE, STATE].contains(&name.as_str()) && split(&name).is_none() {
                     continue;
                 }
                 let found = match load(&directory, &name) {
@@ -162,6 +166,14 @@ impl Set {
     fn of(&self, kind: &str) -> &[Earlier] {
         self.files.get(kind).map_or(&[], Vec::as_slice)
     }
+    /// Whether a plan of it is still to be done.
+    fn is_open(&self) -> bool {
+        self.of(CAPTURE).iter().any(|file| has_rows(&file.value))
+            || [EPISODE, EMBEDDING]
+                .iter()
+                .flat_map(|kind| self.of(kind))
+                .any(|file| matches!(field(&file.value, "plan"), Ok(Json::Object(_))))
+    }
 }
 
 /// Take over one workspace directory; how many files stay as they are.
@@ -177,13 +189,20 @@ fn workspace(
         .ok_or(StoreError::UntrustedPath)?
         .to_owned();
     let mut left = 0;
+    let mut revision = false;
     let mut sets: BTreeMap<String, Set> = BTreeMap::new();
     for name in names(directory)? {
         if name == SPACE {
             left += usize::from(!space(directory, &canonical, id)?);
             continue;
         }
+        if name == STATE {
+            revision = true;
+            continue;
+        }
         let Some((kind, digest)) = split(&name) else {
+            // A receipt of something that does not run yet ([`super::ownership`]).
+            left += usize::from(name.starts_with("native-") && name.ends_with(".json"));
             continue;
         };
         let value = match load(directory, &name) {
@@ -220,6 +239,10 @@ fn workspace(
             .or_default()
             .push(earlier);
     }
+    if revision {
+        let plans = sets.values().any(Set::is_open);
+        left += usize::from(!revised(directory, &canonical, id, plans)?);
+    }
     for (digest, set) in &sets {
         let target = Target {
             directory,
@@ -252,6 +275,40 @@ fn whole(kind: &str, value: &Json) -> bool {
         }),
         _ => field(value, "plan").is_ok_and(|plan| matches!(plan, Json::Null | Json::Object(_))),
     }
+}
+
+/// Whether a capture plan has anything to write.
+fn has_rows(plan: &Json) -> bool {
+    let empty = |group: &Json| matches!(group, Json::Array(rows) if rows.is_empty());
+    array(plan, "records").is_ok_and(|groups| !groups.iter().all(empty))
+}
+/// The state of the last revision; false if it stays as it is.
+fn revised(
+    directory: &TrustedDirectory,
+    canonical: &str,
+    id: &str,
+    plans: bool,
+) -> Result<bool, EngineError> {
+    let mut value = match load(directory, STATE) {
+        Ok(value) => value,
+        Err(EngineError::Store(StoreError::Corrupt)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if marked(owner_of(STATE, &value)) {
+        return Ok(true);
+    }
+    let Some((owner, _)) = Owner::former(owner_of(STATE, &value), canonical) else {
+        return Ok(false);
+    };
+    if plans && field(&value, "complete") != Ok(&Json::Bool(true)) {
+        degraded("neo-root", "earlier-plan-superseded");
+        directory.remove_file(STATE)?;
+        return Ok(true);
+    }
+    set(&mut value, "ownership", owner.kept(Some(id)))?;
+    directory.assert_unchanged()?;
+    StateFile::store(&directory.path().join(STATE), &value)?;
+    Ok(true)
 }
 
 /// Where one owner's files go.
@@ -311,14 +368,8 @@ impl Target<'_> {
     }
     fn captures(&self, earlier: &[Earlier]) -> Result<(), EngineError> {
         let name = self.name(CAPTURE);
-        let open = |plan: &Json| {
-            array(plan, "records").is_ok_and(|groups| {
-                let empty = |group: &Json| matches!(group, Json::Array(rows) if rows.is_empty());
-                !groups.iter().all(empty)
-            })
-        };
-        let mut first = self.there(&name)?.filter(open);
-        for file in earlier.iter().filter(|file| open(&file.value)) {
+        let mut first = self.there(&name)?.filter(has_rows);
+        for file in earlier.iter().filter(|file| has_rows(&file.value)) {
             match &first {
                 None => {
                     self.write(self.directory, &name, &file.value, file.written)?;

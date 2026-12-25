@@ -490,8 +490,10 @@ fn competing_writers_commit_once_and_waiting_is_cancellable() {
     assert!(f.journal.record(&f.turn, &f.context, &cancel).is_err());
     assert_eq!(before, fs::read(pending(&f.directory)).unwrap());
 }
+/// The plans of one root in another one are refused, as ever. What tells the roots apart is
+/// the ID that is copied with a root, no longer the inode: the whole root goes on in a copy.
 #[test]
-fn restored_same_path_requires_explicit_pending_plan_rebinding() {
+fn restored_same_path_requires_the_id_of_its_root() {
     let parent = support::canonical_tempdir();
     let path = parent.path().join("neo");
     fs::create_dir(&path).unwrap();
@@ -514,15 +516,40 @@ fn restored_same_path_requires_explicit_pending_plan_rebinding() {
     let moved = parent.path().join("old");
     fs::rename(&path, &moved).unwrap();
     fs::create_dir(&path).unwrap();
+    // Another root, which has an ID of its own.
+    let other = CaptureJournal::open(&path, host.clone(), policy.clone()).unwrap();
+    other.record(&t, &ctx, &Cancel::never()).unwrap();
+    fs::rename(path.join("workspaces"), path.join("own")).unwrap();
     fs::rename(moved.join("workspaces"), path.join("workspaces")).unwrap();
     assert!(writer
         .recover(&t.principal, &t.agent, &Cancel::never())
         .is_err());
-    let reopened = CaptureJournal::open(&path, host, policy).unwrap();
+    let reopened = CaptureJournal::open(&path, host.clone(), policy.clone()).unwrap();
     assert!(reopened
         .recover(&t.principal, &t.agent, &Cancel::never())
         .is_err());
+    assert!(reopened.record(&t, &ctx, &Cancel::never()).is_err());
     assert_eq!(rows(&directory, "turn-journal.jsonl").len(), 1);
+    // Without any ID of its own it does not take them over either.
+    let own = fs::read(path.join("root-id.json")).unwrap();
+    fs::remove_file(path.join("root-id.json")).unwrap();
+    let reopened = CaptureJournal::open(&path, host.clone(), policy.clone()).unwrap();
+    assert!(reopened
+        .recover(&t.principal, &t.agent, &Cancel::never())
+        .is_err());
+    assert!(!path.join("root-id.json").exists());
+    // The whole root, in new directories: the plan goes on.
+    let whole = fs::read(moved.join("root-id.json")).unwrap();
+    assert_ne!(whole, own);
+    fs::write(path.join("root-id.json"), whole).unwrap();
+    let reopened = CaptureJournal::open(&path, host, policy).unwrap();
+    assert!(
+        reopened
+            .recover(&t.principal, &t.agent, &Cancel::never())
+            .unwrap()
+            > 0
+    );
+    assert_eq!(rows(&directory, "turn-journal.jsonl").len(), 5);
 }
 #[cfg(unix)]
 #[test]

@@ -15,7 +15,7 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
-const STATE: &str = "native-revision-state.json";
+pub(super) const STATE: &str = "native-revision-state.json";
 pub(super) const MAX_RECORD: usize = 1024 * 1024;
 pub(super) const TARGETS: [&str; 2] = ["behavior-cards.jsonl", "memory-candidates.jsonl"];
 const AUDIT: &str = "destructive-ops.jsonl";

@@ -995,6 +995,7 @@ mod tests {
                     "not-recorded",
                 ],
             ),
+            ("root-id", &["root-id-missing", "root-id-damaged"]),
             ("memory", &["export-incomplete", "break-glass-incomplete"]),
             ("knowledge", &["card-without-proved-person"]),
             ("engine", &["panic"]),

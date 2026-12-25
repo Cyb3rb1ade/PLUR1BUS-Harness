@@ -41,6 +41,9 @@ pub struct NativeInterference {
     #[cfg(feature = "testkit")]
     observer: Option<Observer>,
 }
+/// Not connected to the running engine yet. **Before it is:** an open receipt keeps every Neo
+/// writer of the workspace waiting, and nothing finishes one after a restart. Something has to
+/// call [`Self::recover_pending`] at the start, also in a restored or moved store.
 impl NativeInterference {
     /// Bind existing services without opening stores or changing configuration.
     pub fn new(reader: Arc<MemoryReader>, journal: Arc<CaptureJournal>) -> Self {

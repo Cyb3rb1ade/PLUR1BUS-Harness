@@ -481,47 +481,43 @@ fn killed_writer_preserves_acknowledged_checkpoint_and_releases_kernel_lease() {
     );
 }
 
+/// A checkpoint belongs to the workspace key, like the journals and the cards. The directory
+/// may be a restored one; nothing but the key tells it from another. A checkpoint of another
+/// key is refused, wherever it lies.
 #[test]
-fn replacing_a_workspace_at_the_same_path_does_not_reuse_its_checkpoint() {
+fn replacing_a_workspace_at_the_same_path_keeps_the_checkpoint_of_its_key() {
     let root = support::canonical_tempdir();
-    let workspace = root.path().join("workspace");
-    fs::create_dir(&workspace).unwrap();
     let host = Arc::new(support::TestHost::new(root.path().join("state")));
-    host.set_workspace("alpha", workspace.clone());
-    let p = principal("alpha", "one", &workspace);
-    let store = SessionStore::open(root.path(), host).unwrap();
     let key = JsString::from("session");
-    store
-        .apply(
-            &p,
-            &agent(),
-            &key,
-            Change::Advance {
-                baseline: 0,
-                to: 12,
-            },
-            &Cancel::never(),
-        )
-        .unwrap();
+    let advance = |store: &SessionStore, p: &Principal, baseline, to| {
+        let change = Change::Advance { baseline, to };
+        store.apply(p, &agent(), &key, change, &Cancel::never())
+    };
+    let [first, second] = ["workspace", "other"].map(|name| {
+        let workspace = root.path().join(name);
+        fs::create_dir(&workspace).unwrap();
+        host.set_workspace("alpha", workspace.clone());
+        let p = principal("alpha", "one", &workspace);
+        let store = SessionStore::open(root.path(), host.clone()).unwrap();
+        advance(&store, &p, 0, 12).unwrap();
+        (workspace, state_file(&directory(root.path(), &p, &host)), p)
+    });
+    let (workspace, state, p) = first;
+    host.set_workspace("alpha", workspace.clone());
     fs::rename(&workspace, root.path().join("old-workspace")).unwrap();
     fs::create_dir(&workspace).unwrap();
-    assert!(store.read(&p, &agent(), &key, &Cancel::never()).is_err());
-    assert!(store
-        .apply(
-            &p,
-            &agent(),
-            &key,
-            Change::Advance { baseline: 0, to: 2 },
-            &Cancel::never()
-        )
-        .is_err());
-    fs::remove_dir(&workspace).unwrap();
-    fs::rename(root.path().join("old-workspace"), &workspace).unwrap();
-    assert_eq!(
+    let store = SessionStore::open(root.path(), host.clone()).unwrap();
+    let count = |store: &SessionStore| {
         store
             .read(&p, &agent(), &key, &Cancel::never())
-            .unwrap()
-            .count,
-        12.
-    );
+            .map(|watermark| watermark.count)
+    };
+    assert_eq!(count(&store).unwrap(), 12.);
+    assert!(advance(&store, &p, 12, 14).unwrap().applied);
+    assert_eq!(count(&store).unwrap(), 14.);
+    // The same path, the same person, and the checkpoint of another workspace key.
+    fs::copy(second.1, &state).unwrap();
+    let store = SessionStore::open(root.path(), host).unwrap();
+    assert!(count(&store).is_err());
+    assert!(advance(&store, &p, 0, 2).is_err());
 }

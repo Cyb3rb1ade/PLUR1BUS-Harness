@@ -1088,3 +1088,6 @@ fn what_is_repeated_does_not_fill_the_prelude() {
 
 #[path = "engine_forget_dreams_tests.rs"]
 mod dreams;
+
+#[path = "engine_copied_store_tests.rs"]
+mod copied;

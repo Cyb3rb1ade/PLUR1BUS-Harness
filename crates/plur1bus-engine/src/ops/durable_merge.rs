@@ -88,6 +88,14 @@ struct MergeMode<'a> {
     validate_only: bool,
     normal_origin: Option<&'a normal_merge::NormalMergeOrigin>,
 }
+/// Not connected to the running engine yet. **Before it is:** the saved plans of a merge, an
+/// insert and a duplicate name the store, the state directory, the registry and the workspace
+/// by path, device and inode (`store_binding`, `state_binding`, `registry_binding`,
+/// `workspace_binding`, and `directory` in the curation and knowledge receipts). A restored or
+/// moved store has others, so an open plan would be refused for good and keep every Neo writer
+/// of the workspace waiting. They have to rest on the ID of the root, as
+/// [`crate::neo::ownership`] does, and something has to call [`Self::recover_pending`] at the
+/// start.
 impl NativeMerge {
     /// Bind existing services without changing stores or configuration.
     pub fn new(reader: Arc<MemoryReader>, journal: Arc<CaptureJournal>) -> Self {
