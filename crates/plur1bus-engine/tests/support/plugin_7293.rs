@@ -48,6 +48,20 @@ pub const SOURCE_MESSAGE_ID: &str =
 /// Id of the forgotten card of [`FRESH_AGENT`], recorded in its tombstone registry.
 pub const DELETED_ID: &str = "00000000-0000-4000-8000-000000000008";
 pub const PROPOSAL_ID: &str = "00000000-0000-4000-8000-0000000000f1";
+/// `sessionKey` of the direct chat the private cards below come from: Telegram, account `bot`,
+/// peer `peer-1`.
+pub const DIRECT_SESSION: &str = "agent:agent-alpha:telegram:bot:direct:peer-1";
+/// One card of [`FRESH_AGENT`] (or a shared copy of one) per way 7.29.3 writes a row, by number
+/// (see [`card_id`]).
+pub const AUTO_CAPTURED: u32 = 9;
+pub const TOOL_SAVED: u32 = 10;
+pub const REMINDER: u32 = 2;
+pub const WORKSPACE_SHARED: u32 = 21;
+pub const USER_SHARED: u32 = 33;
+/// The three partitions a REM or light dream is bound to.
+pub const DREAM_PRIVATE: u32 = 61;
+pub const DREAM_WORKSPACE: u32 = 62;
+pub const DREAM_USER: u32 = 63;
 const CHUNK_GROUP: &str = "00000000-0000-4000-8000-0000000000c1";
 /// 2026-12-01T00:00:00Z.
 const T0: f64 = 1_796_083_200_000.;
@@ -119,6 +133,11 @@ pub fn neo_workspace_dir(key: &str) -> String {
     format!("{key}--{}", &hash[..20])
 }
 
+/// The id of card `number`.
+pub fn card_id(number: u32) -> String {
+    format!("00000000-0000-4000-8000-{number:012}")
+}
+
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -182,7 +201,7 @@ fn defaults(id: &str, agent: &str, vector_slot: usize) -> Map<String, Value> {
 
 /// A row of `agent` with invented text; `extra` overrides the defaults.
 fn card(number: u32, agent: &str, body: &str, extra: Value) -> Map<String, Value> {
-    let id = format!("00000000-0000-4000-8000-{number:012}");
+    let id = card_id(number);
     let mut row = defaults(&id, agent, number as usize);
     row.insert("text".into(), body.into());
     for (key, value) in extra.as_object().unwrap() {
@@ -373,22 +392,49 @@ fn merged(mut base: Value, extra: Value) -> Value {
     base
 }
 
-fn fresh_agent_rows() -> Vec<Map<String, Value>> {
+/// A dream narrative as `storeDreamAsMemory` writes it into the agent's table. `scope`,
+/// `workspace` and `person` are the dream partition's bindings.
+fn dream(number: u32, scope: &str, workspace: &str, person: &str) -> Map<String, Value> {
+    card(
+        number,
+        FRESH_AGENT,
+        "In the fixture dream the garden grows lanterns.",
+        json!({"origin":"dream", "memoryClass":"dream", "halfLifeDays":30.0, "scope":scope,
+            "workspaceId":workspace, "workspaceKey":workspace, "ownerUserId":person,
+            "evidenceQuote":"rem-dream, Stimmung: ruhig"}),
+    )
+}
+
+fn fresh_agent_rows(setup: &Setup<'_>) -> Vec<Map<String, Value>> {
     let a = FRESH_AGENT;
+    // The reminder path writes the workspace directory as it is, without the identity prefix.
+    let bare_path = setup
+        .workspace_identity
+        .strip_prefix("workspace-dir:v1:")
+        .unwrap_or(setup.workspace_identity);
     let chunk = merged(
         group_turn("Fixture Speaker"),
         json!({"chunkGroupId":CHUNK_GROUP, "sourceMessageId":SOURCE_MESSAGE_ID,
             "addressedToAgent":a}),
     );
     vec![
-        card(1, a, "The fixture garden has three raised beds.", json!({})),
         card(
-            2,
+            1,
+            a,
+            "The fixture garden has three raised beds.",
+            json!({"sessionKey":DIRECT_SESSION}),
+        ),
+        // `saveReminder`: no `agentId` and no `workspaceId`, the bare path in `workspaceKey`.
+        card(
+            REMINDER,
             a,
             "Water the fixture garden.",
             json!({"memoryKind":"reminder", "category":"reminder", "reminderStatus":"scheduled",
                 "remindAt":T0 + 30. * 86_400_000., "reminderKey":"fixture-reminder-1",
-                "reminderDeliveryChannel":"fixture", "memoryClass":"working"}),
+                "reminderDeliveryChannel":"fixture", "memoryClass":"working",
+                "halfLifeDays":30.0, "agentId":"", "workspaceKey":bare_path,
+                "ownerUserId":setup.user_principal, "sessionKey":DIRECT_SESSION,
+                "sourceMessageRole":"user"}),
         ),
         card(3, a, "First half of a long fixture note,", chunk.clone()),
         card(4, a, "second half of the same fixture note.", chunk),
@@ -417,6 +463,24 @@ fn fresh_agent_rows() -> Vec<Map<String, Value>> {
             "A forgotten fixture detail.",
             json!({"status":"deleted", "epistemicStatus":"invalidated"}),
         ),
+        // The capture path: `storedBy` alone; `agentId` is filled with "" on the way in.
+        card(
+            AUTO_CAPTURED,
+            a,
+            "The fixture shed key hangs behind the door.",
+            json!({"agentId":"", "sessionKey":DIRECT_SESSION, "sourceTurnId":"turn-2",
+                "sourceMessageRole":"user", "sensitivity":"banal", "sensitivitySource":"rules"}),
+        ),
+        // The store tool with the default scope: the agent, and neither workspace nor person.
+        card(
+            TOOL_SAVED,
+            a,
+            "The fixture watering can is green.",
+            json!({"sessionKey":DIRECT_SESSION}),
+        ),
+        dream(DREAM_PRIVATE, "agent-private", "", ""),
+        dream(DREAM_WORKSPACE, "workspace", setup.workspace_identity, ""),
+        dream(DREAM_USER, "user", "", setup.user_principal),
     ]
 }
 
@@ -481,7 +545,7 @@ pub fn build(root: &Path, setup: &Setup<'_>) -> Fixture {
             format!("agent:{FRESH_AGENT}"),
             FRESH_AGENT.into(),
             true,
-            [8, 5, 1, 1, 1],
+            [13, 10, 1, 1, 1],
         ),
         partition(
             format!("agent:{MIGRATED_AGENT}"),
@@ -493,7 +557,7 @@ pub fn build(root: &Path, setup: &Setup<'_>) -> Fixture {
             format!("shared:users:{user_key}"),
             shared_user.clone(),
             false,
-            [2, 2, 0, 0, 0],
+            [3, 3, 0, 0, 0],
         ),
         partition(
             format!("shared:workspaces:{workspace_key}"),
@@ -511,7 +575,7 @@ pub fn build(root: &Path, setup: &Setup<'_>) -> Fixture {
             true,
             false,
             &[],
-            &fresh_agent_rows(),
+            &fresh_agent_rows(setup),
         )
         .await;
         let (older, current) = migrated_agent_rows();
@@ -528,7 +592,7 @@ pub fn build(root: &Path, setup: &Setup<'_>) -> Fixture {
         let in_workspace = |extra: Value| {
             merged(
                 json!({"scope":"workspace", "workspaceId":setup.workspace_identity,
-                    "workspaceKey":"fixture-workspace"}),
+                    "workspaceKey":setup.workspace_identity}),
                 extra,
             )
         };
@@ -537,7 +601,10 @@ pub fn build(root: &Path, setup: &Setup<'_>) -> Fixture {
                 21,
                 FRESH_AGENT,
                 "The fixture garden has three raised beds.",
-                in_workspace(share(1, "fixture-share-1")),
+                in_workspace(merged(
+                    share(1, "fixture-share-1"),
+                    json!({"sessionKey":DIRECT_SESSION}),
+                )),
             ),
             card(
                 22,
@@ -571,15 +638,26 @@ pub fn build(root: &Path, setup: &Setup<'_>) -> Fixture {
             "The fixture user prefers green tea.",
             in_user(share(1, "fixture-share-3")),
         )];
-        let current = [card(
-            32,
-            FRESH_AGENT,
-            "The fixture user waters plants at dusk.",
-            in_user(merged(
-                share(7, "fixture-share-4"),
-                group_turn("Fixture Speaker"),
-            )),
-        )];
+        let current = [
+            card(
+                32,
+                FRESH_AGENT,
+                "The fixture user waters plants at dusk.",
+                in_user(merged(
+                    share(7, "fixture-share-4"),
+                    group_turn("Fixture Speaker"),
+                )),
+            ),
+            card(
+                USER_SHARED,
+                FRESH_AGENT,
+                "The fixture watering can is green.",
+                in_user(merged(
+                    share(TOOL_SAVED, "fixture-share-5"),
+                    json!({"sessionKey":DIRECT_SESSION}),
+                )),
+            ),
+        ];
         table(
             &base.join(&shared_user),
             setup,

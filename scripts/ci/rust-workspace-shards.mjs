@@ -79,9 +79,10 @@ export function rustShardMatrix() {
   return { include };
 }
 
-// The Windows engine tests take up to 30 minutes in one job, so Windows runs them as two jobs on two runners:
-// `lib` holds the library tests (the isolation filters alone first), `integration` every binary and test target.
-export const windowsEngineParts = ['lib', 'integration'];
+// The Windows engine tests take far more than 30 minutes, so Windows runs them as three jobs on three runners:
+// the library tests in two halves, `lib-a` and `lib-b` (the isolation filters alone first), and
+// `integration` with every binary and test target.
+export const windowsEngineParts = ['lib-a', 'lib-b', 'integration'];
 
 export function windowsShardMatrix() {
   const include = rustShardMatrix().include.flatMap(leg => leg.shard === 'engine'
@@ -90,8 +91,8 @@ export function windowsShardMatrix() {
   return { include };
 }
 
-// The two parts select `--lib` and `--bins --test '*'`. A new test bundle is a `test` target and lands in the
-// second one by itself; a testable target of another kind would be run by neither, so it fails here.
+// The parts select `--lib` and the binary and test targets. A new test bundle is a `test` target and lands in
+// `integration` by itself; a testable target of another kind would be run by no part, so it fails here.
 export function verifyEngineTargets(metadata) {
   const engine = metadata.packages.find(pkg => pkg.name === 'plur1bus-engine');
   if (!Array.isArray(engine?.targets)) throw new Error('Cargo metadata must name the engine targets');

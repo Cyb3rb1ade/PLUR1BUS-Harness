@@ -88,13 +88,13 @@ test('macOS CLI falls back when explicit selectors no longer match Cargo --tests
   assert.equal(macCliRoute(next), 'full', 'explicit binary names also match across packages');
 });
 
-test('Windows runs every shard once and the engine shard as its two parts', () => {
+test('Windows runs every shard once and the engine shard as its three parts', () => {
   const windows = windowsShardMatrix().include;
   assert.deepEqual(windows.filter(leg => leg.shard !== 'engine'),
     rustShardMatrix().include.filter(leg => leg.shard !== 'engine'));
   const engine = rustShardMatrix().include.find(leg => leg.shard === 'engine');
   assert.deepEqual(windows.filter(leg => leg.shard === 'engine'),
-    [{ ...engine, part: 'lib' }, { ...engine, part: 'integration' }]);
+    [{ ...engine, part: 'lib-a' }, { ...engine, part: 'lib-b' }, { ...engine, part: 'integration' }]);
 });
 
 test('an engine target that neither Windows part selects fails the check', () => {

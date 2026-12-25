@@ -5,6 +5,26 @@
   "commit": "242261c17b886685960251de58427f4a99c2107d",
   "sources": [
     {
+      "path": "engine/capture/capture-turn.js",
+      "blob": "fb7da4af9af9fc5fe450522bd81ad8813b9c4c04",
+      "lines": "792-800 (reminder scope), 1099-1145 (captured row)"
+    },
+    {
+      "path": "engine/tools/memory-tools.js",
+      "blob": "149913705c2d9b9ce0d102e6228e5fd3262dbee7",
+      "lines": "661-885 (row of the store tool; ownership from engine/create-engine.js 2545-2570)"
+    },
+    {
+      "path": "lib/dreaming/dream-narrative.js",
+      "blob": "9fb17007b4420e1c08940b876a9ee09b673157df",
+      "lines": "295-335 (dream row)"
+    },
+    {
+      "path": "lib/dreaming/rem-dream.js",
+      "blob": "9dc9bb11b390308eea969d954289b54e3d0e2f2a",
+      "lines": "463-525 (dream partitions)"
+    },
+    {
       "path": "engine/store/memory-db.js",
       "blob": "497b9c81093d078922e88719aeb9cb049da33bf7",
       "lines": "900-990 (fresh seed row), 766-869 (addColumns list), 996 (_embedding_identity), 1072-1083 and 1414-1419 (scalar indices)"

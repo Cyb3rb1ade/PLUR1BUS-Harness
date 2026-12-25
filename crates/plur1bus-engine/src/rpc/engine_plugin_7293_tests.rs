@@ -11,7 +11,7 @@
     reason = "each unit suite mounts its own fixture"
 )]
 #[path = "../../tests/support/plugin_7293.rs"]
-mod plugin_7293;
+pub(super) mod plugin_7293;
 
 use super::*;
 use crate::{

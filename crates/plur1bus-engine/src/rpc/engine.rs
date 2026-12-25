@@ -1738,6 +1738,9 @@ mod warm_tests;
 mod recall_tests;
 
 #[cfg(test)]
+#[path = "engine_moved_workspace_tests.rs"]
+mod moved_workspace_tests;
+#[cfg(test)]
 #[path = "engine_plugin_7293_tests.rs"]
 mod plugin_7293_tests;
 
