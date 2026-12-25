@@ -30,7 +30,8 @@ fn as_before(root: &Path) {
     for dir in fs::read_dir(neo.join("workspaces")).unwrap().flatten() {
         for file in fs::read_dir(dir.path()).unwrap().flatten() {
             let name = file.file_name().into_string().unwrap();
-            if !name.starts_with("native-") {
+            // The seal of the derived files names no owner.
+            if !name.starts_with("native-") || name == "native-derived-seal.json" {
                 continue;
             }
             let mut value: Value = serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap();
@@ -165,6 +166,35 @@ fn a_moved_home_records_and_embeds_on() {
         moved.hears("run-1");
         assert!(vectors(moved.root()) > embedded);
         moved.engine.close(None).unwrap();
+    }
+}
+
+/// An ordinary store from before the ID is taken over without a report that something is left.
+/// With a file that does not belong there it says so.
+#[test]
+fn a_takeover_reports_only_what_it_leaves() {
+    use crate::{neo::session_store::SessionStore, rpc::diagnostics::reported};
+    let world = world("Apfelrosenspeicher", false);
+    world.hears("run-0");
+    world.engine.close(None).unwrap();
+    let turn = user_turn(world.root(), "owner-a", "run-0");
+    for foreign in [false, true] {
+        as_before(world.root());
+        if foreign {
+            let name = format!("native-hook-state-{}.json", "0".repeat(64));
+            fs::write(journal(world.root(), &name), "{}").unwrap();
+        }
+        reported::take();
+        let neo = SessionStore::open(&world.root().join("db/_neo"), world.host.clone()).unwrap();
+        let session = crate::text::js::JsString::from("agent:agent:main");
+        neo.read(&turn.principal, &turn.agent, &session, &Cancel::never())
+            .unwrap();
+        let left: &[_] = if foreign {
+            &[("neo-root", "earlier-file-left")]
+        } else {
+            &[]
+        };
+        assert_eq!(reported::take(), left);
     }
 }
 

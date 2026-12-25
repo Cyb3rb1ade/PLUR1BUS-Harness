@@ -206,8 +206,10 @@ fn workspace(
             continue;
         }
         let Some((kind, digest)) = split(&name) else {
-            // A receipt of something that does not run yet ([`super::ownership`]).
-            left += usize::from(name.starts_with("native-") && name.ends_with(".json"));
+            // A receipt of something that does not run yet ([`super::ownership`]). The seal of
+            // the derived files names no owner.
+            let receipt = name.starts_with("native-") && name.ends_with(".json");
+            left += usize::from(receipt && name != super::derived_seal::NAME);
             continue;
         };
         let value = match load(directory, &name) {
