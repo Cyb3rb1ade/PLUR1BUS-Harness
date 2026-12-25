@@ -28,7 +28,7 @@ use crate::{
     },
     text::{
         js::JsString,
-        json::{parse_json, write_json, TolerantJsonValue as Json},
+        json::{parse_json, TolerantJsonValue as Json},
     },
     verify::inventory,
 };

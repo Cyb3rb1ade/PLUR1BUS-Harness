@@ -531,10 +531,8 @@ fn records_that_are_completed_later_still_count() {
     let engine = world.engine();
     let _ = engine.open(&AGENT.parse().unwrap()).unwrap();
     let base = world.store();
-    super::engine_capture::ProcessCapture::open(&engine, &base).unwrap();
-    assert!(engine
-        .capture
-        .recovered_for_test(std::time::Duration::from_secs(180)));
+    engine_capture::ProcessCapture::open(&engine, &base).unwrap();
+    assert!(engine.capture.recovered_for_test(Duration::from_secs(180)));
     engine.close(None).unwrap();
     assert!(world.lines() > lines, "nothing was made up");
     assert_eq!(world.state(), "yes");

@@ -243,7 +243,7 @@ mod tests {
                 Some("--skip-unreadable"),
             ),
             (
-                vec!["openclaw", "--skip-unreadable"],
+                vec!["hermes", "--skip-unreadable"],
                 Some("--skip-unreadable"),
             ),
         ] {
