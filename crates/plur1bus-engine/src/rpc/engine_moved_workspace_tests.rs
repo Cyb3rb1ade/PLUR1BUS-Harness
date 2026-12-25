@@ -365,10 +365,7 @@ fn a_disabled_capture_comes_back_with_a_new_directory() {
         let handle = engine
             .capture(turn, serde_json::from_value(json!({})).unwrap())
             .unwrap();
-        let result = handle
-            .done
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap();
+        let result = handle.done.recv_timeout(Duration::from_secs(60)).unwrap();
         serde_json::to_value(result).unwrap()["stored"].clone()
     };
     let old = root.join("old-workspace");
