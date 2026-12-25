@@ -13,10 +13,19 @@ fn all_of(from: &Path, to: &Path) {
         }
     }
 }
+/// Windows does not move a directory while anybody, such as a virus scanner, has a file in it open.
+fn moved(from: &Path, to: &Path) {
+    let started = std::time::Instant::now();
+    while let Err(error) = fs::rename(from, to) {
+        let waits = cfg!(windows) && started.elapsed() < Duration::from_secs(10);
+        assert!(waits, "{error}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 /// The same bytes under the same path, in new files and directories.
 fn renewed(dir: &Path) {
     let aside = dir.with_file_name("aside");
-    fs::rename(dir, &aside).unwrap();
+    moved(dir, &aside);
     all_of(&aside, dir);
     fs::remove_dir_all(&aside).unwrap();
 }
@@ -249,7 +258,7 @@ fn picture(world: &World, turn: TurnRecord, text: &'static str) -> PathBuf {
 fn put_back(world: &mut World, picture: &Path) {
     let base = world.root().join("db");
     fs::remove_dir_all(&base).unwrap();
-    fs::rename(picture, &base).unwrap();
+    moved(picture, &base);
     assert_eq!(open_captures(world.root()), 1);
     world.engine = started(&world.host, &world.completion);
     engine_capture::ProcessCapture::open(&world.engine, &base).unwrap();
