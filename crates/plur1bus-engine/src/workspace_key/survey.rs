@@ -11,7 +11,7 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    capture::{emotion_store::mood_file, retained_work},
+    capture::{emotion_store::mood_is_kept, retained_work},
     context::{workspace_keys::edit::key_of_field, workspace_pool_key},
     contract::StoreError,
     neo::{
@@ -180,11 +180,7 @@ impl Survey {
                     .is_some_and(|kind| kind == "json")
             });
             let waiting = waiting.count() as u64;
-            let mood = directory.is_some_and(|directory| {
-                let file = mood_file(agent, owner, key, directory);
-                file.len() > ".emotional-state-.json".len()
-                    && Path::new(directory).join(file).is_file()
-            });
+            let mood = directory.is_some_and(|it| mood_is_kept(agent, owner, key, Path::new(it)));
             let [knowledge, voice, skills] = found;
             let files = Files {
                 knowledge,

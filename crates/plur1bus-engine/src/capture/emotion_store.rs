@@ -1,6 +1,6 @@
 //! Authenticated workspace mood state. Node's ownerless restoration is not authority (RE-D51).
 use super::{
-    emotion_json::{entries, num, object, string},
+    emotion_json::{entries, num, numeric, object, string, text},
     emotion_state::{format_mood_file, EmotionalState},
     wal::kernel_lock,
 };
@@ -17,10 +17,13 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::Read,
+    path::Path,
     sync::{Arc, Mutex},
 };
 
+/// The one file of a directory that persons without a local identity share, and that the Node engine writes.
 const STATE: &str = ".emotional-state.json";
+const PERSONAL: &str = ".emotional-state-";
 const DISPLAY: &str = ".current-mood.txt";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -29,17 +32,35 @@ struct Binding {
     agent: String,
     workspace: String,
     owner: String,
-    directory: String,
+    /// The real directory, which is the key as long as none is fixed. With a fixed key the file goes
+    /// where the directory of the agent goes, so neither its name nor its owner holds the path.
+    directory: Option<String>,
 }
 impl Binding {
     fn json(&self) -> Json {
-        object([
-            ("version", num(1.)),
+        let version = if self.directory.is_some() { 1. } else { 2. };
+        let mut fields = vec![
+            ("version", num(version)),
             ("agentId", string(&self.agent)),
             ("workspaceIdentity", string(&self.workspace)),
             ("ownerUserId", string(&self.owner)),
-            ("directory", string(&self.directory)),
-        ])
+        ];
+        fields.extend(self.directory.iter().map(|it| ("directory", string(it))));
+        object(fields)
+    }
+    fn at(&self, directory: Option<String>) -> Self {
+        Self {
+            directory,
+            ..self.clone()
+        }
+    }
+    /// The binding a record with this owner was written under, if it is of the same agent, person and
+    /// key. A fixed key proves that alone; without one the directory has to be the same as well.
+    fn wrote(&self, ownership: &Json) -> Option<Self> {
+        let directory = exact(ownership, "directory").ok().and_then(text);
+        let same = self.directory.is_none() || directory.is_none() || directory == self.directory;
+        let writer = self.at(directory);
+        (same && *ownership == writer.json()).then_some(writer)
     }
 
     fn files(&self) -> (String, String) {
@@ -48,20 +69,26 @@ impl Binding {
         }
         let key = format!("{:x}", Sha256::digest(write_json(&self.json()).as_bytes()));
         (
-            format!(".emotional-state-{key}.json"),
+            format!("{PERSONAL}{key}.json"),
             format!(".current-mood-{key}.txt"),
         )
     }
 }
-/// The file in `directory` that holds the mood of `agent` towards `owner` in this workspace.
-pub(crate) fn mood_file(agent: &str, owner: &str, workspace: &str, directory: &str) -> String {
+/// Whether `directory` holds a mood of `agent` towards `owner` under this key, in the file of a fixed
+/// key or in one from before.
+pub(crate) fn mood_is_kept(agent: &str, owner: &str, workspace: &str, directory: &Path) -> bool {
     let binding = Binding {
         agent: agent.to_owned(),
         workspace: workspace.to_owned(),
         owner: owner.to_owned(),
-        directory: directory.to_owned(),
+        directory: None,
     };
-    binding.files().0
+    let (name, _) = binding.files();
+    let earlier = || {
+        let directory = TrustedDirectory::open(directory)?;
+        earlier(&directory, &binding, &name).map(|found| found.record.is_some())
+    };
+    name != STATE && (directory.join(&name).is_file() || earlier().unwrap_or(false))
 }
 
 struct Cached {
@@ -100,7 +127,7 @@ impl MoodStore {
             .host
             .workspace_dir(&principal.agent_id)?
             .ok_or(StoreError::InvalidInput)?;
-        let ctx = RequestContext::build(principal, agent, self.host.as_ref())?;
+        let (ctx, fixed) = RequestContext::build_with_fixed(principal, agent, self.host.as_ref())?;
         let second = self.host.workspace_dir(&principal.agent_id)?;
         if second.as_ref() != Some(&first) || ctx.workspace_key.is_empty() {
             return Err(StoreError::InvalidInput.into());
@@ -111,7 +138,7 @@ impl MoodStore {
             agent: ctx.agent_id.to_string(),
             workspace: ctx.workspace_key,
             owner: ctx.owner_user_id,
-            directory: physical.into(),
+            directory: (!fixed).then(|| physical.to_owned()),
         };
         Ok((binding, directory))
     }
@@ -144,7 +171,7 @@ impl MoodStore {
         let (binding, directory) = self.bind(p, a)?;
         let cache = self.cache.lock().map_err(|_| StoreError::Corrupt)?;
         let (state_file, _) = binding.files();
-        let record = load_bound(&directory, &binding, &state_file)?;
+        let record = load_bound(&directory, &binding, &state_file)?.record;
         let now = self.host.now_ms();
         let mut state = self.state(&cache, &binding, record.as_ref(), now)?;
         let result = project(&mut state, now)?;
@@ -212,7 +239,7 @@ impl MoodStore {
         let lease = kernel_lock::acquire(&locks, lease_key, cancel, &mut || {})?;
         let existing = load(&directory, &binding, &state_file)?;
         let display_owned = display_matches(&directory, &binding, &display_file, existing.as_ref());
-        let record = bound_or_legacy(existing, &directory, &binding, &state_file)?;
+        let Found { record, left } = bound_or_legacy(existing, &directory, &binding, &state_file)?;
         let now = self.host.now_ms();
         let mut state = {
             let cache = self.cache.lock().map_err(|_| StoreError::Corrupt)?;
@@ -246,6 +273,7 @@ impl MoodStore {
                 display_owned,
                 state_file,
                 display_file,
+                left,
             },
         ))
     }
@@ -262,12 +290,17 @@ impl MoodStore {
             display_owned,
             state_file,
             display_file,
+            left,
         } = prepared;
         lease.check(&locks)?;
         directory.assert_unchanged()?;
         cancel.check()?;
         StateFile::<Json>::store(&directory.path().join(&state_file), &record)?;
         directory.assert_unchanged()?;
+        // From now on the new file is there, so this is said once.
+        for reason in left {
+            crate::rpc::diagnostics::degraded("mood", reason);
+        }
         // A poisoned cache only loses the shortcut: the next call rereads the committed file.
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(
@@ -299,6 +332,7 @@ struct Prepared {
     display_owned: bool,
     state_file: String,
     display_file: String,
+    left: Vec<&'static str>,
 }
 /// A mood update that is computed but not yet durable ([`MoodStore::update_deferred`]).
 /// Dropping it without a commit leaves file and cache as they were.
@@ -357,9 +391,21 @@ fn load_bound(
     directory: &TrustedDirectory,
     binding: &Binding,
     name: &str,
-) -> Result<Option<Json>, StoreError> {
+) -> Result<Found, StoreError> {
     let record = load(directory, binding, name)?;
     bound_or_legacy(record, directory, binding, name)
+}
+
+/// What a mood goes on from, and why other files from before stay behind.
+struct Found {
+    record: Option<Json>,
+    left: Vec<&'static str>,
+}
+impl From<Option<Json>> for Found {
+    fn from(record: Option<Json>) -> Self {
+        let left = Vec::new();
+        Self { record, left }
+    }
 }
 
 fn bound_or_legacy(
@@ -367,17 +413,70 @@ fn bound_or_legacy(
     directory: &TrustedDirectory,
     binding: &Binding,
     name: &str,
-) -> Result<Option<Json>, StoreError> {
+) -> Result<Found, StoreError> {
     if record.is_some() || name == STATE {
-        return Ok(record);
+        return Ok(record.into());
+    }
+    if binding.directory.is_none() {
+        return earlier(directory, binding, name);
     }
     // Adopt only an exactly matching legacy record. The shared file and any foreign or
     // malformed legacy state stay untouched when this person starts their own state.
     match load(directory, binding, STATE) {
-        Ok(legacy) => Ok(legacy),
-        Err(StoreError::Corrupt | StoreError::UntrustedPath) => Ok(None),
+        Ok(legacy) => Ok(legacy.into()),
+        Err(StoreError::Corrupt | StoreError::UntrustedPath) => Ok(None.into()),
         Err(error) => Err(error),
     }
+}
+
+/// The newest state from before the key was fixed: of the same agent, person and key, whatever directory it
+/// names. The time in the state counts, because a copy or a backup sets that of the file anew. Nothing
+/// is removed. A file that cannot be read for the moment ends the request; begun anew, the mood would
+/// be lost for good.
+fn earlier(
+    directory: &TrustedDirectory,
+    binding: &Binding,
+    own: &str,
+) -> Result<Found, StoreError> {
+    let (mut found, mut unreadable) = (Vec::new(), false);
+    for entry in std::fs::read_dir(directory.path())? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        let personal = name.starts_with(PERSONAL) && name.ends_with(".json");
+        if name == own || !(personal || name == STATE) {
+            continue;
+        }
+        let record = match read_record(directory, &name) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(StoreError::Corrupt | StoreError::UntrustedPath) => {
+                unreadable = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        // Without an owner it is of the Node engine. With one, a personal file has the name its owner gives it.
+        let writer = exact(&record, "ownership").map(|owner| binding.wrote(owner));
+        if !matches!(writer, Ok(Some(writer)) if name == STATE || writer.files().0 == name) {
+            continue;
+        }
+        match (check(&record, binding), exact(&record, "ts").map(numeric)) {
+            (Ok(()), Ok(Some(at))) => found.push((at, name, record)),
+            _ => unreadable = true,
+        }
+    }
+    directory.assert_unchanged()?;
+    found.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let record = found.pop().map(|newest| newest.2);
+    let left = [
+        (!found.is_empty()).then_some("earlier-file-left"),
+        unreadable.then_some("earlier-file-unreadable"),
+    ];
+    Ok(Found {
+        record,
+        left: left.into_iter().flatten().collect(),
+    })
 }
 
 fn load(
@@ -385,6 +484,28 @@ fn load(
     binding: &Binding,
     name: &str,
 ) -> Result<Option<Json>, StoreError> {
+    let Some(value) = read_record(directory, name)? else {
+        return Ok(None);
+    };
+    check(&value, binding)?;
+    directory.assert_unchanged()?;
+    Ok(Some(value))
+}
+
+/// A state of this agent, person and key.
+fn check(value: &Json, binding: &Binding) -> Result<(), StoreError> {
+    if exact(value, "agentId")? != &string(&binding.agent)
+        || binding.wrote(exact(value, "ownership")?).is_none()
+    {
+        return Err(StoreError::Corrupt);
+    }
+    match exact(exact(value, "state")?, "current")? {
+        Json::Object(_) | Json::Array(_) => Ok(()),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
+fn read_record(directory: &TrustedDirectory, name: &str) -> Result<Option<Json>, StoreError> {
     let file = match directory.open_file(name) {
         Ok(f) => f,
         Err(StoreError::Io {
@@ -400,14 +521,9 @@ fn load(
         return Err(StoreError::Corrupt);
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?;
-    let value = parse_json(text).map_err(|_| StoreError::Corrupt)?;
-    if exact(&value, "agentId")? != &string(&binding.agent)
-        || exact(&value, "ownership")? != &binding.json()
-    {
-        return Err(StoreError::Corrupt);
-    }
-    let state = exact(&value, "state")?;
-    exact(state, "current")?;
-    directory.assert_unchanged()?;
-    Ok(Some(value))
+    parse_json(text).map(Some).map_err(|_| StoreError::Corrupt)
 }
+
+#[cfg(test)]
+#[path = "emotion_move_tests.rs"]
+mod move_tests;

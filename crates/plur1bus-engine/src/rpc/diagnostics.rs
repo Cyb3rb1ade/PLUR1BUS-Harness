@@ -1000,6 +1000,7 @@ mod tests {
                 "neo-root",
                 &["earlier-file-left", "earlier-plan-superseded"],
             ),
+            ("mood", &["earlier-file-left", "earlier-file-unreadable"]),
             ("neo-revision", &["given-up"]),
             ("memory", &["export-incomplete", "break-glass-incomplete"]),
             ("knowledge", &["card-without-proved-person"]),

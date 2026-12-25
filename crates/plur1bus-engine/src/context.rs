@@ -215,7 +215,18 @@ impl RequestContext {
         host: &dyn HostServices,
         vocabulary: &RouteVocabulary,
     ) -> Result<Self, EngineError> {
-        Self::build_bound(principal, agent, host, vocabulary, false).map(|(context, _)| context)
+        Self::build_bound(principal, agent, host, vocabulary, false).map(|bound| bound.0)
+    }
+
+    /// The context, and whether its workspace key is a fixed one. That is no part of the context:
+    /// it stays the same request when the engine writes the key down meanwhile.
+    pub(crate) fn build_with_fixed(
+        principal: &Principal,
+        agent: &AgentContext,
+        host: &dyn HostServices,
+    ) -> Result<(Self, bool), EngineError> {
+        Self::build_bound(principal, agent, host, RouteVocabulary::shared(), false)
+            .map(|(context, _, fixed)| (context, fixed))
     }
 
     /// Return the host path used to resolve the context so storage can pin that same path.
@@ -225,6 +236,7 @@ impl RequestContext {
         host: &dyn HostServices,
     ) -> Result<(Self, Option<PathBuf>), EngineError> {
         Self::build_bound(principal, agent, host, RouteVocabulary::shared(), false)
+            .map(|(context, path, _)| (context, path))
     }
 
     /// The host must have an actual workspace binding for an unattended job.
@@ -234,7 +246,7 @@ impl RequestContext {
         host: &dyn HostServices,
         vocabulary: &RouteVocabulary,
     ) -> Result<Self, EngineError> {
-        Self::build_bound(principal, agent, host, vocabulary, true).map(|(context, _)| context)
+        Self::build_bound(principal, agent, host, vocabulary, true).map(|bound| bound.0)
     }
 
     fn build_bound(
@@ -243,7 +255,7 @@ impl RequestContext {
         host: &dyn HostServices,
         vocabulary: &RouteVocabulary,
         require_workspace: bool,
-    ) -> Result<(Self, Option<PathBuf>), EngineError> {
+    ) -> Result<(Self, Option<PathBuf>, bool), EngineError> {
         // The only place where a directory becomes a workspace key. Whoever compares, files or
         // stores by workspace takes the key from here.
         let claim = PrincipalClaim::read(principal)?;
@@ -289,7 +301,7 @@ impl RequestContext {
             let at_home = directory.is_some_and(|dir| !dir.is_empty());
             keys.require_unclaimed(host, &agent_id, &context.workspace_key, at_home)?;
         }
-        Ok((context, path))
+        Ok((context, path, fixed.is_some()))
     }
 
     /// Settle what the key file of `host` needs from the host for `agent` in `directory`, so that

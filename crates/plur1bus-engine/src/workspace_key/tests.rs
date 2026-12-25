@@ -647,7 +647,7 @@ fn a_store_that_changed_since_the_preview_is_left_alone() {
 /// a change says beforehand what is no longer read. Nothing of it is moved.
 #[test]
 fn personal_files_count_and_are_named_before_a_change() {
-    use crate::{capture::emotion_store::mood_file, recall::knowledge::private_key_of};
+    use crate::recall::knowledge::private_key_of;
     let home = imported();
     // The cards of the plugin name this person.
     let person = "user:v1:fixture";
@@ -712,8 +712,30 @@ fn personal_files_count_and_are_named_before_a_change() {
     let line = json!({"agentId":ALPHA, "workspaceKey":own, "ownerUserId":person});
     fs::write(journal.join("turn-journal.jsonl"), format!("{line}\n")).unwrap();
     let directory = own.strip_prefix("workspace-dir:v1:").unwrap();
-    let mood = mood_file(ALPHA, person, &own, directory);
-    fs::write(Path::new(directory).join(mood), "{}").unwrap();
+    // Written before the key was fixed, in the directory the agent worked in then.
+    let owner = format!(
+        r#"{{"version":1,"agentId":"{ALPHA}","workspaceIdentity":{},"ownerUserId":"{person}","directory":"/before"}}"#,
+        json!(own)
+    );
+    let name = |owner: &str| {
+        use sha2::{Digest, Sha256};
+        let hash = format!("{:x}", Sha256::digest(owner.as_bytes()));
+        Path::new(directory).join(format!(".emotional-state-{hash}.json"))
+    };
+    let record = format!(
+        r#"{{"agentId":"{ALPHA}","ts":1,"state":{{"current":{{"joy":1}}}},"ownership":{owner}}}"#
+    );
+    let before = name(&owner);
+    fs::write(&before, &record).unwrap();
+    assert_eq!(files(&home.show(ALPHA), &own)["mood"], 1);
+    assert_eq!(files(&home.show(ALPHA), &home.old)["mood"], 0);
+    // The file of the fixed key beside it is the same mood.
+    let owner = owner
+        .replace(r#","directory":"/before""#, "")
+        .replace(r#""version":1"#, r#""version":2"#);
+    fs::write(name(&owner), "{}").unwrap();
+    assert_eq!(files(&home.show(ALPHA), &own)["mood"], 1);
+    fs::remove_file(before).unwrap();
     assert_eq!(files(&home.show(ALPHA), &own)["mood"], 1);
 }
 

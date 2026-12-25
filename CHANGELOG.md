@@ -192,6 +192,10 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **An agent keeps its mood when its directory moves (Rust engine).** With a fixed workspace key the mood file no longer
+  names the directory. The one from before is taken over once and stays where it is (`docs/engine-stores.md`, "Mood goes
+  with the directory").
+
 - **Forgetting a memory also takes its copy out of `KNOWLEDGE.md` (Rust engine).** Dreams copy important cards into the
   `KNOWLEDGE.md` of the workspace, or into that of their person. Recall no longer used the copy of a forgotten card, but
   every chat could still read it with the file tools. Now it goes with the card, also for what was forgotten earlier and
