@@ -62,6 +62,19 @@ pub fn is_derived_cache(p: &str) -> bool {
             .is_some_and(|name| name.eq_ignore_ascii_case("llm-result-cache-v1"))
 }
 
+/// The write lock of a Neo workspace is a directory that exists for the length of a write, under a second name while it
+/// goes. Whoever held it when an older backup was made does not hold it in the restored store, and a process ID or a
+/// host name that happens to fit would keep every writer waiting.
+fn is_neo_write_lock(p: &str) -> bool {
+    let mut parts = p.split('/');
+    parts.next() == Some("store") && parts.any(|name| name.starts_with(".neo-write.lock"))
+}
+
+/// What a backup leaves out of the store, and a restore out of an older backup.
+pub fn is_left_out(p: &str) -> bool {
+    is_derived_cache(p) || is_neo_write_lock(p)
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Manifest {

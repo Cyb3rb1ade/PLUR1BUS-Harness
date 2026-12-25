@@ -329,3 +329,79 @@ fn single_files_from_staging_or_naming_staging_are_refused_and_siblings_are_copi
     );
     assert_eq!(copier.files().len(), 1);
 }
+
+/// A copy of `source` while `change` runs right after its file `scope/a.json` was copied.
+fn copied_while(change: impl Fn(&Path) + 'static) -> (Result<(), SnapshotError>, Vec<String>) {
+    let tmp = tempdir();
+    let (source, stage) = (tmp.path().join("source"), tmp.path().join("stage"));
+    fs::create_dir(&stage).unwrap();
+    for file in ["a.json", "scope/a.json", "scope/b.json", "z.json"] {
+        write(&source, file, b"{}");
+    }
+    let (source_pin, stage_pin) = (
+        TrustedDirectory::open(&source).unwrap(),
+        TrustedDirectory::open(&stage).unwrap(),
+    );
+    let cancel = Cancel::never();
+    let mut copier = Copier::new(&stage_pin, &cancel).unwrap();
+    copier.after_copy = Some(Box::new(move |relative| {
+        if relative == "store/scope/a.json" {
+            change(&source.join("scope"));
+        }
+    }));
+    let result = copier.copy_directory(&source_pin, "store");
+    let files = copier.files().into_iter().map(|file| file.path).collect();
+    assert!(result.is_err() || !stage.join("store/scope").exists());
+    (result, files)
+}
+
+/// The admission scopes and the lock of a running engine come and go while it is copied.
+#[test]
+fn a_directory_that_goes_while_it_is_copied_is_left_out_like_a_file() {
+    let (result, files) = copied_while(|scope| fs::remove_dir_all(scope).unwrap());
+    result.unwrap();
+    assert_eq!(files, ["store/a.json", "store/z.json"]);
+}
+
+#[test]
+fn a_directory_that_is_replaced_while_it_is_copied_is_still_refused() {
+    let (result, _) = copied_while(|scope| {
+        fs::rename(scope, scope.with_file_name("aside")).unwrap();
+        write(scope, "a.json", b"another");
+    });
+    assert_eq!(result, Err(SnapshotError::UnsafePath));
+    #[cfg(unix)]
+    {
+        let (result, _) = copied_while(|scope| {
+            let aside = scope.with_file_name("aside");
+            fs::rename(scope, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, scope).unwrap();
+        });
+        assert_eq!(result, Err(SnapshotError::UnsafePath));
+    }
+}
+
+#[test]
+fn the_write_lock_of_a_neo_workspace_is_not_copied() {
+    let tmp = tempdir();
+    let (source, stage) = (tmp.path().join("source"), tmp.path().join("stage"));
+    fs::create_dir(&stage).unwrap();
+    for file in [
+        "_neo/workspaces/w/turn-journal.jsonl",
+        "_neo/workspaces/w/.neo-write.lock/owner.json",
+        "_neo/workspaces/w/.neo-write.lock.rel-1/owner.json",
+    ] {
+        write(&source, file, b"{}");
+    }
+    let (source_pin, stage_pin) = (
+        TrustedDirectory::open(&source).unwrap(),
+        TrustedDirectory::open(&stage).unwrap(),
+    );
+    let cancel = Cancel::never();
+    let mut copier = Copier::new(&stage_pin, &cancel).unwrap();
+    copier.copy_directory(&source_pin, "store").unwrap();
+    let files: Vec<_> = copier.files().into_iter().map(|file| file.path).collect();
+    assert_eq!(files, ["store/_neo/workspaces/w/turn-journal.jsonl"]);
+    let copied: Vec<_> = tree(&stage).into_keys().collect();
+    assert_eq!(copied, [stage.join(&files[0])]);
+}

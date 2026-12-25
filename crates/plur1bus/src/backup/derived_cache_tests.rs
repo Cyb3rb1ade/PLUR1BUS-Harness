@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const LOCK: &str = "_neo/workspaces/w/.neo-write.lock";
+
 fn legacy_archive(root: &Path) -> PathBuf {
     let layout = Layout::new(root.join("source"));
     let snap = create::testkit::staged(&layout, b"database", false);
@@ -26,8 +28,17 @@ fn legacy_archive(root: &Path) -> PathBuf {
     .unwrap();
     manifest.dirs.push("store/llm-result-cache-v1".into());
     manifest.dirs.push("store/llm-result-cache-v1/empty".into());
-    for name in ["bernd.db", "bernd.db-wal", "bernd.db-shm"] {
-        let relative = format!("store/llm-result-cache-v1/{name}");
+    // The lock of a writer that was at work, as older backups have it.
+    for name in ["_neo", "_neo/workspaces", "_neo/workspaces/w", LOCK] {
+        manifest.dirs.push(format!("store/{name}"));
+    }
+    for name in [
+        "llm-result-cache-v1/bernd.db",
+        "llm-result-cache-v1/bernd.db-wal",
+        "llm-result-cache-v1/bernd.db-shm",
+        "_neo/workspaces/w/.neo-write.lock/owner.json",
+    ] {
+        let relative = format!("store/{name}");
         let path = root.join("payload").join(&relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"old derived response").unwrap();
@@ -76,6 +87,9 @@ fn legacy_archive_is_verified_but_restored_store_has_no_derived_cache() {
         .home
         .join("state/lancedb/llm-result-cache-v1")
         .exists());
+    let store = layout.home.join("state/lancedb");
+    assert!(store.join(LOCK).parent().unwrap().is_dir());
+    assert!(!store.join(LOCK).exists(), "nobody would release it");
     assert_eq!(
         fs::read(layout.home.join("state/lancedb/t.lance")).unwrap(),
         b"store"

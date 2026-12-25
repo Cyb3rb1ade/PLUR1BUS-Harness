@@ -174,6 +174,13 @@ fn derived_cache(relative: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("llm-result-cache-v1"))
 }
 
+/// The write lock of a Neo workspace: a directory that exists for the length of a write, under
+/// a second name while it goes. In a copy nobody holds it, and nobody would release it.
+fn write_lock(relative: &str) -> bool {
+    let name = relative.rsplit('/').next().unwrap_or_default();
+    relative.starts_with("store/") && name.starts_with(".neo-write.lock")
+}
+
 /// A file in the recall counters' directory of the copied store.
 fn counter_file(relative: &str) -> bool {
     let mut parts = relative.split('/').skip(1);
@@ -181,6 +188,17 @@ fn counter_file(relative: &str) -> bool {
         .next()
         .is_some_and(|part| part.eq_ignore_ascii_case("_recall-stats"))
         && parts.next().is_some()
+}
+
+/// Whether there is nothing at all under this name any more, in a directory that is still the
+/// one that is copied. A link or another directory in its place is something.
+fn went(source: &TrustedDirectory, name: &str) -> Result<bool, SnapshotError> {
+    source.assert_unchanged()?;
+    match fs::symlink_metadata(source.path().join(name)) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(io(error)),
+    }
 }
 
 #[cfg(test)]
@@ -345,11 +363,16 @@ impl<'a> Copier<'a> {
         let dest = self.destination(relative)?;
         for name in names(source)? {
             check(self.cancel)?;
-            let result = self.copy_entry(source, &name, &format!("{relative}/{name}"), in_table);
-            if result == Err(SnapshotError::NotFound) && !in_table {
-                continue;
+            let entry = format!("{relative}/{name}");
+            match self.copy_entry(source, &name, &entry, in_table) {
+                Err(SnapshotError::NotFound) if !in_table => {}
+                // A directory that went while it was copied is refused as if another one stood
+                // in its place. It is gone like a file that went, with what was copied of it.
+                Err(SnapshotError::UnsafePath) if !in_table && went(source, &name)? => {
+                    self.forget(&entry)?;
+                }
+                result => result?,
             }
-            result?;
         }
         source.assert_unchanged()?;
         dest.assert_unchanged()?;
@@ -362,7 +385,7 @@ impl<'a> Copier<'a> {
         relative: &str,
         in_table: bool,
     ) -> Result<(), SnapshotError> {
-        if derived_cache(relative) {
+        if derived_cache(relative) || write_lock(relative) {
             return Ok(());
         }
         let kind = match fs::symlink_metadata(source.path().join(name)) {

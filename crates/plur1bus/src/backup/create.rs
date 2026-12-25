@@ -71,7 +71,7 @@ pub struct CreateOpts {
 }
 
 fn selected_snapshot_path(path: &str, opts: CreateOpts) -> bool {
-    !is_derived_cache(path)
+    !is_left_out(path)
         && (opts.include_api_accounts || !path.eq_ignore_ascii_case("sqlite/api/accounts.db"))
 }
 
@@ -226,7 +226,7 @@ fn walk(root: &Path, prefix: &str, out: &mut Walked) -> io::Result<()> {
     names.sort_by_key(|e| e.file_name());
     for e in names {
         let rel = format!("{prefix}/{}", e.file_name().to_string_lossy());
-        if is_derived_cache(&rel) {
+        if is_left_out(&rel) {
             continue;
         }
         let ft = e.file_type()?;
