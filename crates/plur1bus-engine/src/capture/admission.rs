@@ -861,6 +861,40 @@ fn retains(root: &TrustedDirectory, scope: &str) -> Result<bool, StoreError> {
     }
     Ok(false)
 }
+/// How many unfinished captures of each agent the store at `base` retains, and how many files nobody
+/// can read. Looks only: unlike [`Admissions::inventory`] it removes nothing.
+pub(crate) fn retained_by_agent(base: &Path) -> Result<(BTreeMap<String, u64>, u64), EngineError> {
+    let (mut retained, mut unreadable) = (BTreeMap::new(), 0);
+    let Some(base) = optional(TrustedDirectory::open(base))? else {
+        return Ok((retained, 0));
+    };
+    let Some(root) = optional(base.open_child(ROOT))? else {
+        return Ok((retained, 0));
+    };
+    for scope in std::fs::read_dir(root.path()).map_err(StoreError::from)? {
+        let scope = scope.map_err(StoreError::from)?;
+        let directory = scope.file_type().is_ok_and(|kind| kind.is_dir());
+        let Some(name) = scope.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if classify(&name, directory) != TopLevel::Scope {
+            continue;
+        }
+        let scope = root.open_child(&name)?;
+        for entry in std::fs::read_dir(scope.path()).map_err(StoreError::from)? {
+            let entry = entry.map_err(StoreError::from)?.file_name();
+            let Some(name) = entry.to_str().filter(|name| record_name(name)) else {
+                continue;
+            };
+            match read(&scope, name, &Cancel::never()) {
+                Ok(Some(record)) => *retained.entry(record.proof.agent).or_default() += 1,
+                Ok(None) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+    }
+    Ok((retained, unreadable))
+}
 /// A file's own modification time in milliseconds since the epoch; a link is not followed.
 fn modified(dir: &TrustedDirectory, name: &str) -> Option<i64> {
     let time = std::fs::symlink_metadata(dir.path().join(name))

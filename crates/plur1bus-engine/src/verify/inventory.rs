@@ -165,15 +165,24 @@ fn agents(base: &Path, suffix: &str, layout: &'static str, out: &mut Vec<Found>)
     }
 }
 
+/// The tables of `root` that hold cards of an agent (its id) or a workspace (`None`), in every
+/// namespace and generation.
+pub(crate) fn tables(root: &Path) -> Vec<(PathBuf, Option<String>)> {
+    partitions(root)
+        .into_iter()
+        .filter(|found| found.kind != "shared-user")
+        .map(|found| (found.path, found.agent_id))
+        .collect()
+}
+
 /// The tables of `root` that can hold rows of `agent`: its own, in every namespace and
 /// generation, and the shared workspace pools (`true`), with the name of their directory.
 pub(crate) fn tables_of(root: &Path, agent: &str) -> Vec<(PathBuf, bool)> {
-    partitions(root)
+    tables(root)
         .into_iter()
-        .filter_map(|found| match found.kind {
-            "agent" if found.agent_id.as_deref() == Some(agent) => Some((found.path, false)),
-            "shared-workspace" => Some((found.path, true)),
-            _ => None,
+        .filter_map(|(path, owner)| match owner {
+            Some(owner) => (owner == agent).then_some((path, false)),
+            None => Some((path, true)),
         })
         .collect()
 }

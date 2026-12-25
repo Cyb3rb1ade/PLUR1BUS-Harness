@@ -71,6 +71,10 @@ This document contains the help content for the `plur1bus` command-line program.
 * [`plur1bus memory import-text`↴](#plur1bus-memory-import-text)
 * [`plur1bus memory export-text`↴](#plur1bus-memory-export-text)
 * [`plur1bus memory reembed`↴](#plur1bus-memory-reembed)
+* [`plur1bus memory workspace-key`↴](#plur1bus-memory-workspace-key)
+* [`plur1bus memory workspace-key show`↴](#plur1bus-memory-workspace-key-show)
+* [`plur1bus memory workspace-key set`↴](#plur1bus-memory-workspace-key-set)
+* [`plur1bus memory workspace-key clear`↴](#plur1bus-memory-workspace-key-clear)
 * [`plur1bus session`↴](#plur1bus-session)
 * [`plur1bus session list`↴](#plur1bus-session-list)
 * [`plur1bus session show`↴](#plur1bus-session-show)
@@ -931,6 +935,7 @@ Memory: add and recall through the core
 * `import-text` — [experimental] Import memories from any chat assistant export by prompt
 * `export-text` — [experimental] Export memories formatted for portable text import
 * `reembed` — [experimental] Re-embed the store into a new embedding model: plan, run, status, abort (M2)
+* `workspace-key` — [experimental] The workspace key an agent keeps when its directory changes: show, set, clear (offline)
 
 
 
@@ -1303,6 +1308,68 @@ Recall relevant memory blocks through the core (stable, ADR-016 §4)
 * `--no-switch` — With --run: copy and validate, but do not switch to the new generation
 * `--no-wait` — With --run: return as soon as the run has started instead of following it
 * `--yes` — With --run: do not ask for confirmation (required outside a terminal)
+
+
+
+## `plur1bus memory workspace-key`
+
+[experimental] The workspace key an agent keeps when its directory changes: show, set, clear (offline)
+
+**Usage:** `plur1bus memory workspace-key <COMMAND>`
+
+###### **Subcommands:**
+
+* `show` — [experimental] Show which key each agent keeps and what the store holds under which key; changes nothing
+* `set` — [experimental] Let an agent keep a key that `show` found; needs a stopped core
+* `clear` — [experimental] Take the key of an agent back; needs a stopped core
+
+
+
+## `plur1bus memory workspace-key show`
+
+[experimental] Show which key each agent keeps and what the store holds under which key; changes nothing
+
+Every key has a short id (`wk-...`), which `set` takes. The directory behind it is shown only on a terminal, never with `--json`. No card content is shown.
+
+**Usage:** `plur1bus memory workspace-key show [OPTIONS]`
+
+###### **Options:**
+
+* `--agent <AGENT>` — only this agent (default: all)
+
+
+
+## `plur1bus memory workspace-key set`
+
+[experimental] Let an agent keep a key that `show` found; needs a stopped core
+
+Shows first what becomes visible and what no longer is, then asks; a script (or `--json`) needs `--yes`. No card is rewritten. Refused while captures of the agent are unfinished. If it is interrupted, run it again.
+
+**Usage:** `plur1bus memory workspace-key set [OPTIONS] --agent <AGENT> --key <ID>`
+
+###### **Options:**
+
+* `--agent <AGENT>`
+* `--key <ID>` — the id of the key, as `show` names it
+* `--share-with <AGENT>` — an agent that keeps the same key and so shares the workspace (repeatable; name all of them)
+* `--dry-run` — only show what would change
+* `--yes` — skip the confirmation prompt (required outside a terminal)
+
+
+
+## `plur1bus memory workspace-key clear`
+
+[experimental] Take the key of an agent back; needs a stopped core
+
+The agent then has the key of its directory, and at its next start the engine looks for earlier keys again. Agents that share the key keep it. Asks first; a script (or `--json`) needs `--yes`.
+
+**Usage:** `plur1bus memory workspace-key clear [OPTIONS] --agent <AGENT>`
+
+###### **Options:**
+
+* `--agent <AGENT>`
+* `--dry-run` — only show what would change
+* `--yes` — skip the confirmation prompt (required outside a terminal)
 
 
 

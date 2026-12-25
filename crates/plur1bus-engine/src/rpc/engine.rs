@@ -40,6 +40,7 @@ use crate::{
     },
 };
 use engine_stores::EngineStores;
+pub(crate) use engine_warm::neo_root as neo_directory;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,

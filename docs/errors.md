@@ -210,6 +210,27 @@ Existing `E_*` codes with these additive `reason` values; there are no new top-l
 | `audit-chain-locked` | `E_LOCKED` | 3 | Another process holds the chain lock for longer than 5 seconds (a running core that is writing). Try again. |
 | `audit-reanchor-failed` | `E_STORAGE` | 1 | A file could not be renamed or written. The old files are put back under their names. |
 
+### Workspace keys
+
+Reasons of `plur1bus memory workspace-key` ([`import.md`](import.md) 2.4.1). Messages name agents and key ids, never a path.
+
+| Reason | Code | What to do |
+|---|---|---|
+| `core-running` | `E_LOCKED` | `set` and `clear` need a stopped Core: `plur1bus daemon stop`. |
+| `captures-pending` | `E_CONFLICT` | Start the Core, let it finish the captures, stop it and repeat the command. |
+| `workspace-key-not-found` | `E_NOT_FOUND` | Take an id that `show` lists for the agent, or name the agent that has the key with `--share-with`. |
+| `agent-unknown` | `E_AGENT_UNKNOWN` | Neither the configuration nor the store has this agent. |
+| `workspace-key-conflict` | `E_CONFLICT` | The key belongs to other agents too, or an agent would be shut out. Name them with `--share-with`. |
+| `other-key-fixed` | `E_CONFLICT` | An agent named with `--share-with` keeps another key. `clear` it first. |
+| `workspace-key-contradicted` | `E_CONFLICT` | File and note name different keys. Set one of the two, or `clear` the agent. |
+| `workspace-pool-locked` | `E_CONFLICT` | A plugin wrote the shared cards; the engine does not read them yet, and the agent would lose recall. |
+| `workspace-keys-gone`, `workspace-keys-unusable` | `E_CONFLICT` | Put `control/workspace-keys.json` back from a backup. |
+| `workspace-keys-changed` | `E_CONFLICT` | The store changed since the preview. Run the command again. |
+| `workspace-keys-not-written`, `workspace-key-crashed` | `E_STORAGE`, `E_INTERNAL` | The change may be half done. Check space and rights and run the same command again. |
+| `store-unreadable` | `E_STORAGE` | `plur1bus import verify` names the part that cannot be read. |
+| `config-unusable` | `E_CONFIG_INVALID` | `plur1bus 1staid check` says what is wrong with `config.json`. |
+| `engine-missing` | `E_NOT_AVAILABLE` | Set `PLUR1BUS_ENGINE_BIN` or run `plur1bus setup`. |
+
 ## CLI-Exit-Codes
 
 Which exit code a command ends with, collected from every exit site in `crates/plur1bus/src` by
@@ -223,7 +244,7 @@ it does not replace them.
 | 0 | Success, or a run that found nothing to do. `repair` and `setup` exit 0 only when their final check is clean. | all | Nothing. |
 | 1 | The command ran and failed: `E_CORE_UNAVAILABLE`, `E_INTERNAL`, `E_STORAGE`, `E_CONFIG_INVALID`, `E_AGENT_UNKNOWN`, `E_NOT_FOUND`, `E_CONFLICT`, `E_UNAUTHORIZED`, `E_IMPORT_FAILED` and every other code that is not listed under 2 or 3. Also a supervisor that cannot set up its endpoint or lock, a failed `repair` or `setup` check, a `chat` turn that failed, a `media ... --wait` job that failed or timed out, a verification, run, probe or scan that reports a failure (`audit verify`, `approval verify`, `dreams run`, `model scan`, `memory reembed`, `1staid check`, `admin embedding probe`, `channel test`), and a child process (`acp serve`, `core run`) that exits non-zero, whose own code is passed through. | `agent`, `config`, `daemon start`, `media`, `memory`, `module`, `service`, `update`, `supervise` | Read the message (or `error`/`reason` with `--json`) and the matching row in the error-code table above. `E_CORE_UNAVAILABLE`: `plur1bus daemon start`. |
 | 2 | Refused before any work, nothing changed: `E_INVALID_PARAMS` (a bad argument or input, a missing `--yes` outside a terminal, an unknown `--only` step, an unknown or ambiguous `--agent`, a bad key or env value, a request the core rejected), `E_NOT_AVAILABLE` (not possible here or now, also `module start` without a supervisor and `update --rollback` with nothing to roll back), `E_APPROVAL_REQUIRED` (from the core) and `E_CANCELLED` (a prompt answered no, in every command including `update apply`). `supervise` exits 2 for an option that needs `PLUR1BUS_ALLOW_TEST_INTERNALS=1`. clap's own usage errors also exit 2. | `approval`, `budget`, `channel`, `config apply`, `dreams`, `grant`, `login`, `module`, `repair`, `secret`, `service`, `update`, `voice` | Fix the invocation and run it again. A confirmation refused by a script needs `--yes`. For `E_APPROVAL_REQUIRED`, approve the request first. |
-| 3 | Another process holds the store or the home: `E_LOCKED`, or a supervisor already running for this home, or the supervisor lock held with no supervisor answering (an offline `module install`). Under launchd the supervisor reports 2 and 3 as 0 so the service is not restarted in a loop; the "held, nobody answered" case is the one exception there and ends with 1, which launchd retries. | `backup`, `ext`, `supervise` | Wait and retry, or stop the other process (`plur1bus daemon stop`). Do not start a second supervisor. |
+| 3 | Another process holds the store or the home: `E_LOCKED`, or a supervisor already running for this home, or the supervisor lock held with no supervisor answering (an offline `module install`). Under launchd the supervisor reports 2 and 3 as 0 so the service is not restarted in a loop; the "held, nobody answered" case is the one exception there and ends with 1, which launchd retries. | `backup`, `ext`, `memory workspace-key`, `supervise` | Wait and retry, or stop the other process (`plur1bus daemon stop`). Do not start a second supervisor. |
 | 70 | Internal: the supervisor ended on a panic. | `supervise` (the OS service) | Read `logs/supervisor.log` and report it. The OS service restarts it. |
 | 130 | Interrupted by a signal or Ctrl-C: `login` (`E_CANCELLED`, `reason=login-cancelled`, nothing was saved), or a child process of `acp serve` or `core run` that a signal ended. | `login`, `acp serve`, `core run` | Run the command again. |
 | 137 | Test internals only: `PLUR1BUS_TEST_UPDATE_KILL_AT` kills the updater right after a phase when `PLUR1BUS_ALLOW_TEST_INTERNALS=1`. Never seen in normal use. | `update apply` | Unset both variables. |

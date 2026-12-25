@@ -26,3 +26,46 @@ fn an_unknown_subcommand_exits_with_the_usage_code() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// The wiring of `workspace-key`; what it does is tested in `src/workspace_key/tests.rs`.
+#[test]
+fn workspace_key_answers_with_one_envelope_and_its_exit_code() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.json"),
+        r#"{"schemaVersion":1,"agents":{"alpha":{},"beta":{}}}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_plur1bus-engine"))
+            .arg("workspace-key")
+            .args(args)
+            .arg("--home")
+            .arg(home.path())
+            .output()
+            .unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), envelope)
+    };
+    let (code, shown) = run(&["show"]);
+    assert_eq!((code, &shown["ok"]), (Some(0), &true.into()), "{shown}");
+    assert_eq!(shown["schema"], "memory.workspace-key.show/1");
+    let own = shown["value"]["agents"][0]["directory"].as_str().unwrap();
+
+    let set = ["set", "--agent=alpha", &format!("--key={own}")];
+    let (code, plan) = run(&set);
+    assert_eq!(code, Some(0), "{plan}");
+    assert_eq!(plan["value"]["applied"], false);
+    let revision = format!("--apply={}", plan["value"]["revision"].as_str().unwrap());
+    let backup = format!("--backup={}", home.path().join("copies").display());
+    let (_, done) = run(&[&set[..], &[&revision, &backup]].concat());
+    assert_eq!(done["value"]["applied"], true, "{done}");
+    let (_, shown) = run(&["show", "--agent=alpha"]);
+    assert_eq!(shown["value"]["agents"][0]["fixed"]["key"], own);
+    let (_, plan) = run(&["clear", "--agent=alpha"]);
+    assert_eq!(plan["value"]["changes"], true);
+
+    let (code, refused) = run(&["set", "--agent=alpha", "--key=wk-none"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(refused["reason"], "workspace-key-not-found");
+}

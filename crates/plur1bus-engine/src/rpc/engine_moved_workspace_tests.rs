@@ -3,8 +3,8 @@
 //! maintain. These tests record what happens, not what is wanted.
 //!
 //! Z1 and Z2 are there: an entry in `control/workspace-keys.json` keeps the old key, and the
-//! engine writes the entry of an agent it knew before the move. KNOWN-GAP Z3 (nothing writes it
-//! after an import), Z4 (`user:v1:` persons), Z5 (cards that name no person or workspace).
+//! engine writes the entry of an agent it knew before the move. After an import an operator does
+//! (`workspace_key`, Z3). KNOWN-GAP Z4 (`user:v1:` persons), Z5 (cards that name no person or workspace).
 //!
 //! The read lock of R-Ü9-5 refuses a plugin table before any of this. "Served" is measured with the
 //! test-only switch that lifts it on this thread; what ships refuses all of these cards
@@ -73,6 +73,37 @@ enum Move {
     Unrecorded,
     /// In another directory, with the old key as its fixed one.
     Fixed,
+    /// As after an import: in the directory the home gives it, and an operator has set the key
+    /// before the first start.
+    Set,
+}
+
+/// `plur1bus memory workspace-key set` with the key the cards in `base` carry.
+fn set_by_command(home: &Path, base: &Path, key: &str) {
+    use crate::workspace_key::{id_of, run, Action, Apply, Request};
+    let config = json!({"schemaVersion":1, "engine":{"baseDbPathOverride":base},
+        "agents":{AGENT:{}}});
+    fs::write(home.join("config.json"), config.to_string()).unwrap();
+    let call = |apply| {
+        run(&Request {
+            home: home.to_owned(),
+            action: Action::Set {
+                agent: AGENT.into(),
+                key: id_of(key),
+                share_with: Vec::new(),
+            },
+            apply,
+            paths: false,
+        })
+        .unwrap()
+        .value
+    };
+    let revision = call(None)["revision"].as_str().unwrap().to_owned();
+    let done = call(Some(Apply {
+        revision,
+        backup: home.join("backups/copy"),
+    }));
+    assert_eq!(done["applied"], true);
 }
 
 fn write_keys(base: &Path, agent: &str, key: &str) {
@@ -103,7 +134,12 @@ fn installation(moved: Move) -> Moved {
         .unwrap(),
     ));
     host.set_now_ms(NOW);
-    let directory = root.join("workspace");
+    let home = root.join("home");
+    let directory = if moved == Move::Set {
+        home.join("agents").join(AGENT).join("workspace")
+    } else {
+        root.join("workspace")
+    };
     fs::create_dir_all(&directory).unwrap();
     host.set_workspace(&AGENT.parse().unwrap(), directory.clone());
     let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
@@ -128,6 +164,9 @@ fn installation(moved: Move) -> Moved {
     );
     if moved == Move::Fixed {
         write_keys(&fixture.base, AGENT, &written_in);
+    }
+    if moved == Move::Set {
+        set_by_command(&home, &fixture.base, &written_in);
     }
     Moved {
         _scratch: scratch,
@@ -288,17 +327,20 @@ fn what_is_readable_without_a_move() {
     );
 }
 
-/// The old key as the fixed one gives back what a move takes away, and nothing beyond it.
+/// The old key as the fixed one gives back what a move takes away, and nothing beyond it; the
+/// command writes it as a file by hand would.
 #[test]
 fn with_the_old_key_a_move_takes_nothing_away() {
-    assert_eq!(
-        readable(&installation(Move::Fixed)),
-        readable(&installation(Move::None))
-    );
+    for moved in [Move::Fixed, Move::Set] {
+        assert_eq!(
+            readable(&installation(moved)),
+            readable(&installation(Move::None)),
+            "{moved:?}"
+        );
+    }
 }
 
-/// KNOWN-GAP Z3: nothing writes the entry yet, and without it the move takes the workspace share
-/// away.
+/// Without the entry the move takes the workspace share away.
 #[test]
 fn what_is_readable_after_a_move_nobody_recorded() {
     assert_eq!(
@@ -377,8 +419,8 @@ fn the_plugins_reminder_never_falls_due() {
 
 /// The switch that turns capture off for a workspace is filed under the workspace key, and no
 /// entry means enabled. The engine wrote the key down when the agent first spoke, so the switch
-/// holds in a new directory. KNOWN-GAP Z3: after an import nobody has written it down, and
-/// capture runs again.
+/// holds in a new directory. After an import nobody has written it down, and capture runs again:
+/// the import does not take the switch over.
 #[test]
 fn a_disabled_capture_stays_off_in_a_new_directory() {
     for (known, stored) in [(true, 0), (false, 1)] {
