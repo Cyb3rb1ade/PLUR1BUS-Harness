@@ -4027,7 +4027,26 @@ The Core asks as origin `system` where no person asks: dreams choose cards, an i
 - The Core names a terminal here, not a person. So the engine asks the host who the agent's owner is, as for `knowledge-update`, and only with the same consent. A card without a person, a card of somebody else and every card where the host names nobody is not promoted: it is answered with `scope-not-publishable`, which the dream counts as skipped and tries again the next time, and `knowledge:card-without-proved-person` is on record.
 - `recall.contextWeighting.recall`, or else `mode`, decides, because recall is what reads the copy. In `shadow` everything goes to the workspace as before. A promotion asked for as `user` always does.
 
-What was promoted into the workspace before stays there and stays open to the file tools. The file belongs to the user as well, so nothing moves or removes it.
+What was promoted into the workspace before stays there and stays open to the file tools. The file belongs to the user as well, so nothing moves or removes it by itself.
+
+**`plur1bus-engine knowledge-to-person --root <store base>`** moves these copies to the file of their person. Without `--apply` it reads only and prints what it would do, as numbers. It is meant for after the switch to `active`: in `shadow` the workspace is still where dreams write and recall reads. Stop the Harness before `--apply`. The command takes the locks of a promotion, but the file tools of a running agent do not know them.
+
+A copy moves if it still is exactly what the promotion wrote below its marker, its card is alive and certainly the private card of one agent, one person and this workspace, and the forecast does not show the card in every chat. Everything else stays, and `stay` counts why:
+
+| Field | Counts |
+|---|---|
+| `files`, `changedFiles` | `KNOWLEDGE.md` files found in the workspaces the cards name, and those that change |
+| `copies` | sections that name a card |
+| `moved`, `alreadyInPersonFile` | copies that go to the file of their person, and those it holds already. Both leave the workspace |
+| `notesKept` | moved copies with something written by hand below. That stays, under a heading with the date alone |
+| `stay.readInEveryChat` | recall shows the card in every chat, so its copy may lie there |
+| `stay.withoutProvedPerson` | the card names nobody the Harness knows, or its rows disagree |
+| `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not |
+| `stay.changedByHand`, `stay.withoutMarker` | the text is not the one that was promoted, or the marker is missing |
+| `stay.personFileFull` | the file of the person would grow beyond 2 MiB, more than recall reads |
+| `busyFiles` | files somebody else was writing to. Run it again |
+
+The old files are kept first in `_knowledge-backup/<time>/` below the store base, one directory for each workspace with the place it came from in `place.json`. Then the file of the person is written, and last the one of the workspace. If the command is cut off, a copy can lie in both, and the next run finishes. The backup holds the text of the copies. Nothing removes it, also not a later forget, so delete it when all is well.
 
 **Before the switch to `active`**, `plur1bus-engine origin-forecast --root <store base>` says what would be left. It reads only, prints numbers only and asks the check itself:
 

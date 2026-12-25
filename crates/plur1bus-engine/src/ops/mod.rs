@@ -34,6 +34,10 @@ pub mod tombstones;
 pub mod unimport_ledger;
 pub mod write;
 
+mod knowledge_move;
+pub use knowledge_move::knowledge_to_person;
+#[cfg(test)]
+pub(crate) use knowledge_move::move_copies;
 mod proposal_store;
 pub use proposal_store::proposals_without_chat;
 /// Durable shared-copy proposals and resolution.
