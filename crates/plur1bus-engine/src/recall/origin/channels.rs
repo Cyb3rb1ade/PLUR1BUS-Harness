@@ -41,7 +41,8 @@ pub(super) fn chat_of<'a>(provider: &str, peer: &'a str) -> &'a str {
     chat.unwrap_or(peer)
 }
 
-/// Whether `channel` and `group` with one id are one chat, because the channel never gives an id twice.
+/// Whether `channel` and `group` are one chat for this id, because the channel never gives it twice. `chat`
+/// is the id without its thread, and it has to be an id of the form the channel gives.
 ///
 /// - Discord: its ids are "guaranteed to be unique across all of Discord", except for a child object
 ///   that shares the id of its parent (<https://docs.discord.com/developers/reference>).
@@ -49,8 +50,12 @@ pub(super) fn chat_of<'a>(provider: &str, peer: &'a str) -> &'a str {
 ///   (<https://spec.matrix.org/v1.8/appendices/#identifier-grammar>).
 ///
 /// Slack documents neither for its conversation ids, so there the two stay apart.
-pub(super) fn one_id_one_chat(provider: &str) -> bool {
-    matches!(provider, "discord" | "matrix")
+pub(super) fn one_id_one_chat(provider: &str, chat: &str) -> bool {
+    match provider {
+        "discord" => digits(chat, 1, 20),
+        "matrix" => chat.strip_prefix('!').is_some_and(matrix_id),
+        _ => false,
+    }
 }
 
 /// The account of a direct chat as its key holds it. `None` where the key could not be read back.

@@ -182,6 +182,11 @@ fn a_channel_is_a_group_only_where_ids_are_unique() {
     for (channel, id, one) in [
         ("discord", "112233445566778899", true),
         ("matrix", ROOM, true),
+        ("matrix", EVENT, true),
+        // Not an id these channels give, so nothing says that it is unique.
+        ("discord", "c-77", false),
+        ("matrix", "#garden:example.org", false),
+        ("matrix", "garden", false),
         ("telegram", "-100123", false),
         ("slack", "C0123ABCD", false),
         ("signal", "Z3JvdXA=", false),

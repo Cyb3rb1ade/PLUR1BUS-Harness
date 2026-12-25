@@ -179,15 +179,16 @@ impl ChatKey {
     fn compose(kind: ChatKind, provider: &str, account: &str, peer: &str) -> Self {
         // Direct chats are per bot account. A group or channel is one chat for every account.
         let direct = kind == ChatKind::Direct;
+        let chat = channels::chat_of(provider, peer);
         let place = Place {
-            kind: if !direct && channels::one_id_one_chat(provider) {
+            kind: if !direct && channels::one_id_one_chat(provider, chat) {
                 ChatKind::Group
             } else {
                 kind
             },
             provider: provider.to_owned(),
             account: if direct { account } else { "" }.to_owned(),
-            peer: channels::chat_of(provider, peer).to_owned(),
+            peer: chat.to_owned(),
         };
         Self {
             kind,
