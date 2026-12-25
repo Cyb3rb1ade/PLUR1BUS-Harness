@@ -471,7 +471,10 @@ fn rollback(layout: &Layout, host: &dyn Host, mut st: State, reason: &str, messa
     st.reason = Some(reason.to_string());
     st.message = Some(message.to_string());
     let _ = enter(layout, &mut st, Phase::RollingBack);
-    if let Err(m) = host.stop(layout) {
+    // `stop` runs the program on the installed path, which after a swap is the new one: when it cannot even be run,
+    // the home itself says whether anything is there.
+    let stopped = host.stop(layout);
+    if let (Err(m), false) = (stopped, crate::commands::daemon::proven_not_running(layout)) {
         // The daemon may still be running on these files: replace nothing. The state stays `rolling-back`, so the
         // next `update` or `daemon start` tries again.
         st.message = Some(format!(

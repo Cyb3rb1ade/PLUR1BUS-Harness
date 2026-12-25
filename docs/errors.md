@@ -214,7 +214,7 @@ Existing `E_*` codes with these additive `reason` values; there are no new top-l
 
 | Reason | Error | Exit | Meaning |
 |---|---|---|---|
-| `supervisor-unresponsive` | `E_LOCKED` | 3 | Something holds the supervisor's lock or lives under its pid file and did not answer within the stop budget (also when `run/supervisor.token` is gone). Nothing was stopped and no process was ended. Try again, read `logs/supervisor.log`, or end the process named in `pid` yourself. |
+| `supervisor-unresponsive` | `E_LOCKED` | 3 | The supervisor's lock is held (or, without a lock file, a process lives under its pid file) and no supervisor answered within the stop budget, also when `run/supervisor.token` is gone. Nothing was stopped and no process was ended. With a `pid`: try again, read `logs/supervisor.log`, or end that process yourself. With `pid: null` the holder may be another command (`backup`, `module`): try again once it is done. |
 | `supervisor-still-running` | `E_LOCKED` | 3 | `daemon restart` only: the supervisor took the stop request and is still shutting down. Nothing was started. Try again. |
 
 `uninstall` removes nothing and `update` replaces nothing in either situation.

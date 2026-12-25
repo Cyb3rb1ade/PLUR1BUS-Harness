@@ -13,7 +13,8 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(250);
 
 pub struct SystemHost {
-    /// The binary that runs `daemon stop`: the one that is running now.
+    /// The path `daemon stop` is run from: that of the program running now, taken before anything is swapped. After a
+    /// swap the file there is the new program.
     pub current: PathBuf,
     pub gate_timeout: Duration,
 }

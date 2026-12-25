@@ -413,3 +413,22 @@ fn a_frozen_supervisor_makes_uninstall_remove_nothing() {
     assert!(registered(&e));
     assert!(e.bin.is_file());
 }
+
+/// A dead installation whose pid file names a process that lives (the number was given out again) is removable.
+#[test]
+fn a_reused_pid_in_the_pid_file_does_not_block_uninstall() {
+    let e = env();
+    install_service(&e);
+    std::fs::create_dir_all(e.home.join("run")).unwrap();
+    std::fs::write(e.home.join("run/supervisor.lock"), "").unwrap();
+    std::fs::write(
+        e.home.join("run/supervisor.pid"),
+        format!("{} x\n", std::process::id()),
+    )
+    .unwrap();
+    let (code, v) = uninstall(&e, &["--yes"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["plan"]["stopDaemon"], false, "{v}");
+    assert!(!e.bin.exists());
+    assert!(!e.home.join("run").exists());
+}

@@ -1935,8 +1935,8 @@ pub enum DaemonCmd {
     },
     /// [experimental] Stop the supervisor (and its core)
     ///
-    /// Says `not running` only when nobody holds the supervisor's lock and no process lives for its pid file. A
-    /// supervisor that is there but does not answer is asked again until the stop budget is over; the command then
+    /// Says `not running` only when nobody holds the supervisor's lock (without a lock file: and no process lives for
+    /// its pid file). A supervisor that is there but does not answer is asked again until the stop budget is over; the command then
     /// fails with `E_LOCKED` (exit 3, reason `supervisor-unresponsive`) and never ends the process itself.
     Stop {
         /// milliseconds the core gets to shut down before the supervisor kills it (default: 10000)

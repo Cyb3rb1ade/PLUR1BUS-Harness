@@ -952,6 +952,50 @@ fn daemon_stop_and_restart_without_a_token_do_not_pass_over_a_held_lock() {
     assert_eq!(recorded_pid(&h.home), pid);
 }
 
+/// After a power cut the pid file is still there and the system gives its number to another process. The lock is
+/// free, and that decides.
+#[cfg(unix)]
+#[test]
+fn daemon_stop_reads_a_free_lock_as_not_running_whatever_the_pid_file_says() {
+    let h = Home::new();
+    std::fs::create_dir_all(h.home.join("run")).unwrap();
+    std::fs::write(h.home.join("run/supervisor.lock"), "").unwrap();
+    // A living process that is not a supervisor: this test.
+    let pid = std::process::id();
+    std::fs::write(h.home.join("run/supervisor.pid"), format!("{pid} x\n")).unwrap();
+    std::fs::write(h.home.join("run/supervisor.token"), "a".repeat(64)).unwrap();
+    let out = plain_cmd(&h, &["daemon", "stop"]).output().unwrap();
+    // Before any teardown: the file names this very process.
+    std::fs::remove_file(h.home.join("run/supervisor.pid")).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        json_stdout(&out),
+        json!({ "schema": "daemon.stop/1", "stopped": false, "wasRunning": false })
+    );
+}
+
+/// `backup` and `module` take the same lock: without a living pid the answer does not claim a supervisor.
+#[cfg(unix)]
+#[test]
+fn daemon_stop_names_no_supervisor_when_only_the_lock_is_held() {
+    let h = Home::new();
+    std::fs::create_dir_all(h.home.join("run")).unwrap();
+    let lock = std::fs::File::create(h.home.join("run/supervisor.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let out = plain_cmd(&h, &["daemon", "stop", "--budget-ms", "200"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let v = json_stdout(&out);
+    assert_eq!(v["reason"], "supervisor-unresponsive", "{v}");
+    assert_eq!(v["pid"], Value::Null, "{v}");
+    let message = v["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("the supervisor or another plur1bus command"),
+        "{message}"
+    );
+}
+
 /// A pid file left behind by a process that is gone is not a running supervisor.
 #[cfg(unix)]
 #[test]

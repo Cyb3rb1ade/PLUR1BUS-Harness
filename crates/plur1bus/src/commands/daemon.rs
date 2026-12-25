@@ -521,7 +521,7 @@ fn do_stop(out: &Out, layout: &Layout, budget_ms: Option<u64>) -> (bool, bool) {
 
 /// What [`stop_supervisor`] found and did.
 pub(crate) enum Stop {
-    /// Proven: nobody holds the supervisor's lock and no process lives for its pid file.
+    /// Proven, see [`proven_not_running`].
     NotRunning,
     /// It took `daemon.stop`, or went away while being asked; `true`: it is gone.
     Stopped(bool),
@@ -533,14 +533,21 @@ pub(crate) enum Stop {
 }
 
 impl Stop {
-    /// The one sentence for [`Stop::Unresponsive`], with what to do about it.
+    /// The one sentence for [`Stop::Unresponsive`], with what to do about it. Without a living pid it cannot say who
+    /// holds the lock: `backup` and `module` take the same one.
     pub(crate) fn unresponsive_message(layout: &Layout, pid: Option<u32>) -> String {
-        let who = pid.map_or_else(String::new, |p| format!(" (pid {p})"));
-        format!(
-            "a supervisor is running{who} but does not answer; nothing was stopped. Try again, see {}, \
-             or end that process yourself and run the command again",
-            layout.logs().join("supervisor.log").display()
-        )
+        match pid {
+            Some(pid) => format!(
+                "a supervisor is running (pid {pid}) but does not answer; nothing was stopped. Try again, see {}, \
+                 or end that process yourself and run the command again",
+                layout.logs().join("supervisor.log").display()
+            ),
+            None => format!(
+                "the supervisor or another plur1bus command (backup, module) holds {} and no supervisor answers; \
+                 nothing was stopped. Try again once it is done",
+                layout.supervisor_lock().display()
+            ),
+        }
     }
 }
 
@@ -552,11 +559,18 @@ pub(crate) fn fail_unresponsive(out: &Out, layout: &Layout, pid: Option<u32>) ->
     )
 }
 
-fn proven_not_running(layout: &Layout) -> bool {
+/// The lock decides: the supervisor holds it from before it writes its pid file until it has removed it, and the
+/// system releases it when the process dies. Only without a lock file (`run/` emptied under a running supervisor)
+/// does the pid file count; with one, a number that was given out again means nothing.
+pub(crate) fn proven_not_running(layout: &Layout) -> bool {
     supervisor_lock_available(layout)
-        && !layout
-            .recorded_pid(Endpoint::Supervisor)
-            .is_some_and(crate::proc::pid_alive)
+        && (layout.supervisor_lock().exists() || living_supervisor_pid(layout).is_none())
+}
+
+fn living_supervisor_pid(layout: &Layout) -> Option<u32> {
+    layout
+        .recorded_pid(Endpoint::Supervisor)
+        .filter(|pid| crate::proc::pid_alive(*pid))
 }
 
 /// Asks the running supervisor to stop (`daemon.stop`) and waits up to `budget + 10 s` for `run/supervisor.pid` to
@@ -602,7 +616,7 @@ pub(crate) fn stop_supervisor(layout: &Layout, budget_ms: Option<u64>) -> Stop {
         seen = true;
         if Instant::now() >= deadline {
             return Stop::Unresponsive {
-                pid: layout.recorded_pid(Endpoint::Supervisor),
+                pid: living_supervisor_pid(layout),
             };
         }
         std::thread::sleep(STOP_RETRY_INTERVAL);

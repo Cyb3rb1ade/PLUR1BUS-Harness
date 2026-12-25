@@ -298,6 +298,10 @@ fn a_rollback_replaces_nothing_while_the_daemon_does_not_stop() {
         stops_that_work: Some(1),
         ..Default::default()
     };
+    // The daemon is there: its lock is held, as by a running supervisor.
+    fs::create_dir_all(e.layout.run()).unwrap();
+    let lock = fs::File::create(e.layout.supervisor_lock()).unwrap();
+    lock.try_lock().unwrap();
     let st = apply(&e.layout, &host, &e.plan, &e.bin).unwrap();
     assert_eq!(st.phase, Phase::RollingBack);
     assert!(st.message.unwrap().contains("the daemon did not stop"));
@@ -313,9 +317,25 @@ fn a_rollback_replaces_nothing_while_the_daemon_does_not_stop() {
     );
     assert_eq!(fs::read_to_string(&e.bin).unwrap(), "new-binary");
     // Once the daemon stops again, the next recovery finishes the rollback.
+    drop(lock);
     let healed = Fake::default();
     let settled = recover(&e.layout, &healed).unwrap().unwrap();
     assert_eq!(settled.phase, Phase::RolledBack);
+    assert_eq!(originals(&e), before);
+}
+
+/// `stop` itself cannot be run (a new program that does not start), and nothing holds the home: roll back.
+#[test]
+fn a_rollback_goes_on_when_stop_cannot_run_and_nothing_holds_the_home() {
+    let e = env();
+    let before = originals(&e);
+    let host = Fake {
+        start_err_once: RefCell::new(Some("boom".into())),
+        stops_that_work: Some(1),
+        ..Default::default()
+    };
+    let st = apply(&e.layout, &host, &e.plan, &e.bin).unwrap();
+    assert_eq!(st.phase, Phase::RolledBack);
     assert_eq!(originals(&e), before);
 }
 
