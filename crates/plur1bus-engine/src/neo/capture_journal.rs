@@ -272,7 +272,12 @@ impl CaptureJournal {
         // run. Work that hands text to a provider never reuses it ([`DecideAfresh`]).
         let key = crate::store::durability::scope_id()
             .filter(|_| !AFRESH.get())
-            .map(|scope| (scope, format!("{}|{principal:?}|{agent:?}", binding.file)));
+            .map(|scope| {
+                (
+                    scope,
+                    format!("{}|{principal:?}|{agent:?}", binding.proof.here()),
+                )
+            });
         if key
             .as_ref()
             .is_some_and(|key| CHECKED.with(|checked| checked.borrow().as_ref() == Some(key)))
