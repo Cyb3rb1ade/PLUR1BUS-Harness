@@ -145,8 +145,14 @@ fn elsewhere(report: &RestoreReport, home: &Path) -> Vec<String> {
     notices
 }
 
-/// All of it.
-pub fn notices(report: &RestoreReport, home: &Path) -> Vec<String> {
+/// All of it. `workspace_key` is what there is to say about the keys agents keep, and `home_flag` what every command
+/// needs in this home, ` --home …` or nothing.
+pub fn notices(
+    report: &RestoreReport,
+    home: &Path,
+    workspace_key: Option<String>,
+    home_flag: &str,
+) -> Vec<String> {
     let mut notices = report.notices.clone();
     if report.nothing_on_record {
         notices.push(format!("WARNING: {NOTHING_ON_RECORD}"));
@@ -162,8 +168,18 @@ pub fn notices(report: &RestoreReport, home: &Path) -> Vec<String> {
             json!(secrets)
         ));
     }
-    notices.extend(settings(&report.redacted_config_keys));
-    notices.extend(elsewhere(report, home));
+    let mut commands = settings(&report.redacted_config_keys);
+    // It belongs before the first start, and the secrets after it.
+    let elsewhere = elsewhere(report, home);
+    let some = !commands.is_empty() || !elsewhere.is_empty();
+    commands.extend(workspace_key);
+    commands.extend(elsewhere);
+    if some && !home_flag.is_empty() {
+        commands.push(format!(
+            "This is not the usual home: every plur1bus command for it needs{home_flag}"
+        ));
+    }
+    notices.extend(commands);
     notices
 }
 

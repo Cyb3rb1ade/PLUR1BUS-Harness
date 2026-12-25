@@ -955,6 +955,88 @@ fn verify_and_restore_say_what_is_missing_from_the_archive() {
     assert_eq!(doc(&out)["reason"], "manifest-invalid");
 }
 
+/// After a restore the Rust engine is asked which agent has data under a key nobody wrote down. It is only a hint: the
+/// restore succeeds whatever the engine does, and the Node engine is not asked.
+#[cfg(unix)]
+#[test]
+fn a_restore_names_the_command_for_a_workspace_key_that_is_not_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, home, a) = setup();
+    let answer = json!({"ok": true, "value": {"file": "none", "agents": [{"agentId": "bernd", "fixed": null,
+        "contradicted": false, "keys": [{"key": "wk-0123456789ab", "directory": false, "captureOff": false,
+            "cards": {"shared": 2}}]}]}, "human": "x".repeat(300_000)});
+    let says = |script: &str| {
+        let engine = d.path().join("fake-engine");
+        let text = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n{script}\n",
+            d.path().join("calls").display()
+        );
+        fs::write(&engine, text).unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        engine
+    };
+    fs::write(d.path().join("answer"), answer.to_string()).unwrap();
+    let good = format!("cat '{}'", d.path().join("answer").display());
+    let restored = |engine: &str, script: &str, mode: &str| {
+        let mut f = fixture();
+        let config = json!({"schemaVersion": 1, "engine": {"implementation": engine}}).to_string();
+        let at = f
+            .files
+            .iter()
+            .position(|(p, _)| p == "config.json")
+            .unwrap();
+        f.manifest["files"][at]["bytes"] = json!(config.len());
+        f.manifest["files"][at]["sha256"] = json!(sha(config.as_bytes()));
+        f.files[at].1 = config.into_bytes();
+        build(&a, &f);
+        let _ = fs::remove_file(d.path().join("calls"));
+        let binary = if script.is_empty() {
+            d.path().join("missing")
+        } else {
+            says(script)
+        };
+        let out = cli(&home)
+            .env("PLUR1BUS_ENGINE_BIN", binary)
+            .args(["backup", "restore", mode])
+            .arg(&a)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(doc(&out).get("workspaceKeys").is_none());
+        let calls = fs::read_to_string(d.path().join("calls")).unwrap_or_default();
+        (String::from_utf8(out.stderr).unwrap(), calls)
+    };
+    let (said, calls) = restored("rust", &good, "--yes");
+    let flag = format!("--home '{}'", home.display());
+    let command =
+        format!("plur1bus {flag} memory workspace-key set --agent bernd --key wk-0123456789ab");
+    assert!(said.contains(&command), "{said}");
+    assert!(
+        said.contains("BEFORE the first start of the core"),
+        "{said}"
+    );
+    assert_eq!(
+        calls,
+        format!("workspace-key show --home {}\n", home.display())
+    );
+
+    for script in ["exit 1", "echo '{\"ok\":false}'", ""] {
+        let (said, _) = restored("rust", script, "--yes");
+        assert!(
+            said.contains("could not be checked") && said.contains("1staid check"),
+            "{said}"
+        );
+    }
+    // The home has the Rust engine from before, so only the dry run keeps it from being asked.
+    for (engine, mode) in [("rust", "--dry-run"), ("node", "--yes")] {
+        let (said, calls) = restored(engine, &good, mode);
+        assert!(
+            !said.contains("workspace-key") && calls.is_empty(),
+            "{said}{calls}"
+        );
+    }
+}
+
 /// The plan of `create` counts the media and names what no archive has, with and without `--json`.
 #[test]
 fn a_dry_run_counts_the_media_and_names_what_no_archive_has() {

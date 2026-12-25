@@ -295,6 +295,13 @@ fn restore_cmd(
     for w in &r.retention_warnings {
         crate::output::say_err(&format!("plur1bus: WARNING: {w}"));
     }
-    say_notices(&after::notices(&r, &layout.home));
+    // Asked only of a store that is there now.
+    let workspace_key = r
+        .applied
+        .then(|| super::memory_workspace_key::after_restore(layout))
+        .flatten();
+    let elsewhere = (layout.home != crate::paths::default_home()).then_some(&*layout.home);
+    let home_flag = super::memory_workspace_key::home_flag(elsewhere);
+    say_notices(&after::notices(&r, &layout.home, workspace_key, &home_flag));
     out.ok("backup.restore/1", &r, || describe_restore(&r));
 }

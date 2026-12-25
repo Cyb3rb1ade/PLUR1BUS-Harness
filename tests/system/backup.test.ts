@@ -246,7 +246,7 @@ describe("M8 — backup and restore against a real core", () => {
   for (const mode of [null, "active"]) it(`a restore into an empty home elsewhere keeps the workspace key, its note and a person's knowledge file${mode ? `, with the origin check ${mode}` : ""}`, {
     skip: ENGINE_IMPL !== "rust" || REAL, timeout: 300_000,
   }, async () => {
-    const h = home(), other = home(), archive = join(other, "snap.tar.gz");
+    const h = home(), other = home(), third = home(), archive = join(other, "snap.tar.gz");
     const store = (root: string, ...path: string[]) => join(root, "state", "lancedb", ...path);
     const keyFile = ["control", "workspace-keys.json"], note = ["_workspace-keys", "bernd.json"];
     const persons = (root: string) => Object.fromEntries(readdirOrEmpty(store(root, "_knowledge")).sort()
@@ -305,9 +305,28 @@ describe("M8 — backup and restore against a real core", () => {
       assert.equal(cli(other, ["memory", "add", "--agent", "bernd", "--session", "s2", "Please remember that the offsite is in June."]).stored, 1);
       assert.deepEqual([keyFile, note].map((path) => readFileSync(store(other, ...path), "utf8")), files, "the agent keeps its key");
       assert.ok(!logWarnings(other).some((line) => line.includes("workspace-keys")), logWarnings(other).join("\n"));
+
+      // An archive of a version that did not write the key down: the restore names the command, and that is all it takes.
+      const lost = ids(other), found = QUERIES.map((q) => cards(recalled(other, q)));
+      await stopCore(core); core = undefined;
+      rmSync(store(other, "control"), { recursive: true, force: true });
+      rmSync(store(other, "_workspace-keys"), { recursive: true, force: true });
+      core = await startCore(other);
+      const keyless = join(third, "keyless.tar.gz");
+      cli(other, ["backup", "create", "--out", keyless]);
+      await stopCore(core); core = undefined;
+      const said = spawnSync(BIN, ["--home", third, "--json", "backup", "restore", "--yes", keyless], { encoding: "utf8", env: coreEnv() });
+      assert.equal(said.status, 0, said.stdout + said.stderr);
+      const command = /plur1bus --home '([^']+)' memory workspace-key (set --agent bernd --key wk-[0-9a-f]{12})$/m.exec(said.stderr);
+      assert.ok(command, said.stderr);
+      assert.equal(command[1], third);
+      assert.equal(cli(third, ["memory", "workspace-key", ...command[2]!.split(" "), "--yes"]).applied, true);
+      core = await startCore(third);
+      assert.deepEqual(ids(third), lost);
+      assert.deepEqual(QUERIES.map((q) => cards(recalled(third, q))), found, "what was filed elsewhere is found");
     } finally {
       if (core) await stopCore(core);
-      for (const root of [h, other]) rmSync(root, { recursive: true, force: true });
+      for (const root of [h, other, third]) rmSync(root, { recursive: true, force: true });
     }
   });
   // The harness schema knows none of these settings. The backup once took each for a secret and replaced it, and the engine

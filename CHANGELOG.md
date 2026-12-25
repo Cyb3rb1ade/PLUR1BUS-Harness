@@ -216,6 +216,11 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   as `data/ext` and `mcp`. `uninstall --purge` names it before it deletes, and stops with the new reason `media-not-saved`
   if media could not be read. Too little room is refused with `insufficient-disk` before anything large is written.
 
+- **A restore says how to bring back memories of another directory.** Archives of earlier versions can hold cards, reminders
+  and journals without the workspace key they are filed under; in a home of another path they were invisible, and only
+  `1staid check` said so later. With the Rust engine, `backup restore` now ends with the `memory workspace-key set` command
+  to run before the first start of the core. It never sets a key itself.
+
 - **What was forgotten stays forgotten on a new computer.** `backup create` now archives the record of what was forgotten
   and the private dream diaries. `backup restore` never replaces that record, it adds what is missing. The archive format
   is `plur1bus.backup/2`; older archives can still be restored, with a warning if neither they nor the home know what was

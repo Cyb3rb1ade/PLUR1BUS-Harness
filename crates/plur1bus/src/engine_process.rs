@@ -132,7 +132,7 @@ pub(crate) fn executable() -> Result<std::path::PathBuf, &'static str> {
     executable_path(current.as_deref(), override_path.as_deref())
 }
 
-/// What a one-shot subcommand prints, one short JSON line, if it ends well before `deadline`. A helper of checks and
+/// What a one-shot subcommand prints, one JSON line, if it ends well before `deadline`. A helper of checks and
 /// hints: whatever goes wrong is `None`.
 pub(crate) fn one_shot(args: &[&OsStr], deadline: Instant) -> Option<Value> {
     let mut child = Command::new(executable().ok()?)
@@ -143,6 +143,12 @@ pub(crate) fn one_shot(args: &[&OsStr], deadline: Instant) -> Option<Value> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // Read while it runs: an answer about many agents is longer than a pipe holds.
+    let mut pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut answer = String::new();
+        pipe.read_to_string(&mut answer).ok().map(|_| answer)
+    });
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
@@ -156,9 +162,7 @@ pub(crate) fn one_shot(args: &[&OsStr], deadline: Instant) -> Option<Value> {
             }
         }
     };
-    // One short line, so the pipe never fills before the process ends.
-    let mut answer = String::new();
-    child.stdout.take()?.read_to_string(&mut answer).ok()?;
+    let answer = reader.join().ok()??;
     ended.then(|| serde_json::from_str(&answer).ok())?
 }
 
