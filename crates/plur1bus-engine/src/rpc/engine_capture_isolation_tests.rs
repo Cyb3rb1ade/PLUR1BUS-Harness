@@ -530,3 +530,54 @@ fn another_owners_pending_work_never_aborts_a_turn_of_the_same_agent() {
     assert_eq!(pending_admissions(&root), 1);
     drop(held);
 }
+
+/// A turn stays behind after a crash, and its recovery fails for a while. The same person goes on
+/// hours later, and then the turn is finished. Every message is in one episode.
+#[test]
+fn a_retained_turn_that_comes_hours_late_stops_no_later_episode() {
+    let _serial = serial();
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let before = neo_host(root);
+    let say = |run: usize, text: &str| {
+        let mut turn = user_turn(root, "owner-a", &format!("run-{run}"));
+        turn.messages[0].content = text.into();
+        turn
+    };
+    let first = say(
+        1,
+        "Please remember that the harbour gate is closed on Sunday.",
+    );
+    retain(root, before, &[first]);
+    fs::write(root.join("fail"), "").unwrap();
+    let host = patient(neo_host(root));
+    host.set_now_ms(host.now_ms() + 5 * 3_600_000);
+    let engine = engine_on(Arc::new(CrashHost {
+        inner: host.clone(),
+        root: root.to_path_buf(),
+        phase: "recovery-fails".into(),
+    }));
+    compose(&engine, root, "late");
+    recovery_settled(&engine);
+    for (run, text) in [
+        (2, "Please remember that the new shelves are made of oak."),
+        (3, "Please remember that the oak shelves arrive on Friday."),
+        (4, "Please remember that Friday is a public holiday here."),
+        (5, "Please remember that the holiday is called Harvest Day."),
+    ] {
+        if run == 3 {
+            fs::remove_file(root.join("fail")).unwrap();
+        }
+        host.set_now_ms(host.now_ms() + 60_000);
+        assert_eq!(capture(&engine, say(run, text))["stored"], 2);
+        recovery_settled(&engine);
+    }
+    assert_eq!(admissions_with_content(root), 0);
+    let (mut said, mut told) = (keys::turn_ids(root), keys::episode_turns(root));
+    said.sort();
+    told.sort();
+    // The assistant says the same each time, which is one message.
+    assert_eq!(said.len(), 6);
+    assert_eq!(told, said);
+    engine.close(None).unwrap();
+}
