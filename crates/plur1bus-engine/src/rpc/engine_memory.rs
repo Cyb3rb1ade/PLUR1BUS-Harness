@@ -366,7 +366,7 @@ impl NativeSlot {
     }
 
     /// Whether an operation would get a journal now.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(super) fn has_a_journal(&self) -> bool {
         matches!(self.cache.get(), JournalFor::Bound(_))
     }
