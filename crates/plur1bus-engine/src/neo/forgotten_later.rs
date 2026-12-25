@@ -5,8 +5,12 @@
 //! ([`super::sources`]). What is found here never hides less than that rule did, unless the
 //! message is known for certain, by the run of its card. Otherwise the turns that were found
 //! are named and the rule stays: `match` is `wide`.
+//!
+//! The dreams that told of the message ([`super::forgotten_dreams`]) are found here too, also
+//! for a tombstone that names its message but was written before anybody looked for dreams.
 use super::{
     acl,
+    forgotten_dreams::{made_in, taken, Cause, Dreams},
     forgotten_source::{add, search, sources, ForgottenSources, Found, Turns},
     journal_io,
     merged::{optional, Layout, RecordKind},
@@ -15,7 +19,7 @@ use super::{
 };
 use crate::{
     contract::{Cancel, EngineError, MemoryRow, StoreError},
-    store::{directory::TrustedDirectory, tombstone::blocking},
+    store::{directory::TrustedDirectory, tombstone::blocking, Store},
     text::{
         js::JsString,
         json::{parse_json, TolerantJsonValue as Json},
@@ -37,7 +41,7 @@ const KINDS: [RecordKind; 4] = [
     RecordKind::Behavior,
 ];
 
-/// The deletions that name no message and were not looked for yet.
+/// The deletions whose message or dreams were not looked for yet.
 pub(crate) fn unnamed(rows: &[Json]) -> Vec<&Json> {
     let (mut committed, mut seen, mut latest) = (HashSet::new(), HashSet::new(), Vec::new());
     for (deletion, row) in blocking(rows) {
@@ -51,9 +55,14 @@ pub(crate) fn unnamed(rows: &[Json]) -> Vec<&Json> {
     latest.retain(|(deletion, row)| {
         // An attempt alone is for S5, which completes it or gives it up.
         committed.contains(deletion)
-            && neo(row).is_none_or(|refs| matches!(name(refs, "match").as_str(), "" | "open"))
+            && (wants_message(row) || neo(row).is_none_or(|refs| field(refs, "dreams").is_none()))
     });
     latest.into_iter().map(|(_, row)| row).collect()
+}
+
+/// Whether the message of this deletion was not looked for yet.
+pub(crate) fn wants_message(row: &Json) -> bool {
+    neo(row).is_none_or(|refs| matches!(name(refs, "match").as_str(), "" | "open"))
 }
 
 /// The card that a deletion is about.
@@ -108,7 +117,11 @@ struct Index {
 pub(crate) struct Journals {
     turns: Vec<(String, Turns)>,
     files: Vec<File>,
-    /// Every journal could be read.
+    /// Beside `turns`; `None` where the journal of the dreams cannot be read.
+    dreams: Vec<Option<Dreams>>,
+    /// The directories that could not be read.
+    unread: Vec<String>,
+    /// Every journal could be read, apart from the dreams.
     complete: bool,
     index: OnceCell<Index>,
 }
@@ -125,6 +138,8 @@ impl ForgottenSources {
         let mut journals = Journals {
             turns: Vec::new(),
             files: Vec::new(),
+            dreams: Vec::new(),
+            unread: Vec::new(),
             complete: true,
             index: OnceCell::new(),
         };
@@ -143,12 +158,20 @@ impl ForgottenSources {
             let read = workspaces
                 .open_child(&name)
                 .map_err(EngineError::from)
-                .and_then(|dir| journals.read(name, dir, cancel));
+                .and_then(|dir| journals.read(name.clone(), dir, cancel));
             cancel.check()?;
-            journals.complete &= read.is_ok();
+            if read.is_err() {
+                journals.complete = false;
+                journals.unread.push(name);
+            }
         }
         root.assert_unchanged()?;
-        let none = journals.complete && journals.turns.iter().all(|(_, it)| it.rows.is_empty());
+        let none = journals.complete
+            && journals.turns.iter().all(|(_, it)| it.rows.is_empty())
+            && journals
+                .dreams
+                .iter()
+                .all(|it| it.as_ref().is_some_and(Dreams::is_empty));
         Ok((!none).then_some(journals))
     }
 }
@@ -168,9 +191,103 @@ impl Journals {
                 rows: journal_io::shared_rows(&dir, kind.file_name(), cancel)?,
             });
         }
-        self.turns.push((name, Turns::read(dir, cancel)?));
+        let turns = Turns::read(dir, cancel)?;
+        self.dreams.push(Dreams::read(&turns, cancel).ok());
+        self.turns.push((name, turns));
         self.files.append(&mut files);
         Ok(())
+    }
+
+    /// The deletion with the dreams that go with it, and whether some were taken only because
+    /// nobody knows when the message was said. `None` if that has to wait for a journal.
+    /// `row` names its message, as far as that is known. `store` is the table of its agent.
+    pub(crate) fn name_dreams(
+        &self,
+        row: &Json,
+        cards: &[MemoryRow],
+        store: Option<&Store>,
+        cancel: &Cancel,
+    ) -> Result<Option<(Json, bool)>, EngineError> {
+        let agent = name(row, "agentId");
+        let keys: Vec<_> = if cards.is_empty() {
+            vec![name(row, "workspaceKey")]
+        } else {
+            cards
+                .iter()
+                .map(|card| card.workspace_key.clone())
+                .collect()
+        };
+        let layouts: Vec<_> = keys.iter().map(|key| Layout::for_key(key)).collect();
+        // A deletion that does not name its workspace can be of any.
+        let anywhere = keys.iter().any(String::is_empty);
+        let here = |name: &String| {
+            let mut layouts = layouts.iter();
+            anywhere || layouts.any(|it| *name == it.canonical || Some(name) == it.legacy.as_ref())
+        };
+        if (anywhere && !self.complete) || self.unread.iter().any(here) {
+            return Ok(None);
+        }
+        let (mut turns, mut dreams) = (Vec::new(), Vec::new());
+        for ((name, of), its) in self.turns.iter().zip(&self.dreams) {
+            if here(name) {
+                let Some(its) = its else {
+                    return Ok(None);
+                };
+                turns.push(of);
+                dreams.push(its);
+            }
+        }
+        let said = self.said(row, &agent, cancel)?;
+        let cause = if cards.is_empty() {
+            Cause::of_tombstone(row, &agent, &said, &turns)
+        } else {
+            Cause::of_cards(cards, &agent, &said, &turns)
+        };
+        let found = taken(&dreams, &cause, cancel, &made_in(store))?;
+        let refs = neo(row).ok_or(StoreError::Corrupt)?;
+        let mut refs: Value = serde_json::from_str(&crate::text::json::write_json(refs))
+            .map_err(|_| StoreError::Corrupt)?;
+        refs["dreams"] = json!(found.cards);
+        Ok(Some((with(row, &refs)?, found.guessed)))
+    }
+
+    /// The messages that this deletion hides: those it names, and those of the wider rule.
+    fn said(
+        &self,
+        row: &Json,
+        agent: &str,
+        cancel: &Cancel,
+    ) -> Result<BTreeSet<String>, EngineError> {
+        let turns = neo(row).map_or(&[][..], |refs| list(refs, "turns"));
+        let mut said: BTreeSet<_> = turns.iter().map(|turn| name(turn, "id")).collect();
+        let gone = Gone::of(std::slice::from_ref(row), agent);
+        for (file, at) in self.like(row, cancel)? {
+            let file = &self.files[*file];
+            let turn = &file.rows[*at];
+            let hidden = matches!(file.kind, RecordKind::Turns)
+                && Message::of(file.kind, turn)
+                    .is_some_and(|message| may_be(agent, &message.agent()) && gone.hides(&message));
+            if hidden {
+                said.insert(name(turn, "id"));
+            }
+        }
+        Ok(said)
+    }
+
+    /// The rows with the text of the card, or that begin like its message.
+    fn like<'a>(
+        &'a self,
+        row: &Json,
+        cancel: &Cancel,
+    ) -> Result<impl Iterator<Item = &'a (usize, usize)> + use<'a>, EngineError> {
+        let index = self.index(cancel)?;
+        let sources = neo(row).map_or(&[][..], |refs| list(refs, "sources"));
+        let begins: Vec<_> = sources
+            .iter()
+            .filter_map(|source| index.begins.get(&name(source, "messageKey")))
+            .collect();
+        let texts = index.texts.get(&name(row, "contentFingerprint"));
+        Ok(texts.into_iter().chain(begins).flatten())
     }
 
     /// The deletion with its references, or `None` if that has to wait for a journal that
@@ -282,20 +399,9 @@ impl Journals {
         after: &Json,
         cancel: &Cancel,
     ) -> Result<bool, EngineError> {
-        let index = self.index(cancel)?;
         let of = |row| Gone::of(std::slice::from_ref(row), agent);
         let (before_gone, after_gone) = (of(before), of(after));
-        let sources = neo(before).map_or(&[][..], |refs| list(refs, "sources"));
-        let begins = sources
-            .iter()
-            .filter_map(|source| index.begins.get(&name(source, "messageKey")));
-        let rows = index
-            .texts
-            .get(&name(before, "contentFingerprint"))
-            .into_iter()
-            .chain(begins)
-            .flatten();
-        for (file, at) in rows {
+        for (file, at) in self.like(before, cancel)? {
             let file = &self.files[*file];
             let Some(message) = Message::of(file.kind, &file.rows[*at]) else {
                 continue;

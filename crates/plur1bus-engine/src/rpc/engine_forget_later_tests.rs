@@ -384,7 +384,7 @@ fn a_search_without_a_result_is_not_repeated() {
     let refs = later(root).remove(0);
     assert_eq!(
         refs,
-        json!({"v":1,"match":"wide","turns":[],"derived":[],"sources":[]})
+        json!({"v":1,"match":"wide","turns":[],"derived":[],"sources":[],"dreams":[]})
     );
     let after = fs::read(registry(root)).unwrap();
     start(root);
@@ -565,6 +565,7 @@ fn many_are_made_up_for_in_parts_and_none_costs_nothing() {
         parts,
         written,
         waiting: 0,
+        guessed: 0,
     };
     assert_eq!(make_up(), run(1, 3, 120));
     assert_eq!(later(root).len(), 120);

@@ -1018,3 +1018,6 @@ fn what_is_repeated_does_not_fill_the_prelude() {
     assert!(blocks[0] > 0);
     assert_eq!(blocks[0], blocks[1]);
 }
+
+#[path = "engine_forget_dreams_tests.rs"]
+mod dreams;

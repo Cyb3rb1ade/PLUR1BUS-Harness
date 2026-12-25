@@ -112,9 +112,8 @@ impl MemoryWriter {
         authorize(&old, ctx)?;
         if TombstoneRegistry::new(&self.base, ctx.agent_id.as_str())
             .map_err(storage)?
-            .find_by_origin(request.id, false)
+            .hides(request.id)
             .map_err(storage)?
-            .is_some()
         {
             return Err(error(MemoryOpErrorCode::NotFound));
         }

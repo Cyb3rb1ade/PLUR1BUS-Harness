@@ -174,10 +174,10 @@ fn what_stays(rust: Result<bool, &'static str>, already_forgotten: bool) -> &'st
         }
         Ok(true) => {
             "The text is not erased. If the card came from a message, that message stays in the \
-             conversation log, but new dreams, episodes and background jobs no longer use it. \
-             Other cards and messages that say the same are still used. What was made from it \
-             before stays too: dreams, the diary, lines the agent learned about its tone, and \
-             notes on recurring topics."
+             conversation log, but dreams, episodes and background jobs no longer use it, and \
+             earlier dreams made from it are hidden. Other cards and messages that say the same \
+             are still used. Some of what was made from it before stays too: the diary, lines \
+             the agent learned about its tone, and notes on recurring topics."
         }
         Ok(false) | Err(_) => {
             "The text is not erased. If the card came from a message, that message stays in the \
@@ -675,6 +675,7 @@ mod tests {
         };
         let rust = json!({"engine":{"implementation":"rust"}});
         assert!(says(rust.clone(), false).contains("no longer use it"));
+        assert!(says(rust.clone(), false).contains("earlier dreams made from it are hidden"));
         assert!(!says(rust, true).contains("use it"));
         for config in [
             json!({}),
@@ -687,6 +688,7 @@ mod tests {
                 let said = says(config.clone(), already);
                 assert!(said.contains("can still use it"), "{config}: {said}");
                 assert!(!said.contains("no longer"), "{config}: {said}");
+                assert!(!said.contains("hidden"), "{config}: {said}");
             }
         }
     }

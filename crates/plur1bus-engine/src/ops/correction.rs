@@ -109,9 +109,8 @@ impl MemoryWriter {
         };
         if TombstoneRegistry::new(&self.base, owner)
             .map_err(storage)?
-            .find_by_origin(id, false)
+            .hides(id)
             .map_err(storage)?
-            .is_some()
         {
             return Err(error(MemoryOpErrorCode::NotFound));
         }

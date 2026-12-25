@@ -16,6 +16,7 @@
 use super::{
     acl,
     derived_fields::slice,
+    forgotten_dreams::{made_in, taken, Cause, Dreams},
     journal_io,
     merged::{optional, Layout},
     merged_order::{field, string},
@@ -26,6 +27,7 @@ use crate::{
     store::{
         directory::TrustedDirectory,
         tombstone::{content_fingerprint, normalize_content_for_fingerprint},
+        Store,
     },
     text::{
         js::{js_trim, JsString},
@@ -59,6 +61,8 @@ pub(super) struct Found {
     pub(super) turns: BTreeSet<String>,
     pub(super) derived: BTreeSet<String>,
     pub(super) by_run: bool,
+    /// The dreams that go with them; `None` if they were not looked for.
+    pub(super) dreams: Option<BTreeSet<String>>,
 }
 impl Found {
     pub(super) fn how(&self) -> &'static str {
@@ -76,7 +80,12 @@ impl Found {
             .iter()
             .map(|id| json!({"id":id,"extent":"message"}))
             .collect();
-        json!({"v":1,"match":how,"turns":turns,"derived":self.derived,"sources":sources})
+        let mut refs =
+            json!({"v":1,"match":how,"turns":turns,"derived":self.derived,"sources":sources});
+        if let Some(dreams) = &self.dreams {
+            refs["dreams"] = json!(dreams);
+        }
+        refs
     }
 }
 
@@ -112,6 +121,9 @@ impl Turns {
             })
             .collect();
         Ok(Self { dir, rows, said })
+    }
+    pub(super) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.said.iter().map(|turn| turn.id.as_str())
     }
     fn texts(&self, at: usize) -> &[String] {
         self.said[at].texts.get_or_init(|| {
@@ -172,16 +184,28 @@ impl ForgottenSources {
     /// `refs.neo` for a tombstone. `cards` are the forgotten card and the ones it replaced or
     /// was merged from. A journal that cannot be read does not keep anybody from forgetting:
     /// `match` is `open` then, and the search can be made up for from the card, whose text
-    /// stays in its table.
-    pub(crate) fn refs(&self, cards: &[MemoryRow], agent: &str, workspace_key: &str) -> Value {
+    /// stays in its table. The same goes for the dreams: without `dreams` they are looked for
+    /// later. `store` is the table of the cards.
+    pub(crate) fn refs(
+        &self,
+        cards: &[MemoryRow],
+        agent: &str,
+        workspace_key: &str,
+        store: &Store,
+    ) -> Value {
         let cancel = Cancel::with_deadline(Instant::now() + TIME);
         // Writers append whole lines or replace a file as a whole; a read that such a
         // replacement hits fails once.
         let found = self
             .find(cards, agent, workspace_key, &cancel)
             .or_else(|_| self.find(cards, agent, workspace_key, &cancel));
-        let how = found.as_ref().map_or("open", Found::how);
-        found.unwrap_or_default().refs(how, &sources(cards))
+        let Ok((mut found, journals)) = found else {
+            return Found::default().refs("open", &sources(cards));
+        };
+        let dreams = || dreams(&journals, &found, cards, agent, store, &cancel);
+        let dreams = dreams().or_else(|_| dreams()).ok();
+        found.dreams = dreams;
+        found.refs(found.how(), &sources(cards))
     }
 
     fn find(
@@ -190,13 +214,13 @@ impl ForgottenSources {
         agent: &str,
         workspace_key: &str,
         cancel: &Cancel,
-    ) -> Result<Found, EngineError> {
-        let mut found = Found::default();
+    ) -> Result<(Found, Vec<Turns>), EngineError> {
+        let (mut found, mut journals) = (Found::default(), Vec::new());
         let Some(root) = optional(TrustedDirectory::open(&self.root))? else {
-            return Ok(found);
+            return Ok((found, journals));
         };
         let Some(workspaces) = optional(root.open_child("workspaces"))? else {
-            return Ok(found);
+            return Ok((found, journals));
         };
         let keys: BTreeSet<_> = cards
             .iter()
@@ -214,12 +238,30 @@ impl ForgottenSources {
                 if let Some(dir) = optional(workspaces.open_child(&name))? {
                     let turns = Turns::read(dir, cancel)?;
                     search(&turns, cards, agent, &mut found, cancel)?;
+                    journals.push(turns);
                 }
             }
         }
         root.assert_unchanged()?;
-        Ok(found)
+        Ok((found, journals))
     }
+}
+
+/// The dreams that told of these cards or their messages.
+fn dreams(
+    journals: &[Turns],
+    found: &Found,
+    cards: &[MemoryRow],
+    agent: &str,
+    store: &Store,
+    cancel: &Cancel,
+) -> Result<BTreeSet<String>, EngineError> {
+    let turns: Vec<_> = journals.iter().collect();
+    let read = |turns: &&Turns| Dreams::read(turns, cancel);
+    let dreams = turns.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+    let cause = Cause::of_cards(cards, agent, &found.turns, &turns);
+    let dreams: Vec<_> = dreams.iter().collect();
+    Ok(taken(&dreams, &cause, cancel, &made_in(Some(store)))?.cards)
 }
 
 /// How to recognize the messages of these cards when they reach a journal later.

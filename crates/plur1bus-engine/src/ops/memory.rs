@@ -423,9 +423,8 @@ impl MemoryReader {
         let registry = TombstoneRegistry::new(&self.base, owner)
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
         if registry
-            .find_by_origin(&row.id, false)
+            .hides(&row.id)
             .map_err(|_| error(MemoryOpErrorCode::Storage))?
-            .is_some()
         {
             return Ok(false);
         }
@@ -436,9 +435,8 @@ impl MemoryReader {
             let registry = TombstoneRegistry::new(&self.base, &source_agent)
                 .map_err(|_| error(MemoryOpErrorCode::Storage))?;
             if registry
-                .find_by_origin(&source_id, false)
+                .hides(&source_id)
                 .map_err(|_| error(MemoryOpErrorCode::Storage))?
-                .is_some()
             {
                 return Ok(false);
             }
