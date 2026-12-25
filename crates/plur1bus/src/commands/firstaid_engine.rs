@@ -9,10 +9,19 @@ use super::firstaid::Check;
 use crate::paths::Layout;
 use plur1bus_rpc::RpcError;
 use serde_json::{json, Value};
+use std::{
+    io::Read,
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 const PROCESS: &str = "engine.process";
 const STORE: &str = "engine.store";
 const RUNTIME: &str = "engine.runtime";
+const REMINDERS: &str = "engine.reminders";
+/// How long the one-shot count of `engine.reminders` may take, within the budget of the pass.
+const COUNT_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// What the pass knows about the engine before its rows are built.
 pub(super) enum Engine {
@@ -241,8 +250,84 @@ fn runtime_row(status: &Value) -> Check {
     }
 }
 
+/// Open reminders that name no person, as the Node engine stored them: the Rust engine shows a reminder only to
+/// the person who made it, so these come up nowhere. A one-shot of the engine binary counts them; it reads the
+/// tables, writes nothing and prints numbers only.
+pub(super) fn reminders(layout: &Layout, deadline: Instant) -> Check {
+    let selected = plur1bus_config::read(&layout.config_path())
+        .ok()
+        .and_then(|config| crate::engine_process::selected(&config).ok());
+    if selected != Some(true) {
+        return Check::skip(
+            REMINDERS,
+            "the Node engine is selected or the selection cannot be read; it shows a reminder to whoever asks first",
+        );
+    }
+    let root = layout.state().join("lancedb");
+    if !root.is_dir() {
+        return Check::ok(REMINDERS, "there is no memory store yet");
+    }
+    let deadline = deadline.min(Instant::now() + COUNT_TIMEOUT);
+    reminders_row(count(&root, deadline))
+}
+
+fn count(root: &Path, deadline: Instant) -> Option<u64> {
+    let mut command = Command::new(crate::engine_process::executable().ok()?);
+    command
+        .arg("reminders-without-person")
+        .arg("--root")
+        .arg(root);
+    // stderr is dropped: a storage library error on a damaged file may quote its content.
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let ended = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    // One short line, so the pipe never fills before the process ends.
+    let mut answer = String::new();
+    child.stdout.take()?.read_to_string(&mut answer).ok()?;
+    let answer = ended.then(|| serde_json::from_str::<Value>(&answer).ok())??;
+    answer["remindersWithoutPerson"].as_u64()
+}
+
+fn reminders_row(count: Option<u64>) -> Check {
+    match count {
+        None => Check::skip(REMINDERS, "the reminders could not be counted"),
+        Some(0) => Check::ok(REMINDERS, "every open reminder names its person"),
+        Some(count) => Check::warn(
+            REMINDERS,
+            format!("{count} open reminder(s) name no person and come up nowhere"),
+            Some(json!({ "withoutPerson": count })),
+            Some("they stay stored and can still be found by a search in the memory".into()),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reminder_without_a_person_is_reported_and_a_failed_count_is_no_finding() {
+        let row = super::reminders_row(Some(2));
+        assert_eq!(row.status, Status::Warn);
+        assert!(row.summary.starts_with("2 open"), "{}", row.summary);
+        assert_eq!(super::reminders_row(Some(0)).status, Status::Ok);
+        assert_eq!(super::reminders_row(None).status, Status::Skip);
+    }
+
     use super::super::firstaid::Status;
     use super::*;
 

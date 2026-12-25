@@ -50,6 +50,7 @@ The result is `{"schema":"1staid.check/1","ok":<bool>,"checks":[{"id","status","
 | `engine.store` | (`skip` with the Node engine, or when `engine.process` failed) the engine's store schema, jobs ledger and journal | `fail`: the store schema differs from the expected one; `warn`: no store yet, ledger unavailable, or a journal backlog | Note the detail; recall keeps running degraded while the engine answers |
 | `engine.runtime` | (`skip` with the Node engine, or when `engine.process` failed) the engine's embedding and reranker models | `fail`: the embedder failed; `warn`: models still loading, or the reranker failed | Wait and re-check while models load; check `models.cache` for a failed embedder |
 | `jobs.background-work` | Rust background grants for the local person, with the latest turn renewal | Paused after expiry, revocation or missing consent | Check the Recurring Tasks page or list the person’s `memory.jobs.run` grants. |
+| `engine.reminders` | (`skip` with the Node engine) every open reminder names its person or the direct chat it was made in | `warn`: the number of reminders that name neither, from the Node engine or an earlier version; nobody is reminded of them | They stay stored: find them with a search in the memory, set those still wanted anew in a direct chat, and forget the old ones |
 
 ## 2. Cross-check with process status and logs
 

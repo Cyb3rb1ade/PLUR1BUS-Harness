@@ -4,16 +4,21 @@ use super::{
     registry::{JobBody, JobContext, JobReport},
 };
 use crate::{
-    context::RequestContext,
+    context::{resolve_canonical, RequestContext},
     contract::{Cancel, EngineError, JobName, JobOutcome, MemoryRow, MemoryScope, StoreError},
-    ops::write::MutationStores,
-    recall::{acl, tombstone_mask::TombstoneMask},
-    store::{RowFilter, RowPatch},
+    ops::{context::OperationContext, write::MutationStores},
+    recall::{
+        acl,
+        origin::{CardOrigin, RowOrigin},
+        tombstone_mask::TombstoneMask,
+    },
+    store::{OpenMode, RowFilter, RowPatch, Store},
     transport::{DeliveryFailure, GuardedClient, HttpRequest},
 };
 use serde_json::{json, Value};
 use std::{
-    path::PathBuf,
+    collections::BTreeSet,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -39,48 +44,110 @@ fn filter(request: &RequestContext) -> RowFilter {
     }
 }
 
+/// Whether `row` is a reminder of the person who asks. One from before reminders named their person was
+/// looked up by its direct chat, and its bare directory has to be the workspace.
 fn owned(row: &MemoryRow, request: &RequestContext) -> bool {
-    row.stored_by == request.agent_id.as_str()
-        && row.workspace_key == request.workspace_key
-        && acl::allowed(row, request).is_ok()
+    let whose = if row.owner_user_id.is_empty() {
+        let directory = Some(row.workspace_key.as_str());
+        resolve_canonical(None, None, directory, request.aliases())
+            .is_ok_and(|workspace| workspace == request.workspace_key)
+    } else {
+        row.owner_user_id == request.owner_user_id && row.workspace_key == request.workspace_key
+    };
+    whose && row.stored_by == request.agent_id.as_str() && acl::allowed(row, request).is_ok()
 }
 
-/// Pending delivery stays in the authenticated Lance row. The legacy workspace
-/// queue lacks an owner field and is ineligible for native recall.
+/// The open reminders that name neither a person nor the direct chat they were made in. Whose they are
+/// cannot be told, so they are shown to nobody.
+fn stranded(store: &Store) -> Result<BTreeSet<String>, StoreError> {
+    let unnamed = store.unnamed_reminders()?;
+    let stranded = unnamed
+        .iter()
+        .filter(|row| !RowOrigin::from_json_row(row).certainly_direct())
+        .filter_map(|row| row["id"].as_str().map(str::to_owned));
+    Ok(stranded.collect())
+}
+
+/// How many such reminders the agents' tables below `root` hold. A table that was embedded anew has a
+/// copy of each, which counts once.
+pub fn stranded_reminders(root: &Path) -> Result<usize, StoreError> {
+    let root = root.canonicalize().map_err(|_| StoreError::Unavailable)?;
+    let mut found = BTreeSet::new();
+    for table in crate::verify::inventory::agent_tables(&root) {
+        found.extend(stranded(&Store::open(&table, OpenMode::ReadOnly, None)?)?);
+    }
+    Ok(found.len())
+}
+
+/// The reminders of one recall, and the table they lie in.
+#[derive(Default)]
+pub(crate) struct Reminders {
+    pub due: Vec<Value>,
+    pub pending: Vec<Value>,
+    found: Option<(Arc<Store>, Vec<MemoryRow>)>,
+}
+impl Reminders {
+    /// Note that the ones with these ids were shown, so that each comes up once. If that fails, or
+    /// something else is being changed now, it comes up again: better twice than never.
+    pub fn note_shown(&self, ids: &[String], operations: &OperationContext, now: i64) {
+        let Some((store, rows)) = &self.found else {
+            return;
+        };
+        let shown = rows.iter().filter(|row| ids.contains(&row.id));
+        let shown = shown.collect::<Vec<_>>();
+        if shown.is_empty() {
+            return;
+        }
+        let noted = operations
+            .try_mutation()
+            .and_then(|_mutation| store.present_reminders(&shown, now).ok());
+        if noted != Some(shown.len()) {
+            crate::rpc::diagnostics::degraded("reminders", "not-noted-as-shown");
+        }
+    }
+}
+
+/// What is due for the person who asks, in a direct chat only. The legacy workspace queue lacks an owner
+/// field and is ineligible for native recall.
+///
+/// The chat a reminder was made in is not asked, also where the origin check is applied: it is made for
+/// its person, who is the only one to see it here. One made in a group comes up here too, never there.
 pub(crate) fn recall_rows(
     stores: &dyn MutationStores,
     request: &RequestContext,
     tombstones: &TombstoneMask,
     now: i64,
     cancel: &Cancel,
-    origin: Option<&crate::recall::origin::OriginFilter>,
-) -> Result<(Vec<Value>, Vec<Value>), EngineError> {
+) -> Result<Reminders, EngineError> {
     cancel.check()?;
+    let mut reminders = Reminders::default();
+    // Only a proved request names a person.
     if request.owner_user_id.is_empty()
         || request.workspace_key.is_empty()
         || request.chat_kind() != "private"
     {
-        return Ok((vec![], vec![]));
+        return Ok(reminders);
     }
     let Some(store) = stores.existing_private(request)? else {
-        return Ok((vec![], vec![]));
+        return Ok(reminders);
     };
-    let mut due = vec![];
-    let mut pending = vec![];
-    for row in store.reminders_for_recall(&filter(request), now)? {
+    let chat = CardOrigin::of(request);
+    let chat = Some(chat.session_key()).filter(|key| !key.is_empty());
+    let mut found = vec![];
+    for row in store.reminders_for_recall(&filter(request), chat, now)? {
         cancel.check()?;
-        // RS2-3: a reminder is a card; the block shows its text in this chat.
-        let shown = || origin.map_or(Ok(true), |filter| filter.keeps(&store, &row));
-        if owned(&row, request) && !tombstones.masks(&row)? && shown()? {
+        if owned(&row, request) && !tombstones.masks(&row)? {
             let value = json!({"id":row.id,"text":row.text,"remindAt":row.remind_at});
             if row.reminder_status == "pending" {
-                pending.push(value);
+                reminders.pending.push(value);
             } else {
-                due.push(value);
+                reminders.due.push(value);
             }
+            found.push(row);
         }
     }
-    Ok((due, pending))
+    reminders.found = Some((store, found));
+    Ok(reminders)
 }
 
 impl JobBody for ReminderDispatch {
@@ -132,6 +199,7 @@ impl JobBody for ReminderDispatch {
         let Some(store) = scope.stores.existing_private(request)? else {
             return Ok(JobReport::completed());
         };
+        context.note_count("withoutPerson", stranded(&store)?.len())?;
         let filter = filter(request);
         let now = context.now_ms;
         let tombstones = TombstoneMask::new(&self.base);
@@ -211,7 +279,10 @@ impl JobBody for ReminderDispatch {
                     Err(_) => crate::rpc::diagnostics::degraded("reminders", "status-write-failed"),
                 }
             }
-            unsettled += usize::from(!saved);
+            // Shown in a recall meanwhile: that is noted, and nothing is left to do.
+            let settled = saved
+                || matches!(store.get(&expected.id), Ok(Some(row)) if row.reminder_status == "presented");
+            unsettled += usize::from(!settled);
         }
         for (name, count) in [
             ("dispatched", reserved),

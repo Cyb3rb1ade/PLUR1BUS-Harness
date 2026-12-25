@@ -58,7 +58,8 @@ pub(super) fn continuity(
         .collect()
 }
 
-pub(super) fn pattern(request: &RenderRequest) -> Option<Value> {
+/// The pattern that fits the selected memories best, as `{pattern, score, triggerIds}`.
+pub(super) fn matched(request: &RenderRequest) -> Option<Value> {
     let config = &request.config["continuityEngine"];
     if config["enabled"] == false || config["patternSurfacing"]["enabled"] == false {
         return None;
@@ -69,14 +70,19 @@ pub(super) fn pattern(request: &RenderRequest) -> Option<Value> {
         .iter()
         .map(|hit| text(&hit.entry["id"]))
         .collect::<Vec<_>>();
-    let pattern = super::patterns::select(
+    super::patterns::select(
         &candidates,
         &request.patterns,
         config["patternSurfacing"]["patternThreshold"]
             .as_f64()
             .unwrap_or(0.7),
         request.now_ms,
-    )?;
+    )
+}
+
+pub(super) fn pattern(request: &RenderRequest) -> Option<Value> {
+    let config = &request.config["continuityEngine"];
+    let pattern = matched(request)?;
     if config["tasteGate"]["enabled"] != false {
         let maximum = config["patternSurfacing"]
             .get("maxPerSession")
