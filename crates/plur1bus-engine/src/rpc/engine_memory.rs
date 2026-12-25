@@ -48,7 +48,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -213,13 +213,33 @@ pub(super) struct JournalCache {
     neo_enabled: bool,
     base: PathBuf,
     host: Arc<dyn HostServices>,
-    journal: Mutex<Option<Arc<CaptureJournal>>>,
+    kept: Mutex<Kept>,
+}
+
+/// The journal has the Neo root open. Windows moves no directory in which something is open, so a
+/// closed engine must not keep it, nor open it again.
+#[derive(Default)]
+struct Kept {
+    journal: Option<Arc<CaptureJournal>>,
+    released: bool,
 }
 
 impl JournalCache {
+    fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn release(&self) {
+        *self.kept() = Kept {
+            journal: None,
+            released: true,
+        };
+    }
     fn get(&self) -> JournalFor {
-        let mut slot = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(journal) = slot.as_ref() {
+        let mut slot = self.kept();
+        if slot.released {
+            return JournalFor::Refused;
+        }
+        if let Some(journal) = &slot.journal {
             return JournalFor::Bound(journal.clone());
         }
         if self.neo_enabled {
@@ -242,7 +262,7 @@ impl JournalCache {
         match CaptureJournal::open(&self.neo_root, self.host.clone(), policy) {
             Ok(journal) => {
                 let journal = Arc::new(journal);
-                *slot = Some(journal.clone());
+                slot.journal = Some(journal.clone());
                 JournalFor::Bound(journal)
             }
             Err(_) => JournalFor::Refused,
@@ -276,7 +296,7 @@ impl NativeSlot {
             neo_enabled: inputs.neo_enabled,
             base: inputs.base.clone(),
             host: inputs.host.clone(),
-            journal: Mutex::new(None),
+            kept: Mutex::default(),
         });
         let plain = Arc::new(Self::compose(&inputs, &cache, None));
         Self {
@@ -336,6 +356,25 @@ impl NativeSlot {
         Unavailable {
             closed: self.inputs.closed.clone(),
         }
+    }
+
+    /// Let go of the Neo root once the admitted operations have ended. One that goes on after the
+    /// close budget keeps its own hold until it ends.
+    pub(super) fn close(&self) {
+        self.cache.release();
+        *self.lock() = None;
+    }
+
+    /// Whether an operation would get a journal now.
+    #[cfg(test)]
+    pub(super) fn has_a_journal(&self) -> bool {
+        matches!(self.cache.get(), JournalFor::Bound(_))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<NativeMemory>>> {
+        self.journaled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn open(&self) -> Result<(), EngineError> {
@@ -400,10 +439,10 @@ impl NativeSlot {
             JournalFor::Absent => return Ok(Facade::NeoOff(self.plain.clone())),
             JournalFor::Refused => return Ok(Facade::Refused(self.plain.clone())),
         };
-        let mut slot = self
-            .journaled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.lock();
+        if self.cache.kept().released {
+            return Err(self.unavailable().error());
+        }
         if let Some(native) = slot.as_ref() {
             return Ok(Facade::Journaled(native.clone()));
         }
