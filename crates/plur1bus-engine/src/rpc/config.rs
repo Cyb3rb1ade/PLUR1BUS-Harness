@@ -21,8 +21,10 @@ const NC_MODELS: &[&str] = &[
 ];
 
 /// Startup configuration failures with fixed, non-secret diagnostic categories.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConfigLoadError {
+    /// A setting, by its name, still has the text a backup puts where it replaced a value.
+    Placeholder(String),
     /// The harness file is unreadable, malformed, or violates its schema.
     Harness,
     /// The projected engine configuration violates the frozen engine schema.
@@ -41,6 +43,26 @@ pub enum ConfigLoadError {
 impl fmt::Display for ConfigLoadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Placeholder(key) => {
+                write!(
+                    formatter,
+                    "{key} still has the placeholder of a backup instead of a value; set it again"
+                )?;
+                // Not for a secret: it does not belong on a command line.
+                let Some(setting) = plur1bus_config::engine_setting(key) else {
+                    return Ok(());
+                };
+                let value = if setting.list {
+                    "'<the whole list as JSON>'"
+                } else {
+                    "<value>"
+                };
+                write!(
+                    formatter,
+                    ": plur1bus config set {} {value} --yes",
+                    setting.key
+                )
+            }
             Self::Harness => formatter.write_str("invalid or unreadable harness configuration"),
             Self::Engine => formatter.write_str("invalid engine configuration"),
             Self::Provider(reason) => {
@@ -63,6 +85,10 @@ pub fn load(home: &Path) -> Result<(EngineConfig, Duration), ConfigLoadError> {
         plur1bus_config::read(&home.join("config.json")).map_err(|_| ConfigLoadError::Harness)?;
     if !valid_harness_structure(&cfg) {
         return Err(ConfigLoadError::Harness);
+    }
+    // Anywhere, also where a text of this form is valid: as the name of a namespace it would send cards astray.
+    if let Some(key) = cfg.get("engine").and_then(plur1bus_config::placeholder_key) {
+        return Err(ConfigLoadError::Placeholder(key));
     }
     let config = project(&cfg, home)?;
     check_licences(&config, home)?;
@@ -792,6 +818,45 @@ mod tests {
         assert_eq!(config["merging"]["baseUrl"], "http://localhost:8080/v1");
     }
 
+    /// Also where the text would be valid: as a namespace it would send every card to a place of that name.
+    #[test]
+    fn the_placeholder_of_a_backup_is_refused_wherever_it_is() {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let text = plur1bus_config::BACKUP_PLACEHOLDER;
+        for (engine, key) in [
+            (
+                json!({"namespaces":{"activeWriteNamespace":text}}),
+                "engine.namespaces.activeWriteNamespace",
+            ),
+            (json!({"timezone":text}), "engine.timezone"),
+            (
+                json!({"embedding":{"local":{"cacheDir":text}}}),
+                "engine.embedding.local.cacheDir",
+            ),
+            (
+                json!({"chatModels":{"alpha":text}}),
+                "engine.chatModels.alpha",
+            ),
+        ] {
+            write(scratch.path(), &json!({"schemaVersion":1,"engine":engine}));
+            let error = load(scratch.path()).unwrap_err();
+            assert_eq!(error, ConfigLoadError::Placeholder(key.into()));
+            assert!(error.to_string().contains(key), "{error}");
+            assert!(!error.to_string().contains(text), "{error}");
+        }
+        let shown = |key: &str| ConfigLoadError::Placeholder(key.into()).to_string();
+        let list = shown("engine.namespaces.activeRecallNamespaces.1");
+        assert!(list.contains("config set engine.namespaces.activeRecallNamespaces '<"));
+        assert!(!shown("engine.embedding.apiKey").contains("config set"));
+        // Elsewhere it is not the engine's business: a restore puts it where a secret of a channel was.
+        write(
+            scratch.path(),
+            &json!({"schemaVersion":1,"engine":{"namespaces":{"activeWriteNamespace":"garden"}},"channels":{"telegram":{"webhook":{"url":"https://hook.example.test/x","secret":text}}}}),
+        );
+        load(scratch.path()).unwrap();
+    }
+
     #[test]
     fn invalid_config_errors_never_echo_untrusted_values() {
         let scratch =
@@ -1010,15 +1075,17 @@ mod parity {
             .unwrap();
         }
     }
-    fn error(error: ConfigLoadError) -> Value {
+    fn error(error: &ConfigLoadError) -> Value {
         let (code, reason) = match error {
-            ConfigLoadError::Harness | ConfigLoadError::Engine => ("E_CONFIG_INVALID", None),
-            ConfigLoadError::Privacy(reason) => ("E_DENIED", Some(reason)),
+            ConfigLoadError::Harness
+            | ConfigLoadError::Engine
+            | ConfigLoadError::Placeholder(_) => ("E_CONFIG_INVALID", None),
+            ConfigLoadError::Privacy(reason) => ("E_DENIED", Some(*reason)),
             ConfigLoadError::Provider("engine-adapter-factory-unavailable") => (
                 "E_NOT_AVAILABLE",
                 Some("engine-adapter-factory-unavailable"),
             ),
-            ConfigLoadError::Provider(reason) => ("E_INVALID_PARAMS", Some(reason)),
+            ConfigLoadError::Provider(reason) => ("E_INVALID_PARAMS", Some(*reason)),
             ConfigLoadError::InvalidLicenceModel => ("E_INVALID_PARAMS", None),
             ConfigLoadError::LicenceRequired => ("E_DENIED", Some("model-licence-required")),
             ConfigLoadError::LicenceLedger => ("E_CONFIG_INVALID", Some("licence-ledger")),
@@ -1057,7 +1124,7 @@ mod parity {
                     paths(&mut config, home.to_str().unwrap(), true);
                     json!({"ok":true,"config":config,"graceMs":grace.as_millis()})
                 }
-                Err(cause) => error(cause),
+                Err(cause) => error(&cause),
             };
             assert_eq!(
                 snapshot(root.path()),

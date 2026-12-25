@@ -37,8 +37,20 @@ konfigurierte, installierte Module gilt zusätzlich deren validiertes `configSch
 deren Werte, im bestehenden Feld `secrets.note` als versionierte Zeile
 `plur1bus.backup.config-redactions/1: ["konfigurations.schlüssel"]`.
 
+Einstellungen unter `engine`, die nur das Schema der Engine kennt, sind meist keine Secrets. `create` entscheidet je Feld:
+Werte aus festen Listen (etwa `engine.recall.contextWeighting.mode`), Sprache, Zeitzonen, Zeitpläne, Modellnamen,
+Namespaces und die aktive Generation bleiben stehen. Pfade, Nutzer- und Chat-IDs sowie Freitext werden ersetzt, ebenso
+ein Wert, der nicht in sein Feld passt, zum Beispiel eine Adresse statt eines Modellnamens. `create` und `restore`
+nennen auf stderr zu jeder ersetzten Einstellung den Befehl, mit dem du sie neu setzt, und die erlaubten Werte.
+
 `backup restore` meldet diese Schlüssel ausdrücklich als **„Secret neu eintragen“** (in der englischen CLI:
 `Re-enter secret`), auch beim Probelauf und mit `--json` auf stderr; die JSON-Ergebnisstruktur bleibt unverändert.
+Ersetzte Engine-Einstellungen, die keine Secrets sind, stehen getrennt davon mit ihrem `plur1bus config set`-Befehl.
+Die Rust-Engine startet nicht, solange irgendwo unter `engine` noch der Platzhalter
+`backup-redacted-replaced-on-restore` steht, und nennt das Feld. Das gilt auch für ein ersetztes Secret der Engine. **Die
+Node-Engine startet trotzdem und nimmt den Platzhalter als Wert.** Archive früherer Versionen können ihn auch an der
+Stelle eines Namespace haben: Setze ihn neu, bevor du startest. Sonst findet die Node-Engine die vorhandenen Karten
+nicht und legt neue an anderer Stelle ab.
 Trage fehlende Literalwerte und URL-Zugangsdaten vor der Nutzung der betroffenen Verbindung erneut ein. Referenzen
 benötigen weiterhin ihre Secret-Store-Werte oder sonstigen Ziele auf dem Zielsystem. Für den ersetzten Wert
 `channels.telegram.webhook.secret` erzeugt Restore wie bisher einen neuen Zufallswert: Der Telegram-Kanal meldet ihn
@@ -310,6 +322,8 @@ Nach einer Wiederherstellung sind Dienstbereitschaft, Archivprüfung und Audit-I
 | `create` erreicht den Core nicht (`E_CORE_UNAVAILABLE`) | `create` benötigt den laufenden Core. `plur1bus daemon status` prüfen und den Supervisor bei Bedarf mit `plur1bus daemon start` starten. |
 | `create` meldet `config-unreadable` | `config.json` ist kein gültiges JSON mit eindeutigen Objektschlüsseln und kann nicht auf Secret-Werte geprüft werden; das Archiv wird nicht geschrieben. Datei korrigieren oder `plur1bus 1staid repair` ausführen und `create` wiederholen. |
 | `create` meldet `config-policy-invalid` | Die eingebetteten oder installierten Modul-Metadaten für die Offenlegung sind ungültig, nicht verfügbar oder nicht unterstützt. Das betroffene `module.json` reparieren beziehungsweise eine intakte Version installieren und `create` wiederholen. |
+| `create` meldet `config-not-restorable` | Ein Namespace oder die aktive Generation der Engine hat einen Wert, der nicht ins Archiv darf (kein gültiger Name, oder er sieht wie ein Schlüssel aus). Mit einem anderen Namen fände die Engine nach dem Restore ihre Karten nicht. Das genannte Feld berichtigen und `create` wiederholen. Nennt die Meldung stattdessen einen Fehler dieser Version, bitte mit dem Feldnamen melden. |
+| Nach dem Restore startet die Engine nicht und nennt eine Einstellung mit Platzhalter | Das Archiv hat den Wert nicht. Mit `plur1bus config set <Schlüssel> <Wert> --yes` neu setzen. |
 | Ziel existiert bereits (`exists`) | Das Ziel wird nicht überschrieben. Einen anderen Pfad mit `--out <FILE>` wählen. |
 | Restore meldet `E_LOCKED` / `core-running` | Ein Supervisor oder Core antwortet noch oder der Core-Lock ist belegt. `plur1bus daemon stop` ausführen und sicherstellen, dass kein Prozess für dieses Home mehr läuft. |
 | `verify` meldet `archive-corrupt`, `truncated`, `manifest-invalid`, `unsupported-format`, `unexpected-entry`, `checksum-mismatch` oder `missing-entry` | Das Archiv ist beschädigt, unvollständig oder wird nicht unterstützt. Nicht wiederherstellen; eine intakte Kopie verwenden. |
