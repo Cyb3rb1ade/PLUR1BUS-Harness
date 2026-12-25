@@ -258,7 +258,7 @@ fn a_proposal_for_a_released_card_stays_in_its_own_chat() {
     let pool = pools.next().unwrap().unwrap().path();
     for (table, id) in [(root.join("db/current/agent"), &card), (pool, &copy)] {
         let judged = [("sensitivity", "banal"), ("sensitivitySource", "llm")];
-        super::learned::sql_in(&table, id, &judged);
+        learned::sql_in(&table, id, &judged);
     }
     for chat in [DIRECT, THEIRS] {
         assert!(show(&engine, root, chat, &copy).is_ok(), "{chat:?}");

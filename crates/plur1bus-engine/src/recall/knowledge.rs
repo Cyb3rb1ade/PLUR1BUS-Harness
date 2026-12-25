@@ -112,9 +112,17 @@ pub fn search_canonical(
         (min_score, top_n),
         persist,
         &Cancel::never(),
-        None,
-        None,
+        NotFor::default(),
     )
+}
+
+/// What tells which copies of cards in the workspace's file are not for this reader.
+#[derive(Default)]
+pub(crate) struct NotFor<'a> {
+    /// The deletions on record, and the agent that asks.
+    pub forgotten: Option<(&'a super::tombstone_mask::TombstoneMask, &'a str)>,
+    /// The origin check of the request.
+    pub origin: Option<(&'a super::origin::OriginFilter, &'a RequestContext)>,
 }
 
 pub(crate) fn search_canonical_with_cancel(
@@ -124,8 +132,7 @@ pub(crate) fn search_canonical_with_cancel(
     (min_score, top_n): (f64, usize),
     persist: bool,
     cancel: &Cancel,
-    forgotten: Option<(&super::tombstone_mask::TombstoneMask, &str)>,
-    origin: Option<(&super::origin::OriginFilter, &RequestContext)>,
+    NotFor { forgotten, origin }: NotFor<'_>,
 ) -> Vec<CanonicalHit> {
     let mut chunks = knowledge_chunks(workspace, embedder, persist, cancel);
     // Applied to what was read or cached: a later forget does not touch the file's mtime.

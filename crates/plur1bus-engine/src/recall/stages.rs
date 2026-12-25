@@ -901,10 +901,12 @@ fn canonical_hits(
         ),
         input.flags.persist_knowledge,
         cancel,
-        input
-            .tombstones
-            .map(|mask| (mask, input.context.agent_id.as_str())),
-        input.origin.map(|origin| (origin, input.context)),
+        knowledge::NotFor {
+            forgotten: input
+                .tombstones
+                .map(|mask| (mask, input.context.agent_id.as_str())),
+            origin: input.origin.map(|origin| (origin, input.context)),
+        },
     );
     if let Some(mask) = input.tombstones {
         let private = knowledge::search_private(

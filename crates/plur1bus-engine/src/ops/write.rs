@@ -99,6 +99,8 @@ impl MemoryWriter {
         if !origin.is_active() {
             return Ok(None);
         }
+        // Asked for before any card, so that a report about them does not tell whether there is one.
+        origin.read_verdicts_first();
         if let Some(sharing) = &self.sharing {
             sharing.reader.name_tables(&origin, ctx);
         }
