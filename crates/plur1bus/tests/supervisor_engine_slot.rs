@@ -1499,3 +1499,60 @@ fn a_stop_with_a_killed_core_and_a_hung_engine_stays_within_one_reap() {
         h.log_records()
     );
 }
+
+/// `plur1bus --json --home <home> daemon <verb>` against the supervisor a test already started.
+fn daemon_json(h: &Home, args: &[&str]) -> Value {
+    let out = Command::new(assert_cmd::cargo::cargo_bin("plur1bus"))
+        .arg("--json")
+        .arg("--home")
+        .arg(&h.home)
+        .arg("daemon")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn daemon_start_waits_for_an_engine_that_is_still_loading() {
+    let h = Home::new(Some("rust"));
+    let mut sup = start(&h, &[("FAKE_ENGINE_LISTEN_DELAY_MS", "1500")]);
+    let v = daemon_json(&h, &["start"]);
+    assert_eq!(v["engineReady"], true, "{v}");
+    assert_eq!(
+        v["status"]["children"][1]["process"]["state"], "ready",
+        "{v}"
+    );
+    let mut c = client(&h.home);
+    stop(&mut sup, &mut c);
+}
+
+#[test]
+fn daemon_start_succeeds_and_says_so_when_the_engine_does_not_become_ready() {
+    let h = Home::new(Some("rust"));
+    let mut sup = start(&h, &[("FAKE_ENGINE_MODE", "hang")]);
+    let began = Instant::now();
+    let v = daemon_json(&h, &["start"]);
+    assert_eq!(v["engineReady"], false, "{v}");
+    assert!(
+        began.elapsed() < Duration::from_secs(25),
+        "{:?}",
+        began.elapsed()
+    );
+    // Not asked to wait: nothing is said about the engine.
+    let v = daemon_json(&h, &["start", "--no-wait"]);
+    assert!(v.get("engineReady").is_none(), "{v}");
+    let mut c = client(&h.home);
+    stop(&mut sup, &mut c);
+}
+
+#[test]
+fn daemon_start_says_nothing_about_an_engine_slot_the_node_engine_does_not_have() {
+    let h = Home::new(None);
+    let mut sup = start(&h, &[]);
+    let v = daemon_json(&h, &["start"]);
+    assert!(v.get("engineReady").is_none(), "{v}");
+    let mut c = client(&h.home);
+    stop(&mut sup, &mut c);
+}

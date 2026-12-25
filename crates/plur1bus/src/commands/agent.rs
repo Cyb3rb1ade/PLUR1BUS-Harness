@@ -33,6 +33,17 @@ fn try_core(layout: &Layout) -> Option<Client> {
     .ok()
 }
 
+fn describe_created(id: &str, opened: bool) -> String {
+    format!(
+        "created agent {id}{}",
+        if opened {
+            " (open in the running core)"
+        } else {
+            " (persona files are scaffolded when the core starts)"
+        }
+    )
+}
+
 pub fn run(out: &Out, layout: &Layout, cmd: AgentCmd) {
     match &cmd {
         AgentCmd::Create { id, config } => {
@@ -56,12 +67,21 @@ pub fn run(out: &Out, layout: &Layout, cmd: AgentCmd) {
                     .is_some()
                 {
                     match client.call("agent.create", params) {
-                        Ok(value) => out.ok("agent.create/1", &value, || {
-                            format!(
-                                "created agent {}",
-                                value["agentId"].as_str().unwrap_or_default()
-                            )
-                        }),
+                        Ok(mut value) => {
+                            // The same two fields as without this method, added to the core's answer. `opened`:
+                            // the running core has the agent open, which `agent.open` makes and reports.
+                            let agent = value["agentId"].as_str().unwrap_or(id).to_string();
+                            let opened = client
+                                .call("agent.open", json!({ "agentId": agent }))
+                                .is_ok();
+                            if let Some(document) = value.as_object_mut() {
+                                document.insert("created".into(), json!(true));
+                                document.insert("opened".into(), json!(opened));
+                            }
+                            out.ok("agent.create/1", &value, || {
+                                describe_created(&agent, opened)
+                            });
+                        }
                         Err(error) => out.from_rpc_error(&error),
                     }
                     return;
@@ -177,16 +197,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: AgentCmd) {
             out.ok(
                 "agent.create/1",
                 &json!({ "agentId": id, "created": true, "opened": opened }),
-                || {
-                    format!(
-                        "created agent {id}{}",
-                        if opened {
-                            " (open in the running core)"
-                        } else {
-                            " (persona files are scaffolded when the core starts)"
-                        }
-                    )
-                },
+                || describe_created(&id, opened),
             );
         }
         AgentCmd::Remove { id } => {

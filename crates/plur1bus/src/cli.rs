@@ -1925,12 +1925,19 @@ pub enum EmbeddingCmd {
 #[derive(Subcommand, Debug)]
 pub enum DaemonCmd {
     /// [experimental] Start the supervisor (and its core) if it is not already running
+    ///
+    /// Waits for the core. With the Rust engine it then waits up to 10 s for the engine; if that is not ready by then
+    /// the command still succeeds, says that memory is still loading and has `engineReady: false` in `--json`.
     Start {
         /// return as soon as the supervisor's endpoint answers, without waiting for the core to become ready
         #[arg(long)]
         no_wait: bool,
     },
     /// [experimental] Stop the supervisor (and its core)
+    ///
+    /// Says `not running` only when nobody holds the supervisor's lock and no process lives for its pid file. A
+    /// supervisor that is there but does not answer is asked again until the stop budget is over; the command then
+    /// fails with `E_LOCKED` (exit 3, reason `supervisor-unresponsive`) and never ends the process itself.
     Stop {
         /// milliseconds the core gets to shut down before the supervisor kills it (default: 10000)
         #[arg(long)]

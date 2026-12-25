@@ -287,6 +287,10 @@ fn ensure_idle(layout: &Layout, host: &dyn Host) -> Result<(), UpdateError> {
                     "snapshot-invalid",
                     "an interrupted update could not be rolled back: its snapshot does not verify",
                 )),
+                Some(Phase::RollingBack) => Err(UpdateError::new(
+                    "stop-failed",
+                    "an interrupted update is not rolled back yet: the daemon did not stop",
+                )),
                 _ => Ok(()),
             }
         }
@@ -467,7 +471,15 @@ fn rollback(layout: &Layout, host: &dyn Host, mut st: State, reason: &str, messa
     st.reason = Some(reason.to_string());
     st.message = Some(message.to_string());
     let _ = enter(layout, &mut st, Phase::RollingBack);
-    let _ = host.stop(layout);
+    if let Err(m) = host.stop(layout) {
+        // The daemon may still be running on these files: replace nothing. The state stays `rolling-back`, so the
+        // next `update` or `daemon start` tries again.
+        st.message = Some(format!(
+            "{message}; not rolled back yet, the daemon did not stop: {m}"
+        ));
+        let _ = state::save(layout, &mut st);
+        return st;
+    }
     let restored = snapshot::verify(layout)
         .and_then(|meta| snapshot::restore(layout, &st.target_bin, &meta).map(|_| meta));
     match restored {

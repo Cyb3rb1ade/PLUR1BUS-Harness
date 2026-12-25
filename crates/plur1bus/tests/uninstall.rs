@@ -387,3 +387,29 @@ fn the_json_result_has_the_documented_shape() {
     assert_eq!(v["plan"]["service"]["registered"], true);
     assert_eq!(v["plan"]["remove"][0]["kind"], "binary");
 }
+/// A supervisor that is there but does not answer keeps the installation as it is: nothing may be removed under it.
+#[test]
+fn a_frozen_supervisor_makes_uninstall_remove_nothing() {
+    let e = env();
+    install_service(&e);
+    let mut sup = common::start(&e.home);
+    let pid = sup.child.id().to_string();
+    let signal = |which: &str| {
+        assert!(Command::new("kill")
+            .args([which, pid.as_str()])
+            .status()
+            .unwrap()
+            .success());
+    };
+    signal("-STOP");
+    let before = tree(&e);
+    let (code, v) = uninstall(&e, &["--yes"]);
+    let after = tree(&e);
+    let alive = sup.child.try_wait().unwrap().is_none();
+    signal("-CONT");
+    assert_ne!(code, 0, "{v}");
+    assert!(alive, "uninstall must not end the process");
+    assert_eq!(before, after);
+    assert!(registered(&e));
+    assert!(e.bin.is_file());
+}
