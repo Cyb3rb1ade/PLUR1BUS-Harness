@@ -3,13 +3,14 @@
 //! Without the file, or without an entry in it, an agent's key is its real directory. The engine
 //! only reads the file; an operator's command writes it. A file that cannot be trusted refuses
 //! every request that needs a workspace. It never means "use the directory": rows would then be
-//! stored under another key than the ones the agent already has.
+//! stored under another key than the ones the agent already has. Nor does a file that is gone:
+//! once this process has met one in a store, its absence there is refused as well.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -111,6 +112,14 @@ pub(super) struct WorkspaceKeys {
 #[cfg(test)]
 pub(crate) static LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The stores in which this process has met the file, usable or not.
+fn met() -> MutexGuard<'static, HashSet<PathBuf>> {
+    static MET: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    MET.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Read the file of this host's store. `None` when there is no file.
 pub(super) fn load(host: &dyn HostServices) -> Result<Option<WorkspaceKeys>, EngineError> {
     #[cfg(test)]
@@ -120,8 +129,21 @@ pub(super) fn load(host: &dyn HostServices) -> Result<Option<WorkspaceKeys>, Eng
     };
     let path = base.join(FILE);
     match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        _ => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return if met().contains(&base) {
+                Err(unusable("file-gone"))
+            } else {
+                Ok(None)
+            };
+        }
+        Ok(_) => {
+            let mut met = met();
+            if !met.contains(&base) {
+                met.insert(base.clone());
+            }
+        }
+        // Reading it says what is wrong.
+        Err(_) => {}
     }
     let bytes = read(&path).map_err(unusable)?;
     let agents = parse(&bytes).map_err(unusable)?;

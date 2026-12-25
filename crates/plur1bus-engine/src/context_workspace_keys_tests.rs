@@ -401,6 +401,45 @@ fn something_else_in_the_files_place_is_refused() {
     }
 }
 
+/// A file that was there and is gone does not hand the agents over to their directories. An
+/// empty list does, because somebody wrote it.
+#[test]
+fn a_file_that_disappears_refuses_until_it_is_back() {
+    for damaged in [false, true] {
+        let home = home();
+        assert_eq!(
+            home.core_request("beta").unwrap().workspace_key,
+            home.natural("beta")
+        );
+        home.write(&[entry("alpha", &home.old())]);
+        if damaged {
+            home.write_raw(b"{");
+            assert_unusable(&home, "damaged");
+        } else {
+            assert!(home.core_request("alpha").is_ok());
+        }
+        fs::remove_file(home.file()).unwrap();
+        assert_unusable(&home, "file-gone");
+        // Its folder with it, too.
+        fs::remove_dir(home.file().parent().unwrap()).unwrap();
+        assert_unusable(&home, "file-gone");
+        // Another store of the same process never had one.
+        let other = self::home();
+        assert!(other.core_request("alpha").is_ok());
+
+        home.write(&[entry("alpha", &home.old())]);
+        assert_eq!(
+            home.core_request("alpha").unwrap().workspace_key,
+            home.old()
+        );
+        home.write(&[]);
+        for agent in ["alpha", "beta"] {
+            let context = home.core_request(agent).unwrap();
+            assert_eq!(context.workspace_key, home.natural(agent));
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_others_could_have_touched_is_refused() {

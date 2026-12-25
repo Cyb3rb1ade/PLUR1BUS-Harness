@@ -421,7 +421,11 @@ fn a_disabled_capture_stays_off_in_a_new_directory_with_the_old_key() {
     let new = root.join("new-workspace");
     write_keys(&base, AGENT, &identity_of(&old));
     assert_eq!(capture(&new, "run-after"), 0);
-    fs::remove_file(base.join("control/workspace-keys.json")).unwrap();
+    crate::store::state_file::StateFile::store(
+        &base.join("control/workspace-keys.json"),
+        &json!({"schemaVersion":1, "agents":[]}),
+    )
+    .unwrap();
     assert_eq!(capture(&new, "run-unrecorded"), 1);
 }
 

@@ -211,6 +211,33 @@ fn a_plan_is_the_first_work_of_a_process_that_finds_a_fixed_key() {
     assert_eq!(turn_ids(root).len(), 2);
 }
 
+/// Nor does work that waits go on under the directory when the file is taken away. It is there
+/// again, and so is the work.
+#[test]
+fn a_file_taken_away_holds_retained_work_and_new_turns_until_it_is_back() {
+    let scratch = killed("admitted-user");
+    let root = scratch.path();
+    damage_keys(root);
+    let engine = open(neo_host(root), root);
+    fs::remove_file(key_file(root)).unwrap();
+    let turn = || user_turn(root, "owner-a", "run-next");
+    for _ in 0..7 {
+        assert_eq!(
+            capture(&engine, turn()),
+            json!({"stored":0,"skipped":1,"reason":"workspace-keys-unusable"})
+        );
+        assert_eq!(admissions_with_content(root), 1);
+    }
+    assert!(rows(root, "agent").is_empty());
+    write_keys(
+        root,
+        &[("agent", &key_of(&root.join("workspace-agent")), &[])],
+    );
+    assert_eq!(capture(&engine, turn())["stored"], 2);
+    assert_eq!(admissions_with_content(root), 0);
+    assert_eq!(rows(root, "agent").len(), 4);
+}
+
 /// A new turn is not taken while the file cannot be used. Nothing of it is kept, the caller is
 /// told so by name, and the same turn is stored once when it comes again after the repair, in
 /// the same process.
@@ -234,7 +261,7 @@ fn a_new_turn_is_refused_by_name_and_stored_when_it_comes_again() {
     assert!(journal_rows(root).is_empty());
     assert!(rows(root, "agent").is_empty());
 
-    fs::remove_file(key_file(root)).unwrap();
+    write_keys(root, &[]);
     let again = || user_turn(root, "owner-a", "run-user");
     assert_eq!(capture(&engine, again())["stored"], 2);
     assert_eq!(capture(&engine, again())["reason"], "duplicate-turn");
@@ -306,7 +333,7 @@ fn reads_and_memory_operations_say_why_they_refuse() {
     assert!(matches!(grant, Err(EngineError::NotAvailable { reason })
         if reason == "workspace-key-conflict"));
 
-    fs::remove_file(key_file(root)).unwrap();
+    write_keys(root, &[]);
     for (method, params) in calls(&user["principal"]) {
         methods::dispatch(&engine, method, &params, &Cancel::never())
             .unwrap_or_else(|error| panic!("{method}: {}", error.reason));
@@ -542,48 +569,51 @@ fn a_reminder_is_recognised_after_a_move() {
 fn key_file_cost_per_call() {
     use crate::context::workspace_keys::LOADS;
     use std::time::Instant;
-    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let root = scratch.path();
-    let engine = open(neo_host(root), root);
-    let user = user_turn(root, "owner-a", "run-0");
-    let principal = serde_json::to_value(&user).unwrap()["principal"].clone();
-    capture(&engine, user);
-    let recall = json!({"query":{"query":"Which labels does the archive test project use?",
-        "principal":principal, "agent":{"origin":"user","background":false}},
-        "options":{"reranker":"off"}});
-    let own = key_of(&root.join("workspace-agent"));
-    // The two are taken in turns: a store that grows or is compacted meanwhile moves both.
+    // Two stores with the same history, because a file cannot be taken away again. They are
+    // asked in turns, so that a load on the machine meets both.
+    let stores = [false, true].map(|with_file| {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = scratch.path().to_path_buf();
+        if with_file {
+            write_keys(
+                &root,
+                &[("agent", &key_of(&root.join("workspace-agent")), &[])],
+            );
+        }
+        let engine = open(neo_host(&root), &root);
+        capture(&engine, user_turn(&root, "owner-a", "run-0"));
+        (scratch, root, engine)
+    });
     let stamp = Instant::now();
     for block in 0..4 {
-        let measure = |what: &str, rounds: u32, call: &dyn Fn(u32)| {
-            let (mut took, mut loads) = ([Vec::new(), Vec::new()], 0);
+        let measure = |what: &str, rounds: u32, call: &dyn Fn(&Path, &ProcessEngine, u32)| {
+            let mut found = [("no file", Vec::new(), 0), ("one entry", Vec::new(), 0)];
             for round in 0..rounds {
-                let with_file = usize::from(round % 2 == 1);
-                if with_file == 1 {
-                    write_keys(root, &[("agent", &own, &[])]);
-                } else {
-                    let _ = fs::remove_file(key_file(root));
+                for ((_, root, engine), (_, took, loads)) in stores.iter().zip(&mut found) {
+                    LOADS.store(0, Ordering::SeqCst);
+                    let started = Instant::now();
+                    call(root, engine, round);
+                    took.push(started.elapsed());
+                    *loads = LOADS.load(Ordering::SeqCst);
                 }
-                LOADS.store(0, Ordering::SeqCst);
-                let started = Instant::now();
-                call(round);
-                took[with_file].push(started.elapsed());
-                loads = LOADS.load(Ordering::SeqCst);
             }
-            for (label, took) in ["no file", "one entry"].iter().zip(&mut took) {
+            for (label, mut took, loads) in found {
                 took.sort();
-                eprintln!(
-                    "block {block}, {what}, {label}: median {:?}, {loads} contexts",
-                    took[took.len() / 2]
-                );
+                let median = took[took.len() / 2];
+                eprintln!("block {block}, {what}, {label}: median {median:?}, {loads} contexts");
             }
         };
-        measure("recall", 80, &|_| {
-            methods::dispatch(&engine, "engine.recall", &recall, &Cancel::never()).unwrap();
+        measure("recall", 40, &|root, engine, _| {
+            let principal = user_turn(root, "owner-a", "run-0").principal;
+            let recall = json!({"query":{"query":"Which labels does the archive test project use?",
+                "principal":principal, "agent":{"origin":"user","background":false}},
+                "options":{"reranker":"off"}});
+            methods::dispatch(engine, "engine.recall", &recall, &Cancel::never()).unwrap();
         });
-        measure("capture", 20, &|round| {
+        measure("capture", 10, &|root, engine, round| {
             let run = format!("run-{block}-{round}-{stamp:?}");
-            capture(&engine, user_turn(root, "owner-a", &run));
+            capture(engine, user_turn(root, "owner-a", &run));
         });
     }
 }

@@ -977,6 +977,7 @@ mod tests {
             (
                 "workspace-keys",
                 &[
+                    "file-gone",
                     "untrusted-file",
                     "unreadable",
                     "damaged",
