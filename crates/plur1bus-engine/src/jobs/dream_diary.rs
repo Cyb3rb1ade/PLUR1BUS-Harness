@@ -7,7 +7,7 @@ use super::{
 use crate::{
     capture::shared_scope::{CapturePolicy, PolicyDecision},
     context::{RequestContext, RouteVocabulary},
-    contract::{Cancel, EngineError, HostServices, JobName, StoreError},
+    contract::{AgentId, Cancel, EngineError, HostServices, JobName, StoreError},
     neo::acl::Visibility,
     store::{
         directory::{regular_file_identity, TrustedDirectory},
@@ -19,14 +19,19 @@ use chrono::{Offset, TimeZone, Utc};
 use chrono_tz::Tz;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     io::Write,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
+/// Below the state directory: one directory for each agent, and in it one for each person.
+const PRIVATE: &str = "dream-diaries";
 const DIARY: &str = "DREAMS.md";
 const LEGACY_DIARY: &str = "dreams.md";
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const LEASE: &str = ".native-dream-diary";
+/// What stands in the place of a narrative that was taken out.
+const TAKEN_OUT: &str = "Eintrag entfernt";
 // Imported diaries use this historical on-disk marker. Build its product
 // prefix separately to keep the harness independent of the old host adapter.
 const START: &str = concat!("<!-- open", "claw:dreaming:diary:start -->");
@@ -66,11 +71,12 @@ pub fn append(
 ) -> Result<Publication, EngineError> {
     let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(5));
     cancel.check()?;
-    let (mode, label, max) = match authority.job() {
-        JobName::LightDream => ("light", "light dream", 1200),
-        JobName::RemDream => ("rem", "REM dream", 3000),
+    let (light, max) = match authority.job() {
+        JobName::LightDream => (true, 1200),
+        JobName::RemDream => (false, 3000),
         _ => return Err(authority::unbound()),
     };
+    let label = label(light);
     let expected = authority.request();
     let sources = entry.sources;
     if sources.scope != "agent_private"
@@ -97,7 +103,7 @@ pub fn append(
     let dir = if private {
         let person = hash(&expected.owner_user_id);
         TrustedDirectory::open(host.state_dir())?
-            .create_child("dream-diaries")?
+            .create_child(PRIVATE)?
             .create_child(expected.agent_id.as_str())?
             .create_child(&person)?
     } else {
@@ -140,7 +146,7 @@ pub fn append(
         std::str::from_utf8(old.as_deref().unwrap_or_default()).map_err(|_| StoreError::Corrupt)?;
     let date = format_date(entry.at_ms, entry.timezone)?;
     let fingerprint = narrative_fingerprint(&narrative);
-    let key = format!("run:{}", hash(&format!("{mode}:{}", entry.run_key)));
+    let key = run(light, entry.run_key);
     let body = render(original, &narrative, label, &date, &fingerprint, &key);
     let Some(next) = body else {
         check()?;
@@ -179,6 +185,228 @@ pub fn append(
     cancel.check()?;
     dir.replace_staged(staging.name, name, staged_identity, identity)?;
     Ok(Publication::Written)
+}
+
+const fn label(light: bool) -> &'static str {
+    if light {
+        "light dream"
+    } else {
+        "REM dream"
+    }
+}
+
+/// How an entry names its run.
+fn run(light: bool, key: &str) -> String {
+    let mode = if light { "light" } else { "rem" };
+    format!("run:{}", hash(&format!("{mode}:{key}")))
+}
+
+/// A dream that told of what is forgotten, from its record.
+pub(crate) struct Told {
+    pub(crate) light: bool,
+    pub(crate) run_key: String,
+    pub(crate) narrative: String,
+    pub(crate) at_ms: i64,
+    pub(crate) agent: String,
+    pub(crate) owner: String,
+}
+
+/// What became of the entries of such dreams. One that is not there counts nowhere.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TakenOut {
+    pub(crate) removed: usize,
+    /// Somebody changed them, so they stay.
+    pub(crate) changed: usize,
+}
+
+fn present<T>(found: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(StoreError::Io {
+            kind: std::io::ErrorKind::NotFound,
+        }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The directories that can hold a diary of this agent: of one person or of all, and the
+/// workspace, where it was before every person had one.
+fn diaries(
+    host: &dyn HostServices,
+    agent: &str,
+    person: Option<&str>,
+) -> Result<Vec<TrustedDirectory>, EngineError> {
+    let mut found = Vec::new();
+    let private = present(TrustedDirectory::open(host.state_dir()))?
+        .map(|state| present(state.open_child(PRIVATE)))
+        .transpose()?
+        .flatten()
+        .map(|all| present(all.open_child(agent)))
+        .transpose()?
+        .flatten();
+    if let Some(private) = private {
+        let people = match person {
+            Some(person) => vec![hash(person)],
+            None => std::fs::read_dir(private.path())
+                .map_err(StoreError::from)?
+                .flatten()
+                // Not what a file manager leaves there.
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .collect(),
+        };
+        for person in people {
+            found.extend(present(private.open_child(&person))?);
+        }
+    }
+    if let Ok(agent) = agent.parse::<AgentId>() {
+        if let Some(workspace) = host.workspace_dir(&agent)? {
+            found.extend(present(TrustedDirectory::open(&workspace))?);
+        }
+    }
+    Ok(found)
+}
+
+/// How the diaries of this agent stand: whoever compares sees that one was written since, or
+/// came back from a backup.
+pub(crate) fn stand(
+    host: &dyn HostServices,
+    agent: &str,
+) -> Result<Vec<(std::path::PathBuf, SystemTime, u64)>, EngineError> {
+    let mut stand = Vec::new();
+    for dir in diaries(host, agent, None)? {
+        for name in [DIARY, LEGACY_DIARY] {
+            if let Some(file) = present(dir.open_file(name))? {
+                let file = file.metadata().map_err(StoreError::from)?;
+                let at = file.modified().map_err(StoreError::from)?;
+                stand.push((dir.path().join(name), at, file.len()));
+            }
+        }
+    }
+    stand.sort();
+    Ok(stand)
+}
+
+/// Take the entries of these dreams out of the diaries. The file is the person's: only an
+/// entry that still reads as [`append`] wrote it is touched, and every other byte stays.
+pub(crate) fn take_out(
+    host: &dyn HostServices,
+    dreams: &[Told],
+    cancel: &Cancel,
+) -> Result<TakenOut, EngineError> {
+    let mut all = TakenOut::default();
+    let mut files: BTreeMap<(&str, &str), Vec<&Told>> = BTreeMap::new();
+    for dream in dreams {
+        let of = (dream.agent.as_str(), dream.owner.as_str());
+        files.entry(of).or_default().push(dream);
+    }
+    for ((agent, owner), dreams) in files {
+        for dir in diaries(host, agent, Some(owner))? {
+            let mut names = vec![DIARY];
+            // Where a file system tells the two names apart, both can be there.
+            if io::identity(&dir, LEGACY_DIARY)? != io::identity(&dir, DIARY)? {
+                names.push(LEGACY_DIARY);
+            }
+            for name in names {
+                let found = take_out_of(&dir, name, &dreams, cancel)?;
+                all.removed += found.removed;
+                all.changed += found.changed;
+            }
+        }
+    }
+    Ok(all)
+}
+
+fn take_out_of(
+    dir: &TrustedDirectory,
+    name: &str,
+    dreams: &[&Told],
+    cancel: &Cancel,
+) -> Result<TakenOut, EngineError> {
+    let look = || -> Result<_, EngineError> {
+        let Some(old) = io::read(dir, name, MAX_BYTES, cancel)? else {
+            return Ok(None);
+        };
+        let mut text = String::from_utf8(old.clone()).map_err(|_| StoreError::Corrupt)?;
+        let mut found = TakenOut::default();
+        for dream in dreams {
+            cancel.check()?;
+            let out = without(&mut text, dream);
+            found.removed += out.removed;
+            found.changed += out.changed;
+        }
+        Ok(Some((old, text, found)))
+    };
+    let Some((.., found)) = look()? else {
+        return Ok(TakenOut::default());
+    };
+    if found.removed == 0 {
+        return Ok(found);
+    }
+    // Once more, now that no dream writes: what was read before can be out of date.
+    let lease = kernel_lease::acquire(dir, LEASE, cancel, &mut || {})?;
+    let Some((old, text, found)) = look()? else {
+        return Ok(TakenOut::default());
+    };
+    let check = || -> Result<(), EngineError> {
+        lease.check(dir)?;
+        Ok(dir.assert_unchanged()?)
+    };
+    io::replace(
+        dir,
+        name,
+        Some(&old),
+        text.as_bytes(),
+        MAX_BYTES,
+        cancel,
+        &check,
+    )?;
+    Ok(found)
+}
+
+/// The narrative and its fingerprint go. The date stays, and the run, so that a repeated run
+/// does not write the entry once more.
+fn without(text: &mut String, dream: &Told) -> TakenOut {
+    let narrative = normalize(&dream.narrative);
+    let (label, key) = (label(dream.light), run(dream.light, &dream.run_key));
+    let fingerprint = narrative_fingerprint(&narrative);
+    let gone = format!("<sub>PLUR1BUS · {label} · {key}</sub>");
+    let mut out = TakenOut::default();
+    // An editor may have turned every line break into that of Windows.
+    for line_break in ["\n", "\r\n"] {
+        let own = |text: &str| text.replace('\n', line_break);
+        let open = own("\n---\n\n*");
+        let told = own(&format!(
+            "{narrative}\n\n<sub>PLUR1BUS · {label} · {fingerprint} · {key}</sub>\n"
+        ));
+        let rest = own(&format!("{TAKEN_OUT}\n\n{gone}\n"));
+        let mut from = 0;
+        while let Some(at) = text[from..].find(&told).map(|at| from + at) {
+            let date = text[..at]
+                .strip_suffix(&own("*\n\n"))
+                .and_then(|before| Some(&before[before.rfind(&open)? + open.len()..]));
+            if date.is_some_and(|date| is_date(date, dream.at_ms)) {
+                text.replace_range(at..at + told.len(), &rest);
+                out.removed += 1;
+                from = at + rest.len();
+            } else {
+                from = at + told.len();
+            }
+        }
+        if text.contains(&own(&narrative)) {
+            out.changed = 1;
+        }
+    }
+    if text.contains(&key) && !text.contains(&gone) {
+        out.changed = 1;
+    }
+    out
+}
+
+/// Whether this is the time of the dream, in whatever time zone it was written.
+fn is_date(date: &str, at_ms: i64) -> bool {
+    let mut zones = chrono_tz::TZ_VARIANTS.iter();
+    zones.any(|zone| format_date(at_ms, *zone).is_ok_and(|own| own == date))
 }
 
 struct Staging<'a> {
@@ -389,6 +617,66 @@ mod tests {
             Publication::AlreadyPresent
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), first);
+    }
+
+    /// The file is written in any time zone and can have the line breaks of Windows. What the
+    /// person quoted elsewhere is theirs.
+    #[test]
+    fn an_entry_is_taken_out_as_it_was_written() {
+        let dream = |run_key: &str| Told {
+            light: false,
+            run_key: run_key.into(),
+            narrative: format!("  {NARRATIVE}\r\nIt was late.\n"),
+            at_ms: NOW,
+            agent: "fixture".into(),
+            owner: "anna".into(),
+        };
+        let story = format!("{NARRATIVE}\nIt was late.");
+        let one = dream("one");
+        for zone in ["UTC", "Europe/Berlin", "Asia/Kathmandu", "America/New_York"] {
+            let date = format_date(NOW, zone.parse().unwrap()).unwrap();
+            let print = narrative_fingerprint(&story);
+            let entry = |date: &str, key: &str| {
+                let run = run(false, key);
+                format!("\n---\n\n*{date}*\n\n{story}\n\n<sub>PLUR1BUS · REM dream · {print} · {run}</sub>\n")
+            };
+            let gone = format!(
+                "\n---\n\n*{date}*\n\nEintrag entfernt\n\n<sub>PLUR1BUS · REM dream · {}</sub>\n",
+                run(false, "one")
+            );
+            for windows in [false, true] {
+                let own = |text: String| {
+                    if windows {
+                        text.replace('\n', "\r\n")
+                    } else {
+                        text
+                    }
+                };
+                let mut text = own(format!("Vorher\n{}Nachher", entry(&date, "one")));
+                let out = without(&mut text, &one);
+                assert_eq!(text, own(format!("Vorher\n{gone}Nachher")));
+                assert_eq!((out.removed, out.changed), (1, 0));
+                assert_eq!(without(&mut text, &one), TakenOut::default());
+                // A backup was merged by hand: there twice, and once quoted.
+                let twice = entry(&date, "one").repeat(2);
+                let mut text = own(format!("{twice}Zitat: {story}"));
+                let out = without(&mut text, &one);
+                assert_eq!(text, own(format!("{gone}{gone}Zitat: {story}")));
+                assert_eq!((out.removed, out.changed), (2, 1));
+            }
+            let mut other = entry(&date, "two");
+            let before = other.clone();
+            assert_eq!(without(&mut other, &one).removed, 0);
+            assert_eq!(other, before);
+            let mut later = entry("January 14, 2026 at 12:00 PM UTC", "one");
+            assert_eq!(
+                without(&mut later, &one),
+                TakenOut {
+                    removed: 0,
+                    changed: 1
+                }
+            );
+        }
     }
 
     #[test]

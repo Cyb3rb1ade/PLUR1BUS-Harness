@@ -219,6 +219,8 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
     table or a registry could not be read; it is tried again every hour), `dreams-hidden-by-their-time`
     (nothing says when a forgotten message was said, so earlier light dreams that do not name their messages are hidden). `neo-plans`: any reason means that prepared
     plans were discarded for good.
+  - `dream-diary`: `changed-entries-kept` (somebody changed the entry of a dream that is hidden now, so it stays in
+    the diary), `entries-not-taken-out` (a diary could not be read or written; it is tried again every hour).
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
     written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and

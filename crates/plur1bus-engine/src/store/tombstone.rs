@@ -554,6 +554,23 @@ impl TombstoneRegistry {
         Ok(blocked)
     }
 
+    /// The cards of every deletion that is done, with the dreams that go with it.
+    pub(crate) fn gone(&self) -> Result<std::collections::HashSet<String>, StoreError> {
+        let rows = self.valid_rows(false)?;
+        let blocking = blocking(&rows);
+        let done: std::collections::HashSet<_> = blocking
+            .iter()
+            .filter(|(_, row)| string(row, "status").as_deref() == Some("committed"))
+            .map(|(deletion, _)| deletion)
+            .collect();
+        let rows = blocking
+            .iter()
+            .filter(|(deletion, _)| done.contains(deletion));
+        Ok(rows
+            .flat_map(|(_, row)| string(row, "memoryId").into_iter().chain(dreams(row)))
+            .collect())
+    }
+
     /// When the file was last written and how long it is; `None` without a file.
     pub(crate) fn stamp(&self) -> Result<Option<(SystemTime, u64)>, StoreError> {
         assert_trusted_path(&self.file)?;

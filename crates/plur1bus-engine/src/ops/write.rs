@@ -7,8 +7,8 @@ use super::{
 use crate::{
     context::RequestContext,
     contract::{
-        AgentContext, EngineError, MemoryForgetResult, MemoryOpErrorCode, MemoryRow, Principal,
-        StoreError,
+        AgentContext, Cancel, EngineError, MemoryForgetResult, MemoryOpErrorCode, MemoryRow,
+        Principal, StoreError,
     },
     neo::forgotten_source::ForgottenSources,
     recall::{
@@ -23,7 +23,12 @@ use crate::{
     text::json::parse_json,
 };
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 /// Existing writable store lookup. Forget must not create an absent table.
@@ -79,6 +84,29 @@ impl MemoryWriter {
             return json!({});
         };
         json!({"neo":neo.refs(&lineage(row, store), ctx.agent_id.as_str(), &ctx.workspace_key, store)})
+    }
+    /// Take the entries of the dreams that go with this deletion out of the diary. The deletion
+    /// stands whatever comes of it: what is left is done by the recovery pass
+    /// ([`super::tombstone_refs`]).
+    fn clear_diaries(&self, tombstone: &Value) {
+        const TIME: Duration = Duration::from_secs(1);
+        let Some(neo) = &self.neo else {
+            return;
+        };
+        let dreams = tombstone["refs"]["neo"]["dreams"].as_array();
+        let mut cards: HashSet<_> = dreams
+            .into_iter()
+            .flatten()
+            .filter_map(|id| Some(id.as_str()?.to_owned()))
+            .collect();
+        if tombstone["memoryClass"] == "dream" {
+            cards.extend(tombstone["memoryId"].as_str().map(str::to_owned));
+        }
+        let cancel = Cancel::with_deadline(Instant::now() + TIME);
+        let done = neo.clear_diaries(self.context.host(), &cards, &cancel);
+        if done.is_ok_and(|done| done.changed > 0) {
+            crate::rpc::diagnostics::degraded("dream-diary", "changed-entries-kept");
+        }
     }
     /// Process parity substitutes only the source of newly allocated receipt IDs.
     pub(crate) fn set_tombstone_id_source(
@@ -205,6 +233,7 @@ impl MemoryWriter {
             }
             tombstone["status"] = json!("committed");
             append(&registry, &tombstone)?;
+            self.clear_diaries(&tombstone);
         }
         archive::audit(
             &workspace,

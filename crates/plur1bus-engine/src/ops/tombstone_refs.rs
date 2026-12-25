@@ -4,9 +4,13 @@
 //! looked for once, whatever comes of it; only one whose journal cannot be read waits for the
 //! next run. The registry keeps every line it has: what was found is one more record of the
 //! same deletion ([`crate::neo::forgotten_later`]).
+//!
+//! Then the diaries: an entry of a dream that goes with a deletion is taken out, if `forget`
+//! could not do it, did not know of it yet, or a backup brought it back.
 use super::write::lineage;
 use crate::{
-    contract::{Cancel, EngineError},
+    contract::{Cancel, EngineError, HostServices},
+    jobs::dream_diary,
     neo::{
         forgotten_later::{card_id, unnamed, wants_message, Journals},
         forgotten_source::ForgottenSources,
@@ -49,7 +53,11 @@ pub(crate) struct MissingRefs {
     stores: Arc<NamespaceStores>,
     /// The registries in which nothing is missing, as they were then.
     done: Mutex<HashMap<String, Option<(SystemTime, u64)>>>,
+    /// Whose diaries are looked after, and how they and the registry stood when that was done.
+    host: Option<Arc<dyn HostServices>>,
+    cleared: Mutex<HashMap<String, Cleared>>,
 }
+type Cleared = (Option<(SystemTime, u64)>, Vec<(PathBuf, SystemTime, u64)>);
 
 impl MissingRefs {
     pub(crate) fn new(base: PathBuf, neo_root: PathBuf, stores: Arc<NamespaceStores>) -> Self {
@@ -58,7 +66,14 @@ impl MissingRefs {
             neo: ForgottenSources::new(neo_root),
             stores,
             done: Mutex::default(),
+            host: None,
+            cleared: Mutex::default(),
         }
+    }
+
+    pub(crate) fn with_diaries(mut self, host: Arc<dyn HostServices>) -> Self {
+        self.host = Some(host);
+        self
     }
 
     /// [`Self::make_up`] in the background, where only the log hears of what is left.
@@ -75,6 +90,46 @@ impl MissingRefs {
         if left {
             crate::rpc::diagnostics::degraded("neo", "forgotten-messages-not-all-named");
         }
+        let (mut changed, mut left) = (0, false);
+        for agent in registry_owners(&self.base).unwrap_or_default() {
+            match self.clear_diaries(&agent, cancel) {
+                Ok(more) => changed += more,
+                Err(_) => left |= !cancel.is_cancelled(),
+            }
+        }
+        if changed > 0 {
+            crate::rpc::diagnostics::degraded("dream-diary", "changed-entries-kept");
+        }
+        if left {
+            crate::rpc::diagnostics::degraded("dream-diary", "entries-not-taken-out");
+        }
+    }
+
+    /// How many entries of this agent somebody changed, if anything is new since the last time.
+    fn clear_diaries(&self, agent: &str, cancel: &Cancel) -> Result<usize, EngineError> {
+        let Some(host) = &self.host else {
+            return Ok(0);
+        };
+        cancel.check()?;
+        let registry = TombstoneRegistry::new(&self.base, agent)?;
+        let stamp = registry.stamp()?;
+        let stands = |diaries| Some((stamp, diaries));
+        let before = stands(dream_diary::stand(host.as_ref(), agent)?);
+        let cleared = || self.cleared.lock().unwrap_or_else(PoisonError::into_inner);
+        if cleared().get(agent) == before.as_ref() {
+            return Ok(0);
+        }
+        let done = self
+            .neo
+            .clear_diaries(host.as_ref(), &registry.gone()?, cancel)?;
+        // A dream that is written meanwhile changes the file, and it is looked at again.
+        let after = if done.removed > 0 {
+            stands(dream_diary::stand(host.as_ref(), agent)?)
+        } else {
+            before
+        };
+        cleared().extend(after.map(|after| (agent.to_owned(), after)));
+        Ok(done.changed)
     }
 
     pub(crate) fn make_up(&self, cancel: &Cancel) -> Result<Run, EngineError> {

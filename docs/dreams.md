@@ -105,7 +105,8 @@ journal before publishing the Markdown diary. The diary writer verifies the
 owner, agent and workspace, and deduplicates retries by logical run and content
 hash. With Rust, `dreams.diary` serves the private copy under
 `state/dream-diaries/<agent>/<owner-hash>/DREAMS.md` to the stored owner.
-An existing Node-era diary remains in the agent workspace.
+An existing Node-era diary remains in the agent workspace. If a source of a dream is
+forgotten, its entry is replaced by "Eintrag entfernt" (`docs/engine-stores.md`).
 
 The native bodies also publish a low-weight Lance card with class `dream`
 when `dreaming.narrative.storeAsMemory` is enabled and the bound private store

@@ -351,6 +351,44 @@ fn a_host_that_sends_the_whole_conversation_has_nothing_told_twice() {
     assert_eq!(rows(&f.directory, "turn-journal.jsonl").len(), 6);
 }
 
+/// The state of a session knows 2000 told messages. In a long conversation that comes as a whole
+/// each time, a closed episode still tells of the first ones, and those take no place of a later
+/// one.
+#[test]
+fn a_message_only_an_episode_knows_takes_no_place_in_the_session_state() {
+    let f = setup();
+    let whole = TALK.concat();
+    let tell = |end: usize| {
+        let mut turn = said(&f, "run", &whole[..end]);
+        turn.run_id = None;
+        f.journal
+            .process(&turn, &f.context, &Cancel::never())
+            .unwrap();
+    };
+    tell(2);
+    let path = native_file(&f.directory, "native-hook-state-");
+    let state = || fs::read_to_string(&path).unwrap();
+    let known = || {
+        let state: Value = serde_json::from_str(&state()).unwrap();
+        let sessions = state["agentEnd"]["episodeSessions"].as_object().unwrap();
+        assert_eq!(sessions.len(), 1);
+        let session = sessions.values().next().unwrap();
+        session["episodedTurnIds"].clone()
+    };
+    let later: Vec<_> = (0..2000).map(|n| format!("turn_later_{n}")).collect();
+    let field = |ids: &Value| format!("\"episodedTurnIds\":{ids}");
+    let long = state().replacen(&field(&known()), &field(&json!(later)), 1);
+    fs::write(&path, long).unwrap();
+    assert_eq!(known(), json!(later));
+    f.host.time.fetch_add(5 * 3_600_000, Ordering::SeqCst);
+    tell(4);
+    assert_eq!(told(&f), [all(&TALK[..1]), all(&TALK[1..2])]);
+    let turns = rows(&f.directory, "turn-journal.jsonl");
+    let mut expected: Vec<_> = later[2..].iter().map(|id| json!(id)).collect();
+    expected.extend(turns[2..].iter().map(|row| row["id"].clone()));
+    assert_eq!(known(), json!(expected));
+}
+
 /// The cap of the journal takes the oldest rows and keeps what tells them from new ones.
 fn cap(f: &Fixture, count: usize) {
     let path = f.directory.join("turn-journal.jsonl");
