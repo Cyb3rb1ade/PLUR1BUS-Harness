@@ -79,10 +79,10 @@ export function rustShardMatrix() {
   return { include };
 }
 
-// The Windows engine tests take far more than 30 minutes, so Windows runs them as three jobs on three runners:
-// the library tests in two halves, `lib-a` and `lib-b` (the isolation filters alone first), and
+// The Windows engine tests take far more than 30 minutes, so Windows runs them as four jobs on four runners:
+// the library tests in three parts, `lib-a`, `lib-b` (the isolation filters alone first) and `lib-c`, and
 // `integration` with every binary and test target.
-export const windowsEngineParts = ['lib-a', 'lib-b', 'integration'];
+export const windowsEngineParts = ['lib-a', 'lib-b', 'lib-c', 'integration'];
 
 export function windowsShardMatrix() {
   const include = rustShardMatrix().include.flatMap(leg => leg.shard === 'engine'

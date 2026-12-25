@@ -286,7 +286,7 @@ jobs:
           ENGINE_PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
-          # Three jobs on three runners share this step: `lib-a`, `lib-b` and `integration`
+          # Four jobs on four runners share this step: `lib-a`, `lib-b`, `lib-c` and `integration`
           # (rust-workspace-shards.mjs).
           # The caller deadlines in these tests measure owner isolation. Do not
           # let unrelated Rust tests contend for the same Windows filesystem.
@@ -298,16 +298,16 @@ jobs:
           for filter in "${isolation[@]}"; do remainder+=(--skip "$filter"); done
           status=0
           case "$ENGINE_PART" in
-            lib-a)
-              selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)
-              read -r -a half <<< "$selection"
-              cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${half[@]}" "${remainder[@]}" || status=$?
+            lib-a|lib-c)
+              selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters "$ENGINE_PART")
+              read -r -a filters <<< "$selection"
+              cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${filters[@]}" "${remainder[@]}" || status=$?
               ;;
             lib-b)
-              selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters)
-              read -r -a half <<< "$selection"
+              selection=$(node scripts/ci/windows-engine-parts.mjs --lib-filters lib-b)
+              read -r -a filters <<< "$selection"
               skips=()
-              for filter in "${half[@]}"; do skips+=(--skip "$filter"); done
+              for filter in "${filters[@]}"; do skips+=(--skip "$filter"); done
               cargo test --locked -p plur1bus-engine --lib -- "${isolation[@]}" --test-threads=1 || status=$?
               cargo test --locked -p plur1bus-engine --lib --no-fail-fast --timings -- "${skips[@]}" "${remainder[@]}" || status=$?
               ;;
