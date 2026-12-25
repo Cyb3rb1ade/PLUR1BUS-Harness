@@ -1,12 +1,13 @@
 // Real-Core archive policy keeps API accounts opt-in and preserves destination credentials when they were omitted.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import { ENGINE_IMPL, REAL, cli, home, startCore, stopCore, type RunningCore } from "./helpers.ts";
+import { CI_RECALL_HARD_MS, ENGINE_IMPL, REAL, cli, engineBin, home, logWarnings, selectEngineIn, startCore, stopCore, waitFor, type RunningCore } from "./helpers.ts";
 import { defaults, validate } from "../../packages/config-schema/src/index.ts";
 import { AccountStore } from "../../packages/api/src/account-store.ts";
 
@@ -112,6 +113,7 @@ describe("M8 — backup and restore against a real core", () => {
     try {
       cli(h, ["agent", "create", "bernd"]);
       cli(h, ["config", "set", "engine.duplicateThreshold", "1.01", "--yes"]);
+      allowSlowRecall(h);
       core = await startCore(h);
       for (const f of FACTS) assert.equal(cli(h, ["memory", "add", "--agent", "bernd", "--session", "s1", f]).stored, 1);
       const recallBefore = recallAll();
@@ -193,7 +195,80 @@ describe("M8 — backup and restore against a real core", () => {
       rmSync(h, { recursive: true, force: true });
     }
   });
+  // The engine files cards, shared pools and the knowledge file of a person under the workspace key of the agent, which is the
+  // directory it first worked in. A restore elsewhere has to bring that key along, or what is filed under it is lost.
+  it("a restore into an empty home elsewhere keeps the workspace key, its note and a person's knowledge file", { skip: ENGINE_IMPL !== "rust" || REAL, timeout: 300_000 }, async () => {
+    const h = home(), other = home(), archive = join(other, "snap.tar.gz");
+    const store = (root: string, ...path: string[]) => join(root, "state", "lancedb", ...path);
+    const keyFile = ["control", "workspace-keys.json"], note = ["_workspace-keys", "bernd.json"];
+    const persons = (root: string) => Object.fromEntries(readdirOrEmpty(store(root, "_knowledge")).sort()
+      .map((key) => [key, readFileSync(store(root, "_knowledge", key, "KNOWLEDGE.md"), "utf8")]));
+    const recalled = (root: string, query: string): string => {
+      const r = cli(root, ["memory", "recall", "--agent", "bernd", query]);
+      assert.equal(r.degraded, null, JSON.stringify(r));
+      return r.blocks.map((b: any) => b.text as string).join("\n");
+    };
+    const cards = (text: string) => [...text.matchAll(/\bid="([^"]+)"[^>]*><quoted-evidence>([^<]*)</g)].map((m) => `${m[1]} ${m[2]}`);
+    const ids = (root: string) => cli(root, ["memory", "list", "--agent", "bernd"]).items.map((i: any) => i.id as string).sort();
+    let core: RunningCore | undefined;
+    try {
+      cli(h, ["agent", "create", "bernd"]);
+      selectEngineIn(h);
+      allowSlowRecall(h);
+      const config = JSON.parse(readFileSync(join(h, "config.json"), "utf8"));
+      config.engine = { ...config.engine, duplicateThreshold: 1.01, recall: { ...config.engine.recall, contextWeighting: { mode: "active" } } };
+      writeFileSync(join(h, "config.json"), JSON.stringify(config));
+      core = await startCore(h);
+      for (const f of FACTS) assert.equal(cli(h, ["memory", "add", "--agent", "bernd", "--session", "s1", f]).stored, 1);
+      await waitFor("the workspace key to be written down", () => existsSync(store(h, ...note)), 20_000);
+      const [card] = cli(h, ["memory", "list", "--agent", "bernd"]).items;
+      const { text } = cli(h, ["memory", "show", "--agent", "bernd", card.id]).card;
+      assert.ok(FACTS.includes(text), text);
+      await stopCore(core); core = undefined;
+
+      // A copy as a dream wrote it before the origin check, moved to the file of its person.
+      const digest = createHash("sha256").update(`bernd\0${card.id}\0${text}`).digest("hex");
+      const memory = join(h, "agents", "bernd", "workspace", "memory");
+      mkdirSync(memory, { recursive: true });
+      writeFileSync(join(memory, "KNOWLEDGE.md"), `# Knowledge\n\n<!-- plur1bus-promotion:${digest} -->\n## 2026-01-13 · ${card.id}\n\n> ${text}\n`);
+      const moved = JSON.parse(execFileSync(engineBin(), ["knowledge-to-person", "--root", store(h), "--apply"], { encoding: "utf8" }));
+      assert.equal(moved.moved, 1, JSON.stringify(moved));
+      const person = persons(h);
+      assert.equal(Object.keys(person).length, 1);
+
+      core = await startCore(h);
+      const before = QUERIES.map((q) => recalled(h, q)), listed = ids(h);
+      assert.ok(before.every((found) => cards(found).length > 0), JSON.stringify(before));
+      assert.ok(before.some((found) => found.includes(`· ${card.id}`)), `recall reads the file of the person: ${JSON.stringify(before)}`);
+      cli(h, ["backup", "create", "--out", archive]);
+      const files = [keyFile, note].map((path) => readFileSync(store(h, ...path), "utf8"));
+      await stopCore(core); core = undefined;
+      // Nothing of the old place is left to help.
+      rmSync(h, { recursive: true, force: true });
+
+      assert.equal(cli(other, ["backup", "restore", "--yes", archive]).applied, true);
+      assert.deepEqual([keyFile, note].map((path) => readFileSync(store(other, ...path), "utf8")), files);
+      assert.deepEqual(persons(other), person);
+      core = await startCore(other);
+      assert.deepEqual(ids(other), listed, "the same cards");
+      const after = QUERIES.map((q) => recalled(other, q));
+      assert.deepEqual(after.map(cards), before.map(cards), "the same recall");
+      assert.deepEqual(after.map((found) => found.includes(`· ${card.id}`)), before.map((found) => found.includes(`· ${card.id}`)), "and the same copy from the file of the person");
+      assert.equal(cli(other, ["memory", "add", "--agent", "bernd", "--session", "s2", "Please remember that the offsite is in June."]).stored, 1);
+      assert.deepEqual([keyFile, note].map((path) => readFileSync(store(other, ...path), "utf8")), files, "the agent keeps its key");
+      assert.ok(!logWarnings(other).some((line) => line.includes("workspace-keys")), logWarnings(other).join("\n"));
+    } finally {
+      if (core) await stopCore(core);
+      for (const root of [h, other]) rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
+
+/** H3-R26: a shared runner is not reference hardware. Hard first, since the soft budget may not exceed it. */
+function allowSlowRecall(h: string): void {
+  if (CI_RECALL_HARD_MS === null) return;
+  for (const key of ["core.recall.hardBudgetMs", "core.recall.softBudgetMs"]) cli(h, ["config", "set", key, String(CI_RECALL_HARD_MS), "--yes"]);
+}
 
 function readdirOrEmpty(dir: string): string[] {
   try { return readdirSync(dir); } catch { return []; }
