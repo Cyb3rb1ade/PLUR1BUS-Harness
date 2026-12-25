@@ -1,7 +1,27 @@
 //! The readable form of a verification. Counts, names and states only.
 
-use super::{compare::Comparison, compare::Pair, inventory::Inventory, Verdict};
+use super::{
+    compare::Comparison,
+    compare::Pair,
+    inventory::{Deletions, Inventory},
+    Verdict,
+};
 use std::fmt::Write;
+
+fn taken_over(out: &mut String, deletions: &Deletions) {
+    let state = match deletions.state {
+        "yes" => "deletion records and verdicts of the old store: taken over",
+        "no" => "deletion records and verdicts of the old store: NOT taken over; run `plur1bus import deletions`",
+        "incomplete" => "deletion records and verdicts of the old store: taken over once, and not all of it is here now; run `plur1bus import deletions`",
+        _ => "",
+    };
+    if !state.is_empty() {
+        let _ = writeln!(out, "  {state}");
+    }
+    if deletions.state != "no" && !deletions.tables.is_empty() {
+        let _ = writeln!(out, "      not for: {}", deletions.tables.join(", "));
+    }
+}
 
 fn tree(out: &mut String, title: &str, tree: &Inventory) {
     let _ = writeln!(out, "{title}: {}", tree.root);
@@ -113,18 +133,8 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
         }
         let _ = writeln!(out);
     }
-    let deletions = &tree.deletions_taken_over;
-    let state = match deletions.state {
-        "yes" => "deletion records and verdicts of the old store: taken over",
-        "no" => "deletion records and verdicts of the old store: NOT taken over; run `plur1bus import deletions`",
-        "incomplete" => "deletion records and verdicts of the old store: taken over once, and not all of it is here now; run `plur1bus import deletions`",
-        _ => "",
-    };
-    if !state.is_empty() {
-        let _ = writeln!(out, "  {state}");
-    }
-    if deletions.state != "no" && !deletions.tables.is_empty() {
-        let _ = writeln!(out, "      not for: {}", deletions.tables.join(", "));
+    if let Some(deletions) = &tree.deletions_taken_over {
+        taken_over(out, deletions);
     }
     let _ = writeln!(
         out,

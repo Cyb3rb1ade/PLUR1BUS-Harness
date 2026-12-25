@@ -364,6 +364,12 @@ fn a_forgotten_group_message_is_known_with_and_without_its_speaker() {
     }
     assert!(!world.blocks("Anna in „Verein“: something else", "agent-private", "", ""));
     assert!(!world.blocks("Note: The key lies here.", "agent-private", "", ""));
+    // A deletion of the Harness itself holds for the words as they stood on the card.
+    let own = record(74, "The oven is off.", &json!({})).to_string();
+    let own = crate::text::json::parse_json(&own).unwrap();
+    world.registry().append(&own).unwrap();
+    assert!(world.blocks("The oven is off.", "agent-private", "", ""));
+    assert!(!world.blocks(&whole("The oven is off."), "agent-private", "", ""));
 }
 
 /// The plugin names a workspace and a person otherwise than the Harness, with a fixed key or without.

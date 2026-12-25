@@ -68,8 +68,9 @@ pub(super) struct Inventory {
     pub tombstones: Vec<Tombstones>,
     pub not_carried_by_import: Vec<Companion>,
     /// Whether `plur1bus import deletions` took over the deletion records and the verdicts that
-    /// belong to the plugin tables here.
-    pub deletions_taken_over: Deletions,
+    /// belong to the plugin tables here. Not asked of a source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletions_taken_over: Option<Deletions>,
     /// Entries at the top of the tree that this command does not know.
     pub unrecognised: Vec<String>,
     /// `_schema.json` of the tree names a schema this version does not know.
@@ -445,7 +446,7 @@ pub(super) fn take(root: &Path, workspaces: &[PathBuf]) -> Inventory {
     let tombstones = tombstones(root);
     let (state, tables) = crate::ops::import_deletions::state(root, &plugin_tables);
     Inventory {
-        deletions_taken_over: Deletions { state, tables },
+        deletions_taken_over: Some(Deletions { state, tables }),
         root: root.display().to_string(),
         not_carried_by_import: companions(root, workspaces, &tombstones),
         unrecognised: unrecognised(root, &stores),

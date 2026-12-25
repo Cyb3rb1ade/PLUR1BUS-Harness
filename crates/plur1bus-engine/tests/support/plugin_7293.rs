@@ -299,7 +299,11 @@ async fn add_columns(table: &Table, columns: &[(String, String)]) {
     }
 }
 
+/// The indexes of all tables in a process are sorted in one pool of memory, and a few at a time use it up.
+static INDEXING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn finish(directory: &Path, table: &Table, setup: &Setup<'_>, dimension: usize) {
+    let alone = INDEXING.lock().await;
     let schema = table.schema().await.unwrap();
     for (column, index) in [
         ("id", Index::BTree(BTreeIndexBuilder::default())),
@@ -317,6 +321,7 @@ async fn finish(directory: &Path, table: &Table, setup: &Setup<'_>, dimension: u
                 .unwrap();
         }
     }
+    drop(alone);
     let (identity, id) = if dimension == setup.dimension {
         (setup.identity_json.to_owned(), setup.identity_id.to_owned())
     } else {
