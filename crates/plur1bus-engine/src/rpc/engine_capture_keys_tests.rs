@@ -1,6 +1,7 @@
 //! Capture, recovery and reads with `control/workspace-keys.json` (Z1): what a file that cannot
 //! be used holds back and what comes back with its repair, and what a move with a fixed key does
 //! to the state that also hangs on the real directory.
+#![allow(clippy::panic, reason = "isolated fixture errors are fatal")]
 
 use super::*;
 use std::collections::BTreeSet;
@@ -173,6 +174,41 @@ fn retained_work_outlasts_a_damaged_key_file_and_is_stored_once_after_its_repair
         }
         engine.close(None).unwrap();
     }
+}
+
+/// No restart is needed: after the repair the owner's next turn finishes what waited.
+#[test]
+fn the_owners_next_turn_after_the_repair_finishes_what_waited() {
+    let scratch = killed("admitted-user");
+    let root = scratch.path();
+    damage_keys(root);
+    let engine = open(neo_host(root), root);
+    assert_eq!(admissions_with_content(root), 1);
+    let own = key_of(&root.join("workspace-agent"));
+    write_keys(root, &[("agent", &own, &[])]);
+    let next = capture(&engine, user_turn(root, "owner-a", "run-next"));
+    assert_eq!(next["stored"], 2, "{next}");
+    assert_eq!(admissions_with_content(root), 0);
+    assert_eq!(rows(root, "agent").len(), 4);
+    assert_eq!(capture_state(&engine), None);
+}
+
+/// The recovery of a Neo plan asks the host about its own agent only, once and before it holds
+/// a lease. What the key file needs to know of the other agents is settled at that point, so the
+/// plan is finished by the first attempt even if no request came before it.
+#[test]
+fn a_plan_is_the_first_work_of_a_process_that_finds_a_fixed_key() {
+    let scratch = killed("neo-plan");
+    let root = scratch.path();
+    fs::remove_dir_all(root.join("db/_capture-admissions")).unwrap();
+    assert_eq!(neo_plans_with_content(root), 1);
+    let own = key_of(&root.join("workspace-agent"));
+    let other = key_of(&root.join("workspace-other"));
+    write_keys(root, &[("agent", &own, &[]), ("other", &other, &[])]);
+    let engine = open(neo_host(root), root);
+    assert_eq!(capture_state(&engine), None);
+    assert_eq!(neo_plans_with_content(root), 0);
+    assert_eq!(turn_ids(root).len(), 2);
 }
 
 /// A new turn is not taken while the file cannot be used. Nothing of it is kept, the caller is
@@ -492,7 +528,7 @@ fn a_reminder_is_recognised_after_a_move() {
     let old = root.join("workspace-agent").display().to_string();
     let engine = open(neo_host(root), root);
     capture(&engine, reminder(root, "run-1"));
-    assert_eq!(reminders(), [old.clone()]);
+    assert_eq!(reminders(), std::slice::from_ref(&old));
     engine.close(None).unwrap();
     let engine = open(move_agent(root), root);
     capture(&engine, from_new_directory(root, reminder(root, "run-2")));
@@ -502,6 +538,7 @@ fn a_reminder_is_recognised_after_a_move() {
 /// `cargo test -p plur1bus-engine --lib -- --ignored --nocapture key_file_cost_per_call`
 #[test]
 #[ignore = "measurement"]
+#[allow(clippy::print_stderr, reason = "the measurement is the output")]
 fn key_file_cost_per_call() {
     use crate::context::workspace_keys::LOADS;
     use std::time::Instant;
@@ -533,7 +570,7 @@ fn key_file_cost_per_call() {
                 .collect();
             took.sort();
             let loads = LOADS.load(Ordering::SeqCst) / rounds as usize;
-            println!(
+            eprintln!(
                 "{label}, {what}: median {:?}, {loads} contexts",
                 took[took.len() / 2]
             );

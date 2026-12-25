@@ -148,7 +148,7 @@ impl Home {
     }
 
     /// What the Core sends: a proved person and the key of the agent's real directory.
-    fn from_core(&self, agent: &str) -> Result<RequestContext, EngineError> {
+    fn core_request(&self, agent: &str) -> Result<RequestContext, EngineError> {
         self.build(agent, &self.natural(agent), "proved")
     }
 }
@@ -172,7 +172,7 @@ fn sha(text: &str) -> String {
 #[test]
 fn without_a_file_keys_and_folder_names_are_the_same_bytes_as_before() {
     let home = home();
-    let directory = home.root.join("agents/alpha");
+    let directory = home.root.join("agents").join("alpha");
     let key = format!("workspace-dir:v1:{}", directory.to_str().unwrap());
     // The hashes are worked out here and not taken from the functions under test.
     let pool = format!("w-{}", &sha(&key)[..62]);
@@ -224,11 +224,12 @@ fn an_agent_with_an_entry_keeps_its_key_in_another_directory() {
 fn every_other_claimed_workspace_is_still_refused() {
     let home = home();
     home.write(&[entry("alpha", &home.old())]);
-    fs::create_dir_all(home.root.join("agents/alpha/inside")).unwrap();
+    let inside = home.root.join("agents").join("alpha").join("inside");
+    fs::create_dir_all(&inside).unwrap();
     for claim in [
         home.natural("beta"),
         key_of(&home.root.join("agents")),
-        key_of(&home.root.join("agents/alpha/inside")),
+        key_of(&inside),
         key_of(&home.root.join("nowhere")),
         "workspace:v1:garden".to_owned(),
     ] {
@@ -262,7 +263,7 @@ fn a_claim_through_a_link_to_the_agents_directory_means_that_directory() {
 #[test]
 fn another_spelling_of_the_directory_is_refused_only_without_an_entry() {
     let home = home();
-    let typed = home.root.join("AGENTS/Alpha");
+    let typed = home.root.join("AGENTS").join("Alpha");
     if fs::canonicalize(&typed).is_err() {
         return; // This file system tells the spellings apart.
     }
@@ -386,7 +387,7 @@ fn a_damaged_file_refuses_every_request_that_needs_a_workspace() {
         UNUSABLE
     );
     home.write(&[good]);
-    assert_eq!(home.from_core("alpha").unwrap().workspace_key, old);
+    assert_eq!(home.core_request("alpha").unwrap().workspace_key, old);
 }
 
 #[test]
@@ -396,7 +397,7 @@ fn something_else_in_the_files_place_is_refused() {
     fs::remove_file(home.file()).unwrap();
     fs::create_dir(home.file()).unwrap();
     for agent in ["alpha", "beta"] {
-        assert_eq!(refused(home.from_core(agent)), UNUSABLE);
+        assert_eq!(refused(home.core_request(agent)), UNUSABLE);
     }
 }
 
@@ -418,7 +419,10 @@ fn a_file_others_could_have_touched_is_refused() {
     mode(0o000);
     assert_unusable(&home, "unreadable");
     mode(0o600);
-    assert_eq!(home.from_core("alpha").unwrap().workspace_key, home.old());
+    assert_eq!(
+        home.core_request("alpha").unwrap().workspace_key,
+        home.old()
+    );
 
     let aside = home.root.join("aside.json");
     fs::rename(home.file(), &aside).unwrap();
@@ -444,7 +448,7 @@ fn a_key_that_is_another_agents_directory_refuses_both() {
         }
     }
     // The third agent has nothing to do with it.
-    let gamma = home.from_core("gamma").unwrap();
+    let gamma = home.core_request("gamma").unwrap();
     assert_eq!(gamma.workspace_key, home.natural("gamma"));
 
     // An entry of its own does not free beta's directory: its rows from before are there.
@@ -452,7 +456,7 @@ fn a_key_that_is_another_agents_directory_refuses_both() {
         entry("alpha", &home.natural("beta")),
         entry("beta", &home.old()),
     ]);
-    assert_eq!(refused(home.from_core("alpha")), CONFLICT);
+    assert_eq!(refused(home.core_request("alpha")), CONFLICT);
 }
 
 #[test]
@@ -460,7 +464,7 @@ fn an_agent_whose_directory_is_gone_still_owns_its_key() {
     let home = home();
     home.write(&[entry("alpha", &home.natural("beta"))]);
     fs::remove_dir(home.root.join("agents/beta")).unwrap();
-    assert_eq!(refused(home.from_core("alpha")), CONFLICT);
+    assert_eq!(refused(home.core_request("alpha")), CONFLICT);
 }
 
 #[test]
@@ -469,7 +473,7 @@ fn agents_of_a_namespace_are_known_too() {
     fs::rename(home.root.join("db/beta"), home.root.join("aside")).unwrap();
     fs::create_dir_all(home.root.join("db/current/beta")).unwrap();
     home.write(&[entry("alpha", &home.natural("beta"))]);
-    assert_eq!(refused(home.from_core("alpha")), CONFLICT);
+    assert_eq!(refused(home.core_request("alpha")), CONFLICT);
 }
 
 #[test]
@@ -479,28 +483,31 @@ fn a_host_that_does_not_answer_about_another_agent_leaves_the_question_open() {
     home.host.silent.store(true, Ordering::SeqCst);
     for _ in 0..2 {
         assert!(matches!(
-            home.from_core("alpha"),
+            home.core_request("alpha"),
             Err(EngineError::Host(HostError::Unavailable))
         ));
     }
     assert_eq!(home.host.asked_other.load(Ordering::SeqCst), 2);
     home.host.silent.store(false, Ordering::SeqCst);
     for _ in 0..3 {
-        assert_eq!(home.from_core("alpha").unwrap().workspace_key, home.old());
+        assert_eq!(
+            home.core_request("alpha").unwrap().workspace_key,
+            home.old()
+        );
     }
     // The good answer is kept, so later requests do not ask again.
     assert_eq!(home.host.asked_other.load(Ordering::SeqCst), 3);
     home.host.silent.store(true, Ordering::SeqCst);
-    assert!(home.from_core("alpha").is_ok());
+    assert!(home.core_request("alpha").is_ok());
 
     // Another version of the file asks anew.
     home.write(&[entry("alpha", &home.natural("beta"))]);
     assert!(matches!(
-        home.from_core("alpha"),
+        home.core_request("alpha"),
         Err(EngineError::Host(HostError::Unavailable))
     ));
     home.host.silent.store(false, Ordering::SeqCst);
-    assert_eq!(refused(home.from_core("alpha")), CONFLICT);
+    assert_eq!(refused(home.core_request("alpha")), CONFLICT);
 }
 
 /// The kept answer cannot go stale to anyone's harm: whoever comes into the directory later is
@@ -509,7 +516,7 @@ fn a_host_that_does_not_answer_about_another_agent_leaves_the_question_open() {
 fn an_agent_that_comes_into_the_directory_later_is_refused() {
     let home = home();
     home.write(&[entry("alpha", &home.old())]);
-    assert!(home.from_core("alpha").is_ok());
+    assert!(home.core_request("alpha").is_ok());
     home.host
         .inner
         .set_workspace(&"delta".parse().unwrap(), home.root.join("moved-from"));
@@ -520,7 +527,10 @@ fn an_agent_that_comes_into_the_directory_later_is_refused() {
     // Nor does it get the key by claiming it without a directory.
     let claimed = home.build("epsilon", &home.old(), "proved");
     assert_eq!(refused(claimed), CONFLICT);
-    assert_eq!(home.from_core("alpha").unwrap().workspace_key, home.old());
+    assert_eq!(
+        home.core_request("alpha").unwrap().workspace_key,
+        home.old()
+    );
 }
 
 #[test]
@@ -532,10 +542,10 @@ fn two_agents_share_a_key_only_when_both_entries_say_so() {
         sharing("beta", &old, &["alpha"]),
     ]);
     for agent in ["alpha", "beta"] {
-        assert_eq!(home.from_core(agent).unwrap().workspace_key, old);
+        assert_eq!(home.core_request(agent).unwrap().workspace_key, old);
     }
     assert_eq!(
-        home.from_core("gamma").unwrap().workspace_key,
+        home.core_request("gamma").unwrap().workspace_key,
         home.natural("gamma")
     );
     // The key may be the directory of one of them.
@@ -545,7 +555,7 @@ fn two_agents_share_a_key_only_when_both_entries_say_so() {
         sharing("beta", &key, &["alpha"]),
     ]);
     for agent in ["alpha", "beta"] {
-        assert_eq!(home.from_core(agent).unwrap().workspace_key, key);
+        assert_eq!(home.core_request(agent).unwrap().workspace_key, key);
     }
     // But not that of a third.
     let key = home.natural("gamma");
@@ -554,28 +564,29 @@ fn two_agents_share_a_key_only_when_both_entries_say_so() {
         sharing("beta", &key, &["alpha"]),
     ]);
     for agent in ["alpha", "beta", "gamma"] {
-        assert_eq!(refused(home.from_core(agent)), CONFLICT, "{agent}");
+        assert_eq!(refused(home.core_request(agent)), CONFLICT, "{agent}");
     }
 }
 
 /// `cargo test -p plur1bus-engine --release --lib -- --ignored --nocapture key_file_cost`
 #[test]
 #[ignore = "measurement"]
+#[allow(clippy::print_stderr, reason = "the measurement is the output")]
 fn key_file_cost() {
     let home = home();
     let measure = |label: &str| {
         let rounds = 20_000_u32;
-        home.from_core("alpha").unwrap();
+        home.core_request("alpha").unwrap();
         let started = std::time::Instant::now();
         for _ in 0..rounds {
-            home.from_core("alpha").unwrap();
+            home.core_request("alpha").unwrap();
         }
-        println!("{label}: {:?} per context", started.elapsed() / rounds);
+        eprintln!("{label}: {:?} per context", started.elapsed() / rounds);
         let started = std::time::Instant::now();
         for _ in 0..rounds {
             load(&home.host).unwrap();
         }
-        println!("{label}: {:?} of that in load", started.elapsed() / rounds);
+        eprintln!("{label}: {:?} of that in load", started.elapsed() / rounds);
     };
     measure("no file");
     let file = |others: usize| {

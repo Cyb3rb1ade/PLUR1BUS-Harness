@@ -97,6 +97,9 @@ struct Entry {
     shared_with: Vec<String>,
 }
 
+/// By store base and agent: the version of the file whose key for the agent was found free.
+type Cleared = HashMap<(PathBuf, String), [u8; 32]>;
+
 /// The file as one request found it.
 pub(super) struct WorkspaceKeys {
     base: PathBuf,
@@ -219,7 +222,7 @@ impl WorkspaceKeys {
         host: &dyn HostServices,
         agent: &AgentId,
     ) -> Result<Option<&str>, EngineError> {
-        static CLEARED: OnceLock<Mutex<HashMap<(PathBuf, String), [u8; 32]>>> = OnceLock::new();
+        static CLEARED: OnceLock<Mutex<Cleared>> = OnceLock::new();
         let Some(entry) = self
             .agents
             .iter()
