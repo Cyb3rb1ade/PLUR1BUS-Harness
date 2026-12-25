@@ -29,6 +29,10 @@ use std::{
 
 pub(super) const DOCUMENT: &str = "KNOWLEDGE.md";
 pub(super) const MARKER: &str = "<!-- plur1bus-promotion:";
+/// Where `knowledge-to-person` keeps the files as they were, and their names there.
+pub(super) const BACKUPS: &str = "_knowledge-backup";
+pub(super) const KEPT_WORKSPACE: &str = "workspace.md";
+pub(super) const KEPT_PERSON: &str = "person-";
 
 /// One promoted copy as it stands in a file.
 pub(super) struct Copy<'a> {
@@ -224,54 +228,121 @@ pub(super) fn there<T>(found: Result<T, StoreError>) -> Result<Option<T>, StoreE
     }
 }
 
-/// Where the copies of an agent's cards can be.
+/// A file copies can be in.
+struct File {
+    directory: TrustedDirectory,
+    name: String,
+}
+
+impl File {
+    fn path(&self) -> PathBuf {
+        self.directory.path().join(&self.name)
+    }
+
+    fn read(&self, cancel: &Cancel) -> Result<Option<String>, EngineError> {
+        read(&self.directory, &self.name, cancel)
+    }
+}
+
+/// How far to look for copies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Reach {
+    /// The files chats and recall read.
+    Read,
+    /// Also what `knowledge-to-person` kept aside. No chat can open it, so `forget` does not wait for it.
+    Kept,
+}
+
+/// Where the copies of an agent's cards can be. A copy tells itself whose it is, so the files of all persons
+/// and everything kept aside are looked at for every agent.
 struct Places {
     /// The directory it works in now. The key of a card can name another one, also of another computer.
     workspace: Option<TrustedDirectory>,
-    memory: Option<TrustedDirectory>,
-    /// The files of the persons, of every agent: a copy tells itself whose it is.
-    persons: Vec<TrustedDirectory>,
+    files: Vec<File>,
+    /// Files in directories that cannot be used. The others do not wait for them.
+    unread: Vec<PathBuf>,
 }
 
 impl Places {
-    fn of(host: &dyn HostServices, base: &Path, agent: &str) -> Result<Self, EngineError> {
+    fn of(
+        host: &dyn HostServices,
+        base: &Path,
+        agent: &str,
+        reach: Reach,
+    ) -> Result<Self, EngineError> {
+        let mut places = Self {
+            workspace: None,
+            files: Vec::new(),
+            unread: Vec::new(),
+        };
         let agent = agent.parse::<AgentId>().ok();
         let named = agent.map(|agent| host.workspace_dir(&agent)).transpose()?;
-        let workspace = named
-            .flatten()
-            .map(|path| there(TrustedDirectory::open(&path)))
-            .transpose()?
-            .flatten();
-        let memory = workspace
-            .as_ref()
-            .map(|workspace| there(workspace.open_child("memory")))
-            .transpose()?
-            .flatten();
-        let private = there(TrustedDirectory::open(base))?
-            .map(|base| there(base.open_child(PRIVATE_ROOT)))
-            .transpose()?
-            .flatten();
-        let mut persons = Vec::new();
-        if let Some(private) = private {
-            for entry in fs::read_dir(private.path()).map_err(StoreError::from)? {
-                let entry = entry.map_err(StoreError::from)?;
-                // Not what a file manager leaves there.
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    if let Ok(name) = entry.file_name().into_string() {
-                        persons.extend(there(private.open_child(&name))?);
-                    }
+        if let Some(path) = named.flatten() {
+            let memory = path.join("memory");
+            places.workspace = places.usable(TrustedDirectory::open(&path), &memory);
+            if let Some(workspace) = &places.workspace {
+                let found = workspace.open_child("memory");
+                let found = places.usable(found, &memory);
+                places.add(found, DOCUMENT);
+            }
+        }
+        let private = base.join(PRIVATE_ROOT);
+        if let Some(private) = places.usable(TrustedDirectory::open(&private), &private) {
+            for name in entries(&private, |kind| kind.is_dir())? {
+                let found = places.usable(private.open_child(&name), &private.path().join(&name));
+                places.add(found, DOCUMENT);
+            }
+        }
+        if reach == Reach::Kept {
+            places.add_kept(&base.join(BACKUPS))?;
+        }
+        Ok(places)
+    }
+
+    /// `<time>/<number>/`, one for each workspace that was changed.
+    fn add_kept(&mut self, root: &Path) -> Result<(), EngineError> {
+        let Some(root) = self.usable(TrustedDirectory::open(root), root) else {
+            return Ok(());
+        };
+        for run in entries(&root, |kind| kind.is_dir())? {
+            let Some(run) = self.usable(root.open_child(&run), &root.path().join(&run)) else {
+                continue;
+            };
+            for number in entries(&run, |kind| kind.is_dir())? {
+                let path = run.path().join(&number);
+                if self.usable(run.open_child(&number), &path).is_none() {
+                    continue;
+                }
+                let names = entries(&run.open_child(&number)?, |kind| kind.is_file())?;
+                let person = |name: &str| name.starts_with(KEPT_PERSON) && name.ends_with(".md");
+                for name in names
+                    .iter()
+                    .filter(|name| *name == KEPT_WORKSPACE || person(name))
+                {
+                    self.add(Some(run.open_child(&number)?), name);
                 }
             }
         }
-        Ok(Self {
-            workspace,
-            memory,
-            persons,
-        })
+        Ok(())
     }
 
-    fn files(&self) -> impl Iterator<Item = &TrustedDirectory> {
-        self.memory.iter().chain(&self.persons)
+    fn add(&mut self, directory: Option<TrustedDirectory>, name: &str) {
+        self.files.extend(directory.map(|directory| File {
+            directory,
+            name: name.to_owned(),
+        }));
+    }
+
+    /// The directory, if it is there and can be used.
+    fn usable(
+        &mut self,
+        found: Result<TrustedDirectory, StoreError>,
+        path: &Path,
+    ) -> Option<TrustedDirectory> {
+        there(found).unwrap_or_else(|_| {
+            self.unread.push(path.join(DOCUMENT));
+            None
+        })
     }
 
     /// Recall keeps the text of every section there, and makes it anew.
@@ -289,26 +360,42 @@ impl Places {
     }
 }
 
+/// The names in a directory. A link is none of these kinds.
+fn entries(
+    directory: &TrustedDirectory,
+    wanted: fn(&fs::FileType) -> bool,
+) -> Result<Vec<String>, EngineError> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(directory.path()).map_err(StoreError::from)? {
+        let entry = entry.map_err(StoreError::from)?;
+        if entry.file_type().is_ok_and(|kind| wanted(&kind)) {
+            names.extend(entry.file_name().into_string().ok());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// How the files stand in which copies of this agent's cards can be: whoever compares sees that one was
-/// written since, or came back from a backup.
+/// written since, or came back from a backup. One that cannot be opened is left out, [`take_out`] names it.
 pub(crate) fn stand(
     host: &dyn HostServices,
     base: &Path,
     agent: &str,
 ) -> Result<Vec<(PathBuf, SystemTime, u64)>, EngineError> {
     let mut stand = Vec::new();
-    for directory in Places::of(host, base, agent)?.files() {
-        if let Some(file) = there(directory.open_file(DOCUMENT))? {
-            let file = file.metadata().map_err(StoreError::from)?;
-            let at = file.modified().map_err(StoreError::from)?;
-            stand.push((directory.path().join(DOCUMENT), at, file.len()));
+    for file in Places::of(host, base, agent, Reach::Kept)?.files {
+        if let Ok(open) = file.directory.open_file(&file.name) {
+            let open = open.metadata().map_err(StoreError::from)?;
+            let at = open.modified().map_err(StoreError::from)?;
+            stand.push((file.path(), at, open.len()));
         }
     }
     stand.sort();
     Ok(stand)
 }
 
-/// The cards that are named in these files.
+/// The cards that are named in these files, as far as they can be read.
 pub(crate) fn named(
     host: &dyn HostServices,
     base: &Path,
@@ -316,14 +403,70 @@ pub(crate) fn named(
     cancel: &Cancel,
 ) -> Result<HashSet<String>, EngineError> {
     let mut named = HashSet::new();
-    for directory in Places::of(host, base, agent)?.files() {
-        if let Some(text) = read(directory, DOCUMENT, cancel)? {
+    for file in Places::of(host, base, agent, Reach::Kept)?.files {
+        let text = file.read(cancel);
+        cancel.check()?;
+        if let Ok(Some(text)) = text {
             let (copies, without_marker) = copies(&text);
             named.extend(copies.iter().map(|copy| copy.id.to_owned()));
             named.extend(without_marker);
         }
     }
     Ok(named)
+}
+
+/// What [`take_out`] did.
+#[derive(Debug, Default)]
+pub(crate) struct Done {
+    pub(crate) removed: usize,
+    /// Copies somebody changed, so they stay.
+    pub(crate) changed: usize,
+    /// What it waits for before anything more can be done.
+    pub(crate) waits: Waits,
+    /// A file could not be written. Only another try tells whether it can be now.
+    pub(crate) unwritten: bool,
+}
+
+/// What has to be put right by somebody else.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Waits {
+    /// Files that cannot be read.
+    unread: Vec<PathBuf>,
+    /// Nobody knows which workspace is whose.
+    key_file: bool,
+}
+
+impl Waits {
+    pub(crate) fn for_nothing(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether nothing of it was put right. That looks at these files only, whatever makes them unreadable:
+    /// not every cause changes the time or the length of a file.
+    pub(crate) fn still(&self, base: &Path, cancel: &Cancel) -> bool {
+        let unread = |path: &PathBuf| {
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return true;
+            };
+            let read = there(TrustedDirectory::open(parent)).map_err(EngineError::from);
+            let read = read.and_then(|directory| {
+                directory
+                    .map(|directory| read_named(&directory, name, cancel))
+                    .transpose()
+            });
+            read.is_err()
+        };
+        self.unread.iter().all(unread) && self.key_file == KeyFile::load(base).is_err()
+    }
+}
+
+fn read_named(
+    directory: &TrustedDirectory,
+    name: &std::ffi::OsStr,
+    cancel: &Cancel,
+) -> Result<(), EngineError> {
+    let name = name.to_str().ok_or(StoreError::InvalidInput)?;
+    read(directory, name, cancel).map(|_| ())
 }
 
 /// What is left of a file, and what was found in it.
@@ -345,40 +488,50 @@ fn without(text: &str, agent: &str, cards: &HashSet<String>) -> (Option<String>,
 }
 
 /// Take the copies of these cards of `agent` out of the workspace and of the files of the persons. A copy
-/// that is not as it was written stays and is counted.
+/// that is not as it was written stays and is counted. A file that cannot be read or written keeps nobody
+/// else's copies back.
 ///
 /// # Errors
 ///
-/// A file or the key file cannot be read or written, or a promotion is writing. What was not taken out can
-/// be taken out by the next call.
+/// It was cut off, or a promotion is writing. What was not taken out can be taken out by the next call.
 pub(crate) fn take_out(
     host: &dyn HostServices,
     base: &Path,
     agent: &str,
     cards: &HashSet<String>,
+    reach: Reach,
     cancel: &Cancel,
-) -> Result<TakenOut, EngineError> {
-    let mut all = TakenOut::default();
+) -> Result<Done, EngineError> {
+    let mut all = Done::default();
     if cards.is_empty() {
         return Ok(all);
     }
-    let places = Places::of(host, base, agent)?;
+    let mut places = Places::of(host, base, agent, reach)?;
+    all.waits.unread.append(&mut places.unread);
     let mut affected = Vec::new();
-    for directory in places.files() {
-        if let Some(text) = read(directory, DOCUMENT, cancel)? {
-            let (rest, found) = without(&text, agent, cards);
-            if rest.is_some() {
-                affected.push(directory);
-            } else {
-                all.changed += found.changed;
+    for file in &places.files {
+        let text = file.read(cancel);
+        cancel.check()?;
+        match text {
+            Ok(Some(text)) => {
+                let (rest, found) = without(&text, agent, cards);
+                if rest.is_some() {
+                    affected.push(file);
+                } else {
+                    all.changed += found.changed;
+                }
             }
+            Ok(None) => {}
+            Err(_) => all.waits.unread.push(file.path()),
         }
     }
     if affected.is_empty() {
         return Ok(all);
     }
-    // Nobody knows then which workspace is whose.
-    KeyFile::load(base).map_err(|_| StoreError::Corrupt)?;
+    if KeyFile::load(base).is_err() {
+        all.waits.key_file = true;
+        return Ok(all);
+    }
     let locks = match &places.workspace {
         Some(workspace) => {
             let adaptive = workspace.create_child(".adaptive-learning")?;
@@ -390,19 +543,28 @@ pub(crate) fn take_out(
     let held = || locks.as_ref().map_or(Ok(()), Locks::held);
     // Before as well: cut off in between, nothing would look for it again.
     places.drop_cache()?;
-    for directory in affected {
-        cancel.check()?;
+    for file in affected {
         // Once more, now that nobody else writes.
-        let Some(old) = read(directory, DOCUMENT, cancel)? else {
-            continue;
-        };
-        let (rest, found) = without(&old, agent, cards);
-        if let Some(rest) = rest {
-            let (old, rest) = (Some(old.as_bytes()), rest.as_bytes());
-            io::replace(directory, DOCUMENT, old, rest, cancel, &held)?;
+        let written = file.read(cancel).and_then(|old| {
+            let Some(old) = old else {
+                return Ok(TakenOut::default());
+            };
+            let (rest, found) = without(&old, agent, cards);
+            if let Some(rest) = rest {
+                let (old, rest) = (Some(old.as_bytes()), rest.as_bytes());
+                io::replace(&file.directory, &file.name, old, rest, cancel, &held)?;
+            }
+            Ok(found)
+        });
+        cancel.check()?;
+        held()?;
+        match written {
+            Ok(found) => {
+                all.removed += found.removed;
+                all.changed += found.changed;
+            }
+            Err(_) => all.unwritten = true,
         }
-        all.removed += found.removed;
-        all.changed += found.changed;
     }
     places.drop_cache()?;
     Ok(all)

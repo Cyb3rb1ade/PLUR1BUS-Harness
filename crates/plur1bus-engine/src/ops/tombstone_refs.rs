@@ -59,7 +59,7 @@ pub(crate) struct MissingRefs {
     /// Whose diaries and copies are looked after, and how they and the registry stood when that was done.
     host: Option<Arc<dyn HostServices>>,
     cleared: Mutex<HashMap<String, Cleared>>,
-    copies: Mutex<HashMap<String, Cleared>>,
+    copies: Mutex<HashMap<String, (Cleared, promoted_copy::Waits)>>,
 }
 type Cleared = (Option<(SystemTime, u64)>, Vec<(PathBuf, SystemTime, u64)>);
 
@@ -103,7 +103,10 @@ impl MissingRefs {
                 Err(_) => left |= !cancel.is_cancelled(),
             }
             match self.clear_copies(&agent, cancel) {
-                Ok(more) => changed_copies += more,
+                Ok((more, some_left)) => {
+                    changed_copies += more;
+                    left_copies |= some_left;
+                }
                 Err(_) => left_copies |= !cancel.is_cancelled(),
             }
         }
@@ -122,10 +125,10 @@ impl MissingRefs {
     }
 
     /// How many copies of this agent's forgotten cards somebody changed, if anything is new since the last
-    /// time.
-    fn clear_copies(&self, agent: &str, cancel: &Cancel) -> Result<usize, EngineError> {
+    /// time, and whether some are left.
+    fn clear_copies(&self, agent: &str, cancel: &Cancel) -> Result<(usize, bool), EngineError> {
         let Some(host) = self.host.as_deref() else {
-            return Ok(0);
+            return Ok((0, false));
         };
         cancel.check()?;
         let registry = TombstoneRegistry::new(&self.base, agent)?;
@@ -133,21 +136,27 @@ impl MissingRefs {
         let stand =
             || Ok::<Cleared, EngineError>((stamp, promoted_copy::stand(host, &self.base, agent)?));
         let before = stand()?;
-        let cleared = || self.copies.lock().unwrap_or_else(PoisonError::into_inner);
-        if cleared().get(agent) == Some(&before) {
-            return Ok(0);
+        let copies = || self.copies.lock().unwrap_or_else(PoisonError::into_inner);
+        let last = copies().get(agent).cloned();
+        if let Some((_, waits)) = last.filter(|(stand, _)| *stand == before) {
+            // What waits for somebody is not done, but it is not worth the whole search every hour either.
+            if waits.for_nothing() || waits.still(&self.base, cancel) {
+                return Ok((0, !waits.for_nothing()));
+            }
         }
-        let mut done = dream_diary::TakenOut::default();
-        // Without a file nothing has to be known about the deletions.
-        if !before.1.is_empty() {
-            let mut gone = registry.gone()?;
-            self.add_earlier_cards(host, agent, &mut gone, cancel)?;
-            done = promoted_copy::take_out(host, &self.base, agent, &gone, cancel)?;
-        }
+        let mut gone = registry.gone()?;
+        self.add_earlier_cards(host, agent, &mut gone, cancel)?;
+        let reach = promoted_copy::Reach::Kept;
+        let done = promoted_copy::take_out(host, &self.base, agent, &gone, reach, cancel)?;
         // A promotion that is written meanwhile changes the file, and it is looked at again.
         let after = if done.removed > 0 { stand()? } else { before };
-        cleared().insert(agent.to_owned(), after);
-        Ok(done.changed)
+        let left = done.unwritten || !done.waits.for_nothing();
+        if done.unwritten {
+            copies().remove(agent);
+        } else {
+            copies().insert(agent.to_owned(), (after, done.waits));
+        }
+        Ok((done.changed, left))
     }
 
     /// Add the cards that a forgotten one replaced or was merged from. They are looked for only where a file

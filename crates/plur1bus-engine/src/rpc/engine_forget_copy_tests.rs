@@ -282,3 +282,107 @@ fn the_copy_of_an_earlier_version_goes_with_the_card() {
     assert_eq!(f.passes()(), []);
     assert_eq!(f.workspace_text(), "# Knowledge\n");
 }
+
+/// One file that cannot be read keeps no other copy back. It is told every time, but the search is not done again
+/// before something changed, and then it is, whatever was wrong with the file.
+#[test]
+fn a_file_that_cannot_be_read_keeps_no_other_copy_back() {
+    type Break = fn(&Path);
+    type Mend = fn(&Path, &str);
+    let mut faults: Vec<(Break, Mend)> = vec![(
+        |path| fs::write(path, b"# Knowledge\n\xff\n").unwrap(),
+        |path, text| fs::write(path, text).unwrap(),
+    )];
+    #[cfg(unix)]
+    {
+        // Neither changes the time or the length of the file.
+        use std::os::unix::fs::PermissionsExt;
+        faults.push((
+            |path| fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap(),
+            |path, _| fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap(),
+        ));
+        faults.push((
+            |path| fs::hard_link(path, path.with_extension("other")).unwrap(),
+            |path, _| fs::remove_file(path.with_extension("other")).unwrap(),
+        ));
+    }
+    for (at, (spoil, mend)) in faults.into_iter().enumerate() {
+        let (f, ids) = garden(&[
+            (DIRECT, ME, DIRECT_CARD),
+            (GROUP, OTHER, THEIR_CARD),
+            (DIRECT, ME, CHANGED_CARD),
+        ]);
+        let text = f.workspace_text();
+        f.run(true).unwrap();
+        let text = text.replace("larch", "oak");
+        fs::write(f.workspace(), &text).unwrap();
+        let (mine, theirs) = (f.person_text(ME), f.person_text(OTHER));
+        spoil(&f.person(OTHER));
+        for id in &ids {
+            f.forget(id);
+        }
+        let rest = without(&without(&text, &ids[0]), &ids[1]);
+        assert_eq!(f.workspace_text(), rest, "{at}");
+        assert_eq!(f.person_text(ME), "# Knowledge\n", "{at}");
+        // Back from a backup, with the file still broken.
+        fs::write(f.workspace(), &text).unwrap();
+        fs::write(f.person(ME), &mine).unwrap();
+        let pass = f.passes();
+        assert_eq!(pass(), [KEPT, LEFT], "{at}");
+        assert_eq!(f.workspace_text(), rest, "{at}");
+        assert_eq!(f.person_text(ME), "# Knowledge\n", "{at}");
+        // The changed copy is told only by a search.
+        assert_eq!([pass(), pass()], [[LEFT], [LEFT]], "{at}");
+        mend(&f.person(OTHER), &theirs);
+        assert_eq!(f.person_text(OTHER), theirs, "{at}");
+        assert_eq!(pass(), [KEPT], "{at}");
+        assert_eq!(f.person_text(OTHER), "# Knowledge\n", "{at}");
+        assert_eq!(pass(), [], "{at}");
+    }
+}
+
+/// What `knowledge-to-person` kept aside holds the text too. No chat can open it, so the pass does it. What
+/// somebody wrote stays there as well, and so does the place it came from.
+#[test]
+fn a_copy_that_was_kept_aside_goes_later() {
+    let (f, ids) = garden(&[(DIRECT, ME, DIRECT_CARD), (GROUP, ME, GROUP_CARD)]);
+    let text = f.workspace_text();
+    let copy = section(&text, &ids[0]);
+    fs::write(
+        f.workspace(),
+        text.replace(&copy, &format!("{copy}{NOTE}")) + OWN,
+    )
+    .unwrap();
+    // A file of the person that is there already is kept aside as well.
+    let before = format!("# Knowledge\n\n{copy}{OWN}");
+    fs::create_dir_all(f.person(ME).parent().unwrap()).unwrap();
+    fs::write(f.person(ME), &before).unwrap();
+    let numbers = f.run(true).unwrap();
+    let kept = f.base().join(numbers["backup"].as_str().unwrap()).join("0");
+    let aside = || {
+        let mut files = Vec::new();
+        files_under(&kept, &mut files);
+        let files = files.into_iter();
+        files
+            .map(|path| (path.clone(), fs::read_to_string(path).unwrap()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let old = aside();
+    assert_eq!(old.len(), 3, "{old:?}");
+    f.forget(&ids[0]);
+    assert_eq!(aside(), old);
+    let pass = f.passes();
+    assert_eq!(pass(), []);
+    for (path, new) in aside() {
+        let old = &old[&path];
+        let wanted = match path.file_name().unwrap().to_str().unwrap() {
+            "place.json" => old.clone(),
+            "workspace.md" => old.replace(&copy, "## 2026-01-13\n"),
+            _ => format!("# Knowledge\n{OWN}"),
+        };
+        assert_eq!(new, wanted, "{path:?}");
+    }
+    let done = aside();
+    assert_eq!(pass(), []);
+    assert_eq!(aside(), done);
+}

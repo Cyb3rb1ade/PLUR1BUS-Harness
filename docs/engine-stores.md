@@ -2192,10 +2192,13 @@ workspace is open to the file tools of every chat.
 - **When.** `forget` does it after its `committed` line, for one second at most, under the locks of a
   promotion, and stands whatever comes of it. The recovery pass does what is left (`copies-not-taken-out`),
   also with Neo switched off: for deletions from before, for those a restore added, and for a file that came
-  back. It looks again once the registry or one of the files changed. While `control/workspace-keys.json`
-  is damaged nothing is changed.
-- **What it does not reach:** `_knowledge-backup/` of `knowledge-to-person`, backups, and a version control
-  in the workspace.
+  back. It looks again once the registry or one of the files changed.
+- **A file that cannot be read** keeps no other copy back. While it is, or while `control/workspace-keys.json`
+  is damaged and nothing may be changed, the pass reports it every hour, but it only looks whether that was
+  put right. Then it searches again.
+- **What was kept aside** by `knowledge-to-person` in `_knowledge-backup/` is cleaned by the pass in the same
+  way, not by `forget` itself: no chat can open it.
+- **What it does not reach:** backups, and a version control in the workspace.
 
 Persona lines and the notes of `proactive-check` (`proactive.json`) made before the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
 
@@ -4072,7 +4075,7 @@ A copy moves if it still is exactly what the promotion wrote below its marker, i
 | `stay.personFileFull` | the file of the person would grow beyond 2 MiB, more than recall reads |
 | `busyFiles` | files somebody else was writing to. Run it again |
 
-The old files are kept first in `_knowledge-backup/<time>/` below the store base, one directory for each workspace with the place it came from in `place.json`. Then the file of the person is written, and last the one of the workspace. If the command is cut off, a copy can lie in both, and the next run finishes. The backup holds the text of the copies. Nothing removes it, also not a later forget, so delete it when all is well.
+The old files are kept first in `_knowledge-backup/<time>/` below the store base, one directory for each workspace with the place it came from in `place.json`. Then the file of the person is written, and last the one of the workspace. If the command is cut off, a copy can lie in both, and the next run finishes. The backup holds the text of the copies. The recovery pass takes the copy of a forgotten card out of it, but not one that somebody changed, and nothing removes the backup itself. So delete it when all is well.
 
 **Before the switch to `active`**, `plur1bus-engine origin-forecast --root <store base>` says what would be left. It reads only, prints numbers only and asks the check itself:
 

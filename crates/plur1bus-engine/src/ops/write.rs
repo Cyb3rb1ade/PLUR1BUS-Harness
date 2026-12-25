@@ -119,7 +119,8 @@ impl MemoryWriter {
         let cards = forgotten.iter().map(|card| card.id.as_str()).chain(dreams);
         let cards = cards.map(str::to_owned).collect();
         let cancel = Cancel::with_deadline(Instant::now() + TIME);
-        let done = promoted_copy::take_out(self.context.host(), &self.base, agent, &cards, &cancel);
+        let (host, reach) = (self.context.host(), promoted_copy::Reach::Read);
+        let done = promoted_copy::take_out(host, &self.base, agent, &cards, reach, &cancel);
         if done.is_ok_and(|done| done.changed > 0) {
             crate::rpc::diagnostics::degraded("knowledge", "changed-copies-kept");
         }

@@ -13,7 +13,10 @@
 
 use super::{
     conflict_file as io,
-    promoted_copy::{copies, read, there, Copy, Locks, Rest, DOCUMENT, MARKER},
+    promoted_copy::{
+        copies, read, there, Copy, Locks, Rest, BACKUPS, DOCUMENT, KEPT_PERSON, KEPT_WORKSPACE,
+        MARKER,
+    },
 };
 use crate::{
     contract::{Cancel, EngineError, StoreError},
@@ -30,7 +33,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const BACKUPS: &str = "_knowledge-backup";
 const HEADER: &str = "# Knowledge\n";
 
 /// What a run did, or without `apply` would do.
@@ -327,14 +329,14 @@ impl Run<'_> {
         let backup = self.base.create_child(BACKUPS)?;
         let backup = backup.create_child(&self.backup)?;
         let backup = backup.create_child(&at.to_string())?;
-        put(&backup, "workspace.md", None, old)?;
+        put(&backup, KEPT_WORKSPACE, None, old)?;
         for (key, (old, _)) in &plan.persons {
             if let Some(old) = old {
-                put(&backup, &format!("person-{key}.md"), None, old)?;
+                put(&backup, &format!("{KEPT_PERSON}{key}.md"), None, old)?;
             }
         }
         let place = memory.path().join(DOCUMENT);
-        let place = json!({"workspace.md":place.to_string_lossy()});
+        let place = json!({KEPT_WORKSPACE:place.to_string_lossy()});
         put(&backup, "place.json", None, &place.to_string())?;
         (self.step)("kept-aside")?;
         for (key, (old, new)) in &plan.persons {
