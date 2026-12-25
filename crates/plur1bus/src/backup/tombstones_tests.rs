@@ -37,9 +37,7 @@ fn refs(n: u32, how: &str, turns: &[&str], dreams: Option<&[&str]>) -> String {
 }
 fn record(lines: &[String]) -> Record {
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    Record::read(text.as_bytes(), "bernd")
-        .ok()
-        .expect("a whole record")
+    Record::read(text.as_bytes(), "bernd").expect("a whole record")
 }
 /// The lines of the home after the backup was added, once and again.
 fn added(home: &[String], backup: &[String]) -> Vec<String> {
@@ -97,7 +95,7 @@ fn of_two_states_of_a_deletion_the_one_that_hides_wins() {
 fn what_was_found_out_later_comes_too() {
     let begun = [of(1, "attempted"), of(1, "committed")];
     let named = refs(1, "run", &["a"], Some(&["d"]));
-    let later = [&begun[..], &[named.clone()]].concat();
+    let later = [&begun[..], std::slice::from_ref(&named)].concat();
     assert_eq!(added(&begun, &later), later);
     assert_eq!(
         added(&later, &begun),
