@@ -154,9 +154,7 @@ fn modified_records_never_mutate_lance_and_never_block_the_runtime() {
         // RE-D156: one record never fails the runtime. A malformed file is kept untouched;
         // a well-formed record whose caller, configuration, vector space or row no longer
         // matches is closed. No row it left is ever mutated; a changed row (the wrong digest)
-        // lets the rest of the turn be captured beside it. The record names the ID of its root
-        // and the key of the workspace, not the directory: with another one in its place while
-        // nothing ran, as after a move or a restore, the turn is finished.
+        // lets the rest of the turn be captured beside it.
         let runtime = open(f).unwrap();
         assert!(runtime.0.close(Duration::from_secs(5)), "{kind}");
         let after = stores
@@ -164,7 +162,21 @@ fn modified_records_never_mutate_lance_and_never_block_the_runtime() {
             .unwrap()
             .scan(&store::RowFilter::default(), 100)
             .unwrap();
-        let captured = usize::from(matches!(kind, "row-hash" | "workspace"));
+        if kind == "workspace" {
+            // The record names the ID of its root and the key of the workspace, not the
+            // directory. With another one in its place while nothing ran, as after a move or a
+            // restore, the turn is finished like any other that was cut off: its first row is
+            // unsettled and is replaced, never kept beside its rewrite.
+            let mut texts: Vec<_> = after.iter().map(|row| row.text.as_str()).collect();
+            texts.sort_unstable();
+            let mut said = [FIRST_TEXT, SECOND_TEXT];
+            said.sort_unstable();
+            assert_eq!(texts, said);
+            assert!(after.iter().all(|row| row.id != before[0].id));
+            assert!(!path.exists());
+            continue;
+        }
+        let captured = usize::from(kind == "row-hash");
         assert_eq!(after.len(), before.len() + captured, "{kind}");
         let kept = after.iter().find(|row| row.id == before[0].id).unwrap();
         assert_eq!(
@@ -172,13 +184,6 @@ fn modified_records_never_mutate_lance_and_never_block_the_runtime() {
             serde_json::to_value(&before[0]).unwrap(),
             "{kind}"
         );
-        if kind == "workspace" {
-            let mut texts: Vec<_> = after.iter().map(|row| row.text.as_str()).collect();
-            texts.sort_unstable();
-            let mut said = [FIRST_TEXT, SECOND_TEXT];
-            said.sort_unstable();
-            assert_eq!(texts, said);
-        }
         let malformed = matches!(kind, "version" | "row-id" | "options" | "unknown-field");
         if malformed {
             let now = std::fs::read(&path).unwrap();
@@ -186,7 +191,6 @@ fn modified_records_never_mutate_lance_and_never_block_the_runtime() {
         } else {
             // Every well-formed mismatch, the caller included (the file name holds no caller
             // digest since RE-D159, so the record is found and assessed), is closed: removed.
-            // So is the record of the turn that was finished.
             assert!(!path.exists(), "{kind}");
         }
     }
