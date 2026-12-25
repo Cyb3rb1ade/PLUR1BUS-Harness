@@ -60,6 +60,7 @@ pub(in crate::neo) use recovery::{past_age_bound, PendingPlans, PlanAssessment};
 mod offset_tests;
 #[path = "capture_revision_recovery.rs"]
 mod revision_recovery;
+pub(in crate::neo) use revision_recovery::REVISION;
 #[path = "capture_transaction.rs"]
 mod transaction;
 
@@ -653,6 +654,14 @@ impl CaptureJournal {
             EngineError::Store(StoreError::Corrupt) => StoreError::Unavailable.into(),
             error => error,
         })
+    }
+    /// Finish the decision that was cut off in the workspace with this key.
+    pub(crate) fn finish_revision_of(
+        &self,
+        workspace: &str,
+        cancel: &Cancel,
+    ) -> Result<bool, EngineError> {
+        self.finish_revision(&Layout::for_key(workspace).canonical, cancel)
     }
     /// Give the root its ID, and its files from before that. Done when the engine starts, so no
     /// capture waits for the syncs.

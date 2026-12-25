@@ -67,6 +67,16 @@ enum Command {
         #[arg(long, conflicts_with = "root")]
         apply: bool,
     },
+    /// Say whether Neo and the open captures can work on this store. Reads only and prints one line.
+    #[command(hide = true)]
+    NeoCheck {
+        /// The configured store base.
+        #[arg(long)]
+        root: PathBuf,
+        /// The Neo root, where it does not lie in the store base.
+        #[arg(long)]
+        neo: Option<PathBuf>,
+    },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
         #[arg(long)]
@@ -191,6 +201,16 @@ fn run(command: Command) -> Result<(), (u8, String)> {
                 serde_json::json!({"pending":pending,"resolved":resolved})
             )
             .map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
+        Command::NeoCheck { root, neo } => {
+            let root = root
+                .canonicalize()
+                .map_err(|error| (2, error.to_string()))?;
+            let neo = neo.unwrap_or_else(|| root.join("_neo"));
+            let state = plur1bus_engine::neo::check::check(&root, &neo, now_ms()?)
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(io::stdout().lock(), "{state}").map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }
         Command::KnowledgeToPerson { home, root, apply } => {

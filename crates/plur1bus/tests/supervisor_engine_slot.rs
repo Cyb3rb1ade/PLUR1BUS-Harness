@@ -943,7 +943,7 @@ fn firstaid(home: &Path) -> Vec<Value> {
 }
 
 fn engine_rows(checks: &[Value]) -> Vec<(String, String)> {
-    assert_eq!(checks.len(), 42, "{checks:?}");
+    assert_eq!(checks.len(), 43, "{checks:?}");
     checks[36..39]
         .iter()
         .map(|c| {
@@ -989,6 +989,10 @@ fn one_staid_check_reports_engine_process_store_and_runtime() {
     assert_eq!(
         (&checks[41]["id"], &checks[41]["status"]),
         (&json!("engine.workspace-keys"), &json!("ok"))
+    );
+    assert_eq!(
+        (&checks[42]["id"], &checks[42]["status"]),
+        (&json!("memory.neo"), &json!("ok"))
     );
     stop(&mut sup, &mut c);
 

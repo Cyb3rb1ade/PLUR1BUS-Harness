@@ -10,6 +10,7 @@ mod candidate_projection;
 pub mod capture_hook;
 pub mod capture_journal;
 mod capture_plan;
+pub mod check;
 pub mod correction_effects;
 pub mod curation;
 mod curation_store;

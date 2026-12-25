@@ -996,6 +996,11 @@ mod tests {
                 ],
             ),
             ("root-id", &["root-id-missing", "root-id-damaged"]),
+            (
+                "neo-root",
+                &["earlier-file-left", "earlier-plan-superseded"],
+            ),
+            ("neo-revision", &["given-up"]),
             ("memory", &["export-incomplete", "break-glass-incomplete"]),
             ("knowledge", &["card-without-proved-person"]),
             ("engine", &["panic"]),

@@ -416,6 +416,7 @@ fn check_json_validates_the_document_shape() {
         "jobs.background-work",
         "engine.reminders",
         "engine.workspace-keys",
+        "memory.neo",
     ];
     let ids: Vec<String> = v["checks"]
         .as_array()
@@ -448,7 +449,7 @@ fn check_json_lists_the_installer_ids_after_the_first_seventeen() {
         .iter()
         .map(|c| c["id"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(ids.len(), 42, "{v}");
+    assert_eq!(ids.len(), 43, "{v}");
     assert_eq!(
         &ids[17..20],
         &["runtime.node", "runtime.core", "models.cache"],
@@ -1030,7 +1031,7 @@ fn check_ids_are_append_only() {
         .iter()
         .map(|c| c["id"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(ids.len(), 42, "{v}");
+    assert_eq!(ids.len(), 43, "{v}");
     assert_eq!(
         &ids[17..20],
         &["runtime.node", "runtime.core", "models.cache"]
@@ -1065,6 +1066,8 @@ fn check_ids_are_append_only() {
     assert_eq!(ids[40], "engine.reminders", "{v}");
     assert_eq!(ids[41], "engine.workspace-keys", "{v}");
     assert_eq!(v["checks"][41]["status"], "ok", "{v}");
+    assert_eq!(ids[42], "memory.neo", "{v}");
+    assert_eq!(v["checks"][42]["status"], "skip", "{v}");
     for row in &v["checks"].as_array().unwrap()[36..41] {
         assert_eq!(row["status"], "skip", "{row}");
     }

@@ -1106,13 +1106,13 @@ the actual workspace. The transition preserves all source fields, including opaq
 UTF-16 values, and does not broaden scope. `global_user` permits another agent of
 exactly the same owner; source agent/scope/owner survive into its derived queue.
 This adapter does not add cross-workspace discovery or broaden the existing
-private-only embedding drain. Stale snapshots, backwards host clocks, changed
-physical workspaces and revoked original callers fail closed. A changed revision
+private-only embedding drain. Stale snapshots, backwards host clocks, workspaces
+replaced under the process and revoked original callers fail closed. A changed revision
 requires a fresh decision, unlike Node's permissive stale-hint fallback.
 
 One private `native-revision-state.json` per workspace retains the pending or last
-completed operation, original serialized caller and physical ownership proof,
-action/time, and exact pre-append lengths/SHA-256 values. The source revision is
+completed operation, original serialized caller and ownership proof ("A root is
+known by its ID"), action/time, and exact pre-append lengths/SHA-256 values. The source revision is
 fsynced first, the mandatory private audit is fsynced next, and only then is the
 embedding queue published. Keep/drop creates no queue entry, matching Node.
 Audit fields follow the actual command source, plus operation ID and explicit
@@ -1130,6 +1130,24 @@ changed sources, corrupt plans, symlinks and hardlinks refuse without overwrite.
 An audit failure leaves the private plan and blocks queue publication. The actual
 EmbeddingDrain also refuses while a revision is pending, including startup replay
 of prepared vector publication; it cannot bypass the audit through an older queue.
+
+**A decision that was cut off** keeps every Neo writer of its workspace waiting: nobody
+may see a revision without its audit. The engine finishes it at the start, before the
+next message of that workspace is recorded, and before the next decision there; without
+an open one a capture does not look twice and syncs nothing more. Person, decision, time and
+audit entry are those of the plan, whoever finds it.
+
+One that can never be finished is given up, and nobody was told that it was done: the
+entry is gone or says something else by now, its message was forgotten, the agent has
+another workspace or none, capture is switched off there, or the plan cannot be read.
+Rows already written stay. If the decision was entered in the audit and never carried
+out, a second entry with `outcome: "withdrawn"` says so; if it was carried out, its
+entry stays or is written now. `withdrawn-revisions.jsonl` beside the journals notes the
+operation, because the audit lies in the workspace of the caller, which cannot always be
+reached. The log says `neo-revision`, `given-up`.
+
+Everything else waits: a key file, a policy or a configuration that cannot be read,
+maintenance, a lost root ID, a busy store.
 
 Limits: 8 MiB private receipt, 1 MiB new record, 64 MiB / 50,000 rows per journal,
 1,024 UTF-16 units per source ID. No external provider or new dependency is needed.

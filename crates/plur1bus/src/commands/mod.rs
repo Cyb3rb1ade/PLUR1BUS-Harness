@@ -25,6 +25,7 @@ pub(crate) mod firstaid_install;
 mod firstaid_keys;
 mod firstaid_learn;
 pub(crate) mod firstaid_media;
+mod firstaid_neo;
 pub mod grant;
 pub(crate) mod help_examples;
 pub mod identity;

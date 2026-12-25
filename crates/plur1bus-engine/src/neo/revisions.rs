@@ -91,6 +91,12 @@ pub struct RevisionResult {
     /// `behavior` or `candidates`.
     pub store: String,
 }
+#[cfg(test)]
+thread_local! {
+    /// The stage after which a revision on this thread stops, as if the process were gone.
+    pub(crate) static CUT_OFF: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
 /// C4 operation adapter; each call retains and revalidates the actual original caller.
 pub struct RevisionStore {
     journal: Arc<CaptureJournal>,
@@ -143,6 +149,10 @@ impl RevisionStore {
         self
     }
     fn observe(&self, _stage: &str) -> Result<(), EngineError> {
+        #[cfg(test)]
+        if CUT_OFF.get() == Some(_stage) {
+            return Err(StoreError::Unavailable.into());
+        }
         #[cfg(feature = "testkit")]
         if let Some(observer) = &self.observer {
             observer(_stage)?;

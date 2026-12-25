@@ -4,7 +4,9 @@ use crate::capture::retained::Bounds;
 use crate::contract::{
     AgentId, EgressGate, EngineConfig, HostError, JournalBacklog, PlatformCapabilities, SecretPort,
 };
-use crate::neo::{derived_fields::set, merged_order::field, session_store::Checkpoint};
+use crate::neo::{
+    capture_journal::REVISION, derived_fields::set, merged_order::field, session_store::Checkpoint,
+};
 use crate::text::json::TolerantJsonValue as Json;
 
 /// A host whose workspace answer for one agent was taken before any lease (RE-D163). The
@@ -175,7 +177,9 @@ impl EpisodeStore {
         cancel: &Cancel,
     ) -> Result<(Vec<String>, usize, usize), EngineError> {
         let inventory = self.journal.recovery_plans(cancel)?;
-        let keys = inventory.plans.iter().map(binding_key).collect();
+        let mut keys: Vec<_> = inventory.plans.iter().map(binding_key).collect();
+        let revisions = self.journal.unfinished_revisions(cancel)?;
+        keys.extend(revisions.iter().map(|name| format!("{name}/{REVISION}")));
         Ok((keys, inventory.unreadable, inventory.settled))
     }
     /// The bindings whose prepared plans are past the age bound, read from the directories
@@ -209,6 +213,9 @@ impl EpisodeStore {
         let Some((canonical, digest)) = key.split_once('/') else {
             return true;
         };
+        if digest == REVISION {
+            return self.finish_revision(canonical, budget, bounds).is_ok();
+        }
         match self.journal.binding_plans(canonical, digest, budget) {
             Ok(Some(plans)) => {
                 self.recover_plans(&plans, budget, bounds, &mut RecoveryReport::default())
@@ -216,6 +223,29 @@ impl EpisodeStore {
             Ok(None) => true,
             Err(_) => false,
         }
+    }
+    /// See [`CaptureJournal::finish_revision`]; the host is asked as for a binding's plans.
+    fn finish_revision(
+        &self,
+        canonical: &str,
+        budget: &Cancel,
+        bounds: &Bounds,
+    ) -> Result<bool, EngineError> {
+        // Without a caller who can be read no host is asked.
+        let Ok(Some(caller)) = self.journal.revision_caller(canonical, budget) else {
+            return self.journal.finish_revision(canonical, budget);
+        };
+        self.resolved(&caller.principal.agent_id, budget, bounds)?
+            .journal
+            .finish_revision(canonical, budget)
+    }
+    /// See [`CaptureJournal::finish_revision_of`].
+    pub(in crate::neo) fn finish_revision_of(
+        &self,
+        workspace: &str,
+        cancel: &Cancel,
+    ) -> Result<bool, EngineError> {
+        self.journal.finish_revision_of(workspace, cancel)
     }
     /// Whether a binding still has a prepared plan.
     pub(in crate::neo) fn has_plans(&self, key: &str, cancel: &Cancel) -> bool {

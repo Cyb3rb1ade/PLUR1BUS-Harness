@@ -205,3 +205,17 @@ fn load(root: &TrustedDirectory) -> Result<Mark, StoreError> {
     }
     Ok(mark)
 }
+
+/// The ID of a root as a check from outside finds it: why it refuses, if it does. Only looks.
+pub(crate) fn fault(root: &TrustedDirectory, files: &dyn Files) -> Option<&'static str> {
+    match load(root) {
+        Ok(_) => None,
+        Err(StoreError::Io {
+            kind: std::io::ErrorKind::NotFound,
+        }) => match files.holds(root) {
+            Ok(Holds::Marked) => Some(MISSING),
+            _ => None,
+        },
+        Err(_) => Some(DAMAGED),
+    }
+}

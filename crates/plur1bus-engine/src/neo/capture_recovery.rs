@@ -3,6 +3,7 @@ use super::*;
 use crate::neo::{
     caller::{self, Caller},
     derived_fields::{field, validate_object},
+    revision_io,
 };
 use crate::text::json::parse_json;
 use std::{
@@ -132,8 +133,9 @@ pub(in crate::neo) enum PlanAssessment {
     /// The binding now resolves to another workspace, directory, proof or caller.
     Changed,
 }
-/// How many bindings of each agent have a prepared plan, and how many files nobody can read. Looks
-/// only, and needs no host; a missing root holds nothing.
+/// How many bindings of each agent have a prepared plan, with every plan that waits for its place,
+/// and how many files nobody can read. Looks only, and needs no host; a missing root holds nothing.
+/// The root need not have an ID yet: a restored store may not have been started since.
 pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64), EngineError> {
     let cancel = Cancel::never();
     let (mut pending, mut unreadable) = (BTreeMap::new(), 0);
@@ -168,6 +170,41 @@ pub(crate) fn pending_by_agent(neo: &Path) -> Result<(BTreeMap<String, u64>, u64
                         let agent = caller.principal.agent_id.to_string();
                         *pending.entry(agent).or_default() += 1;
                     }
+                }
+                Ok(None) => {}
+                Err(_) => unreadable += 1,
+            }
+        }
+        // A decision that was cut off is bound to the key, too.
+        match revision_io::unfinished(&directory, &cancel) {
+            Ok(Some(state)) => match field(&state, "caller").and_then(caller::decode) {
+                Ok(caller) => {
+                    let agent = caller.principal.agent_id.to_string();
+                    *pending.entry(agent).or_default() += 1;
+                }
+                Err(_) => unreadable += 1,
+            },
+            Ok(None) => {}
+            Err(_) => unreadable += 1,
+        }
+        // Plans from before the root had an ID that wait for their place ([`root_adoption`]).
+        let Some(waiting) = optional(directory.open_child(root_adoption::WAITING))? else {
+            continue;
+        };
+        for file in fs::read_dir(waiting.path()).map_err(StoreError::from)? {
+            let file = file.map_err(StoreError::from)?.file_name();
+            let Some(file) = file.to_str().filter(|file| file.ends_with(".json")) else {
+                continue;
+            };
+            let kind = if file.ends_with(root_adoption::WAITING_EPISODE) {
+                root_adoption::EPISODE
+            } else {
+                CAPTURE
+            };
+            match CaptureJournal::plan_caller(&waiting, file, kind, &cancel) {
+                Ok(Some(((caller, _), _))) => {
+                    let agent = caller.principal.agent_id.to_string();
+                    *pending.entry(agent).or_default() += 1;
                 }
                 Ok(None) => {}
                 Err(_) => unreadable += 1,
@@ -499,10 +536,15 @@ impl CaptureJournal {
         cancel: &Cancel,
         action: impl FnOnce(&TrustedDirectory) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        let directory = self
-            .root
-            .open_child("workspaces")?
-            .open_child(&plans.canonical)?;
+        self.with_directory_leases(&plans.canonical, cancel, action)
+    }
+    pub(super) fn with_directory_leases<T>(
+        &self,
+        canonical: &str,
+        cancel: &Cancel,
+        action: impl FnOnce(&TrustedDirectory) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let directory = self.root.open_child("workspaces")?.open_child(canonical)?;
         let locks = directory.create_child(".native-capture-leases")?;
         let _kernel = kernel_lock::acquire(&locks, "workspace", cancel, &mut || {})?;
         let _neo = loop {
