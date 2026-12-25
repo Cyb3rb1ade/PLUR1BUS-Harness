@@ -60,9 +60,30 @@ fn value_or(value: &TolerantJsonValue, key: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_owned())
 }
 
-/// Whether `agent` can name a registry.
-pub(crate) fn is_registry_owner(agent: &str) -> bool {
-    safe_agent(agent)
+/// The agents with a registry beside this store base.
+pub(crate) fn registry_owners(base: &Path) -> Result<Vec<String>, StoreError> {
+    let directory = base.parent().unwrap_or(Path::new(".")).join("_tombstones");
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(StoreError::Unavailable),
+    };
+    let mut owners = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|_| StoreError::Unavailable)?.path();
+        // Lock files and names that no writer can produce are not registries.
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "jsonl")
+        {
+            if let Some(owner) = path.file_stem().and_then(|stem| stem.to_str()) {
+                if safe_agent(owner) {
+                    owners.push(owner.to_owned());
+                }
+            }
+        }
+    }
+    Ok(owners)
 }
 
 fn safe_agent(agent: &str) -> bool {
@@ -497,30 +518,26 @@ impl TombstoneRegistry {
         if rows.corrupt_lines != 0 {
             return Err(StoreError::Corrupt);
         }
-        let mut seen = std::collections::HashSet::new();
         let mut blocked = std::collections::HashSet::new();
-        for row in rows.tombstones.iter().rev() {
-            let memory = string(row, "memoryId").unwrap_or_default();
-            let status = string(row, "status");
-            let attempt = property(row, "tombstoneId")
-                .filter(|v| !matches!(v, TolerantJsonValue::Null))
-                .map(write_json)
-                .unwrap_or_else(|| {
-                    format!("{memory}:{}", string(row, "deletedAt").unwrap_or_default())
-                });
-            let latest = seen.insert(attempt);
-            let committed = status.as_deref() == Some("committed");
-            if committed || (latest && status.as_deref() == Some("attempted")) {
-                if let Some(canonical) = string(row, "canonicalOriginId").filter(|c| !c.is_empty())
-                {
-                    blocked.insert(canonical);
-                }
-                if !memory.is_empty() {
-                    blocked.insert(memory);
-                }
-            }
+        for (_, row) in blocking(&rows.tombstones) {
+            blocked.extend(
+                ["canonicalOriginId", "memoryId"]
+                    .iter()
+                    .filter_map(|key| string(row, key))
+                    .filter(|id| !id.is_empty()),
+            );
         }
         Ok(blocked)
+    }
+
+    /// When the file was last written and how long it is; `None` without a file.
+    pub(crate) fn stamp(&self) -> Result<Option<(SystemTime, u64)>, StoreError> {
+        assert_trusted_path(&self.file)?;
+        match fs::metadata(&self.file) {
+            Ok(file) => Ok(Some((file.modified().map_err(io_error)?, file.len()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io_error(error)),
+        }
     }
 
     /// The latest committed exact fingerprint match.
@@ -568,6 +585,29 @@ impl TombstoneRegistry {
                 && tombstone_blocks_capture(row, context)
         }))
     }
+}
+
+/// The records that take something away from readers, latest first, each with the deletion it
+/// belongs to: a committed deletion, or an attempt whose latest record is still `attempted`.
+pub(crate) fn blocking(rows: &[TolerantJsonValue]) -> Vec<(String, &TolerantJsonValue)> {
+    let mut seen = std::collections::HashSet::new();
+    let mut blocking = Vec::new();
+    for row in rows.iter().rev() {
+        let attempt = property(row, "tombstoneId")
+            .filter(|v| !matches!(v, TolerantJsonValue::Null))
+            .map(write_json)
+            .unwrap_or_else(|| {
+                let part = |key| string(row, key).unwrap_or_default();
+                format!("{}:{}", part("memoryId"), part("deletedAt"))
+            });
+        let latest = seen.insert(attempt.clone());
+        match string(row, "status").as_deref() {
+            Some("committed") => blocking.push((attempt, row)),
+            Some("attempted") if latest => blocking.push((attempt, row)),
+            _ => {}
+        }
+    }
+    blocking
 }
 
 /// The error of a registry that cannot be consulted. Only a deletion on record answers

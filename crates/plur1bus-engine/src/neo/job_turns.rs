@@ -2,15 +2,14 @@
 use super::{
     capture_journal::CaptureJournal,
     derived_fields::text,
-    dream_sources::private,
     journal_io,
+    merged::RecordKind,
     merged_order::{date, field},
+    sources::Sources,
 };
 use crate::{
-    context::RequestContext,
     contract::{Cancel, EngineError, JobName},
     jobs::authority::JobAuthority,
-    store::directory::TrustedDirectory,
     text::{
         js::{js_trim, utf16_slice, JsString},
         json::{write_json, TolerantJsonValue as Json},
@@ -36,7 +35,7 @@ pub(crate) fn with_conversation_turns<T>(
     check: &dyn Fn() -> Result<(), EngineError>,
     action: impl FnOnce(
         Vec<ConversationTurn>,
-        &TrustedDirectory,
+        &Sources<'_>,
         &dyn Fn() -> Result<(), EngineError>,
     ) -> Result<T, EngineError>,
 ) -> Result<T, EngineError> {
@@ -50,11 +49,10 @@ pub(crate) fn with_conversation_turns<T>(
     };
     let (principal, agent) = authority.caller();
     let ctx = authority.request();
-    journal.with_operation_reader(principal, agent, ctx, cancel, check, |dir, check| {
-        let rows = journal_io::rows(dir, "turn-journal.jsonl", cancel)?;
-        let owned = rows.into_iter().filter(|row| private(row, ctx)).collect();
+    journal.with_sources(principal, agent, ctx, cancel, check, |sources, check| {
+        let rows = sources.rows(RecordKind::Turns)?;
         let mut turns = Vec::new();
-        for (index, row) in journal_io::latest(owned)?.into_iter().enumerate() {
+        for (index, row) in journal_io::latest(rows)?.into_iter().enumerate() {
             cancel.check()?;
             let role = match field(&row, "role") {
                 Some(role) if role == &text("user") => "user",
@@ -109,7 +107,7 @@ pub(crate) fn with_conversation_turns<T>(
         turns.sort_by_key(|(index, turn)| std::cmp::Reverse((turn.timestamp, *index)));
         action(
             turns.into_iter().take(500).map(|(_, turn)| turn).collect(),
-            dir,
+            sources,
             check,
         )
     })
@@ -122,19 +120,8 @@ fn foreground(context: Option<&Json>) -> bool {
     })
 }
 
-pub(crate) fn private_candidates(
-    dir: &TrustedDirectory,
-    ctx: &RequestContext,
-    cancel: &Cancel,
-) -> Result<Vec<Json>, EngineError> {
-    let mut owned = vec![];
-    for row in journal_io::rows(dir, "memory-candidates.jsonl", cancel)? {
-        cancel.check()?;
-        if private(&row, ctx) {
-            owned.push(row);
-        }
-    }
-    let mut latest = journal_io::latest(owned)?;
+pub(crate) fn private_candidates(sources: &Sources<'_>) -> Result<Vec<Json>, EngineError> {
+    let mut latest = journal_io::latest(sources.rows(RecordKind::Candidates)?)?;
     latest.sort_by(|a, b| {
         super::merged_order::time(b, true).total_cmp(&super::merged_order::time(a, true))
     });

@@ -16,7 +16,7 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `speaker_mappings` | `store::sqlite` | Verbatim Node DDL including its legacy camelCase columns. |
 | `vectors.<gen>.f32`, `vector-index.json` | `store::neo_files` | Little-endian Float32 vectors; the index names the generation and records byte offsets, lengths and dimensions. The index is the commit point. |
 | `turn-journal.jsonl`, `record-index.json` | `store::neo_files`, `store::ledger_types` | Actual Node turn records retain `content`; the reader does not invent a `statement` field. |
-| `candidate-index.jsonl` | `neo::index`, `neo::candidate_index` | Vector-free latest-candidate metadata. Native projection preserves every D130 binding/contradiction field (RE-D61), including canonical origin bindings and root workspace aliases/aclBindings. Duplicate fields and malformed origins cannot be projected into access grants. Projection alone neither authorizes sources nor publishes an index. |
+| `candidate-index.jsonl` | `neo::index`, `neo::candidate_index` | Vector-free latest-candidate metadata. Native projection preserves every D130 binding/contradiction field (RE-D61), including canonical origin bindings and root workspace aliases/aclBindings, and `captureContext`. Duplicate fields and malformed origins cannot be projected into access grants. Projection alone neither authorizes sources nor publishes an index. |
 | `conflict-log.jsonl`, `conflict-resolved.jsonl`, `memory-candidates.jsonl`, `destructive-ops.jsonl` | `store::ledger`, `store::ledger_types` | Typed records through tolerant JSON; a lone UTF-16 surrogate stays an escaped surrogate when serialized. |
 | `behavior-cards.jsonl`, `retrieval-ledger.jsonl`, `reply-outcomes.jsonl`, `reconsolidation-events.jsonl`, `reaction-ledger.jsonl` | `store::ledger`, `store::ledger_types` | Node JSONL record shapes. |
 | `run-state.json`, `snapshot.json`, `.emotional-state.json`, `semantic-lens-index.json`, `hook-state.json`, re-embedding state | `store::state_file` | Tolerant JSON load and atomic replace. Invalid state remains a distinct failure; only an absent file returns no state. |
@@ -849,15 +849,14 @@ Real Runtime → classifier → Lance → Neo tests cover eight configurations, 
 empty following turns, provider failures retaining deferred work, and assertions that every
 Neo embedding follows a real Lance commit and receives only the reduced remaining budget.
 
-A text on record as deleted is not embedded. `forget` writes `_tombstones/<agent>.jsonl` and
-leaves the Neo journals alone, so every drain asks that record, by the fingerprint and scope
-rule under which a capture refuses to store the text again (a media marker before the text,
-which the card leaves out and the Neo turn keeps, does not count): right before a text goes to the
+What is on record as deleted is not embedded. `forget` writes `_tombstones/<agent>.jsonl` and
+leaves the Neo journals alone, so every drain asks that record: whether the entry belongs to a
+forgotten message ("Who reads the messages of forgotten cards"), and, by the fingerprint and scope
+rule, whether a capture would refuse to store the text again (a media marker before the text,
+which the card leaves out and the Neo turn keeps, does not count). It asks right before a text goes to the
 provider, and once more before the drain publishes. The first settles the queue entry as
 `skipped` with the reason `deleted_target`; the second publishes neither a vector nor a word
-about the entry, and the next drain settles it. An unreadable record stops the drain. The rule
-compares whole texts: a card that holds a part of a longer message, or a statement Neo derived
-from one, does not match it.
+about the entry, and the next drain settles it. An unreadable record stops the drain.
 
 A drain holds the workspace lease while it chooses the entries and again while it publishes,
 not while the provider works, so a capture, a correction or a deletion does not wait for it. A
@@ -2013,8 +2012,40 @@ run. A corrected or merged card is looked for with the cards it replaced (`previ
 Node plugin are found by text. The search takes five seconds at most and never keeps a card
 from being forgotten. The pinned plugin reads both files as before and ignores the new fields.
 
-Nothing reads `refs.neo` yet: dreams and jobs still use the message. A fact that is also in
-another message, such as the assistant's reply, is not covered.
+#### Who reads the messages of forgotten cards
+
+Nobody who uses what they say. `neo::sources` is the one way to the messages in the Neo
+journals; it leaves out the rows that belong to a forgotten message and those that were derived
+from it (memory candidates, reactions, behavior cards). Light dreams, the jobs that read
+conversations (`afterthought`, `feedback-report`, `meta-reflect`, `persona-evolve`,
+`proactive-check`), the Neo prelude with its global search, curation and the embedding drain get
+nothing of them. Nothing is removed: the rows stay in the journals.
+
+- **How a row is recognized.** Its turn is in `turns`; or it is in `derived`; or run, role,
+  beginning and person are those of an entry in `sources`. For the last one, rows derived from a
+  turn keep `captureContext` `{runId, role, messageKey}`. That never leaves the journals and the
+  candidate index: it is in no answer, no export and no prompt.
+- **How much goes.** The whole message, also when the card held a piece of it. `Gone::add` in
+  `neo/sources.rs` is the only place that would have to know another `extent`.
+- **All agents.** Each agent's registry speaks for the rows of that agent, because journals of
+  the Node plugin can let agents of a workspace read each other's messages. A registry that
+  cannot be read hides the rows of its agent; if it is the reader's own, the read fails.
+- **Until when a deletion counts.** The record is read again before a job publishes and after the
+  prelude has embedded its query. If a source is gone by then, the result is thrown away. What a
+  provider has already been given cannot be taken back.
+- **Tombstones without `refs.neo`** (from earlier versions and the Node plugin) and with `match`
+  `open` name no message. For these a wider rule holds: a message is hidden if its whole text is
+  the forgotten one, and with `open` also if it begins like the message of the card. A person or
+  role that the tombstone names is respected; one it does not name excludes nobody, so the
+  assistant's literal repetition goes too. **This rule is temporary.** Once the missing references
+  are made up for (A3-4), such tombstones name their message, and the rule has to be removed then.
+
+Episodes do not ask yet (A3-3), and dreams, persona lines and notes made before the deletion stay
+(A4). A fact that is also in another message, such as the assistant's reply, is not covered.
+
+Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
+written again. `neo/sources_tests.rs` lists every file that reads the journals directly, with the
+reason; a new one makes the test fail.
 
 The write guard of a table (`Store::upsert*`, `Store::patch`) used to derive the
 registry from the table's own directory instead, as the pin does

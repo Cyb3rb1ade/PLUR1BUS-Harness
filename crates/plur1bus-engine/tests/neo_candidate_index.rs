@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{AgentContext, Principal},
@@ -140,7 +141,8 @@ fn real_global_index_search_preserves_denial_before_vector_loading() {
         .unwrap()
         .write_generation(&Generation::new(0), &[("candidate".into(), vec![1.])])
         .unwrap();
-    let reader = MetadataReader::open(root.path(), &context.workspace_key).unwrap();
+    let reader =
+        MetadataReader::open(root.path(), &context.workspace_key, Forgotten::none()).unwrap();
     let query = Options {
         query_vector: &[1.],
         top_k: 10,

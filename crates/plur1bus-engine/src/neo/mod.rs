@@ -52,6 +52,7 @@ mod revision_plan;
 pub mod revisions;
 pub mod routing;
 pub mod session_store;
+pub mod sources;
 pub mod status;
 /// Configured append bounds and release-compatible record time, without a maintenance job.
 pub mod store_policy;

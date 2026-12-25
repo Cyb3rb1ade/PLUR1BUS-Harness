@@ -3,16 +3,16 @@
 use super::*;
 use crate::store::{tombstone::TombstoneRegistry, RowPatch};
 
-fn scratch() -> tempfile::TempDir {
+pub(super) fn scratch() -> tempfile::TempDir {
     tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
 }
 
-fn open(root: &Path) -> ProcessEngine {
+pub(super) fn open(root: &Path) -> ProcessEngine {
     ProcessEngine::new(neo_host(root), Some(Seam::FlatEmbedder)).unwrap()
 }
 
 /// `owner` says `messages` (role and text) in one run.
-fn say(root: &Path, owner: &str, run: &str, messages: &[(&str, &str)]) -> TurnRecord {
+pub(super) fn say(root: &Path, owner: &str, run: &str, messages: &[(&str, &str)]) -> TurnRecord {
     let mut value = user_turn_value(root, owner, run);
     value["messages"] = messages
         .iter()
@@ -23,7 +23,7 @@ fn say(root: &Path, owner: &str, run: &str, messages: &[(&str, &str)]) -> TurnRe
 
 /// A message that is stored as a whole and in pieces. It begins as every other one does, and
 /// only the pieces of its end tell it from them.
-fn long(subject: &str) -> String {
+pub(super) fn long(subject: &str) -> String {
     (1..=12)
         .map(|n| {
             let what = if n < 6 { "shared preface" } else { subject };
@@ -33,7 +33,7 @@ fn long(subject: &str) -> String {
         .join("\n\n")
 }
 
-fn journal(root: &Path, name: &str) -> PathBuf {
+pub(super) fn journal(root: &Path, name: &str) -> PathBuf {
     let partition = fs::read_dir(root.join("db/_neo/workspaces"))
         .unwrap()
         .next()
@@ -42,7 +42,7 @@ fn journal(root: &Path, name: &str) -> PathBuf {
         .path();
     partition.join(name)
 }
-fn lines(path: &Path) -> Vec<Value> {
+pub(super) fn lines(path: &Path) -> Vec<Value> {
     fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
@@ -50,7 +50,7 @@ fn lines(path: &Path) -> Vec<Value> {
         .collect()
 }
 /// The IDs of the turns with this content, of this person and role.
-fn turns(root: &Path, owner: &str, role: &str, content: &str) -> Vec<String> {
+pub(super) fn turns(root: &Path, owner: &str, role: &str, content: &str) -> Vec<String> {
     let owner = crate::context::harness_user_principal(owner);
     lines(&journal(root, "turn-journal.jsonl"))
         .into_iter()
@@ -77,7 +77,7 @@ fn without_runs(root: &Path) {
     fs::write(path, old).unwrap();
 }
 
-fn card(root: &Path, owner: &str, wanted: impl Fn(&MemoryRow) -> bool) -> MemoryRow {
+pub(super) fn card(root: &Path, owner: &str, wanted: impl Fn(&MemoryRow) -> bool) -> MemoryRow {
     let owner = crate::context::harness_user_principal(owner);
     let mut found: Vec<_> = rows(root, "agent")
         .into_iter()
@@ -87,7 +87,13 @@ fn card(root: &Path, owner: &str, wanted: impl Fn(&MemoryRow) -> bool) -> Memory
     found.remove(0)
 }
 
-fn call(engine: &ProcessEngine, root: &Path, owner: &str, method: &str, request: Value) -> Value {
+pub(super) fn call(
+    engine: &ProcessEngine,
+    root: &Path,
+    owner: &str,
+    method: &str,
+    request: Value,
+) -> Value {
     let caller = user_turn_value(root, owner, "caller");
     let mut request = request;
     request["p"] = caller["principal"].clone();
@@ -98,7 +104,7 @@ fn call(engine: &ProcessEngine, root: &Path, owner: &str, method: &str, request:
 }
 
 /// Forget a card; what its tombstone says about the message, in every line written for it.
-fn forget(engine: &ProcessEngine, root: &Path, owner: &str, card: &MemoryRow) -> Value {
+pub(super) fn forget(engine: &ProcessEngine, root: &Path, owner: &str, card: &MemoryRow) -> Value {
     let receipt = call(
         engine,
         root,

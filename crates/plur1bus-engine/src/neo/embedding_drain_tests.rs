@@ -7,7 +7,7 @@ use crate::{
     context::harness_user_principal,
     contract::{test_clock, testing::FakeHost, EmbedError, EmbedKind, TurnRecord},
     contract::{HostServices, VectorSpaceIdentity},
-    neo::capture_hook::NativeNeoCaptureHook,
+    neo::{capture_hook::NativeNeoCaptureHook, sources::Forgotten},
 };
 use serde_json::{json, Value};
 use std::{
@@ -25,8 +25,9 @@ impl CapturePolicy for Policy {
     fn allowed(&self, _context: &RequestContext) -> Result<bool, EngineError> {
         Ok(self.0.load(SeqCst))
     }
-    fn forgotten(&self, _context: &RequestContext, text: &str) -> Result<bool, EngineError> {
-        Ok(self.1.lock().unwrap().iter().any(|gone| gone == text))
+    fn forgotten(&self, context: &RequestContext) -> Result<Forgotten, EngineError> {
+        let texts = self.1.lock().unwrap();
+        Ok(Forgotten::of_texts(context.agent_id.as_str(), &texts))
     }
 }
 

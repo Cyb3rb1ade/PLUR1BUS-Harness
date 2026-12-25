@@ -16,7 +16,7 @@ impl BoundPatternSource {
     /// Opening creates no files or directories. The caller resolves the trusted root.
     pub fn open(root: &Path, context: &RequestContext) -> Result<Self, StoreError> {
         Ok(Self {
-            reader: MetadataReader::open(root, &context.workspace_key)?,
+            reader: MetadataReader::open_links(root, &context.workspace_key)?,
             context: context.clone(),
         })
     }

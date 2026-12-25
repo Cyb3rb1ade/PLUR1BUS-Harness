@@ -58,6 +58,8 @@ fn active_caller(value: &Json, episode: bool) -> Result<Option<Caller>, StoreErr
     };
     Ok(Some(caller::decode(raw)?))
 }
+/// The caller and ownership stored in a plan file, and the digest of the file.
+type Planned = ((Caller, Json), String);
 /// The three plan files a binding can have.
 const PLAN_PREFIXES: [&str; 3] = [
     "native-capture-pending-",
@@ -320,7 +322,7 @@ impl CaptureJournal {
         filename: &str,
         prefix: &str,
         cancel: &Cancel,
-    ) -> Result<Option<((Caller, Json), String)>, EngineError> {
+    ) -> Result<Option<Planned>, EngineError> {
         let bytes = journal_io::bytes(directory, filename, cancel)?.ok_or(StoreError::Corrupt)?;
         let value = parse_json(std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?)
             .map_err(|_| StoreError::Corrupt)?;

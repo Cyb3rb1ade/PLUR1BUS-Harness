@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     context::RequestContext,
     contract::{AgentContext, Principal},
@@ -143,7 +144,7 @@ fn actual_file_records_are_reauthorized_at_routing_and_newer_hidden_revisions_wi
         format!("{own}\n{foreign}\n"),
     )
     .unwrap();
-    let reader = MetadataReader::open(root.path(), "workspace").unwrap();
+    let reader = MetadataReader::open(root.path(), "workspace", Forgotten::none()).unwrap();
     let records = reader
         .read_records(RecordKind::Candidates, 10, &ctx)
         .unwrap();

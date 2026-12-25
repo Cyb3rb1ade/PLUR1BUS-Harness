@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
 #[path = "recall_support.rs"]
 mod support;
+use plur1bus_engine::neo::sources::Forgotten;
 use plur1bus_engine::{
     capture::shared_scope::CapturePolicy,
     context::{harness_user_principal, RequestContext},
@@ -189,7 +190,8 @@ fn five_turns_are_durable_private_and_replay_does_not_duplicate_any_journal() {
             .map(|name| fs::read(f.directory.join(name)).unwrap())
             .collect::<Vec<_>>()
     );
-    let reader = MetadataReader::open(f.root.path(), &f.context.workspace_key).unwrap();
+    let reader =
+        MetadataReader::open(f.root.path(), &f.context.workspace_key, Forgotten::none()).unwrap();
     assert_eq!(
         reader
             .read_metadata(RecordKind::Candidates, 20, &f.context)

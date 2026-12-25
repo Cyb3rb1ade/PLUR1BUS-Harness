@@ -4,7 +4,9 @@ use super::{
     capture_journal::CaptureJournal,
     derived_fields::text,
     journal_io,
+    merged::RecordKind,
     merged_order::{date, field},
+    sources::{Raw, Sources},
 };
 use crate::{
     context::RequestContext,
@@ -19,7 +21,6 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
-const TURNS: &str = "turn-journal.jsonl";
 const DREAMS: &str = "dream-diary.jsonl";
 const PATTERNS: &str = "pattern-analysis.jsonl";
 const MAX_TURNS: usize = 20;
@@ -28,6 +29,8 @@ const MAX_AGE_MS: f64 = 86_400_000.;
 pub(crate) struct LightSource {
     pub(crate) key: String,
     pub(crate) turns: Vec<(&'static str, JsString)>,
+    /// The IDs of `turns`, for the record of the dream.
+    pub(crate) turn_ids: Vec<String>,
     pub(crate) visibility: acl::Visibility,
     at_ms: i64,
 }
@@ -44,8 +47,8 @@ pub(crate) fn light(
     }
     let (principal, agent) = authority.caller();
     let ctx = authority.request();
-    journal.with_operation_reader(principal, agent, ctx, cancel, check, |dir, _| {
-        select(dir, ctx, now, cancel)
+    journal.with_sources(principal, agent, ctx, cancel, check, |sources, _| {
+        select(sources, ctx, now, cancel)
     })
 }
 
@@ -63,10 +66,12 @@ pub(crate) fn with_light_result<T>(
     }
     let (principal, agent) = authority.caller();
     let ctx = authority.request();
-    journal.with_operation_reader(principal, agent, ctx, cancel, check, |dir, check| {
-        if select(dir, ctx, source.at_ms, cancel)?.is_none_or(|current| current.key != source.key) {
+    journal.with_sources(principal, agent, ctx, cancel, check, |sources, check| {
+        let current = select(sources, ctx, source.at_ms, cancel)?;
+        if current.is_none_or(|current| current.key != source.key) {
             return Err(StoreError::Unavailable.into());
         }
+        let dir = sources.raw(Raw::Publication);
         let bytes = journal_io::bytes(dir, DREAMS, cancel)?.unwrap_or_default();
         let mut prior = None;
         for row in journal_io::parse_rows(&bytes, cancel)? {
@@ -116,9 +121,9 @@ pub(crate) fn with_rem_store<T>(
     }
     let (principal, agent) = authority.caller();
     let ctx = authority.request();
-    journal.with_operation_reader(principal, agent, ctx, cancel, check, |dir, check| {
+    journal.with_sources(principal, agent, ctx, cancel, check, |sources, check| {
         action(&RemStore {
-            dir,
+            dir: sources.raw(Raw::Publication),
             ctx,
             cancel,
             check,
@@ -224,20 +229,14 @@ fn decode(row: &Json) -> Result<serde_json::Value, EngineError> {
 }
 
 fn select(
-    dir: &TrustedDirectory,
+    sources: &Sources<'_>,
     ctx: &RequestContext,
     now: i64,
     cancel: &Cancel,
 ) -> Result<Option<LightSource>, EngineError> {
     let mut latest = HashMap::new();
-    for (index, row) in journal_io::rows(dir, TURNS, cancel)?
-        .into_iter()
-        .enumerate()
-    {
+    for (index, row) in sources.rows(RecordKind::Turns)?.into_iter().enumerate() {
         cancel.check()?;
-        if !private(&row, ctx) {
-            continue;
-        }
         let id = journal_io::id(&row)?;
         let timestamp = super::merged_order::time(&row, true);
         match latest.entry(id) {
@@ -306,17 +305,19 @@ fn select(
         digest.update((part.len() as u64).to_le_bytes());
         digest.update(part.as_bytes());
     }
-    let mut turns = Vec::new();
+    let (mut turns, mut turn_ids) = (Vec::new(), Vec::new());
     for (_, _, _, role, content, row) in chosen {
         cancel.check()?;
         let bytes = write_json(row);
         digest.update((bytes.len() as u64).to_le_bytes());
         digest.update(bytes.as_bytes());
         turns.push((*role, content.utf16_slice(0, 300)));
+        turn_ids.push(journal_io::id(row)?.to_utf8_lossy());
     }
     Ok(Some(LightSource {
         key: format!("light-{:x}", digest.finalize()),
         turns,
+        turn_ids,
         at_ms: now,
         visibility: acl::Visibility {
             scope: "agent_private".into(),

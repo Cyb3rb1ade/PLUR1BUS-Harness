@@ -163,6 +163,9 @@ mod drain;
 #[path = "engine_forget_neo_tests.rs"]
 mod forget_neo;
 
+#[path = "engine_forget_readers_tests.rs"]
+mod forget_readers;
+
 #[path = "engine_capture_sync_tests.rs"]
 mod sync;
 
