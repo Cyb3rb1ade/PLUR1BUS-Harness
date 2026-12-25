@@ -39,6 +39,7 @@ pub mod unimport_ledger;
 pub mod write;
 
 mod knowledge_move;
+pub(crate) mod promoted_copy;
 pub use knowledge_move::{knowledge_to_person, knowledge_to_person_forecast};
 #[cfg(test)]
 pub(crate) use knowledge_move::{move_copies, Workspace};
