@@ -191,7 +191,9 @@ impl NativeNeoCaptureHook {
                 {
                     record()?;
                 }
-                recorded => drop(recorded?),
+                recorded => {
+                    recorded?;
+                }
             }
             if !turn.incognito {
                 self.settle(turn, cancel);

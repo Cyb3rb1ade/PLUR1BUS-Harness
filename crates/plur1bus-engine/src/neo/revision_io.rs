@@ -368,16 +368,13 @@ pub(super) fn withdraw(
         // Nothing is ever written from a plan that is none.
         Err(_) => (false, None),
     };
-    match (audit, entry) {
-        (Some(audit), Some(entry)) => {
-            let entered = whole_rows(audit, AUDIT, cancel)?.contains(entry);
-            if revised && !entered {
-                audit.append_jsonl_durable(AUDIT, entry, MAX_RECORD)?;
-            } else if !revised && entered && missing(audit, AUDIT)? {
-                audit.append_jsonl_durable(AUDIT, &withdrawn(entry)?, MAX_RECORD)?;
-            }
+    if let (Some(audit), Some(entry)) = (audit, entry) {
+        let entered = whole_rows(audit, AUDIT, cancel)?.contains(entry);
+        if revised && !entered {
+            audit.append_jsonl_durable(AUDIT, entry, MAX_RECORD)?;
+        } else if !revised && entered && missing(audit, AUDIT)? {
+            audit.append_jsonl_durable(AUDIT, &withdrawn(entry)?, MAX_RECORD)?;
         }
-        _ => {}
     }
     if !revised && missing(dir, WITHDRAWN)? {
         let note = withdrawn(&object(vec![("operationId", operation.clone())]))?;

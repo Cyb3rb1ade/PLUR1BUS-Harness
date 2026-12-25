@@ -270,6 +270,7 @@ fn firstaid_check_passes_on_a_host_profile() {
         ("engine.runtime", "skip"),
         ("jobs.background-work", "skip"),
         ("engine.reminders", "skip"),
+        ("memory.neo", "skip"),
         // Setup asks no model question; the row informs about the rule triage (never a warning).
         ("models.decision", "info"),
     ];
