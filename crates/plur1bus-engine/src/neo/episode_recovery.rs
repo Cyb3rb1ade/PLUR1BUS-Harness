@@ -20,6 +20,9 @@ impl HostServices for ResolvedHost {
     fn config(&self) -> EngineConfig {
         self.host.config()
     }
+    fn store_base(&self) -> Option<std::path::PathBuf> {
+        self.host.store_base()
+    }
     fn workspace_dir(&self, agent: &AgentId) -> Result<Option<std::path::PathBuf>, HostError> {
         if agent == &self.agent {
             Ok(self.workspace.clone())
@@ -130,7 +133,14 @@ impl EpisodeStore {
                 "neo-recovery",
                 cancel,
                 self.plan_budget(),
-                move || host.workspace_dir(&asked),
+                move || -> Result<_, EngineError> {
+                    let workspace = host.workspace_dir(&asked)?;
+                    // The view below answers for this agent only (Z1).
+                    if workspace.is_some() {
+                        RequestContext::settle_workspace_key(host.as_ref(), &asked)?;
+                    }
+                    Ok(workspace)
+                },
             )
             .ok_or(HostError::Unavailable)??;
         cancel.check()?;
@@ -368,6 +378,11 @@ impl EpisodeStore {
                 Ok(PlanOutcome::Recovered)
             }
             Ok(other) => Ok(other),
+            // Like maintenance: the plans wait for the operator, and that is no attempt.
+            Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
+                let _ = self.journal.note_plan_attempt(plans, -1);
+                Ok(PlanOutcome::Deferred)
+            }
             Err(error) => match classify(&error) {
                 FailureClass::Transient => Err(error),
                 FailureClass::Terminal(reason) => Ok(PlanOutcome::Closed(reason)),

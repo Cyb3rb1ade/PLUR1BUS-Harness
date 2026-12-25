@@ -3825,3 +3825,34 @@ Recall, recall comparison, warm-up, `memory.list` and `memory.show` share one ch
 `recall.contextWeighting.mode` is `shadow` or `active`; `recall`, `warm`, `list` and `show` in the same object override it for one path, and comparison follows `recall`. `shadow` is the default: answers do not change, and one log line per request (`recall origin: …`) holds the path, the mode, the kind of chat and counts, without IDs, text or chat names. Where only the engine's own tables are asked, `shadow` does not read their origin columns, because that took 3.5 to 4.5 ms per recall in a release build; every card then counts as unjudged. `active` applies the check as soon as one private or shared table of the request has plugin columns, and then to all of them: a card that only tables without these columns hold has an unknown origin and stays back, and beside a plugin's table that includes the cards the engine's own tables hold from before their origin columns. Where only the engine's own tables are asked, the check applies to the cards written since they have the columns. Where no table has them nothing is applied. A shared table that is there and cannot be opened or read makes the request fail in `active`. There is no setting that turns the check off.
 
 The read lock on tables with plugin columns (`native-recall-origin-unverified`) is separate and does not depend on this setting. While it stands, these tables are refused before the check runs, so neither mode reads them. When the lock is removed, it has to stay for every path that is not `active`. A card on such a table that this engine corrected before a correction cleared the judgment can still carry `banal`/`llm` for a text nobody judged. Taking the table over (RS2-11) has to clear `banal` once on every row with a `previousVersion`.
+
+### Fixed workspace keys (Z1)
+
+An agent's workspace key is the real path of its directory. `<store base>/control/workspace-keys.json` can give an agent another one, which it then keeps in whatever directory it works. This is how cards, folders and settings filed under an old directory stay reachable after a move. The engine only reads the file. Nothing writes it yet; the command that does is a later step.
+
+```json
+{"schemaVersion":1,"agents":[
+  {"agentId":"alpha","workspaceKey":"workspace-dir:v1:/old/place","source":"import","recordedAt":1796083200000,"sharedWith":["beta"]},
+  {"agentId":"beta","workspaceKey":"workspace-dir:v1:/old/place","source":"import","recordedAt":1796083200000,"sharedWith":["alpha"]}]}
+```
+
+`source` is `import` (found in a store that was taken over) or `recorded` (the agent's own key, written down before a move), `recordedAt` is in milliseconds. `sharedWith` may be left out. It lists every other agent with the same key, in each of their entries.
+
+`RequestContext::build_bound` is the one place where a directory becomes a key, and there the entry takes the directory's place. Everything that compares, filters or names a folder by workspace takes the key from the context. A proved request may claim the fixed key or the directory the agent really works in; the engine resolves the claimed path itself, so a link or, where the file system ignores case, another spelling is the same directory. Any other claim is still `conflicting workspace identity`. One writer files by the bare path, as the pin does: the reminder. With an entry it uses the path in the fixed key.
+
+**Without the file, and for an agent without an entry, keys, folder names and Neo ids are the bytes they were.** The cost is then one look whether the file exists. That includes an older fault: if the home is typed in another spelling on a file system that ignores case, the Core claims the typed one and the engine finds the one on the disk, and the request is refused.
+
+**A file that cannot be used refuses, and never falls back to the directory**, because rows would then be stored under the wrong key. That holds for every request of every agent that has a directory or claims a workspace, inferred ones too. The reasons on the wire are:
+
+- `workspace-keys-unusable`: a link or not a regular file, another owner or a mode wider than `0600` (Unix), unreadable, larger than 1 MiB, not valid, an unknown `schemaVersion`, an agent listed twice, or one key for two agents that do not name each other.
+- `workspace-key-conflict`: the key is the directory of another agent. Both are refused, the one with the entry and the one in the directory.
+
+The process log gets one `engine.status.degraded` record per category and minute, component `workspace-keys`, without a path or an agent.
+
+To find such a conflict the engine asks the Core for the directories of the other agents it knows, which are those the file names and those with a folder in the store or in one of its namespaces. It does so once per agent and version of the file and keeps only the good answer; if the Core does not answer, the request fails as for any other missing host answer. An agent that comes into the directory later is refused on its own request.
+
+**Capture while the file cannot be used.** Retained captures and prepared Neo plans wait as they do during maintenance: no attempt is counted, and they are finished after the repair. The seven-day limit on retained text still applies. A new turn is not taken; the answer is `stored: 0` with the reason. `memory add` then keeps the text in the CLI's journal, which is replayed at the next Core start. A turn from a chat is only logged by the Core and does not become a memory later. After the repair no restart is needed.
+
+**What still hangs on the real directory.** Mood and Neo session state are bound to key and directory and begin anew after a move; the old files stay. A retained capture or Neo plan from the old directory is dropped, so stop the Core with nothing pending before moving. Turns are not doubled, because their ids hang on the key. Which turns were already told as an episode is session state, though: if the very same words are said again in the same session after a move, a second episode is made of them.
+
+**The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. So do not give an agent the key of a plugin's workspace before the lock is lifted.

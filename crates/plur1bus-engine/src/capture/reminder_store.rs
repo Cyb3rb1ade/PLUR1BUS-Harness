@@ -183,11 +183,14 @@ impl ReminderStore {
             .filter(|v| v.is_finite() && *v >= 0. && *v <= 1e15)
             .ok_or(StoreError::InvalidInput)?
             .floor() as i64;
+        // A reminder names its workspace by the bare path, as the pin does. With a fixed key that
+        // is the path in the key, so a reminder is recognised again after a move.
         let workspace = if let Some(path) = first {
-            TrustedDirectory::open(&path)?
-                .path()
-                .to_str()
-                .ok_or(StoreError::InvalidInput)?
+            let directory = TrustedDirectory::open(&path)?;
+            let physical = directory.path().to_str().ok_or(StoreError::InvalidInput)?;
+            context
+                .fixed_workspace_path()
+                .unwrap_or(physical)
                 .to_owned()
         } else {
             "default".into()

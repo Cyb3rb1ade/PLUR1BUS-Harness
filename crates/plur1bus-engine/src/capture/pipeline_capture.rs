@@ -21,8 +21,10 @@ fn maintenance() -> EngineError {
         reason: "workspace-maintenance".into(),
     }
 }
-fn is_maintenance(error: &EngineError) -> bool {
+/// The operator has to act before the work can go on: maintenance, or a key file to repair.
+fn waits_for_operator(error: &EngineError) -> bool {
     matches!(error, EngineError::NotAvailable { reason } if reason == "workspace-maintenance")
+        || crate::context::workspace_keys::refusal(error).is_some()
 }
 impl CaptureWorker for CapturePipeline {
     fn inventory(&self, cancel: &Cancel) -> Result<(), EngineError> {
@@ -405,7 +407,7 @@ impl CapturePipeline {
             Ok(Some(reason)) => reason,
             Err(error) => match failure::classify(&error) {
                 FailureClass::Transient => {
-                    if !own || is_maintenance(&error) {
+                    if !own || waits_for_operator(&error) {
                         // No attempt of the owner's: give the counted one back, also when
                         // this delivery's budget has just run out.
                         let _ = self.admissions.revert_attempt(record, &acknowledge());
@@ -413,7 +415,7 @@ impl CapturePipeline {
                     if let EngineError::Cancelled(cancelled) = error {
                         return Err(EngineError::Cancelled(cancelled));
                     }
-                    if !is_maintenance(&error) {
+                    if !waits_for_operator(&error) {
                         self.warn(&error, CaptureLogStage::CapturePipeline, 1);
                     }
                     return Ok(false);

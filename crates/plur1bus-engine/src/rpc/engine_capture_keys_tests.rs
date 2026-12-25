@@ -1,0 +1,550 @@
+//! Capture, recovery and reads with `control/workspace-keys.json` (Z1): what a file that cannot
+//! be used holds back and what comes back with its repair, and what a move with a fixed key does
+//! to the state that also hangs on the real directory.
+
+use super::*;
+use std::collections::BTreeSet;
+
+fn key_file(root: &Path) -> PathBuf {
+    root.join("db/control/workspace-keys.json")
+}
+
+fn key_of(directory: &Path) -> String {
+    format!("workspace-dir:v1:{}", directory.display())
+}
+
+/// Write the file; `(agent, key, the agents it is shared with)`.
+fn write_keys(root: &Path, entries: &[(&str, &str, &[&str])]) {
+    let agents: Vec<_> = entries
+        .iter()
+        .map(|(agent, key, shared)| {
+            json!({"agentId":agent, "workspaceKey":key, "source":"import",
+                "recordedAt":1_768_305_600_000_i64, "sharedWith":shared})
+        })
+        .collect();
+    crate::store::state_file::StateFile::store(
+        &key_file(root),
+        &json!({"schemaVersion":1, "agents":agents}),
+    )
+    .unwrap();
+}
+
+/// The file as an interrupted edit by hand leaves it.
+fn damage_keys(root: &Path) {
+    write_keys(root, &[]);
+    fs::write(key_file(root), b"{\"schemaVersion\":1,").unwrap();
+}
+
+fn open(host: Arc<FakeHost>, root: &Path) -> ProcessEngine {
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
+    recovery_settled(&engine);
+    engine
+}
+
+/// The rows of every journal of `root`'s Neo store, by workspace folder and file.
+fn journal_rows(root: &Path) -> Vec<(String, String, Vec<Value>)> {
+    let mut found = Vec::new();
+    for workspace in fs::read_dir(root.join("db/_neo/workspaces"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        for file in fs::read_dir(workspace.path()).unwrap().flatten() {
+            let name = file.file_name().into_string().unwrap();
+            if name.ends_with(".jsonl") {
+                let rows = fs::read_to_string(file.path())
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                let folder = workspace.file_name().into_string().unwrap();
+                found.push((folder, name, rows));
+            }
+        }
+    }
+    found.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    found
+}
+
+fn turn_ids(root: &Path) -> Vec<String> {
+    journal_rows(root)
+        .into_iter()
+        .filter(|(_, name, _)| name == "turn-journal.jsonl")
+        .flat_map(|(_, _, rows)| rows)
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The turns every episode is made of, episode by episode.
+fn episode_turns(root: &Path) -> Vec<String> {
+    journal_rows(root)
+        .into_iter()
+        .filter(|(_, name, _)| name == "episodes.jsonl")
+        .flat_map(|(_, _, rows)| rows)
+        .flat_map(|row| row["memoryIds"].as_array().unwrap().clone())
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn unique(ids: &[String]) -> usize {
+    ids.iter().collect::<BTreeSet<_>>().len()
+}
+
+/// Eight starts with a damaged file, three more than the attempt bound: the work of before the
+/// damage stays, costs no attempt, and is stored exactly once after the repair.
+#[test]
+fn retained_work_outlasts_a_damaged_key_file_and_is_stored_once_after_its_repair() {
+    for phase in ["admitted", "admitted-user", "first-row", "neo-plan"] {
+        let neo = matches!(phase, "neo-plan" | "admitted-user");
+        let scratch = killed(phase);
+        let root = scratch.path().to_path_buf();
+        let host = || if neo { neo_host(&root) } else { host(&root) };
+        let crashed = || {
+            if neo {
+                user_turn(&root, "owner-a", "run-crash")
+            } else {
+                turn("agent", "run-crash")
+            }
+        };
+        let kept = (
+            admissions_with_content(&root),
+            neo_plans_with_content(&root),
+        );
+        assert!(kept.0 + kept.1 > 0, "{phase}");
+        damage_keys(&root);
+        for round in 0..8 {
+            let engine = open(host(), &root);
+            assert!(engine.status().ready, "{phase} {round}");
+            assert_eq!(
+                capture_state(&engine),
+                Some((
+                    "capture-recovery-deferred".into(),
+                    engine_capture::Served::Deferred
+                )),
+                "{phase} {round}"
+            );
+            // A turn that would join the recovery of its owner's work is refused itself.
+            let refused = capture(&engine, crashed());
+            assert_eq!(
+                refused,
+                json!({"stored":0,"skipped":1,"reason":"workspace-keys-unusable"}),
+                "{phase} {round}"
+            );
+            engine.close(None).unwrap();
+            assert_eq!(
+                (
+                    admissions_with_content(&root),
+                    neo_plans_with_content(&root)
+                ),
+                kept,
+                "{phase} {round}"
+            );
+        }
+        for path in admission_files(&root) {
+            let Ok(record) = serde_json::from_slice::<Value>(&fs::read(&path).unwrap()) else {
+                continue;
+            };
+            assert!(record["record"]["recoveryAttempts"].is_null(), "{phase}");
+        }
+
+        // Repaired: the entry is the agent's own directory. The other agent is known to the
+        // file, so the Neo recovery meets the question about it, too.
+        let (own, other) = (
+            key_of(&root.join("workspace-agent")),
+            key_of(&root.join("workspace-other")),
+        );
+        write_keys(&root, &[("agent", &own, &[]), ("other", &other, &[])]);
+        let engine = open(host(), &root);
+        assert_eq!(capture_state(&engine), None, "{phase}");
+        assert_eq!(admissions_with_content(&root), 0, "{phase}");
+        assert_eq!(neo_plans_with_content(&root), 0, "{phase}");
+        let stored = rows(&root, "agent");
+        assert_eq!(stored.len(), 2, "{phase}");
+        assert_eq!(
+            capture(&engine, crashed())["reason"],
+            "duplicate-turn",
+            "{phase}"
+        );
+        assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
+        if neo {
+            let ids = turn_ids(&root);
+            assert_eq!((ids.len(), unique(&ids)), (2, 2), "{phase}: {ids:?}");
+        }
+        engine.close(None).unwrap();
+    }
+}
+
+/// A new turn is not taken while the file cannot be used. Nothing of it is kept, the caller is
+/// told so by name, and the same turn is stored once when it comes again after the repair, in
+/// the same process.
+#[test]
+fn a_new_turn_is_refused_by_name_and_stored_when_it_comes_again() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = open(neo_host(root), root);
+    damage_keys(root);
+    for new in [
+        turn("agent", "run-new"),
+        user_turn(root, "owner-a", "run-user"),
+        turn("other", "run-other"),
+    ] {
+        assert_eq!(
+            capture(&engine, new),
+            json!({"stored":0,"skipped":1,"reason":"workspace-keys-unusable"})
+        );
+    }
+    assert!(admission_files(root).is_empty());
+    assert!(journal_rows(root).is_empty());
+    assert!(rows(root, "agent").is_empty());
+
+    fs::remove_file(key_file(root)).unwrap();
+    let again = || user_turn(root, "owner-a", "run-user");
+    assert_eq!(capture(&engine, again())["stored"], 2);
+    assert_eq!(capture(&engine, again())["reason"], "duplicate-turn");
+    assert_eq!(rows(root, "agent").len(), 2);
+}
+
+/// Reads and memory operations name the reason, and nothing in it tells a path or an agent.
+#[test]
+fn reads_and_memory_operations_say_why_they_refuse() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = open(neo_host(root), root);
+    let user = serde_json::to_value(user_turn(root, "owner-a", "run-1")).unwrap();
+    assert_eq!(
+        capture(&engine, serde_json::from_value(user.clone()).unwrap())["stored"],
+        2
+    );
+    let id = rows(root, "agent")[0].id.clone();
+    let calls = |principal: &Value| {
+        let origin = json!({"origin":"user","background":false});
+        let memory = json!({"p":principal, "a":origin, "id":id, "q":{"since":0}});
+        let recall = |warm: bool| {
+            json!({"query":{"query":"Which labels does the archive test project use?",
+                "principal":principal, "agent":origin, "warmOnly":warm},
+                "options":{"reranker":"off"}})
+        };
+        [
+            ("engine.recall", recall(false)),
+            ("engine.recall", recall(true)),
+            ("engine.memory.list", memory.clone()),
+            ("engine.memory.show", memory.clone()),
+            ("engine.memory.state", memory.clone()),
+            ("engine.memory.forget", memory),
+        ]
+    };
+    let check = |principal: &Value, reason: &str| {
+        for (method, params) in calls(principal) {
+            let error = methods::dispatch(&engine, method, &params, &Cancel::never()).unwrap_err();
+            assert_eq!(
+                (error.error, error.reason),
+                ("E_NOT_AVAILABLE", reason),
+                "{method}"
+            );
+            assert!(!error.message.contains(['/', '\\']), "{}", error.message);
+            assert!(!error.message.contains("workspace-"), "{}", error.message);
+        }
+    };
+    damage_keys(root);
+    check(&user["principal"], "workspace-keys-unusable");
+    check(&principal("agent"), "workspace-keys-unusable");
+    let taken = key_of(&root.join("workspace-other"));
+    write_keys(
+        root,
+        &[("agent", &taken, &[]), ("other", "workspace:v1:x", &[])],
+    );
+    check(&user["principal"], "workspace-key-conflict");
+
+    // A job is not granted either.
+    let mut cron = user["principal"].clone();
+    cron["workspace"] = json!(key_of(&root.join("workspace-agent")));
+    let grant = crate::jobs::authority::JobAuthority::from_host(
+        engine.operations.host(),
+        JobName::ConsolidateDaily,
+        &"agent".parse().unwrap(),
+        serde_json::from_value(cron).unwrap(),
+        serde_json::from_value(json!({"origin":"cron","background":true})).unwrap(),
+        crate::context::RouteVocabulary::shared(),
+    );
+    assert!(matches!(grant, Err(EngineError::NotAvailable { reason })
+        if reason == "workspace-key-conflict"));
+
+    fs::remove_file(key_file(root)).unwrap();
+    for (method, params) in calls(&user["principal"]) {
+        methods::dispatch(&engine, method, &params, &Cancel::never())
+            .unwrap_or_else(|error| panic!("{method}: {}", error.reason));
+    }
+}
+
+/// The host after a move: the agent works in `workspace-new` and keeps the key of
+/// `workspace-agent`, which is still there.
+fn move_agent(root: &Path) -> Arc<FakeHost> {
+    let moved = root.join("workspace-new");
+    fs::create_dir_all(&moved).unwrap();
+    write_keys(
+        root,
+        &[("agent", &key_of(&root.join("workspace-agent")), &[])],
+    );
+    let host = neo_host(root);
+    host.set_workspace(&"agent".parse().unwrap(), moved);
+    host
+}
+
+/// `turn` as the Core sends it after the move: with the key of the new directory.
+fn from_new_directory(root: &Path, turn: TurnRecord) -> TurnRecord {
+    let mut value = serde_json::to_value(turn).unwrap();
+    value["principal"]["workspace"] = json!(key_of(&root.join("workspace-new")));
+    serde_json::from_value(value).unwrap()
+}
+
+fn listing(directory: &Path, prefix: &str) -> Vec<(String, Vec<u8>)> {
+    let mut found: Vec<_> = fs::read_dir(directory)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+        .map(|entry| {
+            (
+                entry.file_name().into_string().unwrap(),
+                fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Mood and session state also hang on the real directory and begin anew after a move. The
+/// journals go on where they were: the same turn adds nothing, and a new one adds what it adds
+/// to an agent that stayed.
+#[test]
+fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
+    let run = |moves: bool| {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = scratch.path().to_path_buf();
+        let sent = |run: &str| {
+            let turn = user_turn(&root, "owner-a", run);
+            if moves {
+                from_new_directory(&root, turn)
+            } else {
+                turn
+            }
+        };
+        // A recall sets the mood.
+        let feel = |engine: &ProcessEngine, turn: TurnRecord| {
+            let call = json!({"query":{"query":"I am so happy about the green labels, thank you!",
+                "principal":turn.principal, "agent":{"origin":"user","background":false}},
+                "options":{"reranker":"off"}});
+            methods::dispatch(engine, "engine.recall", &call, &Cancel::never()).unwrap();
+        };
+        let engine = open(neo_host(&root), &root);
+        let first = user_turn(&root, "owner-a", "run-1");
+        assert_eq!(capture(&engine, first.clone())["stored"], 2);
+        feel(&engine, first);
+        engine.close(None).unwrap();
+        let old = root.join("workspace-agent");
+        let mood = listing(&old, ".emotional-state");
+        assert_eq!(mood.len(), 1);
+        let folder = {
+            let found = journal_rows(&root);
+            let folders: BTreeSet<_> = found.iter().map(|(folder, _, _)| folder.clone()).collect();
+            assert_eq!(folders.len(), 1, "{folders:?}");
+            folders.into_iter().next().unwrap()
+        };
+        let states = || {
+            listing(
+                &root.join("db/_neo/workspaces").join(&folder),
+                "native-hook-state-",
+            )
+        };
+        let first_state = states();
+        assert_eq!(first_state.len(), 1);
+
+        let host = if moves {
+            move_agent(&root)
+        } else {
+            neo_host(&root)
+        };
+        let engine = open(host, &root);
+        let before = journal_rows(&root);
+        assert_eq!(capture(&engine, sent("run-1"))["reason"], "duplicate-turn");
+        assert_eq!(rows(&root, "agent").len(), 2);
+        assert_eq!(journal_rows(&root), before);
+        feel(&engine, sent("run-1"));
+
+        let mut other_words = sent("run-2");
+        for message in &mut other_words.messages {
+            message.content = message.content.replace("green", "amber");
+        }
+        assert_eq!(capture(&engine, other_words)["stored"], 2);
+        let ids = turn_ids(&root);
+        assert_eq!((ids.len(), unique(&ids)), (4, 4), "{ids:?}");
+        let told = episode_turns(&root);
+        assert_eq!(
+            unique(&told),
+            told.len(),
+            "no turn in two episodes: {told:?}"
+        );
+        let sizes: Vec<_> = journal_rows(&root)
+            .into_iter()
+            .map(|(at, name, rows)| {
+                assert_eq!(at, folder, "one folder for the one key");
+                (name, rows.len())
+            })
+            // A session that begins anew may end its episodes elsewhere.
+            .filter(|(name, _)| name != "episodes.jsonl")
+            .collect();
+
+        if moves {
+            assert_eq!(listing(&old, ".emotional-state"), mood, "left as it was");
+            let new = listing(&root.join("workspace-new"), ".emotional-state");
+            assert_eq!(new.len(), 1);
+            assert_ne!(new[0].0, mood[0].0);
+            let states = states();
+            assert_eq!(states.len(), 2);
+            assert!(states.contains(&first_state[0]), "left as it was");
+        }
+
+        // Another agent, the same person: none of it.
+        let mut request = json!({"a":{"origin":"user","background":false}, "q":{"since":0}});
+        let mut person =
+            serde_json::to_value(foreign_owner_turn(&root, "x")).unwrap()["principal"].clone();
+        person["user"] = json!(crate::context::harness_user_principal("owner-a"));
+        request["p"] = person;
+        let list =
+            methods::dispatch(&engine, "engine.memory.list", &request, &Cancel::never()).unwrap();
+        assert_eq!(list["items"], json!([]), "{list}");
+        assert!(listing(&root.join("workspace-other"), ".emotional-state").is_empty());
+        (sizes, rows(&root, "agent").len(), ids.len())
+    };
+    assert_eq!(run(true), run(false));
+}
+
+/// KNOWN-GAP: which turns a session has told as an episode is part of the state that begins anew.
+/// If the very same words are said again in the same session after a move, the turns are stored
+/// once as before, but a second episode is made of them. Without a move there is one.
+#[test]
+fn the_same_words_again_after_a_move_make_a_second_episode() {
+    for (moves, episodes) in [(false, 1), (true, 2)] {
+        let scratch =
+            tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+        let root = scratch.path();
+        let engine = open(neo_host(root), root);
+        capture(&engine, user_turn(root, "owner-a", "run-1"));
+        engine.close(None).unwrap();
+        let again = user_turn(root, "owner-a", "run-2");
+        let (host, again) = if moves {
+            (move_agent(root), from_new_directory(root, again))
+        } else {
+            (neo_host(root), again)
+        };
+        let engine = open(host, root);
+        assert_eq!(capture(&engine, again)["stored"], 2);
+        assert_eq!(turn_ids(root).len(), 2, "moves={moves}");
+        let told = episode_turns(root);
+        assert_eq!((unique(&told), told.len()), (2, 2 * episodes), "{told:?}");
+    }
+}
+
+/// Unfinished work names the real directory. After a move it is dropped, not taken over, and
+/// the turn is stored once when it comes again.
+#[test]
+fn unfinished_work_of_the_old_directory_is_dropped_and_never_doubled() {
+    for phase in ["admitted-user", "neo-plan"] {
+        let scratch = killed(phase);
+        let root = scratch.path().to_path_buf();
+        let engine = open(move_agent(&root), &root);
+        assert_eq!(admissions_with_content(&root), 0, "{phase}");
+        assert_eq!(neo_plans_with_content(&root), 0, "{phase}");
+        assert_eq!(capture_state(&engine), None, "{phase}");
+        let again = || from_new_directory(&root, user_turn(&root, "owner-a", "run-crash"));
+        capture(&engine, again());
+        assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
+        assert_eq!(capture(&engine, again())["reason"], "duplicate-turn");
+        assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
+        let ids = turn_ids(&root);
+        assert_eq!(unique(&ids), ids.len(), "{phase}: {ids:?}");
+        engine.close(None).unwrap();
+    }
+}
+
+/// A reminder files by the bare path. After a move the path in the key counts, so the same
+/// request is not stored a second time.
+#[test]
+fn a_reminder_is_recognised_after_a_move() {
+    let text = "Bitte Testbericht in 2 Minuten prüfen.";
+    let reminder = |root: &Path, run: &str| {
+        let mut turn = user_turn(root, "owner-a", run);
+        turn.messages.truncate(1);
+        turn.messages[0].content = text.into();
+        turn
+    };
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let reminders = || {
+        rows(root, "agent")
+            .into_iter()
+            .filter(|row| row.memory_kind == "reminder")
+            .map(|row| row.workspace_key)
+            .collect::<Vec<_>>()
+    };
+    let old = root.join("workspace-agent").display().to_string();
+    let engine = open(neo_host(root), root);
+    capture(&engine, reminder(root, "run-1"));
+    assert_eq!(reminders(), [old.clone()]);
+    engine.close(None).unwrap();
+    let engine = open(move_agent(root), root);
+    capture(&engine, from_new_directory(root, reminder(root, "run-2")));
+    assert_eq!(reminders(), [old]);
+}
+
+/// `cargo test -p plur1bus-engine --lib -- --ignored --nocapture key_file_cost_per_call`
+#[test]
+#[ignore = "measurement"]
+fn key_file_cost_per_call() {
+    use crate::context::workspace_keys::LOADS;
+    use std::time::Instant;
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = open(neo_host(root), root);
+    let user = user_turn(root, "owner-a", "run-0");
+    let principal = serde_json::to_value(&user).unwrap()["principal"].clone();
+    capture(&engine, user);
+    let recall = json!({"query":{"query":"Which labels does the archive test project use?",
+        "principal":principal, "agent":{"origin":"user","background":false}},
+        "options":{"reranker":"off"}});
+    let own = key_of(&root.join("workspace-agent"));
+    for label in ["no file", "one entry", "no file", "one entry"] {
+        if label == "no file" {
+            let _ = fs::remove_file(key_file(root));
+        } else {
+            write_keys(root, &[("agent", &own, &[])]);
+        }
+        let measure = |what: &str, rounds: u32, call: &dyn Fn(u32)| {
+            call(u32::MAX);
+            LOADS.store(0, Ordering::SeqCst);
+            let mut took: Vec<_> = (0..rounds)
+                .map(|round| {
+                    let started = Instant::now();
+                    call(round);
+                    started.elapsed()
+                })
+                .collect();
+            took.sort();
+            let loads = LOADS.load(Ordering::SeqCst) / rounds as usize;
+            println!(
+                "{label}, {what}: median {:?}, {loads} contexts",
+                took[took.len() / 2]
+            );
+        };
+        measure("recall", 60, &|_| {
+            methods::dispatch(&engine, "engine.recall", &recall, &Cancel::never()).unwrap();
+        });
+        let stamp = Instant::now();
+        measure("capture", 20, &|round| {
+            let run = format!("run-{round}-{:?}", stamp);
+            capture(&engine, user_turn(root, "owner-a", &run));
+        });
+    }
+}

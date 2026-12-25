@@ -199,10 +199,14 @@ impl OperationContext {
         }
         let context =
             RequestContext::build(principal, agent, self.host.as_ref()).map_err(|failure| {
-                error(match failure {
-                    EngineError::Host(_) => MemoryOpErrorCode::InvalidInput,
-                    _ => MemoryOpErrorCode::Denied,
-                })
+                match failure {
+                    // Nothing the caller did: the operator has to repair the key file.
+                    failure if crate::context::workspace_keys::refusal(&failure).is_some() => {
+                        failure
+                    }
+                    EngineError::Host(_) => error(MemoryOpErrorCode::InvalidInput),
+                    _ => error(MemoryOpErrorCode::Denied),
+                }
             })?;
         Ok(Operation {
             context,

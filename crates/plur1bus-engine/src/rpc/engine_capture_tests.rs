@@ -180,6 +180,9 @@ mod compaction;
 #[path = "engine_capture_grown_tests.rs"]
 mod grown;
 
+#[path = "engine_capture_keys_tests.rs"]
+mod keys;
+
 /// Every file below the admission root: top-level files and the files inside each owner
 /// scope's directory (RE-D162). Lease files are left out.
 fn admission_files(root: &Path) -> Vec<PathBuf> {
