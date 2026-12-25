@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Replace a file through a unique private sibling, file fsync, rename and directory fsync.
 ///
@@ -156,7 +156,6 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
-    use std::time::{Duration, Instant};
     let started = Instant::now();
     let mut delay = Duration::from_millis(10);
     loop {
@@ -170,6 +169,33 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
                 delay = (delay * 2).min(Duration::from_millis(200));
             }
             Err(error) => return Err(error),
+        }
+    }
+}
+
+/// How long a reader waits for a file that is being replaced.
+const REPLACED_WITHIN: Duration = Duration::from_millis(100);
+
+/// Open a file that [`atomic_write`] may be replacing at this moment. Windows can refuse that for an
+/// instant with the errors [`rename_with_retry`] waits for on the other side. Only these are tried
+/// again, and only there; what the file holds or who may read it is not looked at here.
+pub(crate) fn open_replaced(open: impl FnMut() -> io::Result<File>) -> io::Result<File> {
+    open_again(open, |error| {
+        cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+    })
+}
+
+fn open_again(
+    mut open: impl FnMut() -> io::Result<File>,
+    passing: impl Fn(&io::Error) -> bool,
+) -> io::Result<File> {
+    let started = Instant::now();
+    loop {
+        match open() {
+            Err(error) if passing(&error) && started.elapsed() < REPLACED_WITHIN => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            opened => return opened,
         }
     }
 }
@@ -307,6 +333,59 @@ mod tests {
                 & 0o777,
             0o700
         );
+    }
+
+    #[test]
+    fn a_reader_waits_a_moment_for_a_file_that_is_being_replaced() {
+        let directory = Directory::new();
+        let path = directory.0.join("state.json");
+        fs::write(&path, b"new").unwrap();
+        let passing = |error: &io::Error| error.raw_os_error() == Some(32);
+        let mut asked = 0;
+        let refused_first = |times: usize, code: i32, asked: &mut usize| {
+            *asked = 0;
+            open_again(
+                || {
+                    *asked += 1;
+                    if *asked <= times {
+                        return Err(io::Error::from_raw_os_error(code));
+                    }
+                    File::open(&path)
+                },
+                passing,
+            )
+        };
+        assert!(refused_first(2, 32, &mut asked).is_ok());
+        assert_eq!(asked, 3);
+        // One that stays is given back, and any other error at once.
+        let started = Instant::now();
+        let stays = refused_first(usize::MAX, 32, &mut asked).unwrap_err();
+        assert_eq!(stays.raw_os_error(), Some(32));
+        assert!(started.elapsed() >= REPLACED_WITHIN);
+        assert!(refused_first(1, 13, &mut asked).is_err());
+        assert_eq!(asked, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_opened_after_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let directory = Directory::new();
+        let path = directory.0.join("state.json");
+        fs::write(&path, b"new").unwrap();
+        let holder = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(File::open(&path).is_err());
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                drop(holder);
+            });
+            open_replaced(|| File::open(&path)).unwrap();
+        });
     }
 
     #[cfg(windows)]

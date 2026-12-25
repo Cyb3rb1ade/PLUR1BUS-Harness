@@ -87,6 +87,8 @@ enum RecallAccess<'a> {
         pools: Result<Arc<NamespaceStores>, EngineError>,
         reminders: CheckedPrivate,
         sources: RequestTables,
+        /// The very check the read lock asked (RS2-11a).
+        origin: Box<OriginFilter>,
     },
     Diagnostic {
         routes: &'a dyn StoreRoutes,
@@ -487,22 +489,33 @@ fn serve(
     // turn state is written, at the pools retrieval then reads. Pools that do
     // not open fail inside retrieval as before, which then reads nothing. A
     // stopped call does no store work; retrieval returns before the pools.
+    let mut origin = Box::new(OriginFilter::new(
+        context,
+        Surface::Recall,
+        &request.raw,
+        base,
+    ));
     let access = if control.checkpoint(false) {
         let pools = engine.live_stores.recall_pools();
         let (reminders, sources) = match &pools {
-            Ok(pools) => engine.live_stores.admit_recall(pools, context)?,
+            Ok(pools) => {
+                let stores = &engine.live_stores;
+                stores.admit_recall(pools, context, &mut origin)?
+            }
             Err(_) => (CheckedPrivate::none(), None),
         };
         RecallAccess::Foreground {
             pools,
             reminders,
             sources,
+            origin,
         }
     } else {
         RecallAccess::Foreground {
             pools: Err(StoreError::Unavailable.into()),
             reminders: CheckedPrivate::none(),
             sources: None,
+            origin,
         }
     };
     let now = host.now_ms();
@@ -611,16 +624,16 @@ fn retrieve(
     let pools;
     // RS2-3: one check for the block, the private knowledge and the comparison. A person's own reminders
     // are not asked about.
-    let origin = OriginFilter::new(context, Surface::Recall, raw, base);
-    let (routes, reminders, diagnostic): (&dyn StoreRoutes, _, _) = match access {
+    let (origin, routes, reminders, diagnostic): (_, &dyn StoreRoutes, _, _) = match access {
         RecallAccess::Foreground {
             pools: checked,
             reminders,
             sources,
+            origin,
         } => {
             pools = checked?;
             origin.attach(sources);
-            (pools.as_ref(), Some(reminders), None)
+            (origin, pools.as_ref(), Some(reminders), None)
         }
         RecallAccess::Diagnostic {
             routes,
@@ -628,8 +641,9 @@ fn retrieve(
             candidate_pool,
             selection,
         } => {
+            let origin = Box::new(OriginFilter::new(context, Surface::Recall, raw, base));
             origin.attach(sources.clone());
-            (routes, None, Some((candidate_pool, selection)))
+            (origin, routes, None, Some((candidate_pool, selection)))
         }
     };
     let neo = engine_warm::neo_root(&raw["neo"], base);
@@ -717,8 +731,15 @@ fn retrieve(
     );
     render.timezone = host_timezone();
     render.has_workspace = workspace.is_some();
-    render.additions.persona =
-        crate::jobs::persona_evolve::persona(base, workspace, context, raw, &control.cancel);
+    let checked = origin.is_active();
+    render.additions.persona = crate::jobs::persona_evolve::persona(
+        base,
+        workspace,
+        context,
+        raw,
+        checked,
+        &control.cancel,
+    );
     let mut reminded = reminder_dispatch::Reminders::default();
     if let Some(reminders) = &reminders {
         let cancel = &control.cancel;

@@ -6,7 +6,7 @@ use crate::{
         StoreError, VectorSpaceIdentity,
     },
     ops::{
-        context::{origin_refusal, refuse_unverified_sources},
+        context::{deletions_refusal, origin_refusal, refuse_unverified_sources},
         import::ImportStores,
         memory::{ReadSource, ReadStores},
         private_routes::PrivateMemoryStores,
@@ -16,8 +16,11 @@ use crate::{
         unimport::UnimportStores,
         write::MutationStores,
     },
-    recall::{namespaces::NamespaceStores, origin::RequestTables},
-    store::{shared_pool::SharedPool, Store},
+    recall::{
+        namespaces::NamespaceStores,
+        origin::{OriginFilter, RequestTables},
+    },
+    store::{imported_deletions, shared_pool::SharedPool, Store},
 };
 use std::{
     collections::BTreeSet,
@@ -307,24 +310,55 @@ impl EngineStores {
     /// private sources of the very pools its pipeline reads, the private store
     /// its reminder rows come from (handed over as [`CheckedPrivate`]) and, as
     /// before, the readable shared pools. Nothing here asks the host.
+    ///
+    /// The one place where the lock opens (RS2-11a). A table that a plugin wrote is admitted if `origin`,
+    /// the check of this request, says that it takes it on, and if its deletion records are here. The
+    /// recall has to be served through the same `origin`.
     pub(super) fn admit_recall(
         &self,
         pools: &Arc<NamespaceStores>,
         context: &RequestContext,
+        origin: &mut OriginFilter,
     ) -> Result<(CheckedPrivate, RequestTables), EngineError> {
-        let sources = Self::checked_private(pools, context)?;
-        let sources = Self::with_shared(sources, self.memory_routes(), context);
-        if self.shared_origin_unverified(context, false) {
-            return Err(origin_refusal());
+        let sources = Self::leased_private(pools, context)?;
+        let mut locked = Vec::new();
+        for source in &sources {
+            Self::note_locked(&source.store, &mut locked)?;
         }
+        let sources = Self::with_shared(sources, self.memory_routes(), context);
         let reminders =
             MutationStores::existing_private(&PrivateMemoryStores::new(pools.clone()), context);
         if let Ok(Some(store)) = &reminders {
-            if !matches!(store.origin_unverified_now(), Ok(false)) {
+            Self::note_locked(store, &mut locked)?;
+        }
+        if !locked.is_empty() || self.shared_origin_unverified(context, false) {
+            // Every table there is has to be known, the shared ones too.
+            let Some(tables) = &sources else {
                 return Err(origin_refusal());
+            };
+            for table in tables {
+                Self::note_locked(table, &mut locked)?;
+            }
+            if !origin.may_open_imported() {
+                return Err(origin_refusal());
+            }
+            let base = self.base.as_deref().ok_or(StoreError::Unavailable)?;
+            let known = imported_deletions::taken_over(base, pools.base(), &locked);
+            if !known || !origin.open_imported() {
+                return Err(deletions_refusal());
             }
         }
         Ok((CheckedPrivate(reminders), sources))
+    }
+
+    /// Remember a table that a plugin wrote. One that cannot be looked at refuses.
+    fn note_locked(store: &Arc<Store>, locked: &mut Vec<Arc<Store>>) -> Result<(), EngineError> {
+        match store.origin_unverified_now() {
+            Ok(false) => {}
+            Ok(true) => locked.push(store.clone()),
+            Err(_) => return Err(origin_refusal()),
+        }
+        Ok(())
     }
 
     /// R-Ü9-5d for comparison: the private sources of its read-only pools. The shared pools for the
@@ -345,11 +379,18 @@ impl EngineStores {
         pools: &Arc<NamespaceStores>,
         context: &RequestContext,
     ) -> Result<Vec<ReadSource>, EngineError> {
-        let sources = PrivateMemoryStores::new(pools.clone())
-            .sources(context)
-            .map_err(|_| origin_refusal())?;
+        let sources = Self::leased_private(pools, context)?;
         refuse_unverified_sources(&sources)?;
         Ok(sources)
+    }
+
+    fn leased_private(
+        pools: &Arc<NamespaceStores>,
+        context: &RequestContext,
+    ) -> Result<Vec<ReadSource>, EngineError> {
+        PrivateMemoryStores::new(pools.clone())
+            .sources(context)
+            .map_err(|_| origin_refusal())
     }
 
     /// The tables the origin check looks at. Recall does not read the shared pools, but a copy of a
