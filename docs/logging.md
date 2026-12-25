@@ -200,6 +200,41 @@ The front door never waits for its log: a line is queued (1024 lines) for a thre
 - the thread waits for a lock at most one second (the writer then keeps its lines for its next try), and a stop waits
   for the thread at most five; what was not written by then, or what the lock kept out at the stop, is on stderr only.
 
+## Engine failure records
+
+With `engine.implementation: "rust"` the engine writes catalogue records to stderr; under the
+supervisor they are in `logs/engine.out.log`, which `plur1bus logs query --component engine.out`
+reads and the support bundle includes. Records never carry memory text, IDs or paths.
+
+- `engine.capture.failed` (error): a capture, or a part of it, failed. `operation` names the stage
+  (`capture-worker`, `capture-pipeline`, `neo-capture`, `post-turn-queue`, `replay-state`,
+  `late-capture-settlement`, `batch-embedding`, after which single embeddings are tried) and
+  `reason` the class, for example `store-failure`, `embedding-failure`, `host-failure` or `cancelled`.
+- `engine.status.degraded` (warn): something the engine does beside answering cannot be done.
+  `component` and `reason` say what:
+  - `capture`: `reminder-refused` (that reminder is not stored), `composition-incomplete`,
+    `close-budget-exceeded`, `close-budget-exceeded-composing`, `recovery-first-pass-panicked`,
+    `recovery-sweep-panicked`, `contradiction-check-unavailable`.
+  - `neo`: `drain-panicked` (entries stay pending); `attempt-count-not-cleared` (the next plans of
+    that owner may be discarded early). `neo-plans`: any reason means that prepared plans were
+    discarded for good.
+  - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
+    written, so unnamed settings are not at their defaults).
+  - `store`: `base-not-initialized`; `chat-not-stored-old-format` and
+    `chat-not-stored-columns-not-added` (new cards of a table do not record their chat).
+  - `store-compaction`: a table is not being compacted.
+  - `jobs`: `root-not-bound`, `session-start-incomplete`, `classify-completion-failed`.
+  - `recall`: `imported-verdicts-unreadable` (imported cards stay in their chat),
+    `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`.
+  - `reminders`: `status-write-failed`. `deferred-dynamics`: deferred work after a turn did not run.
+    `correction-neo`: a correction's Neo edges or event are missing.
+  - `engine` or `dependency` with `panic`: a part of the process panicked, in the engine's own code or
+    in a library. The panic's text and location are not written.
+
+A kind is written at once and then at most once in 60 seconds. `log.suppressed` carries the number
+of the others, with `reason` `<operation or component>:<reason>`; `queue-full` counts records that
+stderr did not take in time.
+
 ## Acceptance boundaries and follow-ups
 
 `packages/core/test/logs/writer.test.ts` and `bootstrap.test.ts` cover schema/catalogue, live internal

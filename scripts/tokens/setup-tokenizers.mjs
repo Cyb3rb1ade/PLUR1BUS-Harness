@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const LICENSES = new Set(["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "0BSD", "CC0-1.0"]);
@@ -52,10 +53,54 @@ async function isCached(path, expected) {
   }
 }
 
-async function fetchArtifact(artifact, fetchImpl) {
-  const response = await fetchImpl(artifact.url, { signal: AbortSignal.timeout(120_000) });
-  if (!response.ok) throw new Error(`tokenizer HTTP ${response.status}: ${artifact.id}`);
-  const source = Buffer.from(await response.arrayBuffer());
+/** Pauses before the second, third and fourth attempt; a longer Retry-After wins. */
+const PAUSES = [2_000, 8_000, 20_000];
+/** One artifact gets this long in all, pauses included; one attempt at most half of it. */
+const BUDGET_MS = 120_000;
+const ATTEMPT_MS = 60_000;
+
+/** Retry-After as milliseconds: delta seconds or an HTTP date, 0 when absent or unreadable. */
+function retryAfter(response) {
+  const value = response.headers.get("retry-after")?.trim();
+  if (!value) return 0;
+  const wait = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(wait) && wait > 0 ? wait : 0;
+}
+
+/**
+ * The bytes behind `url`. A 429, a 5xx, a dropped connection and a timeout are tried again; any other
+ * answer is final. What the bytes are is judged by the caller, so wrong content is never fetched twice.
+ */
+async function download(artifact, { fetchImpl, sleep, attemptMs = ATTEMPT_MS }) {
+  // Attempts are measured, pauses counted as asked, so the sum holds where a test does not sit them out.
+  let spent = 0;
+  for (let attempt = 0; ; attempt += 1) {
+    let failure, asked = 0;
+    const started = Date.now();
+    try {
+      const limit = Math.max(1, Math.min(attemptMs, BUDGET_MS - spent));
+      const response = await fetchImpl(artifact.url, { signal: AbortSignal.timeout(limit) });
+      if (response.ok) return Buffer.from(await response.arrayBuffer());
+      failure = new Error(`tokenizer HTTP ${response.status}: ${artifact.id}`);
+      await response.body?.cancel();
+      if (response.status !== 429 && response.status < 500) throw Object.assign(failure, { final: true });
+      asked = retryAfter(response);
+    } catch (error) {
+      if (error.final) throw error;
+      failure ??= error;
+    }
+    spent += Date.now() - started;
+    if (attempt >= PAUSES.length) throw failure;
+    const pause = Math.max(PAUSES[attempt], asked);
+    if (pause >= BUDGET_MS - spent) throw failure;
+    console.warn(`tokenizer ${artifact.id}: ${failure.message}; retrying in ${Math.ceil(pause / 1000)} s`);
+    await sleep(pause);
+    spent += pause;
+  }
+}
+
+async function fetchArtifact(artifact, network) {
+  const source = await download(artifact, network);
   let bytes = source;
   if (artifact.sourceFormat === "tiktoken-ranks") {
     if (sha256(source) !== artifact.sourceSha256) throw new Error(`tokenizer source sha256 mismatch: ${artifact.id}`);
@@ -84,7 +129,8 @@ async function ensureLicense(artifact, directory) {
 }
 
 /** Verify every cached artifact or fetch and verify it; any failed artifact rejects the whole setup. */
-export async function setupTokenizers({ manifest, directory, fetchImpl = globalThis.fetch }) {
+export async function setupTokenizers({ manifest, directory, fetchImpl = globalThis.fetch,
+  sleep = (milliseconds) => setTimeout(milliseconds), attemptMs }) {
   validateManifest(manifest);
   if (typeof directory !== "string" || !directory.trim()) throw new Error("PLUR1BUS_TOKENIZER_DIR is required");
   const results = [];
@@ -95,7 +141,7 @@ export async function setupTokenizers({ manifest, directory, fetchImpl = globalT
       results.push({ id: artifact.id, path, state: "cached" });
       continue;
     }
-    const bytes = await fetchArtifact(artifact, fetchImpl);
+    const bytes = await fetchArtifact(artifact, { fetchImpl, sleep, attemptMs });
     await mkdir(join(directory, artifact.id), { recursive: true });
     await ensureLicense(artifact, directory);
     await writeAtomically(path, bytes);

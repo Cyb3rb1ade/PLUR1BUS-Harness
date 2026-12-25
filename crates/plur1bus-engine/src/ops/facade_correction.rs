@@ -228,7 +228,7 @@ impl LazyEffects {
                     Source::Factory(factory) => match factory() {
                         Ok(journal) => journal,
                         Err(_) => {
-                            warn("unavailable", "neo-root");
+                            warn("neo-root-unavailable");
                             return Ok(None);
                         }
                     },
@@ -261,8 +261,8 @@ impl LazyEffects {
 }
 
 /// Fixed, content-free diagnostics: no memory text, ID or path.
-fn warn(outcome: &str, step: &str) {
-    log::warn!(target: "plur1bus_engine::memory", "correction neo effect {outcome}: {step}");
+fn warn(reason: &'static str) {
+    crate::rpc::diagnostics::degraded("correction-neo", reason);
 }
 
 impl CorrectionEffects for LazyEffects {
@@ -287,12 +287,12 @@ impl CorrectionEffects for LazyEffects {
         let needed = neo_budget(self.host.as_ref()) * 2;
         if cancel.remaining().is_some_and(|left| left < needed) {
             self.deferred.store(true, Ordering::Release);
-            warn("deferred", "edges-and-event");
+            warn("edges-and-event-deferred");
             return Err(StoreError::Unavailable);
         }
         effects
             .rewrite_edges(context, old, new_id)
-            .inspect_err(|_| warn("failed", "edges"))
+            .inspect_err(|_| warn("edges-failed"))
     }
     fn record(
         &self,
@@ -308,6 +308,6 @@ impl CorrectionEffects for LazyEffects {
         };
         effects
             .record(context, source, event)
-            .inspect_err(|_| warn("failed", "event"))
+            .inspect_err(|_| warn("event-failed"))
     }
 }

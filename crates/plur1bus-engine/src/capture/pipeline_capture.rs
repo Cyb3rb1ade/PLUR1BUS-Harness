@@ -215,7 +215,7 @@ impl CapturePipeline {
     fn remove_stale(&self, cancel: &Cancel) {
         match self.admissions.remove_stale_temporaries(cancel) {
             Ok(0) | Err(EngineError::Cancelled(_)) => {}
-            Ok(removed) => log::warn!("capture: {removed} stale temporary record files removed"),
+            Ok(removed) => log::info!("capture: {removed} stale temporary record files removed"),
             Err(error) => self.warn(&error, CaptureLogStage::CapturePipeline, 1),
         }
     }
