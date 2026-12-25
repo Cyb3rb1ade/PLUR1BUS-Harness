@@ -278,7 +278,8 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
         }
     }
     let recorded = in_episodes(&existing, &new, ctx);
-    let known = postprocessing::merge_episoded_ids(&known, std::slice::from_ref(&recorded), 2000.);
+    // In front, where the cap cuts: they are older than what the state still knows.
+    let known = postprocessing::merge_episoded_ids(&recorded, std::slice::from_ref(&known), 2000.);
     new.retain(|id| !recorded.contains(id));
     let nothing_new = new.is_empty();
     let mut required = Vec::new();
