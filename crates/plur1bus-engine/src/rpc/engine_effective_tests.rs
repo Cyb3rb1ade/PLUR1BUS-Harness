@@ -140,12 +140,15 @@ impl Fixture {
         rows.into_iter().map(|row| row.id).collect()
     }
 
+    /// The time limits are generous: over the default soft budget of 400 ms a recall leaves
+    /// optional work out, and a slow machine would then look like a switch that is off.
     fn recall(&self) -> String {
         let result = methods::dispatch(
             &self.engine,
             "engine.recall",
             &json!({"query":{"query":QUERY,"principal":self.principal(),
-                "agent":{"origin":"user","background":false}},"options":{"reranker":"off"}}),
+                "agent":{"origin":"user","background":false},
+                "budget":{"softMs":60_000,"hardMs":120_000}},"options":{"reranker":"off"}}),
             &Cancel::never(),
         )
         .unwrap();
