@@ -306,7 +306,7 @@ fn every_raw_read_of_the_journals_has_a_reason() {
     // written a second time, or lost.
     const WRITER: &str = "a writer needs every row";
     const EPISODES: &str = "asks the deletions before a turn is told, and again after that";
-    let expected: [(&str, Option<usize>, &str); 29] = [
+    let expected: [(&str, Option<usize>, &str); 30] = [
         (
             "capture/shared_scope.rs",
             Some(2),
@@ -353,6 +353,11 @@ fn every_raw_read_of_the_journals_has_a_reason() {
         ("neo/episode_io.rs", None, WRITER),
         ("neo/episode_plan.rs", Some(2), EPISODES),
         ("neo/episode_rebuild.rs", Some(3), EPISODES),
+        (
+            "neo/forgotten_later.rs",
+            Some(1),
+            "looks for the messages of earlier deletions",
+        ),
         (
             "neo/forgotten_source.rs",
             Some(3),

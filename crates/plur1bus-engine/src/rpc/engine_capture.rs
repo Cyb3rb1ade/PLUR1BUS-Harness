@@ -25,7 +25,7 @@ use crate::{
         LlmParams, LlmPort, LlmResult, TurnRecord,
     },
     neo::{capture_hook::NativeNeoCaptureHook, turn_batch::MessageMetadata},
-    ops::reembedding::state::MigrationStateStore,
+    ops::{reembedding::state::MigrationStateStore, tombstone_refs::MissingRefs},
     store::fragment_compactor::FragmentCompactor,
 };
 use std::{
@@ -461,6 +461,7 @@ fn compose(
     // nothing; its prepared plans are inventoried with the admissions below.
     let mut neo = None;
     let neo_root = engine_warm::neo_root(&raw["neo"], base);
+    let missing = MissingRefs::new(base.to_owned(), neo_root.clone(), pools.clone());
     if config["neo"]["enabled"] == false {
         // Neo is switched off: nothing of Neo is written or resumed, and no Neo state is
         // created. A plan that an earlier run with Neo left prepared still holds turn
@@ -470,7 +471,7 @@ fn compose(
             if let Ok(hook) =
                 NativeNeoCaptureHook::open_deferred(&neo_root, host.clone(), policy, mood)
             {
-                pipeline = pipeline.with_neo(Arc::new(ExpiringNeo(hook)));
+                pipeline = pipeline.with_neo(Arc::new(ExpiringNeo(hook, missing)));
             }
         }
     } else {
@@ -482,6 +483,7 @@ fn compose(
         pipeline = pipeline.with_neo(Arc::new(UserScopedNeo {
             hook: hook.clone(),
             host: host.clone(),
+            missing,
         }));
         neo = Some(hook);
     }
@@ -521,7 +523,8 @@ fn turns_root(base: &Path) -> PathBuf {
 /// Neo switched off: no Neo step runs and no plan is resumed. Only the age bound is applied
 /// to what an earlier run with Neo left prepared (RE-D163): plans older than seven days and
 /// temporary files older than an hour are discarded, by the first pass and by every sweep.
-struct ExpiringNeo(NativeNeoCaptureHook);
+/// Tombstones still get the message that they do not name.
+struct ExpiringNeo(NativeNeoCaptureHook, MissingRefs);
 impl NeoCaptureHook for ExpiringNeo {
     fn record_turn(
         &self,
@@ -557,10 +560,11 @@ impl NeoCaptureHook for ExpiringNeo {
         self.0.has_retained()
     }
     fn recover_retained(&self, bounds: &Bounds) {
-        self.0.expire_retained(bounds);
+        self.expire_retained(bounds);
     }
     fn expire_retained(&self, bounds: &Bounds) {
         self.0.expire_retained(bounds);
+        self.1.run(&bounds.shutdown);
     }
     fn close_retained(&self, budget: Duration) -> bool {
         self.0.close_retained(budget)
@@ -575,6 +579,7 @@ impl NeoCaptureHook for ExpiringNeo {
 struct UserScopedNeo {
     hook: Arc<NativeNeoCaptureHook>,
     host: Arc<dyn HostServices>,
+    missing: MissingRefs,
 }
 impl UserScopedNeo {
     fn applies(&self, turn: &TurnRecord, context: &RequestContext) -> Result<bool, EngineError> {
@@ -687,9 +692,11 @@ impl NeoCaptureHook for UserScopedNeo {
     }
     fn recover_retained(&self, bounds: &Bounds) {
         self.hook.recover_retained(bounds);
+        self.missing.run(&bounds.shutdown);
     }
     fn expire_retained(&self, bounds: &Bounds) {
         self.hook.expire_retained(bounds);
+        self.missing.run(&bounds.shutdown);
     }
     fn recover_owner(
         &self,

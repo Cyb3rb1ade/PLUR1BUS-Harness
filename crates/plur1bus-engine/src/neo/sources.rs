@@ -11,7 +11,8 @@
 //! plugin) hides the messages whose whole text is the forgotten one, and one whose search
 //! failed (`open`) also those that begin like it. A person or a role that a tombstone names is
 //! never exceeded; what it does not name excludes nobody. That wider rule is for the time
-//! until the references are made up for (A3-4), see `docs/engine-stores.md`.
+//! until the references are found later ([`super::forgotten_later`]), and for those of which
+//! that search is not sure (`wide`).
 //!
 //! Writers that compare, cap or move rows need all of them. They read the files themselves;
 //! `sources_tests.rs` lists each such place with its reason.
@@ -46,7 +47,7 @@ use std::{
 
 /// What the tombstones of one agent say about messages.
 #[derive(Debug, Default)]
-struct Gone {
+pub(super) struct Gone {
     /// The turns of forgotten messages.
     turns: HashSet<JsString>,
     /// Behavior cards that name no turn.
@@ -63,20 +64,20 @@ struct Gone {
     refused: HashSet<String>,
 }
 
-fn name(row: &Json, key: &str) -> String {
+pub(super) fn name(row: &Json, key: &str) -> String {
     match field(row, key) {
         Some(Json::String(value)) => value.to_utf8_lossy(),
         _ => String::new(),
     }
 }
-fn list<'a>(row: &'a Json, key: &str) -> &'a [Json] {
+pub(super) fn list<'a>(row: &'a Json, key: &str) -> &'a [Json] {
     match field(row, key) {
         Some(Json::Array(items)) => items,
         _ => &[],
     }
 }
 /// What is not known excludes nobody.
-fn may_be(one: &str, other: &str) -> bool {
+pub(super) fn may_be(one: &str, other: &str) -> bool {
     one.is_empty() || other.is_empty() || one == other
 }
 /// A binding of a row, which is at its root, in its visibility or in its origin.
@@ -92,7 +93,7 @@ fn bound(row: &Json, key: &str) -> String {
 }
 
 impl Gone {
-    fn of(rows: &[Json], agent: &str) -> Self {
+    pub(super) fn of(rows: &[Json], agent: &str) -> Self {
         let private = TombstoneContext {
             agent_id: agent,
             scope: "agent-private",
@@ -143,7 +144,7 @@ impl Gone {
         }
     }
 
-    fn hides(&self, message: &Message<'_>) -> bool {
+    pub(super) fn hides(&self, message: &Message<'_>) -> bool {
         if message.ids().any(|id| self.turns.contains(id)) {
             return true;
         }
@@ -193,7 +194,7 @@ impl Gone {
 }
 
 /// A journal row that holds a message, or what was derived from one.
-struct Message<'a> {
+pub(super) struct Message<'a> {
     kind: RecordKind,
     row: &'a Json,
     context: Option<&'a Json>,
@@ -202,7 +203,7 @@ struct Message<'a> {
 impl<'a> Message<'a> {
     /// `None` for rows that hold no message. Dreams are made from messages and do not name
     /// them all; graph and patterns name cards, which recall checks itself.
-    fn of(kind: RecordKind, row: &'a Json) -> Option<Self> {
+    pub(super) fn of(kind: RecordKind, row: &'a Json) -> Option<Self> {
         match kind {
             RecordKind::Turns
             | RecordKind::Candidates
@@ -219,6 +220,9 @@ impl<'a> Message<'a> {
             | RecordKind::Graph
             | RecordKind::Patterns => None,
         }
+    }
+    pub(super) fn agent(&self) -> String {
+        bound(self.row, "agentId")
     }
     fn id(&self) -> Option<&'a JsString> {
         match field(self.row, "id") {
@@ -260,14 +264,14 @@ impl<'a> Message<'a> {
         statement(self.kind, self.row).to_utf8_lossy()
     }
     /// How the message begins. A derived row has it from its turn: its own text is shortened.
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         self.context
             .map(|context| name(context, "messageKey"))
             .filter(|key| !key.is_empty())
             .unwrap_or_else(|| message_key(&self.content()))
     }
     /// The card of a message leaves out a media marker at its beginning, the turn does not.
-    fn fingerprints(&self) -> Vec<String> {
+    pub(super) fn fingerprints(&self) -> Vec<String> {
         let content = self.content();
         let marked = strip_media_leading(&content);
         let mut texts = vec![content.as_str()];

@@ -62,7 +62,7 @@ pub(super) fn turns(root: &Path, owner: &str, role: &str, content: &str) -> Vec<
 }
 
 /// A journal as it was before run IDs, and as the Node plugin writes it.
-fn without_runs(root: &Path) {
+pub(super) fn without_runs(root: &Path) {
     let path = journal(root, "turn-journal.jsonl");
     let old: String = lines(&path)
         .into_iter()
@@ -196,6 +196,36 @@ fn a_piece_leads_to_its_message_and_not_to_one_that_begins_alike() {
         assert_eq!(refs["match"], if old { "text" } else { "run" }, "{refs}");
         assert_eq!(named(&refs), turns(root, "owner-a", "user", &harbor));
         assert_eq!(named(&refs).len(), 1);
+        engine.close(None).unwrap();
+    }
+}
+
+/// The Node plugin puts who spoke in which group before the text of a card, not of a message.
+#[test]
+fn a_piece_from_a_group_leads_to_its_message() {
+    for (origin, expected) in [("group", 1), ("dm", 0)] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let engine = open(root);
+        let harbor = long("harbor project");
+        let said = say(root, "owner-a", "run-harbor", &[("user", &harbor)]);
+        capture(&engine, said);
+        without_runs(root);
+        let piece = card(root, "owner-a", |row| {
+            row.text.contains("harbor") && row.text.len() < harbor.len() / 2
+        });
+        let table = root.join("db/current/agent");
+        let store = Store::open(&table, OpenMode::ReadWrite, None).unwrap();
+        let patch = RowPatch {
+            text: Some(format!("Anna in „Garden Trees“: {}", piece.text)),
+            origin: Some(origin.into()),
+            ..RowPatch::default()
+        };
+        store.patch(&piece.id, &patch).unwrap();
+        drop(store);
+        let piece = card(root, "owner-a", |row| row.id == piece.id);
+        let refs = forget(&engine, root, "owner-a", &piece);
+        assert_eq!(named(&refs).len(), expected, "{refs}");
         engine.close(None).unwrap();
     }
 }

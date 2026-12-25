@@ -74,7 +74,7 @@ impl MemoryWriter {
         let Some(neo) = &self.neo else {
             return json!({});
         };
-        json!({"neo":neo.refs(&lineage(row, store), ctx)})
+        json!({"neo":neo.refs(&lineage(row, store), ctx.agent_id.as_str(), &ctx.workspace_key)})
     }
     /// Process parity substitutes only the source of newly allocated receipt IDs.
     pub(crate) fn set_tombstone_id_source(
@@ -190,7 +190,7 @@ impl MemoryWriter {
 }
 /// The card and the cards of this caller it replaced or was merged from, as far as they are
 /// still in its table.
-fn lineage(row: &MemoryRow, store: &Store) -> Vec<MemoryRow> {
+pub(super) fn lineage(row: &MemoryRow, store: &Store) -> Vec<MemoryRow> {
     const MOST: usize = 64;
     let mut cards = vec![row.clone()];
     let mut at = 0;

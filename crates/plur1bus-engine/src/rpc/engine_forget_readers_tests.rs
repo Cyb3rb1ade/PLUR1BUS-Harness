@@ -931,8 +931,8 @@ fn a_message_that_is_forgotten_before_its_episode_is_told_is_not_handed_out() {
 }
 
 /// A card that was forgotten with the Node plugin, before a change to this engine: its tombstone
-/// names no message. If the card had the whole message the readers here leave it out, and if it
-/// had a piece they cannot know.
+/// names no message. If the card had the whole message the readers here leave it out at once. If
+/// it had a piece they cannot know, until the engine has looked for the message.
 #[test]
 fn a_card_forgotten_with_the_node_plugin_counts_if_it_had_the_whole_message() {
     let script = r#"
@@ -940,10 +940,15 @@ import {createRequire} from 'node:module';import path from 'node:path';import {p
 let root;try{root=path.dirname(createRequire(path.join(process.cwd(),'package.json')).resolve('@cyb3rb1ade/plur1bus-memory/package.json'));}
 catch{throw new Error('run pnpm test:prep (the engine package is not installed)');}
 const api=await import(pathToFileURL(path.join(root,'lib/tombstone.js')));
-const [base,text]=process.argv.slice(1);
-const stone=api.buildTombstone({card:JSON.parse(text),agentId:'agent',actor:'person'});
+const [base,text,what]=process.argv.slice(1);const card=JSON.parse(text);
+if(what==='forget'){const stone=api.buildTombstone({card,agentId:'agent',actor:'person'});
 api.appendTombstoneToRegistry(base,'agent',{...stone,status:'attempted'});
-api.appendTombstoneToRegistry(base,'agent',stone);
+api.appendTombstoneToRegistry(base,'agent',stone);}
+const rows=api.readTombstonesFromRegistry(base,'agent').filter((row)=>row.status==='committed');
+const {scope,ownerUserId,workspaceKey:workspaceIdentity}=card;
+const ask={agentId:'agent',text:card.text,scope,ownerUserId,workspaceIdentity};
+const [blocking,known]=[api.findBlockingTombstoneForCapture(base,ask),api.findTombstoneByOriginId(base,'agent',card.id)];
+console.log(JSON.stringify([rows.length,blocking?.tombstoneId,known?.tombstoneId]));
 "#;
     let marker = "Zwetschgenspeicher";
     for whole in [true, false] {
@@ -954,16 +959,32 @@ api.appendTombstoneToRegistry(base,'agent',stone);
             row.text.contains(marker) && (row.text == all) == whole
         });
         let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/core");
-        let output = std::process::Command::new("node")
-            .args(["--input-type=module", "-e", script])
-            .arg(world.root().join("db"))
-            .arg(serde_json::to_string(&card).unwrap())
-            .current_dir(core)
-            .output()
-            .unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{error}");
+        let plugin = |what: &str| {
+            let output = std::process::Command::new("node")
+                .args(["--input-type=module", "-e", script])
+                .arg(world.root().join("db"))
+                .arg(serde_json::to_string(&card).unwrap())
+                .arg(what)
+                .current_dir(&core)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{error}");
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let before = plugin("forget");
+        assert_eq!(before[0], 1);
+        assert_eq!(before[1], before[2]);
         assert_eq!(world.block().contains(marker), !whole);
         world.engine.close(None).unwrap();
+        // The engine looks for the message after its start, and the plugin sees no difference.
+        let engine = started(&world.host, &world.completion);
+        engine_capture::ProcessCapture::open(&engine, &world.root().join("db")).unwrap();
+        recovery_settled(&engine);
+        let registry = TombstoneRegistry::new(&world.root().join("db"), "agent").unwrap();
+        assert_eq!(lines(registry.path()).len(), 3);
+        assert!(!world.block().contains(marker));
+        assert_eq!(plugin("look"), before);
+        engine.close(None).unwrap();
     }
 }

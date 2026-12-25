@@ -464,6 +464,14 @@ impl TombstoneRegistry {
     /// Append Node's compact JSON plus newline, repairing a preceding torn tail first.
     /// The registry inode stays in place, preserving any cooperating O_APPEND descriptor.
     pub fn append(&self, tombstone: &TolerantJsonValue) -> Result<PathBuf, StoreError> {
+        self.append_all(std::slice::from_ref(tombstone))
+    }
+
+    /// [`Self::append`] for several rows, written at once.
+    pub(crate) fn append_all(
+        &self,
+        tombstones: &[TolerantJsonValue],
+    ) -> Result<PathBuf, StoreError> {
         if let Some(parent) = self.file.parent() {
             secure_dir(parent)?;
         }
@@ -475,9 +483,11 @@ impl TombstoneRegistry {
             .create(true)
             .open(&self.file)
             .map_err(io_error)?;
-        output
-            .write_all(format!("{}\n", write_json(tombstone)).as_bytes())
-            .map_err(io_error)?;
+        let lines: String = tombstones
+            .iter()
+            .map(|tombstone| format!("{}\n", write_json(tombstone)))
+            .collect();
+        output.write_all(lines.as_bytes()).map_err(io_error)?;
         Ok(self.file.clone())
     }
 
