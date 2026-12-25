@@ -336,3 +336,6 @@ fn a_dream_whose_message_is_forgotten_meanwhile_takes_its_entry_back() {
     assert_eq!(diary.matches(GONE).count(), 1);
     world.engine.close(None).unwrap();
 }
+
+#[path = "engine_forget_move_tests.rs"]
+mod moved;

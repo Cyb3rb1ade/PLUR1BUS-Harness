@@ -124,6 +124,10 @@ ein Skript braucht `--yes`). Der Befehl prüft zuerst, tauscht jede Einheit per 
 angewendet werden. Danach den Daemon starten und `plur1bus 1staid check` ausführen. `--out <Datei>` wählt den
 Archivpfad; eine vorhandene Datei wird nie überschrieben.
 
+Was du vergessen hast, bleibt auch auf einem neuen Rechner vergessen: Das Archiv weiß davon, und das Einspielen ergänzt, was
+der Rechner selbst schon weiß. Archive älterer Versionen wissen es nicht. Dann warnt der Befehl, dass Vergessenes
+zurückkommen kann. Umgekehrt kann eine ältere Version neue Archive nicht lesen; aktualisiere sie zuerst.
+
 Automatisch geschieht eines: Ist `config.json` beschädigt, stellt `plur1bus 1staid repair` sie aus der laufenden
 Konfiguration oder der neuesten gültigen `config.json.bak-*` daneben wieder her.
 
