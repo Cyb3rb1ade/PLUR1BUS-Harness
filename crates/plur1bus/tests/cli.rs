@@ -1523,32 +1523,45 @@ fn a_core_without_the_method_in_capabilities_is_not_available() {
 #[cfg(unix)]
 #[test]
 fn memory_forget_human_output_prints_bare_id_without_json_quotes() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = dir.path().to_str().unwrap();
-    bin()
-        .args(["--home", h, "agent", "create", "bernd"])
-        .assert()
-        .success();
-    fake_core::spawn(
-        dir.path(),
-        fake_core::hello_with_capabilities(&[]),
-        Some((
-            "memory.forget",
-            serde_json::json!({"result": {"id": "m-1", "tombstoneId": "t-1"}}),
-        )),
-    );
-    let out = bin()
-        .args([
-            "--home", h, "memory", "forget", "--agent", "bernd", "m-1", "--yes",
-        ])
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    let s = String::from_utf8(out).unwrap();
+    let forget = |already: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let h = dir.path().to_str().unwrap();
+        bin()
+            .args(["--home", h, "agent", "create", "bernd"])
+            .assert()
+            .success();
+        let result = serde_json::json!({"id": "m-1", "tombstoneId": "t-1",
+            "alreadyForgotten": already});
+        fake_core::spawn(
+            dir.path(),
+            fake_core::hello_with_capabilities(&[]),
+            Some(("memory.forget", serde_json::json!({ "result": result }))),
+        );
+        let out = bin()
+            .args([
+                "--home", h, "memory", "forget", "--agent", "bernd", "m-1", "--yes",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).unwrap()
+    };
+    let again = forget(true);
+    assert!(again.contains("It was already forgotten. The text is not erased."));
+    assert!(!again.contains("no longer use it"), "{again}");
+    let s = forget(false);
     assert!(s.contains("forgot m-1"), "expected bare id, got: {s}");
-    assert!(s.contains("The text is not erased."), "{s}");
+    // What it promises, and what it does not.
+    for said in [
+        "The text is not erased.",
+        "no longer use it",
+        "still used",
+        "What was made from it before stays too",
+    ] {
+        assert!(s.contains(said), "{said}: {s}");
+    }
     assert!(!s.contains("\"m-1\""), "id printed with JSON quotes: {s}");
 }
 

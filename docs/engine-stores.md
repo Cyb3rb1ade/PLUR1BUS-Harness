@@ -2043,8 +2043,8 @@ Nobody who uses what they say. `neo::sources` is the one way to the messages in 
 journals; it leaves out the rows that belong to a forgotten message and those that were derived
 from it (memory candidates, reactions, behavior cards). Light dreams, the jobs that read
 conversations (`afterthought`, `feedback-report`, `meta-reflect`, `persona-evolve`,
-`proactive-check`), the Neo prelude with its global search, curation and the embedding drain get
-nothing of them. Nothing is removed: the rows stay in the journals.
+`proactive-check`), episodes, the Neo prelude with its global search, curation and the embedding
+drain get nothing of them. Nothing is removed: the rows stay in the journals.
 
 - **How a row is recognized.** Its turn is in `turns`; or it is in `derived`; or run, role,
   beginning and person are those of an entry in `sources`. For the last one, rows derived from a
@@ -2065,8 +2065,26 @@ nothing of them. Nothing is removed: the rows stay in the journals.
   assistant's literal repetition goes too. **This rule is temporary.** Once the missing references
   are made up for (A3-4), such tombstones name their message, and the rule has to be removed then.
 
-Episodes do not ask yet (A3-3), and dreams, persona lines and notes made before the deletion stay
-(A4). A fact that is also in another message, such as the assistant's reply, is not covered.
+**Episodes** tell of messages in other words, so they need more than a filter:
+
+- New ones, also those that wait in the post-turn queue, are told without the forgotten message.
+  An open episode keeps the first 600 units of each of its messages in the state of the session
+  (`native-hook-state-*.json`). The next episode that is written for this person, in any session,
+  takes the forgotten ones out of that file; until then they stay in it, unused.
+- A stored one that names a forgotten message is hidden at once. `episodes-rebuild` tells it anew,
+  however old it is, from the messages that are left and never from its old text. If some of these
+  are gone as well, the episode gets shorter. With none left it is withdrawn: a last revision with
+  `deleted`, `status` `tombstoned` and no text. The job has no default schedule, so an episode can
+  stay hidden for long. Earlier revisions stay in `episodes.jsonl`, like the messages themselves.
+- One that names no turn anybody knows is found by its time.
+- A message that is forgotten while the provider works makes the result void, and the episode is
+  told again without it, three times at most. A plan that is already on disk is finished, and its
+  episode is hidden like any other: parts of it can be in the journal already.
+- A reader of `episodes.jsonl` hides by the turns that a tombstone names. For tombstones without
+  `refs.neo` only the rebuild knows better, because it sees the messages.
+
+Dreams, the diary, persona lines and the notes of `proactive-check` (`proactive.json`) made before
+the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
 
 Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
 written again. `neo/sources_tests.rs` lists every file that reads the journals directly, with the

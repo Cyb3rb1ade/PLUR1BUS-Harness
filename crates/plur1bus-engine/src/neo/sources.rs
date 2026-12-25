@@ -144,8 +144,14 @@ impl Gone {
     }
 
     fn hides(&self, message: &Message<'_>) -> bool {
-        message.ids().any(|id| self.turns.contains(id))
-            || message.id().is_some_and(|id| self.derived.contains(id))
+        if message.ids().any(|id| self.turns.contains(id)) {
+            return true;
+        }
+        // An episode tells of its turns in other words.
+        if matches!(message.kind, RecordKind::Episodes) {
+            return false;
+        }
+        message.id().is_some_and(|id| self.derived.contains(id))
             || self.names_later(message)
             || self.reads_alike(message)
     }
@@ -194,14 +200,15 @@ struct Message<'a> {
     owner: String,
 }
 impl<'a> Message<'a> {
-    /// `None` for rows that hold no message. Dreams and episodes are made from messages and
-    /// do not name them all; graph and patterns name cards, which recall checks itself.
+    /// `None` for rows that hold no message. Dreams are made from messages and do not name
+    /// them all; graph and patterns name cards, which recall checks itself.
     fn of(kind: RecordKind, row: &'a Json) -> Option<Self> {
         match kind {
             RecordKind::Turns
             | RecordKind::Candidates
             | RecordKind::Reactions
-            | RecordKind::Behavior => Some(Self {
+            | RecordKind::Behavior
+            | RecordKind::Episodes => Some(Self {
                 kind,
                 row,
                 context: field(row, "captureContext"),
@@ -209,7 +216,6 @@ impl<'a> Message<'a> {
             }),
             RecordKind::EmbeddingQueue
             | RecordKind::Dreams
-            | RecordKind::Episodes
             | RecordKind::Graph
             | RecordKind::Patterns => None,
         }
@@ -223,11 +229,16 @@ impl<'a> Message<'a> {
     /// The turn itself, or the turns it was derived from.
     fn ids(&self) -> impl Iterator<Item = &'a JsString> {
         let origin = field(self.row, "origin").unwrap_or(&Json::Null);
+        let told = match self.kind {
+            RecordKind::Episodes => list(self.row, "memoryIds"),
+            _ => &[],
+        };
         [field(self.row, "id"), field(self.row, "turnId")]
             .into_iter()
             .flatten()
             .chain(list(self.row, "sourceTurnIds"))
             .chain(list(origin, "sourceTurnIds"))
+            .chain(told)
             .filter_map(|id| match id {
                 Json::String(id) => Some(id),
                 _ => None,

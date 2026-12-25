@@ -102,18 +102,21 @@ The memory commands other than `add` and `recall` are marked experimental in the
 
 `memory forget` does not erase any text. The card is no longer used. The same wording is not stored again. Worded differently, the content can be stored again.
 
+If the card came from a message, new dreams, episodes and background jobs no longer use that message, also when the card was only a piece of it. An episode is the summary of a conversation. If the message was in one, that episode stays hidden until it is built again without the message. For cards that you forgot with an older version, all this holds only if the card had the whole message.
+
 This stays:
 
 - the text of the card, in the database and in an archive on your computer,
 - your chat history and the log that the memory keeps of your conversations,
 - backups, including this text,
-- shared copies of the card.
+- shared copies of the card,
+- what was made from it before: dreams, the agent's diary, lines it learned about its tone, and notes on recurring topics.
 
 So the content can show up again:
 
-- A long message is often stored as a whole and also in pieces. If you forget one piece, the whole message is still there.
-- The message a card came from stays in the log of your conversations. Dreams and background jobs can still use it.
-- Dreams can hold the same content in other words.
+- A long message often becomes several cards: one with all of it and others with pieces. If you forget one, the others stay.
+- The same content can be in another message, for example in the agent's reply. That one is still used.
+- Older dreams can hold it in other words.
 - It can be in the knowledge file of your workspace.
 - It can come from the conversation you are in.
 

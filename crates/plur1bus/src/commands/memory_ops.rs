@@ -266,8 +266,17 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
                 |v| {
                     // Of a shared card only the copy is withdrawn; it has no tombstone.
                     let kept = "The text is not erased. If the card came from a message, that \
-                                message stays in the conversation log, and dreams and \
-                                background jobs can still use it.";
+                                message stays in the conversation log, but new dreams, \
+                                episodes and background jobs no longer use it. Other cards and \
+                                messages that say the same are still used. What was made from \
+                                it before stays too: dreams, the diary, lines the agent \
+                                learned about its tone, and notes on recurring topics.";
+                    // An older version may have forgotten it without naming its message.
+                    let kept = if v["alreadyForgotten"] == true {
+                        "It was already forgotten. The text is not erased."
+                    } else {
+                        kept
+                    };
                     format!(
                         "forgot {}{}",
                         v["id"].as_str().unwrap_or("?"),

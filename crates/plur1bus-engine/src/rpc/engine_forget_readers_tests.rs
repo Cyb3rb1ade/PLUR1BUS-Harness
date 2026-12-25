@@ -34,8 +34,6 @@ enum Meets {
     Provider,
     /// It counts them.
     Count,
-    /// Episodes: they come with A3-3.
-    Episodes,
     /// Only cards, whose tombstones it asks itself.
     Cards,
 }
@@ -44,11 +42,12 @@ fn meets(job: JobName) -> Meets {
     match job {
         JobName::Afterthought
         | JobName::EmbeddingDrain
+        | JobName::EpisodesRebuild
         | JobName::LightDream
         | JobName::PersonaEvolve
+        | JobName::PostTurnRefine
         | JobName::ProactiveCheck => Meets::Provider,
         JobName::FeedbackReport | JobName::MetaReflect => Meets::Count,
-        JobName::EpisodesRebuild | JobName::PostTurnRefine => Meets::Episodes,
         JobName::AutoAcceptStale
         | JobName::ClassifyRecent
         | JobName::ConsolidateDaily
@@ -68,6 +67,7 @@ fn started(host: &Arc<FakeHost>, completion: &Arc<CompleteFor>) -> ProcessEngine
 }
 
 struct World {
+    marker: Marker,
     scratch: tempfile::TempDir,
     host: Arc<FakeHost>,
     engine: ProcessEngine,
@@ -79,9 +79,19 @@ struct World {
 }
 type Act = Box<dyn FnOnce() + Send>;
 
-/// An answer with which each job publishes something.
-fn answer(prompt: &str) -> &'static str {
-    if prompt.contains("Geschuetzter Kern") {
+/// An answer with which each job publishes something. An episode repeats what it was told.
+fn answer(prompt: &str, marker: Marker) -> String {
+    if prompt.contains("Analysiere das folgende Gespräch") {
+        let about = if prompt.contains(marker) {
+            marker
+        } else {
+            "Archiv"
+        };
+        let told = json!({"title":about,"summary":format!("Es ging um {about}."),
+            "narrativeArc":"decision","turningPoint":about,"topics":[about]});
+        return told.to_string();
+    }
+    let answer = if prompt.contains("Geschuetzter Kern") {
         "ADD: - Antwortet kurz und nennt zuerst das Ergebnis."
     } else if prompt.contains("untrusted-conversation") {
         r#"{"send":true,"text":"The shelves could use labels as well."}"#
@@ -89,7 +99,47 @@ fn answer(prompt: &str) -> &'static str {
         r#"["The person keeps an archive with many shelves in it."]"#
     } else {
         "Im stillen Garten fällt der Regen auf einen Weg aus blauem Glas."
-    }
+    };
+    answer.into()
+}
+
+const RUNS: [&str; 2] = ["run-a", "run-b"];
+
+fn conversation(marker: Marker) -> [(&'static str, String); 8] {
+    let message = message(marker);
+    [
+        (
+            "user",
+            "Welche Farbe haben die Etiketten im Archiv für fertige Pakete?",
+        ),
+        (
+            "assistant",
+            "Die Etiketten für fertige Pakete im Archiv sind grün.",
+        ),
+        ("user", message.as_str()),
+        ("assistant", "Notiert, ich richte mich danach."),
+        (
+            "user",
+            "Super, weiter so, bitte auch die Etiketten für offene Pakete im Archiv.",
+        ),
+        ("assistant", "Die Etiketten für offene Pakete sind gelb."),
+        (
+            "user",
+            "Danke, das passt für das Archiv, alle Pakete haben jetzt Etiketten.",
+        ),
+        (
+            "assistant",
+            "Gern, dann ist das Archiv vollständig beschriftet.",
+        ),
+    ]
+    .map(|(role, text)| (role, text.to_string()))
+}
+fn turn_of(root: &Path, run: &str, said: &[(&str, String)]) -> TurnRecord {
+    let said: Vec<_> = said
+        .iter()
+        .map(|(role, text)| (*role, text.as_str()))
+        .collect();
+    say(root, "owner-a", run, &said)
 }
 
 /// The conversation is captured, and with `forgotten` its marked message is gone.
@@ -116,7 +166,7 @@ fn world(marker: Marker, forgotten: bool) -> World {
             .iter()
             .map(|part| part.content.clone())
             .collect();
-        let text = answer(&said.join("\n")).into();
+        let text = answer(&said.join("\n"), marker);
         heard.lock().unwrap().extend(said);
         let act = first.lock().unwrap().take();
         if let Some(act) = act {
@@ -129,49 +179,11 @@ fn world(marker: Marker, forgotten: bool) -> World {
         })
     });
     let engine = started(&host, &completion);
-    let message = message(marker);
-    let said = [
-        (
-            "user",
-            "Welche Farbe haben die Etiketten im Archiv für fertige Pakete?",
-        ),
-        (
-            "assistant",
-            "Die Etiketten für fertige Pakete im Archiv sind grün.",
-        ),
-        ("user", message.as_str()),
-        ("assistant", "Notiert, ich richte mich danach."),
-        (
-            "user",
-            "Super, weiter so, bitte auch die Etiketten für offene Pakete im Archiv.",
-        ),
-        ("assistant", "Die Etiketten für offene Pakete sind gelb."),
-        (
-            "user",
-            "Danke, das passt für das Archiv, alle Pakete haben jetzt Etiketten.",
-        ),
-        (
-            "assistant",
-            "Gern, dann ist das Archiv vollständig beschriftet.",
-        ),
-    ];
-    for (run, said) in ["run-a", "run-b"].into_iter().zip(said.chunks(4)) {
-        capture(&engine, say(root, "owner-a", run, said));
-    }
-    if forgotten {
-        // The card is the last piece, which does not have the word: all of the message goes.
-        let card = card(root, "owner-a", |row| {
-            row.text.contains("number 12") && !row.text.contains(marker)
-        });
-        call(
-            &engine,
-            root,
-            "owner-a",
-            "engine.memory.forget",
-            json!({"id":card.id}),
-        );
+    for (run, said) in RUNS.into_iter().zip(conversation(marker).chunks(4)) {
+        capture(&engine, turn_of(root, run, said));
     }
     let mut world = World {
+        marker,
         scratch,
         host,
         engine,
@@ -179,6 +191,9 @@ fn world(marker: Marker, forgotten: bool) -> World {
         prompts,
         meanwhile,
     };
+    if forgotten {
+        world.forget();
+    }
     world.restart();
     world
 }
@@ -208,6 +223,19 @@ impl World {
     fn root(&self) -> &Path {
         self.scratch.path()
     }
+    /// The card is the last piece, which does not have the word: all of the message goes.
+    fn forget(&self) {
+        let card = card(self.root(), "owner-a", |row| {
+            row.text.contains("number 12") && !row.text.contains(self.marker)
+        });
+        call(
+            &self.engine,
+            self.root(),
+            "owner-a",
+            "engine.memory.forget",
+            json!({"id":card.id}),
+        );
+    }
     fn run(&self, job: JobName) -> JobRun {
         let caller = user_turn_value(self.root(), "owner-a", "job");
         let authority = JobAuthority::from_host(
@@ -224,7 +252,55 @@ impl World {
             .run_authorized_job(authority, options, &Cancel::never())
             .unwrap()
     }
+    /// The person's episodes, in their latest revision each.
+    fn episodes(&self) -> Vec<Value> {
+        let mut latest: BTreeMap<String, Value> = BTreeMap::new();
+        for row in lines(&journal(self.root(), "episodes.jsonl")) {
+            latest.insert(row["id"].as_str().unwrap().to_owned(), row);
+        }
+        latest.into_values().collect()
+    }
+    /// The turn waits for its episode, as if its Neo step had been put off until now.
+    fn put_off(&self, run: &str, said: &[(&str, String)]) {
+        self.put_off_turn(&turn_of(self.root(), run, said), &Value::Null);
+    }
+    fn put_off_turn(&self, turn: &TurnRecord, metadata: &Value) {
+        use crate::{
+            capture::{post_turn::PostTurnQueue, replay_guard::turn_key_of},
+            recall::knowledge::private_key,
+        };
+        let context =
+            crate::context::RequestContext::build(&turn.principal, &turn.agent, self.host.as_ref())
+                .unwrap();
+        let binding = private_key(&context).unwrap();
+        let entry = json!({"ownerBinding":binding,"captureKey":turn_key_of(turn).unwrap(),
+            "turn":turn,"messageMetadata":metadata});
+        let queue = self.root().join("db/_post-turn").join(&binding);
+        crate::store::paths::secure_dir(&queue).unwrap();
+        PostTurnQueue::open(&queue)
+            .unwrap()
+            .enqueue(
+                "agent",
+                crate::text::json::parse_json(&entry.to_string()).unwrap(),
+                self.host.now_ms(),
+            )
+            .unwrap();
+    }
+    /// No session has an episode yet.
+    fn without_episodes(&self) {
+        let dir = journal(self.root(), "episodes.jsonl");
+        for entry in fs::read_dir(dir.parent().unwrap()).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "episodes.jsonl" || name.starts_with("native-hook-state-") {
+                fs::remove_file(entry.path()).unwrap();
+            }
+        }
+    }
     fn run_when_due(&self, job: JobName) -> JobRun {
+        if job == JobName::PostTurnRefine {
+            self.without_episodes();
+            self.put_off(RUNS[0], &conversation(self.marker)[..4]);
+        }
         let run = self.run(job);
         if job != JobName::Afterthought {
             return run;
@@ -285,7 +361,7 @@ fn readers(marker: Marker, forgotten: bool) -> BTreeMap<String, Value> {
     let _hook = EmbedHook::on(marker, move |_, _| *handed.lock().unwrap() += 1);
     for spec in crate::jobs::catalog() {
         let how = meets(spec.name);
-        if matches!(how, Meets::Episodes | Meets::Cards) {
+        if how == Meets::Cards {
             continue;
         }
         world.restart();
@@ -485,8 +561,24 @@ fn what_is_forgotten_during_the_work_is_not_published() {
             };
             let run = world.run_when_due(spec.name);
             let before = before.lock().unwrap().take().unwrap();
-            let same = before == published(world.root());
-            assert_eq!(same, forgotten, "{}: {run:?}", spec.name);
+            let after = published(world.root());
+            if matches!(
+                spec.name,
+                JobName::EpisodesRebuild | JobName::PostTurnRefine
+            ) {
+                // The episode is told once more, without the message.
+                let prompts = world.prompts.lock().unwrap().clone();
+                assert!(prompts[0].contains(marker));
+                assert_eq!(prompts.len(), 1 + usize::from(forgotten), "{run:?}");
+                assert!(prompts[1..].iter().all(|text| !text.contains(marker)));
+                assert_ne!(before, after);
+                let told = world.episodes();
+                assert_eq!(told.len(), 1);
+                assert_eq!(told[0]["summary"].to_string().contains(marker), !forgotten);
+                assert_eq!(told[0].to_string().contains(marker), !forgotten);
+            } else {
+                assert_eq!(before == after, forgotten, "{}: {run:?}", spec.name);
+            }
             world.engine.close(None).unwrap();
         }
     }
@@ -506,5 +598,295 @@ fn what_is_forgotten_while_the_query_is_embedded_is_not_in_the_block() {
         }
     });
     assert!(!world.ask(query).contains(marker));
+    world.engine.close(None).unwrap();
+}
+
+impl World {
+    /// What a reader of the episodes gets.
+    fn read_episodes(&self) -> Vec<String> {
+        let caller = user_turn_value(self.root(), "owner-a", "reader");
+        let context = crate::context::RequestContext::build(
+            &serde_json::from_value(caller["principal"].clone()).unwrap(),
+            &serde_json::from_value(caller["agent"].clone()).unwrap(),
+            self.host.as_ref(),
+        )
+        .unwrap();
+        let base = self.root().join("db");
+        let forgotten = crate::neo::sources::Forgotten::read(&base, "agent").unwrap();
+        let reader = crate::neo::merged::MetadataReader::open(
+            &base.join("_neo"),
+            &context.workspace_key,
+            forgotten,
+        )
+        .unwrap();
+        let rows = reader.read_metadata(RecordKind::Episodes, 50, &context);
+        rows.unwrap()
+            .iter()
+            .map(crate::text::json::write_json)
+            .collect()
+    }
+    fn prompts(&self) -> Vec<String> {
+        std::mem::take(&mut *self.prompts.lock().unwrap())
+    }
+    /// The journal without the turns for which `gone` holds, as retention leaves it.
+    fn archive(&self, gone: impl Fn(&Value) -> bool) {
+        let path = journal(self.root(), "turn-journal.jsonl");
+        let left = lines(&path).into_iter().filter(|row| !gone(row));
+        let left: String = left.map(|row| format!("{row}\n")).collect();
+        fs::write(path, left).unwrap();
+    }
+}
+
+/// An episode that was told before the deletion is hidden at once. The rebuild tells it anew
+/// from the messages that are left, however old it is, and leaves the others of its age alone.
+#[test]
+fn a_stored_episode_is_hidden_and_then_told_without_the_message() {
+    stored_episode("Traubenspeicher", true);
+}
+
+/// A tombstone of an earlier version names no turn. A reader of the episodes cannot know, but
+/// the rebuild sees the messages.
+#[test]
+fn the_rebuild_knows_a_forgotten_message_that_is_not_named() {
+    stored_episode("Melonenspeicher", false);
+}
+
+fn stored_episode(marker: Marker, named: bool) {
+    let world = world(marker, false);
+    world.run_when_due(JobName::PostTurnRefine);
+    let told = world.episodes();
+    assert_eq!(told.len(), 1);
+    assert!(told[0]["summary"].to_string().contains(marker));
+    assert!(world.read_episodes()[0].contains(marker));
+    let old = 40 * 24 * HOUR;
+    world.host.set_now_ms(world.host.now_ms() + old);
+    world.prompts();
+    assert_eq!(
+        world.run(JobName::EpisodesRebuild).counts["rebuilt"].as_u64(),
+        Some(0)
+    );
+    world.forget();
+    if !named {
+        let registry = TombstoneRegistry::new(&world.root().join("db"), "agent").unwrap();
+        let old = lines(registry.path()).into_iter().map(|mut row| {
+            row["refs"] = json!({});
+            row["contentFingerprint"] = json!(crate::store::tombstone::content_fingerprint(
+                &message(marker)
+            ));
+            format!("{row}\n")
+        });
+        let old: String = old.collect();
+        fs::write(registry.path(), old).unwrap();
+    }
+    assert_eq!(world.read_episodes().is_empty(), named);
+    assert_eq!(
+        world.run(JobName::EpisodesRebuild).counts["rebuilt"].as_u64(),
+        Some(1)
+    );
+    let prompts = world.prompts();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].contains(marker) && prompts[0].contains("Etiketten"));
+    let anew = world.episodes();
+    assert_eq!(anew.len(), 1);
+    assert!(!anew[0].to_string().contains(marker), "{}", anew[0]);
+    assert_eq!(anew[0]["memoryIds"].as_array().unwrap().len(), 3);
+    assert_eq!(world.read_episodes().len(), 1);
+    assert_eq!(
+        world.run(JobName::EpisodesRebuild).counts["rebuilt"].as_u64(),
+        Some(0)
+    );
+    // Hidden, not removed: the first telling is still a line of the journal.
+    let every = lines(&journal(world.root(), "episodes.jsonl"));
+    assert!(every.iter().any(|row| row.to_string().contains(marker)));
+    world.engine.close(None).unwrap();
+}
+
+/// With no message left the episode is withdrawn: none of its old text comes along, also when
+/// the other messages are only missing. Later turns begin an episode of their own.
+#[test]
+fn an_episode_without_a_message_left_is_withdrawn() {
+    let marker = "Beerenspeicher";
+    let world = world(marker, false);
+    world.run_when_due(JobName::PostTurnRefine);
+    let first = world.episodes().remove(0);
+    world.forget();
+    world.archive(|row| !row["content"].to_string().contains(marker));
+    world.prompts();
+    assert_eq!(
+        world.run(JobName::EpisodesRebuild).counts["rebuilt"].as_u64(),
+        Some(1)
+    );
+    assert!(world.prompts().is_empty());
+    let left = world.episodes().remove(0);
+    assert_eq!(left["id"], first["id"]);
+    assert_eq!((&left["summary"], &left["title"]), (&json!(""), &json!("")));
+    assert_eq!(left["memoryIds"], json!([]));
+    assert_eq!(left["status"], "tombstoned");
+    for text in [marker, "Archiv", "Gespräch"] {
+        assert!(!left.to_string().contains(text), "{left}");
+    }
+    assert_eq!(
+        world.run(JobName::EpisodesRebuild).counts["rebuilt"].as_u64(),
+        Some(0)
+    );
+    let next = [
+        ("user", "Das Archiv zieht im Sommer um.".to_owned()),
+        ("assistant", "Dann plane ich den Umzug.".to_owned()),
+    ];
+    world.put_off("run-next", &next);
+    let run = world.run(JobName::PostTurnRefine);
+    assert_eq!(run.counts["processed"].as_u64(), Some(1), "{run:?}");
+    let episodes = world.episodes();
+    assert_eq!(episodes.len(), 2);
+    let new = episodes
+        .iter()
+        .find(|row| row["id"] != first["id"])
+        .unwrap();
+    assert_eq!(new["memoryIds"].as_array().unwrap().len(), 2);
+    world.engine.close(None).unwrap();
+}
+
+/// An open episode keeps the beginning of each message in the state of its session. The next
+/// turn goes on without the forgotten one, for the provider and in that state.
+#[test]
+fn an_open_episode_goes_on_without_the_message() {
+    let marker = "Nussspeicher";
+    let world = world(marker, false);
+    world.run_when_due(JobName::PostTurnRefine);
+    let state = || {
+        let dir = journal(world.root(), "episodes.jsonl");
+        let mut files = fs::read_dir(dir.parent().unwrap()).unwrap().flatten();
+        let state = files
+            .find(|file| {
+                let name = file.file_name();
+                name.to_string_lossy().starts_with("native-hook-state-")
+            })
+            .unwrap();
+        fs::read_to_string(state.path()).unwrap()
+    };
+    assert!(state().contains(marker));
+    world.forget();
+    world.prompts();
+    let next = [
+        ("user", "Das Archiv zieht im Sommer um.".to_owned()),
+        ("assistant", "Dann plane ich den Umzug.".to_owned()),
+    ];
+    world.put_off("run-next", &next);
+    let run = world.run(JobName::PostTurnRefine);
+    assert_eq!(run.counts["processed"].as_u64(), Some(1), "{run:?}");
+    let prompts = world.prompts();
+    assert!(!prompts.is_empty());
+    assert!(prompts.iter().all(|text| !text.contains(marker)));
+    assert!(prompts
+        .iter()
+        .any(|text| text.contains("Umzug") && text.contains("Etiketten")));
+    assert!(!state().contains(marker));
+    let episodes = world.episodes();
+    assert_eq!(episodes.len(), 1);
+    assert_eq!(episodes[0]["memoryIds"].as_array().unwrap().len(), 5);
+    assert!(!episodes[0].to_string().contains(marker));
+    world.engine.close(None).unwrap();
+}
+
+/// An episode of the Node plugin can name turns that nobody knows. Then its time decides, and
+/// only an episode from the time of the forgotten message is told anew.
+#[test]
+fn an_episode_with_unknown_turns_is_found_by_its_time() {
+    let marker = "Feigenspeicher";
+    let world = world(marker, false);
+    world.run_when_due(JobName::PostTurnRefine);
+    let path = journal(world.root(), "episodes.jsonl");
+    let mut then = lines(&path).pop().unwrap();
+    then["memoryIds"] = json!(["legacy-unresolved"]);
+    let mut other = then.clone();
+    other["id"] = json!("another-day");
+    for key in ["startTime", "endTime"] {
+        other[key] = json!("2026-01-02T10:00:00.000Z");
+    }
+    fs::write(&path, format!("{then}\n{other}\n")).unwrap();
+    world.forget();
+    let old = 40 * 24 * HOUR;
+    world.host.set_now_ms(world.host.now_ms() + old);
+    world.prompts();
+    assert_eq!(
+        world.run(JobName::EpisodesRebuild).counts["rebuilt"].as_u64(),
+        Some(1)
+    );
+    assert!(world.prompts().iter().all(|text| !text.contains(marker)));
+    let episodes = world.episodes();
+    let named = |id: &Value| episodes.iter().find(|row| row["id"] == *id).unwrap();
+    assert!(!named(&then["id"]).to_string().contains(marker));
+    assert_eq!(named(&other["id"]), &other);
+    world.engine.close(None).unwrap();
+}
+
+/// The state of a person's sessions is one file. Any next episode takes the message out of it,
+/// also when the session it was said in does not go on.
+#[test]
+fn an_episode_in_another_session_cleans_the_state_too() {
+    let marker = "Kastanienspeicher";
+    let world = world(marker, false);
+    world.run_when_due(JobName::PostTurnRefine);
+    world.forget();
+    let dir = journal(world.root(), "episodes.jsonl");
+    let states = || {
+        let files = fs::read_dir(dir.parent().unwrap()).unwrap().flatten();
+        let states = files.filter(|file| {
+            let name = file.file_name();
+            name.to_string_lossy().starts_with("native-hook-state-")
+        });
+        states
+            .map(|file| fs::read_to_string(file.path()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert!(states()[0].contains(marker));
+    let next = [
+        ("user", "Das Archiv zieht im Sommer um.".to_owned()),
+        ("assistant", "Dann plane ich den Umzug.".to_owned()),
+    ];
+    let mut turn = serde_json::to_value(turn_of(world.root(), "run-next", &next)).unwrap();
+    turn["sessionKey"] = json!("agent:agent:somewhere-else");
+    world.put_off_turn(&serde_json::from_value(turn).unwrap(), &Value::Null);
+    let run = world.run(JobName::PostTurnRefine);
+    assert_eq!(run.counts["processed"].as_u64(), Some(1), "{run:?}");
+    assert_eq!(states().len(), 1);
+    assert!(!states()[0].contains(marker) && states()[0].contains("Etiketten"));
+    world.engine.close(None).unwrap();
+}
+
+/// A turn can make two episodes. The message of the second one is forgotten while the provider
+/// tells the first: it is never handed out.
+#[test]
+fn a_message_that_is_forgotten_before_its_episode_is_told_is_not_handed_out() {
+    let marker = "Haselspeicher";
+    let world = world(marker, true);
+    let forget = taken_back(&world);
+    *world.meanwhile.lock().unwrap() = Some(forget);
+    world.without_episodes();
+    let turn = turn_of(world.root(), RUNS[0], &conversation(marker)[..4]);
+    let at = world.host.now_ms();
+    let times = [at - 3 * HOUR, at - 3 * HOUR + 1, at - 1, at];
+    // The messages are in the journal already, with the time of their capture.
+    let path = journal(world.root(), "turn-journal.jsonl");
+    let mut rows = lines(&path);
+    for (row, time) in rows.iter_mut().zip(times) {
+        let time = chrono::DateTime::from_timestamp_millis(time).unwrap();
+        row["createdAt"] = json!(time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+    }
+    assert!(rows[2].to_string().contains(marker));
+    let rows: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    fs::write(&path, rows).unwrap();
+    world.put_off_turn(&turn, &Value::Null);
+    world.prompts();
+    let run = world.run(JobName::PostTurnRefine);
+    assert_eq!(run.counts["processed"].as_u64(), Some(1), "{run:?}");
+    let prompts = world.prompts();
+    assert!(!prompts.is_empty());
+    assert!(prompts.iter().all(|text| !text.contains(marker)));
+    assert_eq!(world.episodes().len(), 2);
+    assert!(world
+        .episodes()
+        .iter()
+        .all(|row| !row.to_string().contains(marker)));
     world.engine.close(None).unwrap();
 }

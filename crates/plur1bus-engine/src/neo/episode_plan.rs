@@ -3,8 +3,10 @@ use super::{
     capture_plan,
     derived_fields::{object, set, text, validate_object},
     episode_state, journal_io,
+    merged::RecordKind,
     merged_order::field,
     postprocessing,
+    sources::Forgotten,
     turn_batch::{self, BatchOptions},
     turns::TurnBuilder,
     watermark,
@@ -114,12 +116,56 @@ pub(super) struct Build<'a> {
     pub names: &'a dyn Fn() -> Result<super::participant_names::ParticipantNames, EngineError>,
     pub narrative: Option<&'a dyn crate::contract::LlmPort>,
     pub check: &'a dyn Fn() -> Result<(), EngineError>,
+    /// The deletions on record, as they are when it is called.
+    pub forgotten: &'a dyn Fn() -> Result<Forgotten, EngineError>,
 }
+/// Whether the turn that an episode names holds a forgotten message.
+pub(super) fn is_forgotten(forgotten: &Forgotten, turn: Option<&Json>) -> bool {
+    turn.is_some_and(|turn| forgotten.hides(RecordKind::Turns, turn))
+}
+/// How often an episode is told anew because a message in it was forgotten meanwhile.
+pub(super) const ATTEMPTS: usize = 3;
+
+/// The next episodes of a session, without forgotten messages. A message that is forgotten
+/// while the provider works makes the result void: the episode is told again without it.
 pub(super) fn build(
     input: &Build<'_>,
     state: &Json,
     cancel: &Cancel,
 ) -> Result<Option<Json>, EngineError> {
+    for _ in 0..ATTEMPTS {
+        if let Attempt::Done(plan) = attempt(input, state, cancel)? {
+            return Ok(plan);
+        }
+    }
+    Err(StoreError::Busy.into())
+}
+enum Attempt {
+    Done(Option<Json>),
+    /// A message of the episodes was forgotten meanwhile.
+    Void,
+}
+/// The state keeps the beginning of every message in an open episode. No forgotten one stays
+/// in what is written next, whichever session it is from.
+fn drop_forgotten(
+    open: &mut Json,
+    rows: &HashMap<JsString, Json>,
+    forgotten: &Forgotten,
+) -> Result<(), StoreError> {
+    let Some(Json::Array(turns)) = field(open, "turns") else {
+        return Ok(());
+    };
+    let kept: Vec<_> = turns
+        .iter()
+        .filter(|turn| !journal_io::id(turn).is_ok_and(|id| is_forgotten(forgotten, rows.get(&id))))
+        .cloned()
+        .collect();
+    if kept.len() < turns.len() {
+        set(open, "turns", Json::Array(kept))?;
+    }
+    Ok(())
+}
+fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, EngineError> {
     let Build {
         turn,
         ctx,
@@ -132,8 +178,10 @@ pub(super) fn build(
     } = *input;
     let watermark = watermark::read_session(state, session);
     if watermark.known && watermark.count == turn.messages.len() as f64 {
-        return Ok(None);
+        return Ok(Attempt::Done(None));
     }
+    let forgotten = (input.forgotten)()?;
+    let rows = sources(dir, cancel)?;
     let previous = entry(state, &watermark.key)?;
     let known = field(&previous, "episodedTurnIds")
         .map(|_| strings(array(&previous, "episodedTurnIds")?))
@@ -143,7 +191,9 @@ pub(super) fn build(
         .filter(|v| !matches!(v, Json::Null))
         .cloned();
     let existing = journal_io::rows(dir, "episodes.jsonl", cancel)?;
+    let mut withdrawn = false;
     if let Some(state) = open.as_mut() {
+        drop_forgotten(state, &rows, &forgotten)?;
         let id = journal_io::id(state)?;
         if let Some(latest) = existing
             .iter()
@@ -159,11 +209,12 @@ pub(super) fn build(
                 if revision > super::episode_io::revision(state)? {
                     set(state, "revision", Json::Number(revision.to_string()))?;
                 }
+                withdrawn = field(latest, "deleted") == Some(&Json::Bool(true));
             }
         }
     }
-    let open = open.as_ref();
-    let rows = sources(dir, cancel)?;
+    // Nothing goes on from an episode that has no message left.
+    let open = open.as_ref().filter(|_| !withdrawn);
     let workspace = JsString::from(ctx.workspace_key.as_str());
     let agent = JsString::from(ctx.agent_id.as_str());
     let raw_session = JsString::from(turn.session_key.as_deref().unwrap_or(""));
@@ -196,6 +247,9 @@ pub(super) fn build(
     for selected in selected {
         let id = journal_io::id(&selected)?;
         let row = source(&rows, &id, ctx)?;
+        if is_forgotten(&forgotten, Some(row)) {
+            continue;
+        }
         required.push(id);
         actual.push(row.clone());
     }
@@ -240,7 +294,9 @@ pub(super) fn build(
         .iter()
         .map(|i| episodes[*i].clone())
         .collect();
-    narrative::enrich(input, &mut episodes, open, &rows, &names, cancel)?;
+    if !narrative::enrich(input, &mut episodes, open, &rows, &names, cancel)? {
+        return Ok(Attempt::Void);
+    }
     for episode in &mut episodes {
         capture_plan::stamp(episode, ctx)?;
     }
@@ -302,10 +358,23 @@ pub(super) fn build(
         _ => vec![],
     };
     entries.retain(|(k, _)| k != &watermark.key && retained.iter().any(|(key, _)| key == k));
+    for (_, entry) in &mut entries {
+        if let Some(mut open @ Json::Object(_)) = field(entry, "openEpisode").cloned() {
+            drop_forgotten(&mut open, &rows, &forgotten)?;
+            set(entry, "openEpisode", open)?;
+        }
+    }
     entries.push((watermark.key, next_entry));
     set(&mut next, "episodeSessions", Json::Object(entries))?;
     required.sort_by(|a, b| a.as_utf16_units().cmp(b.as_utf16_units()));
     required.dedup();
+    let now_forgotten = (input.forgotten)()?;
+    if required
+        .iter()
+        .any(|id| is_forgotten(&now_forgotten, rows.get(id)))
+    {
+        return Ok(Attempt::Void);
+    }
     let sources = required
         .into_iter()
         .map(|id| {
@@ -315,14 +384,14 @@ pub(super) fn build(
             ]))
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok(Some(object(vec![
+    Ok(Attempt::Done(Some(object(vec![
         ("session", Json::String(session.clone())),
         ("previous", state.clone()),
         ("next", next),
         ("sources", Json::Array(sources)),
         ("predecessors", Json::Array(predecessors)),
         ("episodes", Json::Array(episodes)),
-    ])))
+    ]))))
 }
 
 /// Sessions still acknowledge completed capture when optional Neo episodes are disabled or background-only.

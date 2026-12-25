@@ -102,18 +102,21 @@ Die Gedächtnis-Befehle außer `add` und `recall` sind in der Befehlsreferenz al
 
 `memory forget` löscht keinen Text. Die Karte wird nicht mehr verwendet. Derselbe Wortlaut wird nicht erneut gespeichert. Anders formuliert kann der Inhalt wieder gespeichert werden.
 
+Stammt die Karte aus einer Nachricht, verwenden neue Träume, Episoden und Hintergrundaufgaben diese Nachricht nicht mehr, auch wenn die Karte nur ein Stück davon war. Eine Episode ist die Zusammenfassung eines Gesprächs. Kam die Nachricht in einer vor, bleibt diese Episode verborgen, bis sie ohne die Nachricht neu gebaut wird. Bei Karten, die du mit einer älteren Version vergessen hast, gilt das alles nur, wenn die Karte die ganze Nachricht enthielt.
+
 Das bleibt:
 
 - der Text der Karte, in der Datenbank und in einem Archiv auf deinem Rechner,
 - dein Chatverlauf und das Protokoll, das das Gedächtnis von deinen Gesprächen führt,
 - Backups, auch mit diesem Text,
-- geteilte Kopien der Karte.
+- geteilte Kopien der Karte,
+- was vorher daraus entstanden ist: Träume, das Tagebuch des Agenten, gelernte Zeilen zu seinem Ton und Notizen zu wiederkehrenden Themen.
 
 Der Inhalt kann deshalb wieder auftauchen:
 
-- Eine lange Nachricht wird oft als Ganzes und zusätzlich in Stücken gespeichert. Vergisst du ein Stück, bleibt die ganze Nachricht erhalten.
-- Die Nachricht, aus der eine Karte stammt, bleibt im Protokoll deiner Gespräche. Träume und Hintergrundaufgaben können sie weiter verwenden.
-- Träume können denselben Inhalt in anderen Worten enthalten.
+- Aus einer langen Nachricht werden oft mehrere Karten: eine mit dem Ganzen und weitere mit Stücken. Vergisst du eine, bleiben die anderen.
+- Derselbe Inhalt kann in einer anderen Nachricht stehen, zum Beispiel in der Antwort des Agenten. Die wird weiter verwendet.
+- Ältere Träume können ihn in anderen Worten enthalten.
 - Er kann in der Wissensdatei deines Arbeitsbereichs stehen.
 - Er kann aus dem laufenden Gespräch kommen.
 

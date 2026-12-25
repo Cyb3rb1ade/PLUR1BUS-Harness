@@ -63,7 +63,7 @@ Ablehnungen nutzen die geschlossenen Fehlercodes; der `reason` nennt die angewan
 
 ## Vergessen
 
-Vergessen ist kein Löschen. Die Karte wird nicht mehr verwendet, und derselbe Wortlaut wird nicht erneut gespeichert. Der Text bleibt in der Datenbank, in einem Archiv, im Chatverlauf und in Backups. Der Inhalt kann auch wieder auftauchen, zum Beispiel aus Träumen oder aus der Wissensdatei. Mehr dazu: [erinnerungen.md](erinnerungen.md#was-vergessen-tut).
+Vergessen ist kein Löschen. Die Karte wird nicht mehr verwendet, und derselbe Wortlaut wird nicht erneut gespeichert. Der Text bleibt in der Datenbank, in einem Archiv, im Chatverlauf und in Backups. Der Inhalt kann auch wieder auftauchen, zum Beispiel aus älteren Träumen oder aus der Wissensdatei. Mehr dazu: [erinnerungen.md](erinnerungen.md#was-vergessen-tut).
 
 ## Weiter
 
