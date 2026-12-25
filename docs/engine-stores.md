@@ -3884,7 +3884,7 @@ What was promoted into the workspace before stays there and stays open to the fi
 | `promotedInWorkspace` | `KNOWLEDGE.md` files found, copies of cards in them, and those recall would not show in every chat (`notInEveryChat`) |
 | `proposalsWithoutChat`, `remindersWithoutPerson` | as the commands of that name count them |
 
-It takes all tables below the store base, also those of namespaces and generations the configuration does not read. Of the cards from `everyDirectChat` at most five come up in one answer. The workspace of a card is the directory it names; one that is not on this machine is left out.
+A card is judged as its own person would be answered. It takes all tables below the store base, also those of namespaces and generations the configuration does not read. Of the cards from `everyDirectChat` at most five come up in one answer. The workspace of a card is the directory it names; one that is not on this machine is left out.
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 

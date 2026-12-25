@@ -1,8 +1,8 @@
 //! RS2-7g: `origin-forecast` says before the switch what `active` shows after it, in every chat.
-use super::handover::{asks, call, core, files_under, id_of, share};
+use super::handover::{asks, call, core, files_under, id_of, share, user_pool};
 use super::*;
 use crate::{
-    context::RequestContext,
+    context::{harness_user_principal, RequestContext},
     recall::origin::{
         forecast,
         forecast::{predict, Prediction},
@@ -28,12 +28,12 @@ fn engine_in(root: &Path, mode: &str) -> (Arc<FakeHost>, ProcessEngine) {
 fn say(root: &Path, engine: &ProcessEngine, chat: Chat, person: &str, text: &str) -> String {
     let said = json!([{"role":"user","content":text}]);
     let mut turn = chat.turn(root, &format!("run-{text}"), &said);
-    turn["principal"]["user"] = json!(crate::context::harness_user_principal(person));
+    turn["principal"]["user"] = json!(harness_user_principal(person));
     capture(engine, serde_json::from_value(turn).unwrap());
     id_of(root, text)
 }
 fn of_person(mut request: Value, person: &str) -> Value {
-    request["p"]["user"] = json!(crate::context::harness_user_principal(person));
+    request["p"]["user"] = json!(harness_user_principal(person));
     request
 }
 fn sql(table: &Path, id: &str, columns: &[(&str, &str)]) {
@@ -125,6 +125,15 @@ fn fill(root: &Path, has: impl Fn(&str) -> bool) -> Vec<(String, Option<&'static
             let copy = share(root, &engine, chat, &known(text), target);
             copies.push((copy, (target == "user").then_some(owner)));
         }
+        // A person judged the copy strictly, and that holds for its original as well.
+        let ladder = known("Banal ladder note of a group.");
+        let copy = share(root, &engine, GROUP, &ladder, "user");
+        let judged = [
+            ("sensitivity", "'confidential'"),
+            ("sensitivitySource", "'manual'"),
+        ];
+        sql(&user_pool(root), &copy, &judged);
+        copies.push((copy, Some(owner)));
     }
     copies
 }
@@ -187,13 +196,21 @@ fn a_forecast_is_what_active_shows_in_every_chat() {
         };
         let cards = ids(&predicted.cards);
         assert_eq!(cards.len(), 11 + usize::from(!columns.is_empty()));
+        let owners = rows(root, "agent").into_iter();
+        let owners = owners.map(|row| (row.id, row.owner_user_id));
+        let owners = owners.collect::<BTreeMap<_, _>>();
         let mut seen_anywhere = 0;
         for chat in ASKING {
             let there = asked(&host, root, chat);
             for person in PERSONS {
-                let names = cards.iter().map(String::as_str).collect();
+                // Judged as its own person would be answered: only that person reaches the copies in the
+                // table shared with them, and their verdicts.
+                let theirs = |id: &str| owners[id] == harness_user_principal(person);
+                let names = cards.iter().map(String::as_str).filter(|id| theirs(id));
+                let names = names.collect();
                 let found = without_read_lock(|| visible(root, &engine, chat, person, &names));
-                let expected = predicted.cards.iter().filter(|card| card.seen_in(&there));
+                let expected = predicted.cards.iter();
+                let expected = expected.filter(|card| theirs(&card.id) && card.seen_in(&there));
                 let expected = expected
                     .map(|card| card.id.clone())
                     .collect::<BTreeSet<_>>();
@@ -212,7 +229,7 @@ fn a_forecast_is_what_active_shows_in_every_chat() {
                 assert_eq!(shown, seen.seen_in(&there), "{chat:?} {copy}");
             }
         }
-        assert!(seen_anywhere > 10, "{seen_anywhere}");
+        assert!(seen_anywhere >= 8, "{seen_anywhere}");
         assert_eq!(predicted.copies.len(), copies.len());
     }
 }
@@ -246,14 +263,14 @@ fn the_forecast_of_the_command_is_numbers_only() {
             "total": 11,
             "madeIn": {"directChat": 5, "group": 2, "channel": 1, "unknownChat": 2,
                 "beforeOriginColumns": 1},
-            "readIn": {"everyChat": 1, "everyDirectChat": 2, "ownChatOnly": 6, "noChat": 2},
+            "readIn": {"everyChat": 1, "everyDirectChat": 1, "ownChatOnly": 7, "noChat": 2},
         },
         "cardsWithoutPerson": 1,
         "sharedCopies": {
-            "total": 3,
-            "madeIn": {"directChat": 1, "group": 1, "channel": 0, "unknownChat": 1,
+            "total": 4,
+            "madeIn": {"directChat": 1, "group": 2, "channel": 0, "unknownChat": 1,
                 "beforeOriginColumns": 0},
-            "readIn": {"everyChat": 0, "everyDirectChat": 0, "ownChatOnly": 2, "noChat": 1},
+            "readIn": {"everyChat": 0, "everyDirectChat": 0, "ownChatOnly": 3, "noChat": 1},
         },
         "chats": 5,
         "promotedInWorkspace": {"files": 1, "copies": 3, "notInEveryChat": 2},
@@ -261,7 +278,7 @@ fn the_forecast_of_the_command_is_numbers_only() {
         "remindersWithoutPerson": 0,
     });
     assert_eq!(numbers, expected, "{numbers:#}");
-    assert_eq!(copies.len(), 3);
+    assert_eq!(copies.len(), 4);
 }
 
 /// Where no table says where its cards come from, nothing is held back, and an empty base has no cards.
@@ -289,6 +306,42 @@ fn a_store_without_origin_columns_loses_nothing() {
     }
     let Prediction { cards, copies, .. } = predict(root, NOW).unwrap();
     assert!(cards.is_empty() && copies.is_empty());
+}
+
+/// A card that lies in two namespaces is one card, and a deletion on record holds for both rows.
+#[test]
+fn a_card_in_two_namespaces_counts_once() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let (_, engine) = engine_in(root, "shadow");
+    let kept = say(
+        root,
+        &engine,
+        DIRECT,
+        PERSONS[0],
+        "The orchard gate is painted in dark green.",
+    );
+    let gone = say(
+        root,
+        &engine,
+        DIRECT,
+        PERSONS[0],
+        "The cellar key hangs behind the door.",
+    );
+    let (table, legacy) = (root.join("db/current/agent"), root.join("db/legacy/agent"));
+    for (path, bytes) in everything(&table) {
+        let copy = legacy.join(path.strip_prefix(&table).unwrap());
+        crate::store::paths::secure_dir(copy.parent().unwrap()).unwrap();
+        fs::write(copy, bytes).unwrap();
+    }
+    let counted = || {
+        let cards = predict(&root.join("db"), NOW).unwrap().cards;
+        cards.into_iter().map(|card| card.id).collect::<Vec<_>>()
+    };
+    assert_eq!(counted().len(), 2);
+    let request = asks(root, DIRECT, &json!({"id":gone}));
+    call(&engine, "engine.memory.forget", &request).unwrap();
+    assert_eq!(counted(), [kept]);
 }
 
 fn everything(root: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
