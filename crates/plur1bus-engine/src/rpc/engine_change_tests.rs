@@ -278,6 +278,70 @@ fn a_proposal_is_known_only_where_it_was_made() {
     }
 }
 
+/// The purpose of a proposal: one agent suggests a change to a card another one shared, and that one
+/// decides. In a group both are in one chat, whatever bot they use and whoever talks to them.
+#[test]
+fn two_agents_in_one_group_settle_a_proposal() {
+    for mode in ["shadow", "active"] {
+        for (target, person) in [("user", "local-owner"), ("workspace", "somebody-else")] {
+            for how in ["accept", "reject"] {
+                let (scratch, engine) = setup(&json!({"mode":mode}));
+                let root = scratch.path();
+                let case = format!("{mode} {target} {how}");
+                let card = say(root, &engine, GROUP, SAID);
+                let copy = share(root, &engine, GROUP, &card, target);
+                let theirs = Chat {
+                    account: "OtherBot",
+                    ..GROUP
+                };
+                let more = json!({"sharedId":copy,"newText":NEW});
+                let mut request = other(root, theirs, &more);
+                request["p"]["user"] = json!(crate::context::harness_user_principal(person));
+                let made = call(&engine, "engine.memory.propose", &request).unwrap();
+                let id = made["proposalId"].as_str().unwrap();
+                let found = listed(&engine, root, GROUP);
+                assert_eq!(found.len(), 1, "{case}");
+                assert_eq!(found[0]["proposerAgentId"], "other", "{case}");
+                assert_eq!(found[0]["newText"], NEW, "{case}");
+                let done = resolve(&engine, root, GROUP, how, id);
+                assert!(done.is_ok(), "{case}: {done:?}");
+            }
+        }
+    }
+}
+
+/// As it is until the owner decides whether the direct chats of one person are one (`one_chat`): in
+/// `active` an agent cannot suggest anything from its own direct chat with the person, and what was
+/// suggested in one chat cannot be decided in another.
+#[test]
+fn direct_chats_of_one_person_settle_no_proposal_yet() {
+    for mode in ["shadow", "active"] {
+        let open = mode == "shadow";
+        // The same person with the other agent: another bot, so another direct chat.
+        let theirs = Chat {
+            account: "OtherBot",
+            ..DIRECT
+        };
+        for place in [theirs, TERMINAL] {
+            let (scratch, engine) = setup(&json!({"mode":mode}));
+            let root = scratch.path();
+            let card = say(root, &engine, DIRECT, SAID);
+            let copy = share(root, &engine, DIRECT, &card, "user");
+            let made = propose(&engine, root, place, &copy);
+            assert_eq!(made.is_ok(), open, "{mode} {place:?}: {made:?}");
+            if !open {
+                let missing = propose(&engine, root, place, MISSING);
+                assert_eq!(made, missing, "{place:?}");
+            }
+        }
+        for how in ["accept", "reject"] {
+            let (scratch, engine, _, id) = proposed(mode);
+            let done = resolve(&engine, scratch.path(), TERMINAL, how, &id);
+            assert_eq!(done.is_ok(), open, "{mode} {how}: {done:?}");
+        }
+    }
+}
+
 /// The new text of a proposal comes from the chat it was made in, also where the card itself may be read
 /// in both.
 #[test]
@@ -365,10 +429,10 @@ fn a_promoted_card_is_read_where_the_card_is() {
     }
 }
 
-/// The Core exports an agent from the list and refuses one that is truncated. An export that cannot hold
-/// every card is not taken for a whole one.
+/// The Core exports an agent from the list and refuses one that is truncated, and a list read by
+/// break-glass says that it is. Neither is taken for a whole one when cards are held back.
 #[test]
-fn an_export_that_misses_cards_says_so() {
+fn a_list_for_an_operator_that_misses_cards_says_so() {
     for mode in ["shadow", "active"] {
         let (scratch, engine) = setup(&json!({"mode":mode}));
         let root = scratch.path();
@@ -382,12 +446,17 @@ fn an_export_that_misses_cards_says_so() {
         };
         assert_eq!(list("admin-export"), (0, false, vec![]), "{mode}: no card");
         say(root, &engine, DIRECT, SAID);
-        let expected = if mode == "shadow" {
-            (1, false, vec![])
-        } else {
-            (0, true, vec![("memory", "export-incomplete")])
-        };
-        assert_eq!(list("admin-export"), expected, "{mode}");
+        for (account, reason) in [
+            ("admin-export", "export-incomplete"),
+            ("breakglass", "break-glass-incomplete"),
+        ] {
+            let expected = if mode == "shadow" {
+                (1, false, vec![])
+            } else {
+                (0, true, vec![("memory", reason)])
+            };
+            assert_eq!(list(account), expected, "{mode} {account}");
+        }
         let terminal = usize::from(mode == "shadow");
         assert_eq!(list("machine"), (terminal, false, vec![]), "{mode}");
     }

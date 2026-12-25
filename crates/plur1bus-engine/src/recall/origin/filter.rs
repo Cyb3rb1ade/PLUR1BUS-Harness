@@ -391,7 +391,7 @@ impl OriginFilter {
         self.known().values().any(|verdict| !verdict.keeps())
     }
 
-    /// Whether a text was certainly said in the asking chat.
+    /// Whether a text was certainly said in the asking chat, by the rule the cards follow.
     pub(crate) fn same_chat(&self, row: &RowOrigin) -> bool {
         relation(row, &self.request, None) == Relation::SameChat
     }

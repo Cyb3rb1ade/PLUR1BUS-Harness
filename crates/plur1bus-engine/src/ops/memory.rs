@@ -222,13 +222,13 @@ impl MemoryReader {
             }
         });
         let candidates = filter.settle(candidates);
-        // The Core refuses an export of a truncated list. Cards that are held back from an export must
-        // not be missing from it without a word (RS2-7f).
-        let incomplete = is_export(ctx) && filter.withholds();
-        if incomplete {
-            crate::rpc::diagnostics::degraded("memory", "export-incomplete");
+        // Cards that are held back must not be missing from the list of an operator without a word
+        // (RS2-7f). The Core refuses to export a truncated list and hands on that one is.
+        let incomplete = operator_list(ctx).filter(|_| filter.withholds());
+        if let Some(reason) = incomplete {
+            crate::rpc::diagnostics::degraded("memory", reason);
         }
-        let truncated = candidates.len() > limit || incomplete;
+        let truncated = candidates.len() > limit || incomplete.is_some();
         let provenance = Provenance::load(&self.base, ctx.agent_id.as_str());
         let items = candidates
             .into_iter()
@@ -465,10 +465,16 @@ impl MemoryReader {
         Ok(true)
     }
 }
-/// The list the Core exports an agent from. This is a name any local client could use, so it grants
-/// nothing: the answer is the same and only says that it is not all.
-fn is_export(ctx: &RequestContext) -> bool {
-    ctx.channel() == "cli" && ctx.account_id() == "admin-export"
+/// What to report when cards are held back from a list the Core asks for as an operator and not as a
+/// chat: the export of an agent and the reading of another person's cards by break-glass. These are names
+/// a client could use as well, so they grant nothing: the answer is the same and only says that it is not
+/// all.
+fn operator_list(ctx: &RequestContext) -> Option<&'static str> {
+    match (ctx.channel(), ctx.account_id()) {
+        ("cli", "admin-export") => Some("export-incomplete"),
+        ("cli", "breakglass") => Some("break-glass-incomplete"),
+        _ => None,
+    }
 }
 /// The private and shared tables, in which one card may lie more than once.
 fn tables(sources: &[ReadSource]) -> Vec<Arc<Store>> {

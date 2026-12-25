@@ -974,6 +974,7 @@ mod tests {
                     "other",
                 ],
             ),
+            ("memory", &["export-incomplete", "break-glass-incomplete"]),
             ("engine", &["panic"]),
             ("dependency", &["panic"]),
         ] {
