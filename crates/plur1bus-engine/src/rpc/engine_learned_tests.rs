@@ -83,7 +83,7 @@ impl Fixture {
         capture(&self.engine, serde_json::from_value(turn).unwrap());
         // The drain after the answer changes the turns, and a job that meets it fails and is run again.
         let person = harness_user_principal("local-owner");
-        let end = Instant::now() + std::time::Duration::from_secs(60);
+        let end = Instant::now() + Duration::from_secs(60);
         let waited = drain_lane::wait(&self.root().join("db"), "agent", &person, end);
         assert!(!matches!(waited, drain_lane::Waited::Expired(_)));
     }
