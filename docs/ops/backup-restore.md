@@ -130,6 +130,10 @@ diese Daten gehen sie bei einem Umzug verloren, denn niemand kann sie neu bezieh
 * **Links und Sonderdateien** kommen nicht mit. Keine Datei ist nach dem Einspielen ausführbar.
 * **Platz:** Die Daten werden erst ins Home kopiert. Reicht der Platz dafür nicht, bricht `create` mit `insufficient-disk`
   ab, bevor es etwas schreibt.
+* **Namen eines anderen Systems:** Kann dieser Rechner einen Dateinamen nicht haben, etwa `a?b` unter Windows, oder nicht
+  neben einem anderen, der sich nur in Groß- und Kleinschreibung unterscheidet, bleibt die Datei im Archiv. `restore` nennt
+  die Anzahl und die Erweiterungen, auch beim Probelauf. Das gilt nur für `data/ext`; überall sonst bricht `restore` ab,
+  bevor es etwas ändert.
 * **Einspielen:** Der vorhandene Ordner wandert als Ganzes nach `pre-restore-<id>/data/ext`, auch die Daten von
   Erweiterungen, die das Archiv nicht kennt. Von dort kannst du sie zurückkopieren. Ein Archiv ohne diese Daten lässt den
   Ordner, wie er ist.

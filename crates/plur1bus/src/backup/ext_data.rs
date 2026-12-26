@@ -448,6 +448,108 @@ pub fn said(manifest: &Manifest) -> &'static str {
     }
 }
 
+/// What a file system does with names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Names {
+    /// Only those that Windows allows.
+    pub windows: bool,
+    /// `A` and `a` are the same.
+    pub fold: bool,
+}
+
+impl Names {
+    /// Those of the volume of `home`.
+    pub fn at(home: &Path) -> Self {
+        let usual = cfg!(any(windows, target_os = "macos"));
+        Names {
+            windows: cfg!(windows),
+            fold: folds(home).unwrap_or(usual),
+        }
+    }
+}
+
+/// Whether `dir` is there under its name in the other case as well. `None` if that says nothing.
+fn folds(dir: &Path) -> Option<bool> {
+    let name = dir.file_name()?.to_str()?;
+    let other: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() {
+                c.to_ascii_uppercase()
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    let here = fs::metadata(dir).ok().filter(|_| other != name)?;
+    let there = fs::metadata(dir.with_file_name(other)).ok();
+    #[cfg(unix)]
+    let there = there.filter(|there| {
+        use std::os::unix::fs::MetadataExt;
+        (there.dev(), there.ino()) == (here.dev(), here.ino())
+    });
+    #[cfg(not(unix))]
+    let _ = here;
+    Some(there.is_some())
+}
+
+/// Whether Windows can have a file or a folder of this name.
+fn windows_allows(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let stem = stem.to_uppercase();
+    let numbered = ["COM", "LPT"].iter().any(|device| {
+        let mut rest = stem.strip_prefix(device).unwrap_or_default().chars();
+        let number = rest.next();
+        number.is_some_and(|c| "123456789\u{b9}\u{b2}\u{b3}".contains(c)) && rest.next().is_none()
+    });
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str());
+    let forbidden = |c: char| c < ' ' || "<>:\"/\\|?*".contains(c);
+    !name.contains(forbidden) && !name.ends_with(['.', ' ']) && !numbered && !device
+}
+
+/// The files and folders of extensions among `paths` that this file system cannot have beside the others. Of two that
+/// differ only in case the first one stays, whatever the order of `paths`. One such name must not hold up a restore.
+pub fn impossible<'a>(paths: impl Iterator<Item = &'a str>, names: Names) -> BTreeSet<String> {
+    let below = |path: &&str| Path::new(path).starts_with(EXT_DATA) && *path != EXT_DATA;
+    let paths: BTreeSet<_> = paths.filter(below).collect();
+    let mut spelled = std::collections::BTreeMap::new();
+    let mut out = BTreeSet::new();
+    for path in paths {
+        let own = &path[EXT_DATA.len() + 1..];
+        let mut fits = !names.windows || own.split('/').all(windows_allows);
+        if fits && names.fold {
+            // Folders count as well: what lies in `a` cannot lie beside what lies in `A`.
+            let ends = own.match_indices('/').map(|(at, _)| at).chain([own.len()]);
+            let parts: Vec<_> = ends.map(|end| &own[..end]).collect();
+            fits = parts.iter().all(|part| {
+                let known = spelled.get(&part.to_lowercase());
+                known.is_none_or(|known| known == part)
+            });
+            if fits {
+                spelled.extend(parts.iter().map(|part| (part.to_lowercase(), *part)));
+            }
+        }
+        if !fits {
+            out.insert(path.to_owned());
+        }
+    }
+    out
+}
+
+/// What a restore says about the files it left out.
+pub fn left_behind(files: &BTreeSet<String>) -> Option<String> {
+    let names: BTreeSet<_> = files.iter().map(|path| extension(path)).collect();
+    let names: Vec<_> = names.into_iter().map(super::approved::shown).collect();
+    let what = if files.len() == 1 { "file" } else { "files" };
+    (!files.is_empty()).then(|| {
+        format!(
+            "This computer cannot have the names of {} {what} of extensions, or not beside others that differ only in upper and lower case. They stay in the archive: {}",
+            files.len(),
+            names.join(", ")
+        )
+    })
+}
+
 /// How an archive names an extension whose data it has only in part.
 pub fn skipped(extension: &str) -> String {
     format!("{EXT_DATA}/{extension}")

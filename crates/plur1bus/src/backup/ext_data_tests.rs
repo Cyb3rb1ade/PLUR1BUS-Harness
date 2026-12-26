@@ -95,6 +95,175 @@ fn a_backup_brings_the_data_of_extensions() {
     }
 }
 
+/// Every file of an archive under its path in there, for another archive.
+fn unpacked(archive: &Path) -> std::collections::HashMap<String, PathBuf> {
+    let mut sources = std::collections::HashMap::new();
+    let from = archive.with_file_name("from");
+    crate::backup::archive::visit(archive, &mut |file, reader| {
+        let path = from.join(&file.path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        io::copy(reader, &mut fs::File::create(&path).unwrap()).unwrap();
+        sources.insert(file.path.clone(), path);
+        Ok(())
+    })
+    .unwrap();
+    sources
+}
+
+/// Names that one system has and another has not, by the rules alone.
+#[test]
+fn names_another_system_cannot_have_are_found() {
+    let out = |paths: &[&str], windows, fold| -> Vec<String> {
+        let found = impossible(paths.iter().copied(), Names { windows, fold });
+        found.into_iter().collect()
+    };
+    for name in [
+        "a?b",
+        "a*",
+        "<a",
+        "a>",
+        "a:b",
+        "a\"b",
+        "a|b",
+        "a\u{1}b",
+        "a.",
+        "a ",
+        "con",
+        "NUL.txt",
+        "Aux.tar.gz",
+        "com1",
+        "LPT9.log",
+        "com\u{b9}",
+        "nul .txt",
+        "conout$",
+    ] {
+        let path = format!("data/ext/notes/{name}");
+        let below = format!("{path}/file");
+        assert_eq!(out(&[&path, &below], true, true), [path.clone(), below]);
+        assert!(out(&[&path], false, true).is_empty(), "{name}");
+    }
+    for name in [
+        "console",
+        "com",
+        "com0",
+        "com10",
+        "a.b c",
+        ".hidden",
+        "nullable.txt",
+        "ä",
+        "lpt",
+    ] {
+        let path = format!("data/ext/notes/{name}");
+        assert!(out(&[&path], true, true).is_empty(), "{name}");
+    }
+    // The first one stays, however they are listed, and a folder takes along what lies in it.
+    let twice = ["data/ext/n/same", "data/ext/n/Same", "data/ext/n/SAME/x"];
+    assert_eq!(
+        out(&twice, false, true),
+        ["data/ext/n/Same", "data/ext/n/same"]
+    );
+    assert!(out(&twice, false, false).is_empty());
+    let folders = [
+        "data/ext/A/one",
+        "data/ext/a/two",
+        "data/ext/A",
+        "data/ext/a",
+    ];
+    assert_eq!(out(&folders, true, true), ["data/ext/a", "data/ext/a/two"]);
+    // Nothing but the data of extensions.
+    let others = ["skills/a?b", "skills/A?b", "data/extra/a?b", "data/ext"];
+    assert!(out(&others, true, true).is_empty());
+}
+
+/// An archive of another system comes back here all the same. What this one cannot have is left out and named by its
+/// extension, and nothing is written over.
+#[test]
+fn names_of_another_system_do_not_hold_up_a_restore() {
+    let (_d, src, dst, out) = homes();
+    write(&src.home, "data/ext/notes/Same.txt", "first");
+    archive(&src, &out, true).unwrap();
+    let mut manifest = verify(&out).unwrap();
+    let mut sources = unpacked(&out);
+    let mut add = |path: &str, text: &str| {
+        let from = out.with_file_name(format!("source-{}", text.len()));
+        fs::write(&from, text).unwrap();
+        let (sha256, bytes) = crate::backup::archive::hash_file(&from).unwrap();
+        sources.insert(path.into(), from);
+        manifest.files.push(crate::backup::manifest::FileEntry {
+            path: path.into(),
+            bytes,
+            sha256,
+            mode: None,
+        });
+    };
+    add("data/ext/notes/same.txt", "the second");
+    add("data/ext/odd/a?b", "text");
+    add("data/ext/odd/good", "good text");
+    let mixed = out.with_file_name("mixed.tar.gz");
+    crate::backup::archive::write_archive(&mixed, &manifest, &sources).unwrap();
+
+    fs::create_dir_all(&dst.home).unwrap();
+    let names = Names::at(&dst.home);
+    if cfg!(windows) {
+        assert!(names.windows && names.fold);
+    }
+    let opts = RestoreOpts {
+        dry_run: true,
+        force: false,
+        fail_at: None,
+        keep: None,
+    };
+    let planned = restore(&dst, &mixed, &opts).unwrap();
+    let done = apply(&dst, &mixed).unwrap();
+    assert_eq!(planned.notices, done.notices);
+    let text = done.notices.join("\n");
+    let there = |path: &str| read_text(&dst.home, path);
+    assert_eq!(there("data/ext/notes/Same.txt").as_deref(), Some("first"));
+    assert_eq!(there("data/ext/odd/good").as_deref(), Some("good text"));
+    let second = if names.fold { "first" } else { "the second" };
+    assert_eq!(there("data/ext/notes/same.txt").as_deref(), Some(second));
+    let said = match (names.windows, names.fold) {
+        (true, _) => Some("the names of 2 files of extensions"),
+        (false, true) => Some("the names of 1 file of extensions"),
+        (false, false) => None,
+    };
+    match said {
+        Some(said) => assert!(text.contains(said) && text.contains(": notes"), "{text}"),
+        None => assert!(!text.contains("They stay in the archive"), "{text}"),
+    }
+    assert_eq!(text.contains("notes, odd"), names.windows);
+    if !names.windows {
+        assert_eq!(there("data/ext/odd/a?b").as_deref(), Some("text"));
+    }
+}
+
+/// Anywhere else two such names are an error, and nothing has changed.
+#[test]
+fn the_same_name_twice_elsewhere_is_refused() {
+    let (_d, src, dst, out) = homes();
+    write(&src.home, "agents/a/Same.md", "first");
+    archive(&src, &out, true).unwrap();
+    let mut manifest = verify(&out).unwrap();
+    let mut sources = unpacked(&out);
+    let mut again = manifest.files.clone();
+    again.retain(|file| file.path == "agents/a/Same.md");
+    again[0].path = "agents/a/same.md".into();
+    sources.insert(again[0].path.clone(), sources["agents/a/Same.md"].clone());
+    manifest.files.append(&mut again);
+    let mixed = out.with_file_name("mixed.tar.gz");
+    crate::backup::archive::write_archive(&mixed, &manifest, &sources).unwrap();
+    fs::create_dir_all(&dst.home).unwrap();
+    let fold = Names::at(&dst.home).fold;
+    match apply(&dst, &mixed) {
+        Err(refused) => {
+            assert!(fold, "{refused}");
+            assert_eq!(refused.reason, "restore-failed");
+            assert!(!dst.home.join("agents").exists());
+        }
+        Ok(_) => assert!(!fold),
+    }
+}
+
 /// An archive that claims the right to run for a file of an extension does not give it.
 #[cfg(unix)]
 #[test]
@@ -107,16 +276,7 @@ fn an_archive_cannot_make_data_executable() {
     // As `create` writes it, only with other modes.
     let forged = out.with_file_name("forged.tar.gz");
     let mut manifest = verify(&out).unwrap();
-    let mut sources = std::collections::HashMap::new();
-    let from = out.with_file_name("from");
-    crate::backup::archive::visit(&out, &mut |file, reader| {
-        let path = from.join(&file.path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        io::copy(reader, &mut fs::File::create(&path).unwrap()).unwrap();
-        sources.insert(file.path.clone(), path);
-        Ok(())
-    })
-    .unwrap();
+    let sources = unpacked(&out);
     for file in &mut manifest.files {
         file.mode = Some(0o755);
     }
