@@ -5,10 +5,21 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        mpsc::{self, Receiver, RecvTimeoutError},
+        Mutex,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+/// Until the Core is ready. Its cold start loads TypeScript, and under Windows several at once took over 30 seconds.
+const READY: Duration = Duration::from_secs(120);
+/// Until it answers, once it is ready.
+const ANSWER: Duration = Duration::from_secs(30);
+
+/// One Core starts at a time.
+static STARTING: Mutex<()> = Mutex::new(());
 
 struct CoreFixture {
     child: Child,
@@ -19,6 +30,7 @@ struct CoreFixture {
 }
 impl CoreFixture {
     fn start(home: &Path, root: &Path, mode: &str) -> Self {
+        let _starting = STARTING.lock().unwrap_or_else(|held| held.into_inner());
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../packages/core/test/coding/cli-core.mjs");
         let stderr = home.join("fixture-stderr.log");
@@ -60,20 +72,26 @@ impl CoreFixture {
             reader: Some(reader),
             stderr,
         };
-        assert_eq!(fixture.read()["ready"], true);
+        assert_eq!(fixture.read(READY)["ready"], true);
         fixture
     }
-    fn read(&mut self) -> Value {
-        let line = self
-            .output
-            .recv_timeout(Duration::from_secs(30))
-            .unwrap_or_else(|error| {
-                panic!(
-                    "Core fixture output: {error}; {}",
-                    std::fs::read_to_string(&self.stderr).unwrap_or_default()
-                )
-            });
-        serde_json::from_str(&line).expect("fixture JSON")
+    /// The next line, within `limit`. A Core that has ended says no more, and its stderr says why.
+    fn read(&mut self, limit: Duration) -> Value {
+        let until = Instant::now() + limit;
+        loop {
+            let ended = self.child.try_wait().ok().flatten();
+            match self.output.recv_timeout(Duration::from_millis(100)) {
+                Ok(line) => return serde_json::from_str(&line).expect("fixture JSON"),
+                Err(RecvTimeoutError::Timeout) if ended.is_none() && Instant::now() < until => {}
+                Err(error) => {
+                    let ended = ended.map_or_else(String::new, |status| format!(" ({status})"));
+                    panic!(
+                        "Core fixture output: {error}{ended}; {}",
+                        std::fs::read_to_string(&self.stderr).unwrap_or_default()
+                    )
+                }
+            }
+        }
     }
     fn stats(&mut self) -> Value {
         writeln!(self.input.as_mut().expect("fixture stdin"), "stats").expect("control");
@@ -82,7 +100,7 @@ impl CoreFixture {
             .expect("fixture stdin")
             .flush()
             .expect("flush");
-        self.read()
+        self.read(ANSWER)
     }
 }
 impl Drop for CoreFixture {
