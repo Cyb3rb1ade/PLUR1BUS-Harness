@@ -234,7 +234,8 @@ fn in_another_home_everything_that_can_start_is_off_until_somebody_allows_it() {
         "plur1bus secret set ext:docs:apiKey",
         "plur1bus plugin enable docs",
         "it has no record of them",
-        &format!("extensions/cache/{package}.p1x'      # docs 1.0.0"),
+        // The path before it is spelled as this system does.
+        &format!("{package}.p1x'      # docs 1.0.0"),
     ] {
         assert_eq!(text.matches(line).count(), 1, "{line}\n{text}");
     }
