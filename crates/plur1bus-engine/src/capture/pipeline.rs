@@ -75,6 +75,8 @@ pub struct CapturePipeline {
     retained: Arc<super::retained::Retained>,
     /// The last look at what is held up left a record that has had no attempt of its own.
     held_up: std::sync::atomic::AtomicBool,
+    /// What of that the log has heard.
+    told: Arc<super::logging::HeldUp>,
     /// Top-level entries of the admission root that nobody owns, at the last inventory:
     /// kept, reported, never blocking anyone.
     foreign: std::sync::atomic::AtomicUsize,
@@ -141,6 +143,7 @@ impl CapturePipeline {
             cutoff_failed,
             retained: Arc::default(),
             held_up: std::sync::atomic::AtomicBool::new(false),
+            told: Arc::default(),
             unsynced: Default::default(),
             foreign: std::sync::atomic::AtomicUsize::new(0),
             compactor: None,
@@ -242,8 +245,16 @@ impl CapturePipeline {
     }
 
     fn warn(&self, error: &EngineError, stage: CaptureLogStage, count: u64) {
-        self.log
-            .record(SafeCaptureLog::from_error(stage, error, count));
+        if self.told.tells(stage, error) {
+            self.log
+                .record(SafeCaptureLog::from_error(stage, error, count));
+        }
+    }
+    /// Test support: how often an attempt ran into something from outside, and how often that was
+    /// told.
+    #[cfg(test)]
+    pub(crate) fn told_for_test(&self) -> (usize, usize) {
+        self.told.counts()
     }
 
     fn store(&self, context: &RequestContext) -> Result<Arc<Store>, EngineError> {

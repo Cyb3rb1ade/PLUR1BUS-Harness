@@ -39,6 +39,16 @@ pub(super) fn scope_of(agent: &str, owner: &str) -> Result<String, StoreError> {
 /// The admission root under the store base and its lease directory.
 const ROOT: &str = super::ADMISSIONS;
 const LEASES: &str = ".leases";
+/// Below an owner scope: the records nobody goes on with, for `1staid check` and for the seven
+/// days that retained input has. A turn reads nothing here.
+const ASIDE: &str = "set-aside";
+/// Why a record can be set aside besides the reasons of a step.
+const ASIDE_REASONS: [&str; 4] = [
+    "recovery-exhausted",
+    "config-changed",
+    "workspace-identity-changed",
+    "caller-changed",
+];
 fn hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
@@ -189,6 +199,12 @@ pub(super) struct Record {
     /// digest, before the row is written; from the result on, the result tells.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
+    /// Neo's journal has what of this turn goes there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub neo_journaled: bool,
+    /// Why nobody goes on with this record: a fixed reason, no content. Only below [`ASIDE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_aside: Option<String>,
 }
 impl Record {
     /// The chat columns that were written with this row.
@@ -275,6 +291,10 @@ fn digest(value: &impl Serialize) -> Result<String, StoreError> {
         "{:x}",
         Sha256::digest(serde_json::to_vec(value).map_err(|_| StoreError::InvalidInput)?)
     ))
+}
+/// Whether a record can be set aside with this reason.
+fn aside_reason(reason: &str) -> bool {
+    ASIDE_REASONS.contains(&reason) || super::failure::is_step_reason(reason)
 }
 /// The effective-configuration keys (JSON pointers) whose value changes what a resumed turn
 /// stores or which of its steps run (RE-D162). Everything else is operational and never
@@ -555,6 +575,8 @@ impl Admissions {
             post_skipped: Vec::new(),
             recovery_attempts: 0,
             whole: false,
+            neo_journaled: false,
+            set_aside: None,
         };
         let (scope, name) = Self::place(&expected)?;
         let locks = root.create_child(LEASES)?;
@@ -835,6 +857,26 @@ impl Admissions {
         self.ended(record);
         Ok(())
     }
+    /// Close a retained record without discarding it: it goes to the records that are set aside,
+    /// with the reason.
+    pub fn set_aside_record(
+        &self,
+        record: &Record,
+        reason: &str,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        self.with_record(record, cancel, |dir, name, current| match current {
+            Some(current) => put_aside(dir, name, current, reason),
+            None => Ok(()),
+        })?;
+        self.ended(record);
+        Ok(())
+    }
+    /// Remove what was set aside and is past the age bound, or holds a message that was forgotten
+    /// since. Returns how many went for each. No host is asked.
+    pub fn sweep_set_aside(&self, cancel: &Cancel) -> Result<(usize, usize), EngineError> {
+        sweep_set_aside(&self.base, self.host.now_ms(), cancel)
+    }
     /// Take back an attempt counted for an attempt that maintenance prevented.
     pub fn revert_attempt(&self, record: &Record, cancel: &Cancel) -> Result<(), EngineError> {
         self.with_record(record, cancel, |dir, name, current| {
@@ -912,6 +954,177 @@ fn structural(
         return Err(StoreError::Corrupt.into());
     }
     Ok(record)
+}
+/// Write `record` below [`ASIDE`] and remove it from its scope. The oldest ones make room when there
+/// are more than a scope may hold; that is reported.
+fn put_aside(
+    dir: &TrustedDirectory,
+    name: &str,
+    mut record: Record,
+    reason: &str,
+) -> Result<(), EngineError> {
+    // A reason without a name of its own must not keep the record from its place.
+    let named = if aside_reason(reason) {
+        reason
+    } else {
+        "store-refused"
+    };
+    record.set_aside = Some(named.to_owned());
+    validate(&record)?;
+    let bytes = serde_json::to_vec(&Envelope {
+        record: Some(record),
+    })
+    .map_err(|_| StoreError::InvalidInput)?;
+    let aside = dir.create_child(ASIDE)?;
+    let mut held = Vec::new();
+    for entry in std::fs::read_dir(aside.path()).map_err(StoreError::from)? {
+        let entry = entry.map_err(StoreError::from)?;
+        let Ok(other) = entry.file_name().into_string() else {
+            continue;
+        };
+        if record_name(&other) && other != name {
+            let size = entry.metadata().map_err(StoreError::from)?.len();
+            held.push((modified(&aside, &other), other, size));
+        }
+    }
+    held.sort();
+    let mut size = held.iter().fold(bytes.len() as u64, |sum, (_, _, size)| {
+        sum.saturating_add(*size)
+    });
+    let mut left = held.len();
+    for (_, other, bytes) in &held {
+        if left < MAX_PENDING && size <= MAX_BYTES as u64 {
+            break;
+        }
+        aside.remove_file(other)?;
+        crate::rpc::diagnostics::degraded("capture", "set-aside-full");
+        left -= 1;
+        size = size.saturating_sub(*bytes);
+    }
+    io::write_bytes(&aside, name, &bytes)?;
+    crate::rpc::diagnostics::degraded("capture", "record-set-aside");
+    Ok(dir.remove_file(name)?)
+}
+/// One record that was not finished, for `1staid check`: no content.
+pub(crate) struct Unfinished {
+    pub agent: String,
+    /// When the turn was admitted.
+    pub at_ms: i64,
+    /// Why it was set aside; without a reason it still waits.
+    pub reason: Option<String>,
+}
+/// The captures below the store base that are not finished, waiting and set aside. Looks only.
+pub(crate) fn unfinished(base: &Path) -> Result<Vec<Unfinished>, EngineError> {
+    let mut found = Vec::new();
+    each_scope(base, &mut |scope, _| {
+        let aside = optional(scope.open_child(ASIDE))?;
+        for dir in std::iter::once(scope).chain(aside.as_ref()) {
+            for name in record_names(dir)? {
+                // One that is finished or replaced meanwhile is none.
+                if let Ok(Some(record)) = read(dir, &name, &Cancel::never()) {
+                    found.push(Unfinished {
+                        agent: record.proof.agent,
+                        at_ms: record.at_ms,
+                        reason: record.set_aside,
+                    });
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+/// See [`Admissions::sweep_set_aside`].
+pub(crate) fn sweep_set_aside(
+    base: &Path,
+    now_ms: i64,
+    cancel: &Cancel,
+) -> Result<(usize, usize), EngineError> {
+    let (mut old, mut gone) = (0, 0);
+    each_scope(base, &mut |scope, _| {
+        let Some(aside) = optional(scope.open_child(ASIDE))? else {
+            return Ok(());
+        };
+        for name in record_names(&aside)? {
+            cancel.check()?;
+            let at = match read(&aside, &name, cancel) {
+                Ok(Some(record)) if is_forgotten(base, &record)? => {
+                    aside.remove_file(&name)?;
+                    gone += 1;
+                    continue;
+                }
+                Ok(Some(record)) => Some(record.at_ms),
+                Err(error @ EngineError::Cancelled(_)) => return Err(error),
+                Ok(None) | Err(_) => modified(&aside, &name),
+            };
+            if at.is_some_and(|at| expired(at, now_ms)) {
+                aside.remove_file(&name)?;
+                old += 1;
+            }
+        }
+        Ok(())
+    })?;
+    Ok((old, gone))
+}
+/// Whether a message of this record is on record as deleted.
+fn is_forgotten(base: &Path, record: &Record) -> Result<bool, EngineError> {
+    use crate::neo::{merged::RecordKind, sources::Forgotten};
+    let forgotten = Forgotten::read(base, &record.proof.agent)?;
+    let messages =
+        serde_json::to_value(&record.turn.messages).map_err(|_| StoreError::InvalidInput)?;
+    for message in messages.as_array().into_iter().flatten() {
+        let row = serde_json::json!({
+            "role": message["role"], "content": message["content"],
+            "agentId": record.proof.agent, "ownerUserId": record.proof.owner,
+            "captureContext": {"runId": record.turn.run_id},
+        });
+        let row =
+            crate::text::json::parse_json(&row.to_string()).map_err(|_| StoreError::Corrupt)?;
+        if forgotten.hides(RecordKind::Turns, &row)
+            || forgotten.refuses(&record.proof.agent, RecordKind::Turns, &row)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// Every owner scope's directory below the store base.
+fn each_scope(
+    base: &Path,
+    action: &mut dyn FnMut(&TrustedDirectory, &str) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let Some(base) = optional(TrustedDirectory::open(base))? else {
+        return Ok(());
+    };
+    let Some(root) = optional(base.open_child(ROOT))? else {
+        return Ok(());
+    };
+    for scope in std::fs::read_dir(root.path()).map_err(StoreError::from)? {
+        let scope = scope.map_err(StoreError::from)?;
+        let directory = scope.file_type().is_ok_and(|kind| kind.is_dir());
+        let Ok(name) = scope.file_name().into_string() else {
+            continue;
+        };
+        if classify(&name, directory) != TopLevel::Scope {
+            continue;
+        }
+        if let Some(dir) = optional(root.open_child(&name))? {
+            action(&dir, &name)?;
+        }
+    }
+    Ok(())
+}
+fn record_names(dir: &TrustedDirectory) -> Result<Vec<String>, EngineError> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir.path()).map_err(StoreError::from)? {
+        if let Ok(name) = entry.map_err(StoreError::from)?.file_name().into_string() {
+            if record_name(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 /// The records under the admission root.
 struct RecordFiles;
@@ -1113,6 +1326,19 @@ impl Admission<'_> {
         self.closed.set(true);
         Ok(())
     }
+    /// Give this turn up without discarding it: see [`Admissions::set_aside_record`].
+    pub fn set_aside(&self, reason: &str) -> Result<(), EngineError> {
+        if self.closed.get() {
+            return Ok(());
+        }
+        self.directory.assert_unchanged()?;
+        self.locks.assert_unchanged()?;
+        self.lease.check(&self.locks)?;
+        put_aside(&self.directory, &self.name, self.record.clone(), reason)?;
+        self.owner.ended(&self.record);
+        self.closed.set(true);
+        Ok(())
+    }
     /// Whether this admission was completed or abandoned (its input is no longer retained).
     pub fn is_closed(&self) -> bool {
         self.closed.get()
@@ -1123,6 +1349,16 @@ impl Admission<'_> {
         }
         self.check(cancel)?;
         self.remove()?;
+        // The same turn may have been given up before and was delivered again.
+        if let Some(aside) = optional(self.directory.open_child(ASIDE))? {
+            match aside.remove_file(&self.name) {
+                Ok(())
+                | Err(StoreError::Io {
+                    kind: std::io::ErrorKind::NotFound,
+                }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         self.directory.assert_unchanged()?;
         Ok(())
     }

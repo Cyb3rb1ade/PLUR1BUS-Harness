@@ -198,6 +198,13 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   not wait for such plans any more, the engine finishes them by itself, also right after a start, and waiting for the core
   is no failed attempt. A home in which Neo stands still goes on with this version. A `memory add` that a stopping core
   cut off between Neo and the memory card is finished instead of appearing in Neo a second time after the replay.
+- **What Neo remembers of removed journal rows has an end (Rust engine).** `native-append-history.json` grew until it was
+  full; from then on the Neo journals could not be shortened any more. Entries older than 30 days now go once a journal has
+  more than 20,000 of them or the file more than 32 MiB. A file that is full already is shortened by the next turn.
+- **A message that Neo cannot take is set aside and named instead of being dropped (Rust engine).** After five failed
+  attempts, or when Neo refuses it, an open capture is kept for seven days; `plur1bus 1staid check` (`memory.neo`) names
+  the agent, how many messages wait or were set aside, and why. `memory forget` reaches them. The same check now also names
+  an agent whose Neo has not gone on for ten minutes.
 
 - **An agent keeps its mood when its directory moves (Rust engine).** With a fixed workspace key the mood file no longer
   names the directory. The one from before is taken over once and stays where it is (`docs/engine-stores.md`, "Mood goes

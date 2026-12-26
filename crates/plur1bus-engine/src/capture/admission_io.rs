@@ -154,6 +154,10 @@ pub(super) fn validate(record: &Record) -> Result<(), EngineError> {
             .iter()
             .any(|reason| !super::super::failure::is_step_reason(reason))
         || record.recovery_attempts > super::super::failure::MAX_RECOVERY_ATTEMPTS
+        || record
+            .set_aside
+            .as_deref()
+            .is_some_and(|reason| !aside_reason(reason))
     {
         return Err(StoreError::Corrupt.into());
     }

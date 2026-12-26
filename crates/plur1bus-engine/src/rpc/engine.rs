@@ -1113,7 +1113,15 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryForgetResult, EngineError> {
-        self.memory_ports()?.writer.forget(id, principal, agent)
+        let forgotten = self.memory_ports()?.writer.forget(id, principal, agent)?;
+        // A capture that was set aside may still hold the message.
+        if let Some(base) = self.live_stores.configured_base() {
+            let now = self.operations.host_handle().now_ms();
+            if crate::capture::sweep_set_aside(base, now, &Cancel::never()).is_err() {
+                super::diagnostics::degraded("capture", "set-aside-not-swept");
+            }
+        }
+        Ok(forgotten)
     }
 
     fn link(

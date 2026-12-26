@@ -30,6 +30,7 @@ pub struct FakeHost {
     platform: PlatformCapabilities,
     journal_backlog: Mutex<Option<JournalBacklog>>,
     away: AtomicBool,
+    failing: AtomicBool,
 }
 
 impl FakeHost {
@@ -53,7 +54,13 @@ impl FakeHost {
             platform: PlatformCapabilities::default(),
             journal_backlog: Mutex::new(None),
             away: AtomicBool::new(false),
+            failing: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the host answers every workspace lookup with a failure.
+    pub fn set_failing(&self, failing: bool) {
+        self.failing.store(failing, Ordering::Release);
     }
 
     /// Whether the host has gone: it then answers no workspace lookup any more.
@@ -137,6 +144,9 @@ impl HostServices for FakeHost {
     fn workspace_dir(&self, agent: &AgentId) -> Result<Option<PathBuf>, HostError> {
         if self.away.load(Ordering::Acquire) {
             return Err(HostError::Unavailable);
+        }
+        if self.failing.load(Ordering::Acquire) {
+            return Err(HostError::Failed);
         }
         Ok(lock(&self.workspaces).get::<str>(agent).cloned())
     }

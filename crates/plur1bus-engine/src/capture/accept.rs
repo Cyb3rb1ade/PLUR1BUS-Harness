@@ -216,6 +216,8 @@ struct PassState {
     /// How often the pass looked at the clock, and how often it swept then.
     looks: u64,
     sweeps: u64,
+    /// How often it came back for work that was held up.
+    retries: u64,
 }
 impl Pass {
     fn stop(&self) -> Option<JoinHandle<()>> {
@@ -307,6 +309,7 @@ fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
                 RETRY_FIRST
             };
             retry = left.then(|| Instant::now() + wait);
+            lock(&pass.state).retries += 1;
             continue;
         }
         look = Instant::now() + CLOCK_LOOK;
@@ -490,6 +493,12 @@ impl CaptureRuntime {
                 .0;
         }
         Some(state.sweeps > sweeps)
+    }
+
+    /// Test support: how often the pass came back for work that was held up.
+    #[cfg(test)]
+    pub(crate) fn retries_for_test(&self) -> u64 {
+        lock(&self.0.pass.state).retries
     }
 
     /// Return a receipt without waiting for identity I/O, the agent queue, providers or writes.
