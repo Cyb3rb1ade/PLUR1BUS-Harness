@@ -279,8 +279,8 @@ impl EpisodeStore {
     /// The key of the binding a caller's own journal writes use; this asks the host.
     pub(in crate::neo) fn binding_key(
         &self,
-        principal: &crate::contract::Principal,
-        agent: &crate::contract::AgentContext,
+        principal: &Principal,
+        agent: &AgentContext,
     ) -> Result<Option<String>, EngineError> {
         self.journal.binding_key(principal, agent)
     }
