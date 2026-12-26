@@ -854,6 +854,7 @@ impl Admissions {
                 return Ok(());
             }
             current.recovery_attempts -= 1;
+            current.own_attempts = current.recovery_attempts > 0;
             write(
                 dir,
                 name,
