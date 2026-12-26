@@ -2139,32 +2139,35 @@ fn the_search_past_withheld_cards_is_bounded() {
     assert_eq!(fetch(40, 1, true, false, Some(true)), (0, vec![40]));
 }
 
-/// The exact and the lexical arm go on past withheld cards like the vector search.
+/// The exact and the lexical arm go on past withheld cards like the vector search, also past more than
+/// one filter takes ids.
 #[test]
 fn withheld_cards_take_no_place_in_the_exact_and_lexical_arm() {
     let mut config = weighting("active");
     config["recall"]["hybridEnabled"] = json!(true);
     // The vector search brings nothing here.
     config["autoRecallMinScore"] = json!(1.01);
-    let mut cards = (1..=60)
-        .map(|n| Card(n, "Cellar lantern", OTHER_DIRECT, "dm", "", ""))
-        .collect::<Vec<_>>();
-    cards.push(Card(
-        900,
-        "Own orchard note that names a lantern once among many other words",
-        OWN,
-        "dm",
-        "",
-        "",
-    ));
-    let edit = |_, row: &mut MemoryRow| row.source_turn_id = "turn-0815".into();
-    let fixture = plugin_in_bulk(&config, &cards, &edit);
-    for query in ["lantern", "turn-0815"] {
-        let mut request = fixture.direct();
-        request["query"]["query"] = json!(query);
-        for entry in ["recall", "compare"] {
-            let served = without_read_lock(|| fixture.served(entry, &request));
-            assert_eq!(served, [900], "{entry} {query}");
+    for near in [60, 150, 300] {
+        let mut cards = (1..=near)
+            .map(|n| Card(n, "Cellar lantern", OTHER_DIRECT, "dm", "", ""))
+            .collect::<Vec<_>>();
+        cards.push(Card(
+            900,
+            "Own orchard note that names a lantern once among many other words",
+            OWN,
+            "dm",
+            "",
+            "",
+        ));
+        let edit = |_, row: &mut MemoryRow| row.source_turn_id = "turn-0815".into();
+        let fixture = plugin_in_bulk(&config, &cards, &edit);
+        for query in ["lantern", "turn-0815"] {
+            let mut request = fixture.direct();
+            request["query"]["query"] = json!(query);
+            for entry in ["recall", "compare"] {
+                let served = without_read_lock(|| fixture.served(entry, &request));
+                assert_eq!(served, [900], "{entry} {query} behind {near}");
+            }
         }
     }
 }

@@ -16,7 +16,7 @@ use std::path::Path;
 use crate::context::RequestContext;
 use crate::contract::{MemoryRow, StoreError};
 use crate::embedding::{Cancel, EmbedError, EmbedKind, EmbeddingProvider};
-use crate::store::{RowFilter, Store};
+use crate::store::{filter::MAX_IDS, RowFilter, Store};
 
 use super::acl::{self, DenialSink};
 use super::graph::{
@@ -650,10 +650,8 @@ impl<'a> LexicalArm<'a> {
             Some((own, rows)) => self.own_ids(query, limit, own, *rows)?,
             None => self.store.lexical_ids(query, limit)?,
         };
-        // A filter takes a hundred ids, which is as far as an answer that is not asked for one chat reads.
-        let part = self.own.as_ref().map_or(ids.len(), |_| 100).max(1);
         let mut rows = std::collections::HashMap::new();
-        for part in ids.chunks(part) {
+        for part in ids.chunks(MAX_IDS) {
             let filter = RowFilter {
                 ids: Some(part.to_vec()),
                 ..self.filter.clone()

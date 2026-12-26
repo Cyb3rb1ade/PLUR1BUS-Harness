@@ -5,6 +5,7 @@
 //! three times if it changes while being read), so the manifest's hashes describe bytes that can no longer move
 //! (R2). Nothing is read from a secret store and nothing outside the allow-list is touched (R4).
 use super::archive::{hash_file, verify, write_archive};
+use super::ext_data::{self, ExtData};
 use super::manifest::*;
 use super::media::{self, Media, State};
 use super::{now_ms, short_id, BackupError};
@@ -64,17 +65,31 @@ pub struct CreateReport {
     pub secrets_note: String,
     /// What there was of media, and whether it is in the archive.
     pub media: Media,
+    /// The same of the data of extensions.
+    pub ext_data: ExtData,
     /// Places no archive has that hold something here ([`NOT_ARCHIVED`]).
     pub not_archived: Vec<&'static str>,
 }
 
 /// Creation-only selection. Ordinary archives exclude API credential material unless explicitly requested (SH8).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreateOpts {
     /// Include the staged API account database; the archive remains unencrypted. Defaults to false.
     pub include_api_accounts: bool,
     /// Leave images, videos and attachments out. The archive and the report say so.
     pub no_media: bool,
+    /// Take what extensions keep for themselves.
+    pub ext_data: bool,
+}
+
+impl Default for CreateOpts {
+    fn default() -> Self {
+        CreateOpts {
+            include_api_accounts: false,
+            no_media: false,
+            ext_data: ext_data::BY_DEFAULT,
+        }
+    }
 }
 
 fn selected_snapshot_path(path: &str, opts: CreateOpts) -> bool {
@@ -414,7 +429,21 @@ pub fn create_with_opts(
         State::LeftOut | State::Link => left_out.push(MEDIA.to_owned()),
         State::None => {}
     }
-    let not_archived = media::not_archived(&layout.home);
+    let ext_data = if opts.ext_data {
+        ext_data::stage(&layout.home, &stage)?
+    } else {
+        ext_data::left_out(&layout.home)
+    };
+    let mut not_archived = media::not_archived(&layout.home);
+    if ext_data.state == State::Included {
+        not_archived.retain(|place| *place != EXT_DATA);
+        left_out.extend(ext_data.incomplete.iter().map(|it| ext_data::skipped(it)));
+        units.push(Unit {
+            archive: EXT_DATA.into(),
+            target: EXT_DATA.into(),
+            kind: Kind::Dir,
+        });
+    }
     left_out.extend(not_archived.iter().map(|place| place.to_string()));
     // Last, after everything it speaks of: what is forgotten meanwhile is on record, and the engine applies that to the
     // older copies when it starts after the restore.
@@ -507,8 +536,9 @@ pub fn create_with_opts(
         .map(|t| t.to_string())
         .collect();
     let manifest = Manifest {
-        schema: match media.state {
-            State::Included => SCHEMA_WITH_MEDIA,
+        schema: match (ext_data.state, media.state) {
+            (State::Included, _) => SCHEMA_WITH_EXT_DATA,
+            (_, State::Included) => SCHEMA_WITH_MEDIA,
             _ => SCHEMA,
         }
         .into(),
@@ -558,6 +588,7 @@ pub fn create_with_opts(
         engine: manifest.engine.clone(),
         secrets_note: manifest.secrets.note.clone(),
         media,
+        ext_data,
         not_archived,
     })
 }

@@ -220,6 +220,13 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   as `data/ext` and `mcp`. `uninstall --purge` names it before it deletes, and stops with the new reason `media-not-saved`
   if media could not be read. Too little room is refused with `insufficient-disk` before anything large is written.
 
+- **A backup has the own data of extensions.** `backup create` takes `data/ext` along; before, a move lost it. Databases of
+  extensions are copied through SQLite while they are in use. A file that keeps changing or cannot be read is left out, named
+  by its extension and stops nothing. The archive is not encrypted, and an extension can keep tokens there:
+  `--no-extension-data` leaves the data out, also of the backup before `uninstall --purge`, which now stops with
+  `extension-data-not-saved` if some of them are missing. A restore moves the present folder to `pre-restore-<id>/` as a
+  whole. Such an archive has format 4, which earlier versions refuse; without these data the format stays 2 or 3.
+
 - **What an archive allows does not count in another home.** Modules and channels of extensions come back from `backup restore`
   switched off unless this home allowed the same code before; those that ship with the harness stay on. MCP servers are those of
   this home, and so is what servers entered by hand may start: a server that is known here by name and program keeps the

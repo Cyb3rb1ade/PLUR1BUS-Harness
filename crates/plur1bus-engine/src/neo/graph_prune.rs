@@ -8,6 +8,7 @@ use super::{
     journal_io,
     merged_order::{date, field, truthy},
 };
+use crate::store::filter::MAX_IDS;
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, JobName, StoreError},
@@ -164,7 +165,7 @@ fn load_endpoints(
     cancel: &Cancel,
 ) -> Result<HashMap<String, Endpoint>, EngineError> {
     let mut result = HashMap::new();
-    for batch in ids.chunks(100) {
+    for batch in ids.chunks(MAX_IDS) {
         cancel.check()?;
         let mut filter = filter.clone();
         filter.ids = Some(batch.to_vec());

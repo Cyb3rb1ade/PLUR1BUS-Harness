@@ -117,6 +117,8 @@ describe("M8 — backup and restore against a real core", () => {
         await store.put(id, { prompt: "a forest", n: 1 } as ImageRequest, { files: [{ bytes: png, format: "png" }], metadata: { adapter: "test", model: "test", durationMs: 1 } });
         owner(id);
       }
+      mkdirSync(join(h, "data", "ext", "notes"), { recursive: true });
+      writeFileSync(join(h, "data", "ext", "notes", "own.txt"), "text");
       const sent = (await store.putUploaded({ kind: "audio", mimeType: "audio/wav", data: wav })).manifest.id;
       owner(sent);
       const manifest = join(h, "media", "outputs", "old", "manifest.json");
@@ -126,12 +128,15 @@ describe("M8 — backup and restore against a real core", () => {
       assert.deepEqual([without.media.state, without.media.items, without.units.includes("media")], ["left-out", 3, false]);
       const created = cli(h, ["backup", "create", "--out", archive]);
       assert.deepEqual([created.media.state, created.media.items, created.media.gone, created.media.unreadable], ["included", 3, 0, 0]);
-      assert.equal(cli(h, ["backup", "verify", archive]).media, "included");
+      assert.deepEqual([created.extensionData.state, created.extensionData.files], ["included", 1]);
+      const verified = cli(h, ["backup", "verify", archive]);
+      assert.deepEqual([verified.media, verified.extensionData], ["included", "included"]);
       assert.deepEqual(outputs(h), ["fresh", "old"], "a backup changes nothing in the home");
       await stopCore(core); core = undefined;
 
       assert.equal(cli(other, ["backup", "restore", "--yes", archive]).applied, true);
       assert.ok(existsSync(join(other, "media", "outputs", "old", "0.png")));
+      assert.equal(readFileSync(join(other, "data", "ext", "notes", "own.txt"), "utf8"), "text");
       core = await startCore(other);
       assert.deepEqual(outputs(other), ["fresh"], "the core removes what is older than 30 days");
       assert.deepEqual(readFileSync(join(other, "media", "outputs", "fresh", "0.png")), png);

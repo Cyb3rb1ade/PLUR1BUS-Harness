@@ -3931,6 +3931,49 @@ fn daily_row(workspace: &str, n: u8, text: &str, who: &str, ms: i64) -> MemoryRo
     row
 }
 
+/// A day with proposals about more cards than one filter takes ids. Before a proposal is written every
+/// card of it is read again, and one that is missing ends the job.
+#[test]
+fn daily_compaction_proposes_about_more_than_a_hundred_cards() {
+    use crate::{context::harness_user_principal, ops::write::MutationStores};
+    let temp = scratch();
+    let host = Arc::new(FakeHost::new(
+        temp.path().join("state"),
+        serde_json::from_value(
+            json!({"baseDbPath":temp.path().join("db"),"neo":{"enabled":true},
+            "schicht15":{"enabled":false},"dailyConsolidation":{"enabled":true}}),
+        )
+        .unwrap(),
+    ));
+    host.set_now_ms(NOW);
+    host.set_workspace(&alpha(), temp.path().to_owned());
+    let workspace = format!("workspace-dir:v1:{}", temp.path().display());
+    let owner = harness_user_principal("consolidation-owner");
+    let grant = || daily_grant(host.as_ref(), &workspace, &owner);
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    let _opened = engine.open(&alpha()).unwrap();
+    let stores = engine.live_stores.existing_private(grant().request());
+    let twins = (1..=120)
+        .map(|n| {
+            let text = format!("Shelf {} holds the lamps", n / 2);
+            daily_row(
+                &workspace,
+                n,
+                &text,
+                &owner,
+                NOW - 8 * 86_400_000 + i64::from(n),
+            )
+        })
+        .collect::<Vec<_>>();
+    stores.unwrap().unwrap().upsert(&twins).unwrap();
+    let report = engine
+        .run_authorized_job(grant(), options("harness"), &Cancel::never())
+        .unwrap();
+    assert_eq!(report.outcome, JobOutcome::Completed, "{report:?}");
+    let proposed = report.counts.get("compactionProposals");
+    assert_eq!(proposed.and_then(serde_json::Number::as_u64), Some(59));
+}
+
 #[test]
 fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     use crate::{

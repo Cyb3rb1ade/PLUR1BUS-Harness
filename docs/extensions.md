@@ -113,7 +113,7 @@ from `ext.list`; an unavailable supervisor feed fails closed.
 
 **Uninstall, purge, restore, trash.**
 
-- *Uninstall* stops a module first, moves the code into a fresh trash entry (`code/`, `package.p1x` and its cache meta `package.json`, `record.json`) and removes the state record and index entry. Kept: `data/ext/<name>/` and, for a module or channel, its `modules.<name>` config section, so a reinstall resumes.
+- *Uninstall* stops a module first, moves the code into a fresh trash entry (`code/`, `package.p1x` and its cache meta `package.json`, `record.json`) and removes the state record and index entry. Kept: `data/ext/<name>/` (also part of `backup create`) and, for a module or channel, its `modules.<name>` config section, so a reinstall resumes.
 - *Purge* also moves `data/ext/<name>/` (`data/`) into the entry. For a **module or channel** the `modules.<name>` section moves into the entry's `config.json`. For a **skill** there is no section: purge removes the name from `agents.*.skills.{blocked,pinned}` and writes no `config.json`. X1 has no secret store, so no secret is deleted, and the confirmation says so.
 - *The package is in exactly one place.* It moves from `extensions/cache/` into the trash entry and back by rename, and its cache meta (`<sha256>.json`, what `ext.show` reads) travels with it; the cache and the trash never both hold them (a copy only when the two are on different devices), and pruning an entry removes both.
 - *Restore* brings an entry back as installed(disabled) within `extensions.trashDays` (default 14; older is `E_NOT_FOUND reason=trash-expired`); a taken name is `name-taken`.

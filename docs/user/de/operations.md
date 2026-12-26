@@ -214,9 +214,9 @@ plur1bus uninstall --purge --backup-out <pfad>/plur1bus-backup.tar.gz
 Ort wählst du mit `--backup-out`; er darf nicht im Home liegen. Ohne Backup geht es mit `--no-backup`. Kann das Backup
 nicht entstehen, etwa weil der Daemon nicht läuft, bricht die Deinstallation ab, bevor sie etwas ändert.
 
-Nicht alles ist im Backup. Was ohne Kopie gelöscht wird, nennen der Plan und die Rückfrage, zum Beispiel die eigenen Daten
-deiner Erweiterungen (`data/ext`) und installierte MCP-Pakete (`mcp`). Bilder, Videos und Anhänge sind dabei, außer du
-gibst `--no-media` an.
+Nicht alles ist im Backup. Was ohne Kopie gelöscht wird, nennen der Plan und die Rückfrage, zum Beispiel installierte
+MCP-Pakete (`mcp`). Bilder, Videos und Anhänge sind dabei, außer du gibst `--no-media` an, ebenso die eigenen Daten deiner
+Erweiterungen (`data/ext`), außer du gibst `--no-extension-data` an.
 
 Unter Windows entfernt ein kleines Skript das laufende Programm, sobald der Befehl beendet ist. Die Ausgabe nennt das
 Skript. In einem Container verweigert der Befehl die Ausführung, weil das Image die Installation verwaltet.
