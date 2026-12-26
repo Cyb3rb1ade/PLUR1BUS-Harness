@@ -397,13 +397,20 @@ RY-A maintenance; append performs no age/value retention. These keys carry
 50,000-entry index budgets remain separate limits; reaching them refuses work.
 
 Under the existing workspace leases, a completed append bounds the eleven Neo
-journals. Active capture, episode, embedding and operation receipts must settle
-before their source evidence can be removed. Sources must belong to the current
-caller; a required cap involving foreign owners is refused. A held source descriptor,
+journals: to `neo.maxRecords` rows, and once a journal fills three quarters of the 64 MiB,
+to the rows that fit into half of them. Active capture, episode, embedding and operation receipts must settle
+before their source evidence can be removed; until then the journal grows on. A caller
+only ever archives rows of its own. In a journal that several persons share each one caps
+the own oldest rows with the own next turn: what is above the bound, down to an equal part
+of it, or to what the others leave below the 50,000 rows (1,000 are kept free), and never
+below 100. The rows of the others stay as they are and in their order, and the evidence
+names none of them. Two identities of one person count as two, because no rule tells which
+belong together. A cap that is not possible is reported (`journal-not-capped`) and never
+refuses the turn. A held source descriptor,
 modification time and SHA-256 bind the exact bytes checked for ownership to the
 archive publication. Read-side correction idempotency checks do not compact files.
 
-Removed prefixes are first published as private, synced gzip chunks at
+Removed rows are first published as private, synced gzip chunks at
 `workspaces/<canonical>/archives/<journal>.cap-<source-revision-sha256>.gz`.
 Only then is the live file replaced through the held directory. The key distinguishes
 later physical source revisions even when their prefixes contain identical bytes;
@@ -2538,7 +2545,7 @@ counted durably in the record before anything else runs (`recoveryAttempts`,
 RE-D159); after five unsuccessful attempts the record is set aside
 (`recovery-exhausted`, "Records that are set aside" below). What fails for something else than the record is no
 attempt and is given back (`capture::failure::held_up`): a busy lease or another
-plan, a host that is gone (`HostError::Unavailable`), maintenance, a stop. A
+plan, a Neo step that waited its whole time for a workspace that somebody else holds, a host that is gone (`HostError::Unavailable`), maintenance, a stop. A
 deadline that ran out and a host that answers with an error are counted. The replay WAL is described in RE-D159.
 
 `postSkipped` and `recoveryAttempts`, and later `neoJournaled` and `setAside`, are new record fields. An older binary reads
@@ -3220,8 +3227,7 @@ RX known gaps → RY. These are known limits that RX leaves as they are:
   those calls no budget of its own. In the process each call is bounded by the
   host client (`RpcHost`, 30 seconds per call). A holder that never returns
   disables Neo for that workspace: every other Neo step there runs out of its
-  wait, and every record counts attempts until it is closed
-  (`recovery-exhausted`, its rows stay). The status shows this only indirectly
+  wait, and every record waits until its age bound. The status shows this only indirectly
   (`capture-recovery-deferred` while records wait, the capture log); the holder
   itself is not reported.
 - A scope lease that another process holds without end: that owner's own records

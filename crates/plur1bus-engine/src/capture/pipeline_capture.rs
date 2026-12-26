@@ -851,13 +851,12 @@ impl CapturePipeline {
                 }
             },
         };
-        if !admission.is_closed() {
-            if !recovery {
-                self.mark_pending(&scope_of(
-                    context.agent_id.as_str(),
-                    &context.owner_user_id,
-                )?);
-            }
+        // A recovery attempt has its key in hand and returns it by itself.
+        if !recovery && !admission.is_closed() {
+            self.mark_pending(&scope_of(
+                context.agent_id.as_str(),
+                &context.owner_user_id,
+            )?);
         }
         if neo_started && !cancel.is_cancelled() && !turn.cancel.is_cancelled() {
             if let Some(hook) = &self.neo {
