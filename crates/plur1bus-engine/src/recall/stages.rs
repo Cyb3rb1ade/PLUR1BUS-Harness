@@ -537,7 +537,7 @@ fn read_hits(
     let minimum = scale.threshold(input.limits.recall_min_score);
     let filter = RowFilter {
         valid_at: input.clocks.valid_at,
-        ..RowFilter::default()
+        ..readable(input).map_err(StageError::Store)?
     };
     let found = fetch(
         input,
@@ -589,6 +589,18 @@ fn refused<'a>(input: &StageInput<'a>) -> Refused<'a> {
     }
 }
 
+/// The rows of the table that are worth a look.
+fn readable(input: &StageInput<'_>) -> Result<RowFilter, StoreError> {
+    let written_in = match input.origin {
+        Some(origin) => origin.written_here(input.store)?,
+        None => None,
+    };
+    Ok(RowFilter {
+        written_in,
+        ..RowFilter::default()
+    })
+}
+
 /// One source of candidates, read past the cards this chat may not know about.
 fn fetch<T>(
     input: &StageInput<'_>,
@@ -599,6 +611,91 @@ fn fetch<T>(
     match input.origin {
         Some(filter) => filter.fetch(input.store, want, &refused(input), read, row),
         None => Ok(read(want)?.items),
+    }
+}
+
+/// The cards an index of terms names, for one request. The index knows ids and terms and no chats. Where
+/// the table is asked for one chat, it is asked for ids until enough of them are of that chat: that costs
+/// no row, and there is no end but that of the index.
+pub(crate) struct LexicalArm<'a> {
+    store: &'a Store,
+    filter: &'a RowFilter,
+    /// The ids of the chat, and how many rows the table has.
+    own: Option<(std::collections::HashSet<String>, usize)>,
+}
+
+impl<'a> LexicalArm<'a> {
+    pub(crate) fn new(store: &'a Store, filter: &'a RowFilter) -> Result<Self, StoreError> {
+        let own = match &filter.written_in {
+            None => None,
+            Some(chat) => {
+                let chat = RowFilter {
+                    written_in: Some(chat.clone()),
+                    ..RowFilter::default()
+                };
+                Some((store.ids_of(&chat)?, store.count(&RowFilter::default())?))
+            }
+        };
+        Ok(Self { store, filter, own })
+    }
+
+    /// The first `limit` ids in the order of the index, each with its row. The ranks count every id the
+    /// index names, also one whose row the filter leaves out.
+    pub(crate) fn read(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Batch<(String, Option<MemoryRow>)>, StoreError> {
+        let ids = match &self.own {
+            Some((own, rows)) => self.own_ids(query, limit, own, *rows)?,
+            None => self.store.lexical_ids(query, limit)?,
+        };
+        // A filter takes a hundred ids, which is as far as an answer that is not asked for one chat reads.
+        let part = self.own.as_ref().map_or(ids.len(), |_| 100).max(1);
+        let mut rows = std::collections::HashMap::new();
+        for part in ids.chunks(part) {
+            let filter = RowFilter {
+                ids: Some(part.to_vec()),
+                ..self.filter.clone()
+            };
+            let found = self.store.scan(&filter, limit)?;
+            rows.extend(found.into_iter().map(|row| (row.id.clone(), row)));
+        }
+        Ok(Batch {
+            exhausted: ids.len() < limit,
+            beyond: false,
+            items: ids
+                .into_iter()
+                .map(|id| {
+                    let row = rows.remove(&id);
+                    (id, row)
+                })
+                .collect(),
+        })
+    }
+
+    fn own_ids(
+        &self,
+        query: &str,
+        limit: usize,
+        own: &std::collections::HashSet<String>,
+        rows: usize,
+    ) -> Result<Vec<String>, StoreError> {
+        if own.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        // Twice as deep as their share of the table lets expect.
+        let mut depth = limit.saturating_mul(2 * (rows / own.len()).max(1));
+        loop {
+            let mut found = self.store.lexical_ids(query, depth)?;
+            let exhausted = found.len() < depth;
+            found.retain(|id| own.contains(id));
+            if exhausted || found.len() >= limit {
+                found.truncate(limit);
+                return Ok(found);
+            }
+            depth = depth.saturating_mul(4);
+        }
     }
 }
 
@@ -622,33 +719,10 @@ fn hybrid_hits(
         },
         |row| Some(row),
     )?;
-    // The ranks count every id the index names, also one whose row the filter leaves out.
+    let arm = LexicalArm::new(input.store, filter)?;
     let lexical = fetch(
         input,
-        |limit| {
-            let ids = input.store.lexical_ids(query, limit)?;
-            let mut rows = if ids.is_empty() {
-                HashMap::new()
-            } else {
-                let filter = RowFilter {
-                    ids: Some(ids.clone()),
-                    ..filter.clone()
-                };
-                let rows = input.store.scan(&filter, limit)?;
-                rows.into_iter().map(|row| (row.id.clone(), row)).collect()
-            };
-            Ok(Batch {
-                exhausted: ids.len() < limit,
-                beyond: false,
-                items: ids
-                    .into_iter()
-                    .map(|id| {
-                        let row = rows.remove(&id);
-                        (id, row)
-                    })
-                    .collect(),
-            })
-        },
+        |limit| arm.read(query, limit),
         |(_, row): &(String, Option<MemoryRow>)| row.as_ref(),
     )?;
     if exact.is_empty() && lexical.is_empty() {
@@ -853,8 +927,9 @@ fn resolve_anchor(
     let Some(vector) = vectors.into_iter().next() else {
         return Ok(None);
     };
+    let filter = readable(input).map_err(StageError::Store)?;
     let mut nearest = |limit: usize| {
-        let found = input.store.search(&vector, limit, &RowFilter::default())?;
+        let found = input.store.search(&vector, limit, &filter)?;
         Ok(Batch {
             exhausted: found.len() < limit,
             beyond: false,

@@ -303,6 +303,26 @@ fn each_store_reports_rows_identity_columns_and_the_companion_data() {
     }
 }
 
+/// What a capture leaves beside the tables is the engine's own; a name that only begins like it is not.
+#[test]
+fn the_directories_of_a_capture_are_known() {
+    let installed = installed();
+    let base = &installed.source.base;
+    let leases = format!(".capture-leases-{}", "0a".repeat(32));
+    for name in ["_capture-admissions", "_capture-turns", &leases] {
+        fs::create_dir(base.join(name)).unwrap();
+    }
+    let unrecognised = || {
+        let (_, envelope, _) = verify(&[&"--root", base]);
+        envelope["value"]["checked"]["unrecognised"].clone()
+    };
+    assert_eq!(unrecognised(), json!([]));
+    for name in ["_capture-notes", ".capture-leases-notes"] {
+        fs::create_dir(base.join(name)).unwrap();
+    }
+    assert_eq!(unrecognised().as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn without_workspaces_the_workspace_files_are_named_as_not_inspected() {
     let installed = installed();

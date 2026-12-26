@@ -375,7 +375,10 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
 }
 
 fn unrecognised(root: &Path, stores: &[StoreEntry]) -> Vec<String> {
-    const KNOWN: [&str; 11] = [
+    use crate::capture::{ADMISSIONS, LEASES, TURNS};
+    const KNOWN: [&str; 13] = [
+        ADMISSIONS,
+        TURNS,
         "_neo",
         "_sensitivity",
         "_workspace-keys",
@@ -391,10 +394,12 @@ fn unrecognised(root: &Path, stores: &[StoreEntry]) -> Vec<String> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
+    let digest = |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
     let mut out: Vec<String> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| !KNOWN.contains(&name.as_str()))
+        .filter(|name| !name.strip_prefix(LEASES).is_some_and(digest))
         .filter(|name| {
             // Partition and namespace directories are reported as stores.
             !stores.iter().any(|s| {

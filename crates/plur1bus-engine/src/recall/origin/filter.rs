@@ -31,7 +31,9 @@
 //! is released, whoever judged it. A request without a plugin's table is answered as in `shadow`.
 //!
 //! In `active` a withheld card is as good as absent. A search goes on past it ([`OriginFilter::fetch`]),
-//! up to 2000 rows; behind more withheld cards than that, cards of this chat can be missing. A card
+//! up to 2000 rows; behind more withheld cards than that, cards of this chat can be missing. Beside a
+//! plugin's table, where only this chat is served, a search asks the table for the rows of this chat
+//! alone ([`OriginFilter::written_here`]), so other chats neither take time nor hide a card. A card
 //! gets the strictest answer over all rows with its id, live or not, in every table of the request that
 //! has plugin columns, and over the judgments of its shared copies. An imported verdict holds for everything made from the card it names, along the
 //! predecessors and originals of all these rows.
@@ -46,7 +48,8 @@ use crate::{
     contract::{MemoryRow, StoreError},
     recall::{acl, lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask},
     store::{
-        directory::TrustedDirectory, lance::chat_evidence, plugin_columns::OriginColumns, Store,
+        directory::TrustedDirectory, filter::WrittenIn, lance::chat_evidence,
+        plugin_columns::OriginColumns, Store,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -54,7 +57,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
@@ -371,6 +374,8 @@ pub struct OriginFilter {
     sources: OnceLock<RequestTables>,
     /// Who added the origin columns of each table, asked once per request.
     tables: Mutex<HashMap<PathBuf, OriginColumns>>,
+    /// [`Self::written_here`] of each table, asked once per request.
+    written: Mutex<HashMap<PathBuf, Option<Arc<WrittenIn>>>>,
 }
 
 impl OriginFilter {
@@ -443,6 +448,7 @@ impl OriginFilter {
             known: Mutex::default(),
             sources: OnceLock::new(),
             tables: Mutex::default(),
+            written: Mutex::default(),
         }
     }
 
@@ -498,6 +504,54 @@ impl OriginFilter {
         let columns = store.origin_columns_now()?;
         tables.insert(store.location().to_owned(), columns);
         Ok(columns)
+    }
+
+    /// Beside a plugin's table: which rows of this table a search is to look at. All others stay back
+    /// whatever else is known about their cards, because a card gets the strictest answer over its rows
+    /// and each row that says something has to say this chat. It lets nothing out: every card a search
+    /// brings is judged as before.
+    ///
+    /// Which texts say this chat, [`Self::relation_of`] decides, the same that judges a card. It is asked
+    /// about every text that occurs in the table, so there is no second set of rules for the ways a chat
+    /// is written.
+    ///
+    /// `None` leaves a search as it is: where cards of other chats can be served, and in a table without
+    /// the columns, which cannot tell its rows apart. In a table of the Harness a row from before the
+    /// columns says nothing, and a copy of its card elsewhere may still say this chat, so such rows are
+    /// looked at.
+    pub(crate) fn written_here(&self, store: &Store) -> Result<Option<Arc<WrittenIn>>, StoreError> {
+        if !self.own_chat_only {
+            return Ok(None);
+        }
+        let columns = self.columns_of(store)?;
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = written.get(store.location()) {
+            return Ok(known.clone());
+        }
+        let texts = match columns {
+            OriginColumns::Absent => None,
+            OriginColumns::Own | OriginColumns::Plugin => store.chats_written()?,
+        };
+        let here = texts.map(|texts| {
+            let (mut keys, mut origins) = (BTreeSet::new(), BTreeSet::new());
+            let mut here = WrittenIn {
+                unstamped: columns == OriginColumns::Own,
+                ..WrittenIn::default()
+            };
+            for (key, origin) in texts {
+                let row = json!({"sessionKey":key,"origin":origin});
+                if self.relation_of(&row) == Relation::SameChat {
+                    here.without_origin |= origin.is_none();
+                    keys.extend(key);
+                    origins.extend(origin);
+                }
+            }
+            here.session_keys = keys.into_iter().collect();
+            here.origins = origins.into_iter().collect();
+            Arc::new(here)
+        });
+        written.insert(store.location().to_owned(), here.clone());
+        Ok(here)
     }
 
     /// The other tables of the request, each with who added its origin columns.
@@ -909,9 +963,14 @@ impl OriginFilter {
         Ok(!ids.is_empty() && ids.iter().all(|id| found.contains(*id)))
     }
 
-    fn decide(&self, row: &MemoryRow, columns: &Value, enforced: bool) -> Verdict {
+    /// How what a row says about its chat relates to the one that asks.
+    fn relation_of(&self, columns: &Value) -> Relation {
         // The owner's direct chat needs a proof nobody can give yet (RS2-5).
-        let relation = relation(&RowOrigin::from_json_row(columns), &self.request, None);
+        relation(&RowOrigin::from_json_row(columns), &self.request, None)
+    }
+
+    fn decide(&self, row: &MemoryRow, columns: &Value, enforced: bool) -> Verdict {
+        let relation = self.relation_of(columns);
         Verdict {
             outcome: if relation == Relation::SameChat {
                 Outcome::SameChat

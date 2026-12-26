@@ -5,6 +5,12 @@
 
 /// Non-blocking receipt and capture-pipeline composition.
 pub mod accept;
+/// What capture keeps beside the tables of a base: turns waiting for their write, the turns written, and,
+/// followed by a digest, the locks of both.
+pub(crate) const ADMISSIONS: &str = "_capture-admissions";
+pub(crate) const TURNS: &str = "_capture-turns";
+pub(crate) const LEASES: &str = ".capture-leases-";
+
 mod admission;
 pub(crate) use admission::{admission_fault, retained_work};
 /// Batch-embedding failure boundary with content-free diagnostics.
