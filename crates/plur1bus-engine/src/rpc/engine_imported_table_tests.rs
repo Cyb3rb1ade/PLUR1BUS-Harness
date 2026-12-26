@@ -164,7 +164,7 @@ fn mixed(world: &World, asker: Asker) -> (Arc<Store>, Arc<Store>, BTreeSet<Strin
 fn judged(
     filter: &OriginFilter,
     store: &Store,
-    rows: Vec<MemoryRow>,
+    rows: &[MemoryRow],
     context: &RequestContext,
 ) -> Vec<String> {
     let readable = |row: &&MemoryRow| crate::recall::acl::allowed(row, context).is_ok();
@@ -239,7 +239,7 @@ fn the_table_is_asked_for_exactly_the_cards_of_the_chat() {
                 [("vector", &near), ("exact", &exact), ("lexical", &lexical)];
             for (source, read) in sources {
                 let everything = read(&RowFilter::default(), 10_000).unwrap();
-                let expected = judged(&filter, table, everything, &context);
+                let expected = judged(&filter, table, &everything, &context);
                 assert!(!expected.is_empty(), "{name} {source}");
                 for want in [1, 7, 40, 100, 400] {
                     let refused = Refused {
