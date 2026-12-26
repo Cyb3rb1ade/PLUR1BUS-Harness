@@ -765,12 +765,20 @@ impl CapturePipeline {
         // A recovery attempt's own bounded deadline instead leaves the work for a retry.
         // Either way its rows are released while the record still accounts for them; if that
         // fails the record stays, its scope is marked below, and recovery finishes the turn.
-        let close = |admission: &Admission<'_>| match self.release_rows(&admission.record, replay) {
-            Ok(()) => abandon(admission),
+        // So it does for a turn that Neo has and whose cards are not stored: Neo gets the turn
+        // first, and what it has is not taken back. Without the record a redelivery under another
+        // person key would say it there a second time ([`Self::recover_owner`] finds the record),
+        // and nobody would come back for the vectors of the first.
+        let close = |admission: &Admission<'_>, in_neo: bool| match self
+            .release_rows(&admission.record, replay)
+            .and_then(|()| Ok(in_neo && !replay.primary_settled()?))
+        {
+            Ok(true) => {}
+            Ok(false) => abandon(admission),
             Err(error) => self.warn(&error, CaptureLogStage::CapturePipeline, 1),
         };
         if !recovery && (cancel.is_cancelled() || turn.cancel.is_cancelled()) {
-            close(&admission);
+            close(&admission, admission.in_neo);
         }
         // Every row is stored and counted: an abort that hit the bookkeeping after them does
         // not make the turn `aborted`. A turn without an owner still hears `aborted`, because
@@ -800,7 +808,7 @@ impl CapturePipeline {
                         // Rows already written stay.
                         abandon(&admission);
                     } else {
-                        close(&admission);
+                        close(&admission, false);
                     }
                     self.warn(&error, CaptureLogStage::CapturePipeline, 1);
                     if reason == "workspace-policy-disabled" {
@@ -1010,6 +1018,13 @@ impl CapturePipeline {
                 "Neo capture returned",
                 format_args!("{:?}", result.as_ref().err()),
             );
+            // A step that was cut off may have left its plan, and that is written later.
+            let cancelled = cancel.is_cancelled() || turn.cancel.is_cancelled();
+            admission.in_neo = !turn.incognito
+                && match &result {
+                    Ok(()) => true,
+                    Err(error) => failure::held_up(error) || failure::interrupted(error, cancelled),
+                };
             *neo_started = result.is_ok();
             if let Err(error) = result {
                 self.warn(&error, CaptureLogStage::NeoCapture, 1);

@@ -266,6 +266,8 @@ pub(super) struct Admission<'a> {
     /// A step of this attempt failed for something else than the record
     /// ([`super::failure::held_up`]).
     pub held_up: bool,
+    /// Neo has the turn of this attempt, or a plan for it that will be written.
+    pub in_neo: bool,
     closed: std::cell::Cell<bool>,
 }
 fn digest(value: &impl Serialize) -> Result<String, StoreError> {
@@ -589,6 +591,7 @@ impl Admissions {
             name,
             record,
             held_up: false,
+            in_neo: false,
             closed: std::cell::Cell::new(false),
         };
         guard.check(cancel)?;

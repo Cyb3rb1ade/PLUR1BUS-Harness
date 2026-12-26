@@ -129,6 +129,56 @@ export function slowCall(phase: { adopt: boolean } | null, reply: unknown) {
   return { restart, answer };
 }
 
+/** For a red run: every row of the Neo journals that says one of `texts`, and every queue entry that is still pending.
+ *  IDs, times, runs and the kind of person key only. No text. */
+export function neoDetails(home: string, texts: readonly string[]) {
+  const root = join(home, "state", "lancedb", "_neo", "workspaces");
+  const rows = (file: string): Record<string, any>[] => {
+    try {
+      return readFileSync(file, "utf8").split("\n").slice(0, -1).filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
+    } catch { return []; }
+  };
+  // `user:v2:` is the local owner of a live call, `user:v1:` the CLI caller of a replayed line.
+  const person = (row: Record<string, any>) => String(row.ownerUserId ?? "none").slice(0, 14);
+  const wanted = new Set(texts);
+  const messages: unknown[] = [], pending: unknown[] = [], plans: unknown[] = [];
+  let workspaces: string[] = [];
+  try { workspaces = readdirSync(root); } catch { /* nothing to tell */ }
+  for (const name of workspaces) {
+    const runs = new Map<string, unknown>();
+    for (const [line, row] of rows(join(root, name, "turn-journal.jsonl")).entries()) {
+      const run = row.captureContext?.runId ?? null;
+      runs.set(row.id, run);
+      if (wanted.has(row.content)) messages.push({ line, id: row.id, role: row.role, agent: row.agentId, person: person(row), run, createdAt: row.createdAt, vector: row.embeddingStatus ?? null });
+    }
+    const latest = new Map<string, Record<string, any>>();
+    for (const row of rows(join(root, name, "embedding-queue.jsonl"))) latest.set(row.id, row);
+    for (const row of latest.values()) if (row.status === "pending") {
+      pending.push({ id: row.id, target: row.targetId, type: row.targetType, impact: row.impact, agent: row.agentId, person: person(row), run: runs.get(row.targetId) ?? null, queuedAt: row.queuedAt, attempts: row.attempts ?? row.attemptCount ?? null });
+    }
+    let files: string[] = [];
+    try { files = readdirSync(join(root, name)); } catch { /* gone meanwhile */ }
+    plans.push(...files.filter((file) => /^native-.*pending-/.test(file)).map((file) => {
+      const bytes = (() => { try { return readFileSync(join(root, name, file)).length; } catch { return null; } })();
+      return { file: file.slice(0, 48), bytes };
+    }));
+  }
+  return { messages: messages.slice(0, 20), pending: pending.slice(0, 20), pendingTotal: pending.length, plans: plans.slice(0, 20) };
+}
+
+/** The last `count` lines of the engine's and the cores' logs that are about captures or Neo, each cut short. The writers
+ *  redact what they write, and the soak stores synthetic facts. */
+export function captureLog(home: string, count = 25): string[] {
+  let files: string[] = [];
+  try { files = readdirSync(join(home, "logs")).filter((file) => /\.log(\.\d+)?$/.test(file)).sort(); } catch { return []; }
+  return files.flatMap((file) => {
+    try {
+      return readFileSync(join(home, "logs", file), "utf8").split("\n")
+        .filter((line) => /capture|neo|replay|grace|stopp/i.test(line)).slice(-count).map((line) => `${file}: ${line.slice(0, 300)}`);
+    } catch { return []; }
+  });
+}
+
 /** What Neo made of these messages, read from the files. `counts`: for each text, how many user messages of the journals
  *  say it (a line that is written again under its ID is the same message). The rest is what is still open. */
 export function neoState(home: string, texts: readonly string[]) {
