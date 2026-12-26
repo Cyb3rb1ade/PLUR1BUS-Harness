@@ -231,7 +231,7 @@ fn a_caller_that_gives_up_after_the_card_leaves_neo_its_message() {
     );
     let given_up = turn(root, "run-1", "The second shelf is green.");
     let cancel = given_up.cancel.clone();
-    let held = std::sync::Mutex::new(Some(hold(root)));
+    let held = Mutex::new(Some(hold(root)));
     at_post_points(root.join("state"), move |point, _| {
         if point == PostPoint::Acknowledged && held.lock().unwrap().take().is_some() {
             cancel.cancel();
