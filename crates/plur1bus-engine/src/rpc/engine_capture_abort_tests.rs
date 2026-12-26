@@ -201,6 +201,8 @@ fn cut_off_on(
     cancelled: bool,
     at_death: Option<AtDeath>,
 ) -> (ProcessEngine, Arc<DyingCore>, Value) {
+    // These tests look at what waits, however slow the machine is.
+    crate::capture::accept::hold_back(root.join("state"));
     let core = Arc::new(DyingCore {
         inner,
         root: root.to_path_buf(),

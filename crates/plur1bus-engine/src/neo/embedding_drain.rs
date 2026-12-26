@@ -165,7 +165,8 @@ impl EmbeddingDrain {
             .map(Option::unwrap_or_default)
     }
 
-    /// [`Self::drain`] with the caller's own limit for the embedding.
+    /// [`Self::drain`] with the caller's own limit for the embedding. `None` when another drain
+    /// works on the workspace: that one may be somebody else's and leave these entries alone.
     pub(super) fn drain_within(
         &self,
         principal: &Principal,
@@ -173,9 +174,8 @@ impl EmbeddingDrain {
         options: &DrainOptions,
         embedding: Instant,
         cancel: &Cancel,
-    ) -> Result<DrainResult, EngineError> {
+    ) -> Result<Option<DrainResult>, EngineError> {
         self.drain_inner(principal, agent, None, options, Some(embedding), cancel)
-            .map(Option::unwrap_or_default)
     }
 
     /// Drain only the live workspace binding covered by the native job authority. `None` when

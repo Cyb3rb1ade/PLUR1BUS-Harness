@@ -515,9 +515,14 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
             }
             drained => drained,
         };
-        if drained.is_err() {
-            self.left_behind(&context.workspace_key);
+        match drained {
+            Ok(Some(_)) => Ok(()),
+            // Its turn comes when the other one is done.
+            Ok(None) => Err(StoreError::Busy.into()),
+            Err(error) => {
+                self.left_behind(&context.workspace_key);
+                Err(error)
+            }
         }
-        drained.map(|_| ())
     }
 }

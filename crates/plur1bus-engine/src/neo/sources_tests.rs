@@ -328,6 +328,11 @@ fn every_raw_read_of_the_journals_has_a_reason() {
             "defines the raw access",
         ),
         (
+            "neo/check.rs",
+            None,
+            "counts rows and names the agent for `1staid check`",
+        ),
+        (
             "neo/correction_effects.rs",
             Some(3),
             "correction events and graph edges",
