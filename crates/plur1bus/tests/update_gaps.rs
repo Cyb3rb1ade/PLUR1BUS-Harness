@@ -1630,3 +1630,37 @@ fn a_second_update_or_rollback_is_refused_while_one_holds_the_lock() {
     );
     assert_eq!(installed_version(&e), "0.2.0");
 }
+
+/// The variables of the process reach the download: the first thing the proxy hears is where to.
+#[test]
+fn the_command_uses_the_proxy_of_its_environment() {
+    use std::io::{BufRead, BufReader};
+    let e = env();
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let heard = std::thread::spawn(move || {
+        let mut line = String::new();
+        let (stream, _) = proxy.accept().unwrap();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        line
+    });
+    let source = "https://updates.example.invalid/stable.json";
+    let mut command = cmd(&e, None, &["update", "--plan", "--manifest", source]);
+    for name in [
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ] {
+        command.env_remove(name);
+    }
+    let (code, doc) = run(command.env("HTTPS_PROXY", &address));
+    assert_eq!(doc["reason"], "release-unreachable", "{doc}");
+    assert_ne!(code, 0);
+    let line = heard.join().unwrap();
+    assert!(
+        line.starts_with("CONNECT updates.example.invalid:443"),
+        "{line:?}"
+    );
+}
