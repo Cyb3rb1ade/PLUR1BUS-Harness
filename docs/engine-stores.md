@@ -397,7 +397,8 @@ RY-A maintenance; append performs no age/value retention. These keys carry
 50,000-entry index budgets remain separate limits; reaching them refuses work.
 
 Under the existing workspace leases, a completed append bounds the eleven Neo
-journals. Active capture, episode, embedding and operation receipts must settle
+journals: to `neo.maxRecords` rows, and once a journal fills three quarters of the 64 MiB,
+to the rows that fit into half of them. Active capture, episode, embedding and operation receipts must settle
 before their source evidence can be removed; until then the journal grows on. A caller
 only ever archives rows of its own. In a journal that several persons share each one caps
 the own oldest rows with the own next turn: what is above the bound, down to an equal part

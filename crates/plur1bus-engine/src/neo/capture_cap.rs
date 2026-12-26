@@ -6,6 +6,17 @@ const ROOM: usize = 1000;
 /// How many rows a person always keeps.
 const LEAST: usize = 100;
 
+/// How many rows a journal of `rows` rows in `bytes` bytes may keep: `most`, or fewer once it fills
+/// three quarters of the bytes a journal can have. A turn's row takes about two kilobytes, so the bytes
+/// can run out long before the rows do. It then goes down to half of them.
+fn bound(rows: usize, bytes: usize, most: usize) -> usize {
+    if bytes <= journal_io::MAX_BYTES / 4 * 3 {
+        return most;
+    }
+    let half = rows as u128 * (journal_io::MAX_BYTES / 2) as u128 / bytes as u128;
+    most.min(usize::try_from(half).unwrap_or(most))
+}
+
 /// How many of a person's `own` rows go from a journal of `total` rows that `persons` share. Alone in
 /// it: all above `most`. With others: no more than bring it back to `most`, and not below an equal part
 /// of it or, where the others leave less, below what is left up to the hard limit.
@@ -56,7 +67,8 @@ impl CaptureJournal {
             let Some(bytes) = journal_io::bytes(dir, name, cancel)? else {
                 continue;
             };
-            if journal_io::parse_rows_of(dir, name, &bytes, cancel)?.len() <= policy.max_records {
+            let count = journal_io::parse_rows_of(dir, name, &bytes, cancel)?.len();
+            if count <= bound(count, bytes.len(), policy.max_records) {
                 continue;
             }
             let Some((source, bytes)) =
@@ -65,7 +77,8 @@ impl CaptureJournal {
                 continue;
             };
             let rows = journal_io::parse_rows_of(dir, name, &bytes, cancel)?;
-            if rows.len() <= policy.max_records {
+            let most = bound(rows.len(), bytes.len(), policy.max_records);
+            if rows.len() <= most {
                 continue;
             }
             // No principal may use append housekeeping to archive another owner's records. Each
@@ -79,7 +92,7 @@ impl CaptureJournal {
                 .iter()
                 .map(|row| super::super::sources::name(row, "ownerUserId"))
                 .collect();
-            let mut going = surplus(rows.len(), count, persons.len(), policy.max_records);
+            let mut going = surplus(rows.len(), count, persons.len(), most);
             if going == 0 {
                 continue;
             }
@@ -142,6 +155,18 @@ impl CaptureJournal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_journal_is_capped_before_its_bytes_run_out() {
+        let limit = journal_io::MAX_BYTES;
+        assert_eq!(bound(30_000, limit / 4 * 3, 40_000), 40_000);
+        // Two kilobytes a row: half of the bytes are half as many rows.
+        let bytes = 28_000 * 2048;
+        assert!(bytes > limit / 4 * 3 && bytes < limit);
+        assert_eq!(bound(28_000, bytes, 40_000), limit / 2 / 2048);
+        // A smaller bound of the owner stays.
+        assert_eq!(bound(28_000, bytes, 5_000), 5_000);
+    }
 
     #[test]
     fn a_person_gives_up_only_own_rows_and_keeps_a_part() {
