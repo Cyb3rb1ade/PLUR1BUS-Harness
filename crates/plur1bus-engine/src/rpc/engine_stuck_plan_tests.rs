@@ -75,9 +75,11 @@ fn journaled(root: &Path, turns: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Every message once, no record and no plan left.
+/// Every message once, no record and no plan left. A drain that ran beside this has written the
+/// queue before it closes its plan.
 #[track_caller]
 fn complete(root: &Path, turns: usize) {
+    eventually("a plan stays open", || stuck(root) == 0);
     assert_eq!(journaled(root, turns), vec![1; turns]);
     assert_eq!(rows(root, "agent").len(), turns);
     assert_eq!(admission_files(root), Vec::<PathBuf>::new());
@@ -484,6 +486,49 @@ fn a_record_outlives_every_start_beside_a_writer_that_does_not_let_go() {
     ProcessCapture::open(&engine, &root.join("db")).unwrap();
     eventually("the record stays", || admission_files(root).is_empty());
     drained(root);
+    complete(root, 2);
+    engine.close(None).unwrap();
+}
+
+/// The Core is killed in the middle of a turn: its call ends, and with it the turn. What Neo has of
+/// it by then gets its vectors all the same.
+#[test]
+fn a_turn_whose_caller_is_gone_still_gets_its_vectors() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    drained(root);
+    {
+        let given_up = turn(root, "owner-a", 1);
+        let cancel = given_up.cancel.clone();
+        crate::capture::pipeline::at_post_points(root.join("state"), move |_, _| cancel.cancel());
+        capture(&engine, given_up);
+    }
+    assert_eq!(journaled(root, 2), vec![1, 1]);
+    eventually("the entries stay pending", || waiting(root) == 0);
+    engine.close(None).unwrap();
+}
+
+/// One drain at a time works on a workspace, and it may be another person's. One that finds it at
+/// work leaves, and comes back.
+#[test]
+fn a_drain_that_found_another_one_at_work_comes_back() {
+    use crate::store::{directory::TrustedDirectory, kernel_lease};
+    let scratch = scratch();
+    let root = scratch.path();
+    let engine = open(drain_host(root));
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    drained(root);
+    let leases = TrustedDirectory::open(&partition(root).join(".native-capture-leases")).unwrap();
+    let other =
+        kernel_lease::acquire(&leases, "embedding-drain", &Cancel::never(), &mut || {}).unwrap();
+    assert_eq!(capture(&engine, turn(root, "owner-a", 1))["stored"], 1);
+    drained(root);
+    assert!(waiting(root) > 0);
+    drop(other);
+    eventually("the entries stay pending", || waiting(root) == 0);
     complete(root, 2);
     engine.close(None).unwrap();
 }

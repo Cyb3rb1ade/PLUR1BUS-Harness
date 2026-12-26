@@ -235,6 +235,19 @@ fn guarded(reason: &'static str, run: impl FnOnce()) {
     }
 }
 
+/// By state directory: the engines that do not come back for what was held up, for tests that look
+/// at it while it waits.
+#[cfg(test)]
+static HELD_BACK: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+#[cfg(test)]
+pub(crate) fn hold_back(state: std::path::PathBuf) {
+    lock(&HELD_BACK).push(state);
+}
+#[cfg(test)]
+fn held_back(state: &std::path::Path) -> bool {
+    lock(&HELD_BACK).iter().any(|held| held == state)
+}
+
 fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
     let mut swept_at = None;
     if let Some(inner) = inner.upgrade() {
@@ -278,6 +291,11 @@ fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
         let Some(inner) = inner.upgrade() else {
             return;
         };
+        #[cfg(test)]
+        if retry.is_some() && held_back(inner.host.state_dir()) {
+            retry = None;
+            continue;
+        }
         if !poked && retry.is_some_and(|at| at <= Instant::now()) {
             let mut left = false;
             guarded("recovery-retry-panicked", || {

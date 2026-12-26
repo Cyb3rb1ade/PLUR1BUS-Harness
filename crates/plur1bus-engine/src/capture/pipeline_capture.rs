@@ -318,6 +318,9 @@ impl CapturePipeline {
                         || (reach == Reach::HeldUp && record.recovery_attempts > 0)
                     {
                         Ok(false)
+                    } else if reach == Reach::HeldUp && !self.goes_on(steps, &record, &budget) {
+                        self.held_up.store(true, SeqCst);
+                        Ok(false)
                     } else {
                         self.recover_one(steps, &record, &budget, true)
                     };
@@ -355,6 +358,25 @@ impl CapturePipeline {
             }
         }
         clean
+    }
+
+    /// Whether what held this record up is over. Only asks: a round that finds nothing new writes
+    /// nothing, so a host that stays away costs the record no write at all.
+    fn goes_on(self: &Arc<Self>, steps: &RecoverySteps, record: &Record, cancel: &Cancel) -> bool {
+        let asked = self.asked(steps, record, cancel, |this, record, cancel| {
+            this.admissions.assess(record, cancel)
+        });
+        match asked {
+            Ok(Assessment::Maintenance | Assessment::KeyUndecided) => false,
+            Err(error) if failure::held_up(&error) || waits_for_operator(&error) => {
+                if !waits_for_operator(&error) {
+                    self.warn(&error, CaptureLogStage::CapturePipeline, 1);
+                }
+                false
+            }
+            // Everything else is the attempt's to find out, which counts it.
+            Ok(_) | Err(_) => true,
+        }
     }
 
     /// Recover the one record of `scope` that another person's delivery repeats; true when
@@ -812,8 +834,12 @@ impl CapturePipeline {
                 &context.owner_user_id,
             )?);
         }
-        if neo_started && !cancel.is_cancelled() && !turn.cancel.is_cancelled() {
-            if let Some(hook) = &self.neo {
+        if let (true, Some(hook)) = (neo_started, &self.neo) {
+            if cancel.is_cancelled() || turn.cancel.is_cancelled() {
+                // Nobody waits for this drain any more, but its entries are in the queue.
+                self.unfinished
+                    .ended(whose(turn, context), Some((bare(turn), context.clone())));
+            } else {
                 self.drain_after_answer(hook.clone(), turn, context);
             }
         }
@@ -837,18 +863,12 @@ impl CapturePipeline {
         turn: &TurnRecord,
         context: &RequestContext,
     ) {
-        let owner = drain_lane::Owner {
-            agent: turn.agent_id.to_string(),
-            person: context.owner_user_id.clone(),
-            workspace: context.workspace_key.clone(),
-        };
+        let owner = whose(turn, context);
         let ticket = drain_lane::Ticket::new(&self.base_db, &owner);
         let (lane, log) = (self.drains.clone(), self.log.clone());
         let (unfinished, whose) = (self.unfinished.clone(), owner.clone());
         let limit = self.scope_budget();
-        let (mut turn, context) = (turn.clone(), context.clone());
-        // The drain reads the queue; a waiting one must not hold the turn's text.
-        turn.messages = Vec::new();
+        let (mut turn, context) = (bare(turn), context.clone());
         let job: drain_lane::Job = Box::new(move |stop: &Cancel| {
             let again = drain_now(&hook, &log, &mut turn, &context, limit, stop);
             unfinished.ended(whose, again.then_some((turn, context)));
@@ -1335,6 +1355,22 @@ impl CapturePipeline {
     }
 }
 
+/// Whose entries the drain of this turn works off.
+fn whose(turn: &TurnRecord, context: &RequestContext) -> drain_lane::Owner {
+    drain_lane::Owner {
+        agent: turn.agent_id.to_string(),
+        person: context.owner_user_id.clone(),
+        workspace: context.workspace_key.clone(),
+    }
+}
+/// The turn without its messages: a drain reads the queue, and one that waits must not hold the
+/// turn's text.
+fn bare(turn: &TurnRecord) -> TurnRecord {
+    let mut turn = turn.clone();
+    turn.messages = Vec::new();
+    turn
+}
+
 /// One drain within `limit`, its writes made durable at its end. True when it failed for
 /// something else than itself ([`failure::held_up`]) and has to run again.
 fn drain_now(
@@ -1358,11 +1394,14 @@ fn drain_now(
         (Ok(()), Ok(())) => None,
     };
     let Some(error) = failed else { return false };
-    log.record(SafeCaptureLog::from_error(
-        CaptureLogStage::NeoCapture,
-        &error,
-        1,
-    ));
+    // Waiting for another drain is how two of them share a workspace, not a failure.
+    if !matches!(error, EngineError::Store(StoreError::Busy)) {
+        log.record(SafeCaptureLog::from_error(
+            CaptureLogStage::NeoCapture,
+            &error,
+            1,
+        ));
+    }
     failure::held_up(&error)
 }
 
