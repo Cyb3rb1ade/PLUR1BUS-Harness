@@ -345,8 +345,8 @@ fn every_raw_read_of_the_journals_has_a_reason() {
         ),
         (
             "neo/embedding_plan.rs",
-            Some(5),
-            "asks the deletions for each target",
+            Some(6),
+            "asks the deletions for each target; one place only tells whose entries wait",
         ),
         ("neo/embedding_publication.rs", None, WRITER),
         ("neo/embedding_vectors.rs", None, WRITER),
