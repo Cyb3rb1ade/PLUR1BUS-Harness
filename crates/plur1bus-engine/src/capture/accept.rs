@@ -38,6 +38,10 @@ const ADMISSION_PATIENCE: Duration = Duration::from_secs(1);
 const EXPIRY_SWEEP_MS: i64 = 60 * 60 * 1000;
 /// How often the recovery pass looks at the host's clock.
 const CLOCK_LOOK: Duration = Duration::from_secs(60);
+/// How long after work was left behind the pass comes back for it. Every time that does not help
+/// doubles the wait, up to the longest.
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_LONGEST: Duration = Duration::from_secs(60 * 60);
 
 /// What a recovery attempt gets from the runtime (RE-D162).
 #[derive(Clone)]
@@ -81,6 +85,15 @@ pub trait CaptureWorker: Send + Sync {
     /// One pass over everything that waits: owners one after the other, each under its own
     /// budget, holding nothing another owner's turn waits for.
     fn recover_retained(self: Arc<Self>, _steps: &RecoverySteps) {}
+
+    /// Once more over what is held up by something else than itself (a host that had gone, another
+    /// plan), and over nothing that has had an attempt of its own. Whether such work is left.
+    fn retry_held_up(self: Arc<Self>, _steps: &RecoverySteps) -> bool {
+        false
+    }
+
+    /// Have `wake` called when work is left behind while the engine runs. It does not wait.
+    fn on_left_behind(&self, _wake: Arc<dyn Fn() + Send + Sync>) {}
 
     /// Discard retained input that is past its age bound; no recovery attempt is made.
     fn expire_retained(self: Arc<Self>, _steps: &RecoverySteps) {}
@@ -198,6 +211,8 @@ struct PassState {
     thread: Option<JoinHandle<()>>,
     /// Look at the clock now instead of at the next minute.
     poked: bool,
+    /// Work was left behind since the pass last looked.
+    left_behind: bool,
     /// How often the pass looked at the clock, and how often it swept then.
     looks: u64,
     sweeps: u64,
@@ -229,12 +244,21 @@ fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
         // The first pass applied the age bounds too.
         swept_at = Some(inner.host.now_ms());
     }
-    lock(&pass.state).first_done = true;
+    let mut state = lock(&pass.state);
+    state.first_done = true;
+    state.left_behind = true;
+    drop(state);
     pass.changed.notify_all();
+    let mut look = Instant::now() + CLOCK_LOOK;
+    let (mut wait, mut retry) = (RETRY_FIRST, None::<Instant>);
     loop {
-        let end = Instant::now() + CLOCK_LOOK;
         let mut state = lock(&pass.state);
         while !state.stop && !state.poked {
+            if std::mem::take(&mut state.left_behind) {
+                let soon = Instant::now() + wait;
+                retry = Some(retry.map_or(soon, |at| at.min(soon)));
+            }
+            let end = retry.map_or(look, |at| at.min(look));
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -248,12 +272,26 @@ fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
         if state.stop {
             return;
         }
-        state.poked = false;
+        let poked = std::mem::take(&mut state.poked);
         drop(state);
         // The runtime is gone when nothing holds it any more.
         let Some(inner) = inner.upgrade() else {
             return;
         };
+        if !poked && retry.is_some_and(|at| at <= Instant::now()) {
+            let mut left = false;
+            guarded("recovery-retry-panicked", || {
+                left = inner.worker.clone().retry_held_up(&inner.steps());
+            });
+            wait = if left {
+                (wait * 2).min(RETRY_LONGEST)
+            } else {
+                RETRY_FIRST
+            };
+            retry = left.then(|| Instant::now() + wait);
+            continue;
+        }
+        look = Instant::now() + CLOCK_LOOK;
         // An hour of the host's clock since the last sweep (or a clock that went back).
         let now = inner.host.now_ms();
         let due = swept_at.is_none_or(|at| now < at || now - at >= EXPIRY_SWEEP_MS);
@@ -337,6 +375,14 @@ impl CaptureRuntime {
             });
         }
         worker.inventory(&shutdown)?;
+        let pass: Arc<Pass> = Arc::default();
+        let woken = Arc::downgrade(&pass);
+        worker.on_left_behind(Arc::new(move || {
+            if let Some(pass) = woken.upgrade() {
+                lock(&pass.state).left_behind = true;
+                pass.changed.notify_all();
+            }
+        }));
         Ok(Self(Arc::new(Inner {
             host,
             worker,
@@ -347,7 +393,7 @@ impl CaptureRuntime {
             admissions: Arc::new(AdmissionTickets::default()),
             submissions: Mutex::default(),
             shutdown,
-            pass: Arc::default(),
+            pass,
             owners: OwnerGate::default(),
             calls: Arc::default(),
             keys: OnceLock::new(),

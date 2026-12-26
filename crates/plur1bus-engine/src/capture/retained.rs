@@ -6,7 +6,7 @@
 //! needs, and an attempt whose host call never returns keeps only its own key busy.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,11 @@ struct State {
 pub(crate) struct Retained {
     state: Mutex<State>,
     changed: Condvar,
+    /// Hears of work that is left behind while the engine runs.
+    wake: OnceLock<Wake>,
 }
+/// Called when work is left behind; it must not wait.
+pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Ends an attempt: the key leaves the running set and, unless settled, waits again.
 struct Flight {
@@ -76,6 +80,14 @@ impl Retained {
     /// Note retained work for a key.
     pub(crate) fn mark(&self, key: &str) {
         self.lock().pending.insert(key.to_owned());
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+
+    /// Have `wake` called whenever work is marked from now on.
+    pub(crate) fn on_mark(&self, wake: Wake) {
+        let _ = self.wake.set(wake);
     }
 
     /// The key's work was finished outside an attempt (for example by its owner's turn).

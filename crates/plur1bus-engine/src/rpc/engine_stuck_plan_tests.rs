@@ -1,0 +1,366 @@
+//! A prepared Neo plan that could not be finished stops nobody: the next turn finishes it, and
+//! no turn's record goes before Neo has the turn.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "fixture assertions")]
+use super::*;
+use crate::{
+    capture::drain_lane, contract::HostServices, rpc::engine::engine_capture::ProcessCapture,
+    store::durability_probe::Probe,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
+
+fn drain_host(root: &Path) -> Arc<FakeHost> {
+    let host = neo_host(root);
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["neo"]["embeddingDrain"] = json!({"enabled":true,"impact":"all"});
+    host.set_config(serde_json::from_value(config).unwrap());
+    host
+}
+
+fn open(host: Arc<FakeHost>) -> ProcessEngine {
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    recovery_settled(&engine);
+    engine
+}
+
+fn text(n: usize) -> String {
+    format!("Please remember that shelf {n} holds {n} boxes.")
+}
+
+fn turn(root: &Path, owner: &str, n: usize) -> TurnRecord {
+    let mut value = user_turn_value(root, owner, &format!("run-{n}"));
+    value["messages"] = json!([{"role":"user","content":text(n)}]);
+    serde_json::from_value(value).unwrap()
+}
+
+/// The workspace directory under the Neo root.
+fn partition(root: &Path) -> PathBuf {
+    fn find(root: &Path) -> Option<PathBuf> {
+        for entry in fs::read_dir(root).ok()?.flatten() {
+            let path = entry.path();
+            if path.join("turn-journal.jsonl").exists() {
+                return Some(path);
+            }
+            if let Some(found) = path.is_dir().then(|| find(&path)).flatten() {
+                return Some(found);
+            }
+        }
+        None
+    }
+    find(root).unwrap()
+}
+
+fn json_lines(path: &Path) -> Vec<Value> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// How many messages of the journal are the one of each of these turns. A message whose vector
+/// is there has a second line with the same ID.
+fn journaled(root: &Path, turns: usize) -> Vec<usize> {
+    let rows = json_lines(&partition(root).join("turn-journal.jsonl"));
+    (0..turns)
+        .map(|n| {
+            let ids: BTreeSet<_> = rows
+                .iter()
+                .filter(|row| row["content"] == json!(text(n)))
+                .map(|row| row["id"].as_str().unwrap())
+                .collect();
+            ids.len()
+        })
+        .collect()
+}
+
+/// Every message once, no record and no plan left.
+#[track_caller]
+fn complete(root: &Path, turns: usize) {
+    assert_eq!(journaled(root, turns), vec![1; turns]);
+    assert_eq!(rows(root, "agent").len(), turns);
+    assert_eq!(admission_files(root), Vec::<PathBuf>::new());
+    assert_eq!(stuck(root), 0);
+}
+
+/// The queue entries still pending.
+fn waiting(root: &Path) -> usize {
+    let mut latest = BTreeMap::new();
+    for row in json_lines(&partition(root).join("embedding-queue.jsonl")) {
+        latest.insert(row["id"].to_string(), row["status"] == "pending");
+    }
+    latest.values().filter(|pending| **pending).count()
+}
+
+fn eventually(what: &str, holds: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !holds() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The embedding plans that are not finished.
+fn stuck(root: &Path) -> usize {
+    fs::read_dir(partition(root))
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            name.starts_with("native-embedding-pending-") && name.ends_with(".json") && {
+                let plan: Value = serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
+                !plan["plan"].is_null()
+            }
+        })
+        .count()
+}
+
+fn drained(root: &Path) {
+    for owner in ["owner-a", "owner-b"] {
+        let person = crate::context::harness_user_principal(owner);
+        let end = Instant::now() + Duration::from_secs(60);
+        let waited = drain_lane::wait(&root.join("db"), "agent", &person, end);
+        assert!(
+            !matches!(waited, drain_lane::Waited::Expired(_)),
+            "{waited:?}"
+        );
+    }
+}
+
+fn scratch() -> tempfile::TempDir {
+    tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
+}
+
+/// A turn whose drain loses its host right after it wrote `file`, as when a Core is killed or
+/// only its connection ends. The engine lives on.
+fn host_gone_after(
+    root: &Path,
+    host: &Arc<FakeHost>,
+    engine: &ProcessEngine,
+    turn: TurnRecord,
+    file: &str,
+) {
+    drain_lane::gate(&root.join("db"), Some(false));
+    let first = capture(engine, turn);
+    assert_eq!(first["stored"], 1, "{first}");
+    let probe = Probe::start(&partition(root).join(file));
+    let gone = host.clone();
+    probe.after_sync("ordered-file", move || gone.set_away(true));
+    drain_lane::gate(&root.join("db"), None);
+    drained(root);
+}
+
+#[test]
+fn a_plan_its_host_left_behind_costs_no_turn_of_the_person() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    let first = turn(root, "owner-a", 0);
+    host_gone_after(root, &host, &engine, first, "vectors.0.f32");
+    assert_eq!(stuck(root), 1, "the drain was not cut off");
+    host.set_away(false);
+    for n in 1..9 {
+        let result = capture(&engine, turn(root, "owner-a", n));
+        assert_eq!(result["stored"], 1, "{n}: {result}");
+        assert_eq!(journaled(root, n + 1), vec![1; n + 1]);
+    }
+    drained(root);
+    complete(root, 9);
+    assert_eq!(waiting(root), 0);
+    engine.close(None).unwrap();
+}
+
+/// The journal does not wait for a plan at all, also when nobody can finish it now.
+#[test]
+fn an_open_plan_does_not_hold_up_the_journal() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    let first = turn(root, "owner-a", 0);
+    host_gone_after(root, &host, &engine, first, "vectors.0.f32");
+    // Neither the lane nor the recovery works here.
+    engine.close(None).unwrap();
+    host.set_away(false);
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["neo"]["embeddingDrain"]["enabled"] = json!(false);
+    host.set_config(serde_json::from_value(config).unwrap());
+    let turn = turn(root, "owner-a", 1);
+    let context =
+        crate::context::RequestContext::build(&turn.principal, &turn.agent, host.as_ref()).unwrap();
+    let neo = partition(root).ancestors().nth(2).unwrap().to_path_buf();
+    let policy = Arc::new(crate::capture::shared_scope::WorkspaceCapturePolicy::new(
+        root.join("db"),
+    ));
+    let journal =
+        crate::neo::capture_journal::CaptureJournal::open(&neo, host.clone(), policy).unwrap();
+    journal.record(&turn, &context, &Cancel::never()).unwrap();
+    assert_eq!(stuck(root), 1);
+    assert_eq!(journaled(root, 2), vec![1, 1]);
+}
+
+/// Once every row is written the publication is finished without the host.
+#[test]
+fn a_publication_whose_rows_are_written_needs_no_host_any_more() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    let first = turn(root, "owner-a", 0);
+    host_gone_after(root, &host, &engine, first, "embedding-queue.jsonl");
+    assert!(host.workspace_dir(&"agent".parse().unwrap()).is_err());
+    assert_eq!(stuck(root), 0);
+    complete(root, 1);
+    engine.close(None).unwrap();
+}
+
+/// Another person of the workspace shares the vector file with the plan.
+#[test]
+fn a_plan_its_host_left_behind_costs_nobody_else_their_vectors() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    // The recovery does not come back by itself here: the turn alone has to do.
+    engine.close(None).unwrap();
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    engine.capture.hold_recovery();
+    let first = turn(root, "owner-a", 0);
+    host_gone_after(root, &host, &engine, first, "vectors.0.f32");
+    assert_eq!(stuck(root), 1);
+    host.set_away(false);
+    let other = capture(&engine, turn(root, "owner-b", 1));
+    assert_eq!(other["stored"], 1, "{other}");
+    drained(root);
+    complete(root, 2);
+    assert_eq!(waiting(root), 0);
+    engine.close(None).unwrap();
+}
+
+/// Nobody says anything any more: the recovery comes back when the host does.
+#[test]
+fn a_plan_is_finished_without_another_turn_once_the_host_is_back() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    let first = turn(root, "owner-a", 0);
+    host_gone_after(root, &host, &engine, first, "vectors.0.f32");
+    // Longer than the first waits: every one of them finds no host.
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(stuck(root), 1);
+    host.set_away(false);
+    eventually("the plan stays open", || stuck(root) == 0);
+    complete(root, 1);
+    engine.close(None).unwrap();
+}
+
+/// The host goes in the middle of a capture and stays away over more starts of the engine than a
+/// record has attempts. None of them was one.
+#[test]
+fn a_record_outlives_every_start_without_a_host() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    drained(root);
+    {
+        let probe = Probe::start(&partition(root).join("turn-journal.jsonl"));
+        let gone = host.clone();
+        probe.after_sync("ordered-file", move || gone.set_away(true));
+        let cut_off = capture(&engine, turn(root, "owner-a", 1));
+        assert_eq!(cut_off["stored"], 0, "{cut_off}");
+    }
+    assert_eq!(admission_files(root).len(), 1);
+    engine.close(None).unwrap();
+    for _ in 0..7 {
+        let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        ProcessCapture::open(&engine, &root.join("db")).unwrap();
+        assert!(engine.capture.recovered_for_test(Duration::from_secs(180)));
+        engine.close(None).unwrap();
+        assert_eq!(admission_files(root).len(), 1);
+    }
+    host.set_away(false);
+    let engine = open(host.clone());
+    ProcessCapture::open(&engine, &root.join("db")).unwrap();
+    eventually("the record stays", || admission_files(root).is_empty());
+    drained(root);
+    complete(root, 2);
+    engine.close(None).unwrap();
+}
+
+/// The same without another start and without another turn.
+#[test]
+fn a_record_is_finished_without_another_turn_once_the_host_is_back() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    drained(root);
+    {
+        let probe = Probe::start(&partition(root).join("turn-journal.jsonl"));
+        let gone = host.clone();
+        probe.after_sync("ordered-file", move || gone.set_away(true));
+        capture(&engine, turn(root, "owner-a", 1));
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(admission_files(root).len(), 1);
+    host.set_away(false);
+    eventually("the record stays", || admission_files(root).is_empty());
+    drained(root);
+    complete(root, 2);
+    engine.close(None).unwrap();
+}
+
+/// A plan that is given up after its vectors were begun leaves a vector file that says whose it
+/// is. Without that no later drain could use it.
+#[test]
+fn a_plan_given_up_halfway_leaves_a_usable_vector_file() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    let first = turn(root, "owner-a", 0);
+    host_gone_after(root, &host, &engine, first, "vectors.0.f32");
+    assert_eq!(stuck(root), 1);
+    assert!(!partition(root).join("native-vector-space.json").exists());
+    engine.close(None).unwrap();
+    host.set_away(false);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let days = now.unwrap() + Duration::from_secs(8 * 24 * 60 * 60);
+    host.set_now_ms(i64::try_from(days.as_millis()).unwrap());
+    let engine = open(host.clone());
+    assert_eq!(capture(&engine, turn(root, "owner-a", 1))["stored"], 1);
+    drained(root);
+    complete(root, 2);
+    assert_eq!(waiting(root), 0);
+    engine.close(None).unwrap();
+}
+
+/// A start alone takes up what the last process left behind. Nobody has to say anything first,
+/// and without such work nothing is composed.
+#[test]
+fn a_start_goes_on_with_what_was_left_behind() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    let first = turn(root, "owner-a", 0);
+    host_gone_after(root, &host, &engine, first, "vectors.0.f32");
+    assert_eq!(stuck(root), 1);
+    engine.close(None).unwrap();
+    host.set_away(false);
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    engine.resume_left_behind();
+    assert!(engine.capture.recovered_for_test(Duration::from_secs(180)));
+    complete(root, 1);
+    engine.close(None).unwrap();
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    engine.resume_left_behind();
+    assert!(!engine.capture.is_composed());
+    engine.close(None).unwrap();
+}

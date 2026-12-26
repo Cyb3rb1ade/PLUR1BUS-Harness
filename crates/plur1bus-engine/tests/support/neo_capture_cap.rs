@@ -121,14 +121,27 @@ fn foreign_owner_and_active_receipt_fence_cap_housekeeping() {
         json!({"records":[[{"id":"pending"}],[],[],[],[]]}).to_string(),
     )
     .unwrap();
-    assert!(f
+    // The plan somebody still has open keeps the cap away, not the turn.
+    let mut next = f.turn.clone();
+    next.run_id = Some("run-beside".into());
+    next.messages = serde_json::from_value(json!([
+        {"role":"user","content":"Remember that the harbour project moves its crates on Monday"}
+    ]))
+    .unwrap();
+    let recorded = f
         .journal
-        .record(&f.turn, &f.context, &Cancel::never())
-        .is_err());
-    assert_eq!(
-        fs::read(f.directory.join("turn-journal.jsonl")).unwrap(),
-        original
-    );
+        .record(&next, &f.context, &Cancel::never())
+        .unwrap();
+    assert_eq!(recorded.turns, 1);
+    let grown = fs::read(f.directory.join("turn-journal.jsonl")).unwrap();
+    assert!(grown.starts_with(&original) && grown.len() > original.len());
+    assert!(!f.directory.join("archives").exists());
+    // Once it is closed the next turn caps.
+    fs::remove_file(f.directory.join("native-capture-pending-fixture.json")).unwrap();
+    f.journal
+        .record(&next, &f.context, &Cancel::never())
+        .unwrap();
+    assert!(f.directory.join("archives").exists());
 }
 
 /// RS1b (R-CAP-7): the dedupe history is written only when rows leave the journal, so every

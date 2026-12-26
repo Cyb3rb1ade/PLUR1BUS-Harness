@@ -29,6 +29,7 @@ pub struct FakeHost {
     egress: Mutex<Decision>,
     platform: PlatformCapabilities,
     journal_backlog: Mutex<Option<JournalBacklog>>,
+    away: AtomicBool,
 }
 
 impl FakeHost {
@@ -51,7 +52,13 @@ impl FakeHost {
             }),
             platform: PlatformCapabilities::default(),
             journal_backlog: Mutex::new(None),
+            away: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the host has gone: it then answers no workspace lookup any more.
+    pub fn set_away(&self, away: bool) {
+        self.away.store(away, Ordering::Release);
     }
 
     /// Replace the live configuration returned by subsequent host reads.
@@ -128,6 +135,9 @@ impl HostServices for FakeHost {
     }
 
     fn workspace_dir(&self, agent: &AgentId) -> Result<Option<PathBuf>, HostError> {
+        if self.away.load(Ordering::Acquire) {
+            return Err(HostError::Unavailable);
+        }
         Ok(lock(&self.workspaces).get::<str>(agent).cloned())
     }
 

@@ -3,7 +3,7 @@ use super::*;
 use crate::neo::{
     caller::{self, Caller},
     derived_fields::{field, str_field, validate_object},
-    revision_io,
+    embedding_vectors, revision_io,
 };
 use crate::text::json::parse_json;
 use std::{
@@ -266,7 +266,15 @@ impl CaptureJournal {
         &self,
         cancel: &Cancel,
     ) -> Result<PlanInventory, EngineError> {
-        self.recovery_plans_within(cancel, journal_io::MAX_ROWS)
+        self.recovery_plans_within(cancel, journal_io::MAX_ROWS, None)
+    }
+    /// [`Self::recovery_plans`] of one workspace directory.
+    pub(in crate::neo) fn recovery_plans_of(
+        &self,
+        canonical: &str,
+        cancel: &Cancel,
+    ) -> Result<PlanInventory, EngineError> {
+        self.recovery_plans_within(cancel, journal_io::MAX_ROWS, Some(canonical))
     }
     /// [`Self::recovery_plans`] with an explicit bound of entries scanned per workspace
     /// directory. The bound belongs to each directory (RE-D162 / m2): a large workspace of
@@ -275,6 +283,7 @@ impl CaptureJournal {
         &self,
         cancel: &Cancel,
         entries: usize,
+        only: Option<&str>,
     ) -> Result<PlanInventory, EngineError> {
         cancel.check()?;
         self.root.assert_unchanged()?;
@@ -293,6 +302,9 @@ impl CaptureJournal {
                 inventory.unreadable += 1;
                 continue;
             };
+            if only.is_some_and(|only| only != name) {
+                continue;
+            }
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() => {}
                 Ok(kind) if !kind.is_symlink() => continue,
@@ -544,6 +556,7 @@ impl CaptureJournal {
                     left = true;
                     continue;
                 }
+                Self::give_up_vectors(directory, &file, cancel)?;
                 match directory.remove_file(&file) {
                     Ok(()) => removed += 1,
                     Err(StoreError::Io {
@@ -564,6 +577,7 @@ impl CaptureJournal {
     ) -> Result<(), EngineError> {
         self.with_plan_leases(plans, cancel, |directory| {
             for file in &plans.files {
+                Self::give_up_vectors(directory, file, cancel)?;
                 match directory.remove_file(file) {
                     Ok(())
                     | Err(StoreError::Io {
@@ -574,6 +588,30 @@ impl CaptureJournal {
             }
             Ok(())
         })
+    }
+    /// Before an embedding plan goes: vectors of it may be written already, and then the vector
+    /// file has to say whose space it is, or no later drain could use it.
+    fn give_up_vectors(
+        directory: &TrustedDirectory,
+        file: &str,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        if !file.starts_with("native-embedding-pending-") {
+            return Ok(());
+        }
+        let plan = embedding_vectors::load(directory, file, cancel);
+        let Ok(vectors) =
+            plan.and_then(|plan| Ok(field(field(&plan, "plan")?, "vectors")?.clone()))
+        else {
+            // Settled or unreadable: it names no vectors.
+            return Ok(());
+        };
+        match embedding_vectors::begun(directory, &vectors, cancel) {
+            Ok(true) => embedding_vectors::withdraw(directory, &vectors, &|| Ok(())),
+            Err(error @ EngineError::Cancelled(_)) => Err(error),
+            // A vector file nobody may read is not the plan's any more either.
+            Ok(false) | Err(_) => Ok(()),
+        }
     }
     /// Run `action` on a binding's workspace directory under the workspace lease and the
     /// Neo write lock, waiting for both within `cancel`.
@@ -817,13 +855,19 @@ mod tests {
                 fs::write(directory.join(name), b"not a plan").unwrap();
             }
         }
-        let inventory = journal.recovery_plans_within(&Cancel::never(), 5).unwrap();
+        let inventory = journal
+            .recovery_plans_within(&Cancel::never(), 5, None)
+            .unwrap();
         assert!(inventory.plans.is_empty());
         assert_eq!(inventory.unreadable, 8);
         // The bound itself still holds within one directory: three files, then the stop.
-        let inventory = journal.recovery_plans_within(&Cancel::never(), 3).unwrap();
+        let inventory = journal
+            .recovery_plans_within(&Cancel::never(), 3, None)
+            .unwrap();
         assert_eq!(inventory.unreadable, 8);
-        let inventory = journal.recovery_plans_within(&Cancel::never(), 1).unwrap();
+        let inventory = journal
+            .recovery_plans_within(&Cancel::never(), 1, None)
+            .unwrap();
         assert_eq!(inventory.unreadable, 4);
     }
 

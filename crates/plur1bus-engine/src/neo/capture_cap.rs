@@ -2,7 +2,21 @@
 use super::*;
 
 impl CaptureJournal {
-    pub(super) fn cap(
+    /// [`Self::cap`], left to a later turn while a prepared plan is open: rows it names must not
+    /// go before it is finished.
+    pub(super) fn cap_when_settled(
+        &self,
+        binding: &Binding,
+        dir: &TrustedDirectory,
+        cancel: &Cancel,
+        check: &dyn Fn() -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        match self.cap(binding, dir, cancel, check) {
+            Err(EngineError::Store(StoreError::Busy)) => Ok(()),
+            result => result,
+        }
+    }
+    fn cap(
         &self,
         binding: &Binding,
         dir: &TrustedDirectory,
