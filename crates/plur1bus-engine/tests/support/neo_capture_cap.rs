@@ -153,6 +153,28 @@ fn a_full_journal_of_two_persons_loses_only_rows_of_its_writer_and_no_turn() {
     assert!(known.iter().all(|row| row["ownerUserId"] != other));
 }
 
+/// The evidence of what left the journals has a hard limit of its own. When it is full nothing can
+/// leave them any more, and the next turn is recorded all the same.
+#[test]
+fn a_full_dedupe_history_ends_the_cap_and_no_turn() {
+    let (f, original) = seeded();
+    let known: Vec<_> = (0..50_000)
+        .map(|i| json!({"id":format!("gone-{i}")}))
+        .collect();
+    let history = json!({"version":"1","records":[known,[],[],[],[]]}).to_string();
+    let path = f.directory.join("native-append-history.json");
+    fs::write(&path, &history).unwrap();
+    let recorded = f
+        .journal
+        .record(&beside(&f), &f.context, &Cancel::never())
+        .unwrap();
+    assert_eq!(recorded.turns, 1);
+    let live = fs::read(f.directory.join("turn-journal.jsonl")).unwrap();
+    assert!(live.starts_with(&original) && live.len() > original.len());
+    assert!(!f.directory.join("archives").exists());
+    assert_eq!(fs::read_to_string(path).unwrap(), history);
+}
+
 /// A turn of the same person as [`Fixture::turn`], in words of its own.
 fn beside(f: &Fixture) -> TurnRecord {
     let mut next = f.turn.clone();
