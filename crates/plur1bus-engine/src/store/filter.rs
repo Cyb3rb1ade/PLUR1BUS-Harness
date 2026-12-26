@@ -1,11 +1,13 @@
 //! Typed predicates for the persisted memory columns.
-use crate::contract::MemoryScope;
+use crate::contract::{MemoryScope, StoreError};
 use crate::text::js;
 use std::sync::Arc;
 /// The pinned capture duplicate predicate differs from ordinary active-row listing.
 /// This fixed SQL is never constructed from caller text.
 pub const CAPTURE_DUPLICATE_FILTER: &str =
     "(status = 'active' OR status IS NULL) AND epistemicStatus != 'invalidated'";
+/// The most IDs one filter takes, as in the lists Node's SQL helper renders.
+pub(crate) const MAX_IDS: usize = 100;
 /// Optional predicates, combined with AND; an empty filter includes every row.
 #[derive(Clone, Debug, Default)]
 pub struct RowFilter {
@@ -23,7 +25,7 @@ pub struct RowFilter {
     pub memory_kind: Option<String>,
     /// Validity timestamp in milliseconds.
     pub valid_at: Option<i64>,
-    /// Restrict to these memory IDs.
+    /// Restrict to these memory IDs, at most [`MAX_IDS`]. Whoever has more asks in parts.
     pub ids: Option<Vec<String>>,
     /// Inclusive creation lower bound.
     pub since: Option<i64>,
@@ -97,7 +99,12 @@ pub(super) fn uuid(value: &str) -> bool {
 }
 impl RowFilter {
     /// Render only fixed column names and safely quoted values.
-    pub fn to_sql(&self) -> String {
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidInput`] for more than [`MAX_IDS`] IDs: leaving some out would read as "these
+    /// rows are not there".
+    pub fn to_sql(&self) -> Result<String, StoreError> {
         let mut clauses = Vec::new();
         for (column, value) in [
             ("agentId", &self.agent_id),
@@ -144,10 +151,12 @@ impl RowFilter {
             clauses.push(format!("memoryStrength >= {value}"));
         }
         if let Some(ids) = &self.ids {
+            if ids.len() > MAX_IDS {
+                return Err(StoreError::InvalidInput);
+            }
             let values = ids
                 .iter()
                 .filter(|id| uuid(id))
-                .take(100)
                 .map(|id| sql_string(id))
                 .collect::<Vec<_>>();
             clauses.push(if values.is_empty() {
@@ -159,11 +168,11 @@ impl RowFilter {
         if let Some(chat) = &self.written_in {
             clauses.push(chat.to_sql());
         }
-        if clauses.is_empty() {
+        Ok(if clauses.is_empty() {
             "true".into()
         } else {
             clauses.join(" AND ")
-        }
+        })
     }
     /// Parse the Node list-filter suffix grammar, retaining an unknown prefix in the topic.
     pub fn parse(input: &str) -> ParsedFilter {

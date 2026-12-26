@@ -4,6 +4,7 @@ mod resolver;
 mod selection;
 
 use super::ConsolidateDaily;
+use crate::store::filter::MAX_IDS;
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, MemoryRow, MemoryScope, StoreError},
@@ -50,7 +51,7 @@ impl Run<'_> {
 
     fn rows(&self, ids: &[&str]) -> Result<HashMap<String, MemoryRow>, StoreError> {
         let mut rows = HashMap::new();
-        for ids in ids.chunks(200) {
+        for ids in ids.chunks(MAX_IDS) {
             let mut filter = super::LanceScope::agent_rows(self.authority);
             filter.ids = Some(ids.iter().map(|id| (*id).into()).collect());
             for row in self.store.scan(&filter, ids.len().saturating_add(1))? {

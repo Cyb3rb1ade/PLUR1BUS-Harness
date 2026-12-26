@@ -91,7 +91,7 @@ impl Store {
     /// The ids of the rows a filter lets through.
     pub(crate) fn ids_of(&self, filter: &RowFilter) -> Result<HashSet<String>, StoreError> {
         let mut ids = HashSet::new();
-        self.each_batch(&["id"], filter.to_sql(), |batch| {
+        self.each_batch(&["id"], filter.to_sql()?, |batch| {
             for id in texts(batch, "id")? {
                 ids.insert(id.ok_or(StoreError::Corrupt)?.to_owned());
             }
