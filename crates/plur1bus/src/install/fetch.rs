@@ -9,6 +9,7 @@
 //!
 //! This file uses nothing from the rest of the crate (`tests/install_archive.rs` includes it by path).
 use sha2::{Digest, Sha256};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -151,7 +152,14 @@ struct Opened {
     remote: bool,
 }
 
-fn open(src: &str, deadline: Duration, patience: Patience) -> Result<Opened, FetchError> {
+/// Looks up a variable: in the environment of the process, or in that of a test.
+type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
+
+fn process_env(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
+
+fn open(src: &str, deadline: Duration, patience: Patience, env: Env) -> Result<Opened, FetchError> {
     match classify(src)? {
         Source::Local(path) => {
             let f = fs::File::open(&path)
@@ -165,7 +173,7 @@ fn open(src: &str, deadline: Duration, patience: Patience) -> Result<Opened, Fet
         }
         Source::Http(url, loopback) => {
             // Resolved before the agent exists: a bad bundle is a clear refusal, not a TLS failure later.
-            let roots = if loopback { None } else { root_certs()? };
+            let roots = if loopback { None } else { root_certs(env)? };
             let mut cfg = ureq::Agent::config_builder()
                 .timeout_global(Some(deadline))
                 .timeout_connect(Some(patience.connect))
@@ -174,7 +182,7 @@ fn open(src: &str, deadline: Duration, patience: Patience) -> Result<Opened, Fet
             cfg = if loopback {
                 cfg.proxy(None).max_redirects(0).https_only(false)
             } else {
-                let proxy = proxy_for_url(&url, &|k| std::env::var(k).ok())?;
+                let proxy = proxy_for_url(&url, env)?;
                 cfg.proxy(proxy).https_only(true).tls_config(
                     ureq::tls::TlsConfig::builder()
                         .root_certs(roots.unwrap_or(ureq::tls::RootCerts::PlatformVerifier))
@@ -356,17 +364,14 @@ pub fn no_proxy_matches(host: &str, list: &str) -> bool {
 }
 
 /// The proxy for an `https://` request, from `HTTPS_PROXY`, `ALL_PROXY` (either case) unless `NO_PROXY` excludes the
-/// host. `env` is the lookup (the process environment; a closure in tests). A value without a scheme is an `http://`
-/// proxy. An unusable value is an error, never a silent direct connection.
-fn proxy_for_url(
-    url: &str,
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Result<Option<ureq::Proxy>, FetchError> {
+/// host. A value without a scheme is an `http://` proxy. An unusable value is an error, never a silent direct connection.
+fn proxy_for_url(url: &str, env: Env) -> Result<Option<ureq::Proxy>, FetchError> {
     let get = |names: &[&str]| {
         names
             .iter()
             .find_map(|n| {
                 env(n)
+                    .and_then(|v| v.into_string().ok())
                     .map(|v| v.trim().to_string())
                     .filter(|v| !v.is_empty())
             })
@@ -397,8 +402,8 @@ pub const CA_BUNDLE_ENV: &str = "PLUR1BUS_CA_BUNDLE";
 /// the OS store, so a TLS-inspecting proxy that re-signs everything with its own CA works, and nothing else does).
 /// `Ok(None)`: not set, the OS trust store applies. An unreadable file or one without a certificate is an error.
 /// Proxies come from `HTTPS_PROXY`/`ALL_PROXY`/`HTTP_PROXY` and `NO_PROXY` (ureq reads them for every request).
-fn root_certs() -> Result<Option<ureq::tls::RootCerts>, FetchError> {
-    match std::env::var_os(CA_BUNDLE_ENV).filter(|v| !v.is_empty()) {
+fn root_certs(env: Env) -> Result<Option<ureq::tls::RootCerts>, FetchError> {
+    match env(CA_BUNDLE_ENV).filter(|v| !v.is_empty()) {
         None => Ok(None),
         Some(path) => load_ca_bundle(Path::new(&path)).map(Some),
     }
@@ -498,7 +503,7 @@ pub fn fetch_verified_within(
         fs::create_dir_all(parent)
             .map_err(|e| FetchError::Io(format!("{}: {e}", parent.display())))?;
     }
-    let opened = open(src, deadline, patience)?;
+    let opened = open(src, deadline, patience, &process_env)?;
     let tmp = temp_of(dest);
     let result = (|| {
         let mut f = fs::File::create(&tmp)
@@ -520,7 +525,16 @@ pub fn fetch_verified_within(
 
 /// Reads `src` into memory (release manifests, signatures), capped at `max_bytes` and bounded by `deadline`.
 pub fn fetch_bytes(src: &str, max_bytes: u64, deadline: Duration) -> Result<Vec<u8>, FetchError> {
-    let opened = open(src, deadline, PATIENCE)?;
+    read_bytes(src, max_bytes, deadline, &process_env)
+}
+
+fn read_bytes(
+    src: &str,
+    max_bytes: u64,
+    deadline: Duration,
+    env: Env,
+) -> Result<Vec<u8>, FetchError> {
+    let opened = open(src, deadline, PATIENCE, env)?;
     let mut out = Vec::new();
     pump(opened, max_bytes, &mut out)?;
     Ok(out)
@@ -591,49 +605,24 @@ mod tests {
 
     const TEST_CA: &str = include_str!("../../tests/fixtures/ca/test-ca.crt");
 
-    /// The environment is process-wide: the tests that set proxy variables or the CA bundle run one at a time.
-    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl EnvGuard {
-        fn set(vars: &[(&'static str, Option<&str>)]) -> Self {
-            let saved = vars
-                .iter()
-                .map(|(k, _)| (*k, std::env::var_os(k)))
-                .collect();
-            // Removals first, then assignments. Windows environment names are case-insensitive, so removing
-            // `https_proxy` after setting `HTTPS_PROXY` would delete the value just set.
-            for (k, _) in vars.iter().filter(|(_, v)| v.is_none()) {
-                std::env::remove_var(k);
-            }
-            for (k, v) in vars {
-                if let Some(v) = v {
-                    std::env::set_var(k, v);
-                }
-            }
-            EnvGuard(saved)
-        }
-    }
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.0 {
-                match v {
-                    Some(v) => std::env::set_var(k, v),
-                    None => std::env::remove_var(k),
-                }
-            }
+    /// An environment for one test. That of the process belongs to every test in it: a request of another one would go
+    /// through the proxy of this one.
+    fn vars(pairs: &[(&'static str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let pairs: Vec<_> = pairs
+            .iter()
+            .map(|(name, value)| (*name, OsString::from(value)))
+            .collect();
+        move |name: &str| {
+            let found = pairs.iter().find(|(known, _)| *known == name);
+            found.map(|(_, value)| value.clone())
         }
     }
 
-    const PROXY_VARS: [&str; 7] = [
-        "ALL_PROXY",
-        "all_proxy",
-        "HTTPS_PROXY",
-        "https_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-        "NO_PROXY",
-    ];
+    /// The error of a small request in this environment.
+    fn refused(url: &str, seconds: u64, env: Env) -> FetchError {
+        let deadline = Duration::from_secs(seconds);
+        read_bytes(url, 1024, deadline, env).unwrap_err()
+    }
 
     /// A listener that records the first request line of the first connection and hangs up.
     fn fake_proxy() -> (u16, std::sync::mpsc::Receiver<String>) {
@@ -652,22 +641,10 @@ mod tests {
 
     #[test]
     fn https_goes_through_https_proxy_and_no_proxy_bypasses_it() {
-        let _lock = ENV.lock().unwrap_or_else(|p| p.into_inner());
+        let source = "https://updates.example.invalid/stable.json";
         let (port, rx) = fake_proxy();
-        let url = format!("http://127.0.0.1:{port}");
-        let mut vars: Vec<(&'static str, Option<&str>)> =
-            PROXY_VARS.iter().map(|k| (*k, None)).collect();
-        vars.iter_mut()
-            .find(|(k, _)| *k == "HTTPS_PROXY")
-            .unwrap()
-            .1 = Some(url.as_str());
-        let _g = EnvGuard::set(&vars);
-        let err = fetch_bytes(
-            "https://updates.example.invalid/stable.json",
-            1024,
-            Duration::from_secs(5),
-        )
-        .unwrap_err();
+        let proxy = format!("http://127.0.0.1:{port}");
+        let err = refused(source, 5, &vars(&[("HTTPS_PROXY", &proxy)]));
         assert!(matches!(err, FetchError::Unreachable(_)), "{err}");
         let line = rx
             .recv_timeout(Duration::from_secs(5))
@@ -679,35 +656,17 @@ mod tests {
 
         // NO_PROXY lists the host: the proxy is not used (the name does not resolve, so the call fails without it).
         let (port, rx) = fake_proxy();
-        let url = format!("http://127.0.0.1:{port}");
-        vars.iter_mut()
-            .find(|(k, _)| *k == "HTTPS_PROXY")
-            .unwrap()
-            .1 = Some(url.as_str());
-        vars.iter_mut().find(|(k, _)| *k == "NO_PROXY").unwrap().1 =
-            Some("example.invalid,localhost");
-        let _g2 = EnvGuard::set(&vars);
-        let err = fetch_bytes(
-            "https://updates.example.invalid/stable.json",
-            1024,
-            Duration::from_secs(5),
-        )
-        .unwrap_err();
+        let proxy = format!("http://127.0.0.1:{port}");
+        let env = vars(&[
+            ("HTTPS_PROXY", &proxy),
+            ("NO_PROXY", "example.invalid,localhost"),
+        ]);
+        let err = refused(source, 5, &env);
         assert!(matches!(err, FetchError::Unreachable(_)), "{err}");
         assert!(
             rx.recv_timeout(Duration::from_millis(500)).is_err(),
             "NO_PROXY was ignored"
         );
-    }
-
-    /// Windows environment names are case-insensitive: the proxy test lists `HTTPS_PROXY` and `https_proxy`, and a
-    /// guard that applied the removal of one after the assignment of the other lost the proxy (CI, windows-2025).
-    #[cfg(windows)]
-    #[test]
-    fn env_guard_keeps_a_value_when_the_same_name_in_another_case_is_removed() {
-        let _lock = ENV.lock().unwrap_or_else(|p| p.into_inner());
-        let _g = EnvGuard::set(&[("P1B_CASE_PROBE", Some("kept")), ("p1b_case_probe", None)]);
-        assert_eq!(std::env::var("P1B_CASE_PROBE").as_deref(), Ok("kept"));
     }
 
     #[test]
@@ -729,36 +688,27 @@ mod tests {
             Some("updates.example")
         );
 
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| v.to_string())
-            }
-        };
         let u = "https://updates.corp.example/stable.json";
-        assert!(proxy_for_url(u, &env(&[])).unwrap().is_none());
+        assert!(proxy_for_url(u, &vars(&[])).unwrap().is_none());
         assert!(
-            proxy_for_url(u, &env(&[("HTTPS_PROXY", "proxy.corp:3128")]))
+            proxy_for_url(u, &vars(&[("HTTPS_PROXY", "proxy.corp:3128")]))
                 .unwrap()
                 .is_some()
         );
-        assert!(proxy_for_url(u, &env(&[("all_proxy", "http://p:1")]))
+        assert!(proxy_for_url(u, &vars(&[("all_proxy", "http://p:1")]))
             .unwrap()
             .is_some());
         assert!(proxy_for_url(
             u,
-            &env(&[("HTTPS_PROXY", "http://p:1"), ("NO_PROXY", ".corp.example")])
+            &vars(&[("HTTPS_PROXY", "http://p:1"), ("NO_PROXY", ".corp.example")])
         )
         .unwrap()
         .is_none());
-        assert!(proxy_for_url(u, &env(&[("HTTPS_PROXY", "nope://p:1")])).is_err());
+        assert!(proxy_for_url(u, &vars(&[("HTTPS_PROXY", "nope://p:1")])).is_err());
     }
 
     #[test]
     fn a_ca_bundle_is_parsed_and_a_bad_one_is_refused_before_any_request() {
-        let _lock = ENV.lock().unwrap_or_else(|p| p.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let good = dir.path().join("ca.pem");
         fs::write(&good, format!("# corporate\n{TEST_CA}\n{TEST_CA}")).unwrap();
@@ -772,26 +722,15 @@ mod tests {
         assert!(load_ca_bundle(&dir.path().join("missing.pem")).is_err());
 
         // Through the env: unset => OS store; set => the bundle; a bad path fails the https fetch with a clear error.
-        {
-            let _g = EnvGuard::set(&[(CA_BUNDLE_ENV, None)]);
-            assert!(root_certs().unwrap().is_none());
-        }
-        {
-            let g = good.to_string_lossy().into_owned();
-            let _g = EnvGuard::set(&[(CA_BUNDLE_ENV, Some(g.as_str()))]);
-            assert!(matches!(
-                root_certs().unwrap(),
-                Some(ureq::tls::RootCerts::Specific(_))
-            ));
-        }
+        assert!(root_certs(&vars(&[])).unwrap().is_none());
+        let good = good.to_string_lossy().into_owned();
+        assert!(matches!(
+            root_certs(&vars(&[(CA_BUNDLE_ENV, &good)])).unwrap(),
+            Some(ureq::tls::RootCerts::Specific(_))
+        ));
         let bad = dir.path().join("nope.pem").to_string_lossy().into_owned();
-        let _g = EnvGuard::set(&[(CA_BUNDLE_ENV, Some(bad.as_str()))]);
-        let err = fetch_bytes(
-            "https://updates.example.invalid/x",
-            10,
-            Duration::from_secs(2),
-        )
-        .unwrap_err();
+        let env = vars(&[(CA_BUNDLE_ENV, &bad)]);
+        let err = refused("https://updates.example.invalid/x", 2, &env);
         assert!(err.to_string().contains("CA bundle"), "{err}");
     }
 }
