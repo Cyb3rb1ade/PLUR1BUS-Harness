@@ -182,6 +182,17 @@ impl EpisodeStore {
         keys.extend(revisions.iter().map(|name| format!("{name}/{REVISION}")));
         Ok((keys, inventory.unreadable, inventory.settled))
     }
+    /// The bindings with prepared plans in the directory of this workspace key, as they are now.
+    /// No host is asked, nothing is leased.
+    pub(in crate::neo) fn keys_beside(
+        &self,
+        workspace: &str,
+        cancel: &Cancel,
+    ) -> Result<Vec<String>, EngineError> {
+        let canonical = crate::neo::merged::Layout::for_key(workspace).canonical;
+        let inventory = self.journal.recovery_plans_of(&canonical, cancel)?;
+        Ok(inventory.plans.iter().map(binding_key).collect())
+    }
     /// The bindings whose prepared plans are past the age bound, read from the directories
     /// as they are now: no host is asked, nothing is leased.
     pub(in crate::neo) fn expired_keys(&self, cancel: &Cancel) -> Result<Vec<String>, EngineError> {
@@ -357,7 +368,7 @@ impl EpisodeStore {
         bounds: &Bounds,
         report: &mut RecoveryReport,
     ) -> Result<PlanOutcome, EngineError> {
-        use crate::capture::failure::{classify, FailureClass, MAX_RECOVERY_ATTEMPTS};
+        use crate::capture::failure::{classify, held_up, FailureClass, MAX_RECOVERY_ATTEMPTS};
         use crate::neo::capture_journal::PlanAssessment;
         let made = match self.journal.note_plan_attempt(plans, 1) {
             Ok(made) => made,
@@ -433,13 +444,7 @@ impl EpisodeStore {
             }
             Err(error) => match classify(&error) {
                 FailureClass::Transient => {
-                    // The engine closes before it was clear whether the plans wait for their key.
-                    if bounds.shutdown.is_cancelled()
-                        && plans.caller.as_ref().is_some_and(|(caller, ownership)| {
-                            let host = self.host.as_ref();
-                            crate::neo::ownership::unrecorded(host, &caller.principal, ownership)
-                        })
-                    {
+                    if bounds.shutdown.is_cancelled() || held_up(&error) {
                         let _ = self.journal.note_plan_attempt(plans, -1);
                     }
                     Err(error)

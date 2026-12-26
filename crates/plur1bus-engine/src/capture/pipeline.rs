@@ -73,6 +73,8 @@ pub struct CapturePipeline {
     /// (RE-D162): from the inventory, after a transient failure, maintenance or their
     /// budget. Recovered by the background pass and before that owner's own next turn.
     retained: Arc<super::retained::Retained>,
+    /// The last look at what is held up left a record that has had no attempt of its own.
+    held_up: std::sync::atomic::AtomicBool,
     /// Top-level entries of the admission root that nobody owns, at the last inventory:
     /// kept, reported, never blocking anyone.
     foreign: std::sync::atomic::AtomicUsize,
@@ -82,6 +84,8 @@ pub struct CapturePipeline {
     compactor: Option<Arc<FragmentCompactor>>,
     /// RS1c (R-CAP-8): the Neo embedding drains, after the answers.
     drains: Arc<super::drain_lane::Lane>,
+    /// Drains that lost their host, for the recovery to run again.
+    unfinished: Arc<super::drain_lane::Unfinished<(TurnRecord, RequestContext)>>,
     /// Every table a request reads, for whether it could read a card with the same text.
     sources: Option<Arc<dyn ReadStores>>,
 }
@@ -136,10 +140,12 @@ impl CapturePipeline {
             base_db,
             cutoff_failed,
             retained: Arc::default(),
+            held_up: std::sync::atomic::AtomicBool::new(false),
             unsynced: Default::default(),
             foreign: std::sync::atomic::AtomicUsize::new(0),
             compactor: None,
             drains: Arc::default(),
+            unfinished: Arc::default(),
             sources: None,
         })
     }

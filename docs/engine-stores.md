@@ -397,13 +397,20 @@ RY-A maintenance; append performs no age/value retention. These keys carry
 50,000-entry index budgets remain separate limits; reaching them refuses work.
 
 Under the existing workspace leases, a completed append bounds the eleven Neo
-journals. Active capture, episode, embedding and operation receipts must settle
-before their source evidence can be removed. Sources must belong to the current
-caller; a required cap involving foreign owners is refused. A held source descriptor,
+journals: to `neo.maxRecords` rows, and once a journal fills three quarters of the 64 MiB,
+to the rows that fit into half of them. Active capture, episode, embedding and operation receipts must settle
+before their source evidence can be removed; until then the journal grows on. A caller
+only ever archives rows of its own. In a journal that several persons share each one caps
+the own oldest rows with the own next turn: what is above the bound, down to an equal part
+of it, or to what the others leave below the 50,000 rows (1,000 are kept free), and never
+below 100. The rows of the others stay as they are and in their order, and the evidence
+names none of them. Two identities of one person count as two, because no rule tells which
+belong together. A cap that is not possible is reported (`journal-not-capped`) and never
+refuses the turn. A held source descriptor,
 modification time and SHA-256 bind the exact bytes checked for ownership to the
 archive publication. Read-side correction idempotency checks do not compact files.
 
-Removed prefixes are first published as private, synced gzip chunks at
+Removed rows are first published as private, synced gzip chunks at
 `workspaces/<canonical>/archives/<journal>.cap-<source-revision-sha256>.gz`.
 Only then is the live file replaced through the held directory. The key distinguishes
 later physical source revisions even when their prefixes contain identical bytes;
@@ -867,8 +874,14 @@ vector appends and only their final metadata revision. Old-manifest readers reta
 unchanged vector prefix; atomic batch visibility across journals is not promised.
 
 The sidecar is workspace-wide. Another binding's open embedding plan blocks a new drain
-until that publication settles, preserving its frozen prefix. Capture of a binding with an
-open embedding plan waits for recovery. `EpisodeStore::recover_pending` now inventories and
+until that publication settles, preserving its frozen prefix; the drain has that plan finished
+for the person who made it, under the rules of recovery, and then does its own work. A capture
+never waits for an embedding plan, neither its own person's nor another's: it only adds rows of
+its own, and the plan names the rows it is about. Only the cap (`neo.maxRecords`), which takes
+rows out, waits until no plan is open. Once the rows with vectors are written, the rest of a
+publication (queue, seal, indices, clearing the plan) needs no answer from the host any more. A
+plan that is given up after its vectors were begun writes the space marker first, so that later
+drains can use the vector file. `EpisodeStore::recover_pending` now inventories and
 replays embedding plans after prepared episode work; `NativeNeoCaptureHook::open` and
 `EmbeddingDrain::new` finish that prepared work before admission without new inference.
 The low-level EpisodeStore constructor remains read-only. This does not replay the Lance WAL,
@@ -2530,7 +2543,10 @@ content (an out-of-range time, empty text, an invalidated or foreign key match,
 a tombstone) drops only that reminder; the turn stays. Each recovery attempt is
 counted durably in the record before anything else runs (`recoveryAttempts`,
 RE-D159); after five unsuccessful attempts the record is closed
-(`recovery-exhausted`). The replay WAL is described in RE-D159.
+(`recovery-exhausted`). What fails for something else than the record is no
+attempt and is given back (`capture::failure::held_up`): a busy lease or another
+plan, a Neo step that waited its whole time for a workspace that somebody else holds, a host that is gone (`HostError::Unavailable`), maintenance, a stop. A
+deadline that ran out and a host that answers with an error are counted. The replay WAL is described in RE-D159.
 
 `postSkipped` and `recoveryAttempts` are new record fields. An older binary reads
 such a record as malformed; rolling back across this change is not supported
@@ -2646,7 +2662,8 @@ Recovery per owner:
   failure. Where the retry runs and what it holds: RE-D162.
 - Every attempt is counted durably before anything else runs, including the
   host, policy and workspace checks; maintenance gives the counted attempt back,
-  also when it starts between the check and the attempt. So does a transient failure
+  also when it starts between the check and the attempt. So does whatever held the
+  attempt up from outside (RE-D156), and a transient failure
   of an attempt that another person's delivery started. After five attempts the
   record or plan is closed (`recovery-exhausted`). A crash between counting and
   giving back costs one attempt.
@@ -2820,9 +2837,15 @@ pending set: owner scopes (admissions) and owner bindings (Neo plans,
 recovery pass; the process uses `CaptureRuntime::compose` and
 `NativeNeoCaptureHook::open_deferred`.
 
-Recovery runs behind the composition. A background pass
-(`capture-recovery-pass`) goes through the pending set once, owner scopes first,
-then Neo bindings, one after the other. Each attempt runs on its own thread
+Recovery runs behind the composition. The engine process composes capture by
+itself when it starts and an earlier process left a record or a plan behind.
+A background pass
+(`capture-recovery-pass`) goes through the pending set once, Neo bindings first,
+then owner scopes, one after the other. Work that is held up from outside, then or
+later while the engine runs (a plan or a record whose host went away, a drain that
+lost it), brings the pass back after one second, and after twice as long each
+time it does not help, up to an hour. These further rounds touch only plans, such
+drains and records without an attempt of their own. Each attempt runs on its own thread
 (`capture-recovery`, `neo-recovery`) under its own budget. The pass only waits for
 it, at most the budget plus one second, and then goes on. An attempt's own host
 calls run on a helper thread with the attempt's budget (RE-D163), so a host that
@@ -2844,7 +2867,7 @@ five stays. Budgets:
 
 One write step per record. The row work of a retained record is one job in its
 agent's capture queue, as a turn's is. In that job the scope lease and the turn
-lease are only tried; a busy lease defers the record (counted). The pin serializes
+lease are only tried; a busy lease defers the record (not counted). The pin serializes
 captures per agent, not per owner: `lib/runtime-scheduler.js` keys the capture
 queue by agent (`enqueueCapture`, `agentId || "default"`) and runs
 `maxConcurrentCapturePerAgent: 1` job at a time (`drainCapture`); a queued turn
@@ -2968,6 +2991,13 @@ first compares the turn's rows with the digests in the record:
   read since, and stays with the other rows of its message. The entry stays
   planned, so any redelivery captures the turn. The aborted capture reports
   `stored: 0`, so its caller does not take a part for the whole.
+
+Neo gets a turn before its cards are stored, and what it has is not taken back. An
+incomplete turn that Neo has, or has an open plan for, therefore keeps its record after an
+abort, and recovery finishes it for its owner. A redelivery under the other person key first has
+that record recovered and then hears `duplicate-turn`. Without the record it would get a
+second row in Neo under an ID of its own, and the queue entries of the first one would wait
+until that person says something again.
 
 If any of this fails, the record stays and its scope is marked, but never past the
 seven days: an expired record is discarded even if its rows could not be released.
@@ -3186,8 +3216,7 @@ RX known gaps → RY. These are known limits that RX leaves as they are:
   those calls no budget of its own. In the process each call is bounded by the
   host client (`RpcHost`, 30 seconds per call). A holder that never returns
   disables Neo for that workspace: every other Neo step there runs out of its
-  wait, and every record counts attempts until it is closed
-  (`recovery-exhausted`, its rows stay). The status shows this only indirectly
+  wait, and every record waits until its age bound. The status shows this only indirectly
   (`capture-recovery-deferred` while records wait, the capture log); the holder
   itself is not reported.
 - A scope lease that another process holds without end: that owner's own records

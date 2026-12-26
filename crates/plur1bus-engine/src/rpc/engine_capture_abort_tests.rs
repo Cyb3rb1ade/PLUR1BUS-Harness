@@ -201,6 +201,8 @@ fn cut_off_on(
     cancelled: bool,
     at_death: Option<AtDeath>,
 ) -> (ProcessEngine, Arc<DyingCore>, Value) {
+    // These tests look at what waits, however slow the machine is.
+    crate::capture::accept::hold_back(root.join("state"));
     let core = Arc::new(DyingCore {
         inner,
         root: root.to_path_buf(),
@@ -383,6 +385,97 @@ fn a_turn_cut_off_between_its_rows_takes_them_back_and_is_captured_whole() {
         assert_eq!(rows(root, "agent").len(), left, "{case}");
         assert_eq!(pending_admissions(root), 0, "{case}");
         assert_drained_once(case, root, &engine, &line(root));
+    }
+}
+
+/// The messages in Neo and the queue entries that still wait for a vector. A message whose vector
+/// is there has a second line with the same ID.
+fn in_neo(root: &Path) -> (Vec<String>, usize) {
+    let (mut said, mut entries) = (BTreeMap::new(), BTreeMap::new());
+    for workspace in fs::read_dir(root.join("db/_neo/workspaces")).unwrap() {
+        let read = |name: &str| {
+            let text = fs::read_to_string(workspace.as_ref().unwrap().path().join(name));
+            let text = text.unwrap_or_default();
+            // The last line may be half written while the engine runs.
+            let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+            whole
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+        for row in read("turn-journal.jsonl") {
+            said.insert(
+                row["id"].to_string(),
+                row["content"].as_str().unwrap().to_owned(),
+            );
+        }
+        for row in read("embedding-queue.jsonl") {
+            entries.insert(row["id"].to_string(), row["status"] == "pending");
+        }
+    }
+    let mut said: Vec<_> = said.into_values().collect();
+    said.sort();
+    (
+        said,
+        entries.into_values().filter(|pending| *pending).count(),
+    )
+}
+
+/// Neo gets a turn before its cards are stored. Cut off in between, the turn is not stored for
+/// its caller, so the CLI journals it. Whoever redelivers it: Neo has each message once, and
+/// nothing of the first attempt waits for a vector that nobody makes. `written`: the Core goes
+/// once Neo is done with the turn; otherwise while its plan is still open.
+#[test]
+fn a_turn_cut_off_after_neo_has_it_is_said_there_once() {
+    for written in [true, false] {
+        for (key, line) in LINES {
+            let case = format!("written {written}, {key}");
+            let scratch = scratch();
+            let root = scratch.path();
+            let inner = neo_host(root);
+            let mut config = serde_json::to_value(inner.config()).unwrap();
+            config["neo"]["embeddingDrain"] = json!({"enabled":true,"impact":"all"});
+            inner.set_config(serde_json::from_value(config).unwrap());
+            let plan: Plan = Box::new(move |root| {
+                let workspaces = fs::read_dir(root.join("db/_neo/workspaces"));
+                let reached = workspaces.into_iter().flatten().flatten().any(|workspace| {
+                    let size = |name: &str| {
+                        fs::metadata(workspace.path().join(name)).map_or(0, |file| file.len())
+                    };
+                    // A closed plan stays as a file without rows.
+                    let open = fs::read_dir(workspace.path())
+                        .unwrap()
+                        .flatten()
+                        .any(|file| {
+                            file.file_name()
+                                .to_string_lossy()
+                                .starts_with("native-capture-pending-")
+                                && fs::read_to_string(file.path())
+                                    .is_ok_and(|plan| plan.contains("\"targetId\""))
+                        });
+                    size("embedding-queue.jsonl") > 0 && !(written && open)
+                });
+                if reached {
+                    Fate::Gone
+                } else {
+                    Fate::Alive
+                }
+            });
+            let (engine, _, first) = cut_off_on(inner, root, &live(root), plan, true, None);
+            assert_eq!(first["stored"], 0, "{case}: {first}");
+            assert_eq!(rows(root, "agent").len(), 0, "{case}");
+            assert_drained_once(&case, root, &engine, &line(root));
+            let end = std::time::Instant::now() + Duration::from_secs(60);
+            while in_neo(root).1 > 0 {
+                assert!(
+                    std::time::Instant::now() < end,
+                    "{case}: entries stay pending"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let expected = [ASSISTANT.to_owned(), USER.to_owned()];
+            assert_eq!(in_neo(root).0, expected, "{case}");
+        }
     }
 }
 

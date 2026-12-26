@@ -658,13 +658,6 @@ pub(crate) fn undecided(
     Ok(directory_of(host, agent)?.is_some_and(|real| !names_directory(key, &real)))
 }
 
-/// Whether [`undecided`] could be true of such work, without a question to the host: nothing is
-/// written down for `agent`. A file that cannot be used is no answer.
-pub(crate) fn unrecorded(host: &dyn HostServices, agent: &AgentId, key: &str) -> bool {
-    key.starts_with(WORKSPACE_DIR_PREFIX)
-        && load(host).is_ok_and(|keys| keys.is_none_or(|keys| keys.entry(agent.as_str()).is_none()))
-}
-
 /// Write `key` down for `members`, in one replacement of the file: with those who hold the key
 /// already, each names all the others. Then write the notes. The caller holds the lock of the
 /// file and has just looked at [`standing`].

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { extendAsPlugin, tableCards } from "./plugin-table.ts";
-import { journalDrain, journalFiles, lastReplay, slowCall } from "./soak-diagnostics.ts";
+import { captureLog, journalDrain, journalFiles, lastReplay, neoDetails, neoState, slowCall } from "./soak-diagnostics.ts";
 import {
   ENGINE_IMPL, REAL, cli, coreChild, coreLegacyPid, corePid, daemonStatus, home, homePids, killPid, logWarnings, reapHome, restartSupervisor, sleep, startDaemon, stopDaemon, supervisorPid, waitFor,
 } from "./helpers.ts";
@@ -79,6 +79,9 @@ const READY_BUDGET_MS = 60_000;
  */
 const DRAIN_BASE_MS = 2000;
 const DRAIN_PER_LINE_MS = 1000;
+/** How long Neo may take after the journal is drained: the engine comes back for what a killed Core held up after 1 s,
+ *  then after twice as long each time. */
+const NEO_BUDGET_MS = 60_000;
 
 /** mulberry32: a tiny seeded PRNG, so a failing run can be replayed with PLUR1BUS_SOAK_SEED. */
 function mulberry32(seed: number): () => number {
@@ -392,6 +395,29 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
       // with its planned row ids, before the first row is written, and a replay of a pending turn deletes those rows
       // before it stores again.
       assert.deepEqual(replayedTwice, [], `journaled facts not present exactly once: ${JSON.stringify(replayedTwice)}`);
+
+      // The cards are not all: Neo has every message exactly once too, and nothing is left open. (The Node engine keeps
+      // its Neo files in another form.)
+      if (ENGINE_IMPL === "rust") {
+        const texts = facts.map((f) => factText(f.i));
+        const started = performance.now();
+        const open = (state: ReturnType<typeof neoState>): boolean => state.records + state.plans + state.pending > 0;
+        let neo = neoState(h, texts);
+        while ((open(neo) || neo.counts.includes(0)) && performance.now() - started < NEO_BUDGET_MS) {
+          await sleep(250);
+          neo = neoState(h, texts);
+        }
+        const { counts: messages, ...left } = neo;
+        t.diagnostic(`neo ${(performance.now() - started).toFixed(0)} ms after the cards: ${JSON.stringify(left)}`);
+        const wrong = facts.flatMap((f, k) => messages[k] === 1 ? [] : [{ i: f.i, how: f.how, n: messages[k] }]);
+        if (wrong.length > 0 || open(neo)) {
+          t.diagnostic(`neo details: ${JSON.stringify(neoDetails(h, wrong.map((f) => factText(f.i))))}`);
+          t.diagnostic(`turns stored live since the second supervisor kill: ${JSON.stringify(facts.filter((f) => f.how === "stored" && f.i >= Math.floor((2 * N) / 3)).map((f) => f.i))}`);
+          for (const line of captureLog(h)) t.diagnostic(line);
+        }
+        assert.deepEqual(wrong, [], `messages not in the Neo journal exactly once: ${JSON.stringify(wrong)}`);
+        assert.deepEqual(left, { records: 0, plans: 0, pending: 0 }, "nothing is left open in Neo");
+      }
 
       // One core, one healthy native tools service, and at most one healthy loopback API remain.
       // Only Core may hold LanceDB files.

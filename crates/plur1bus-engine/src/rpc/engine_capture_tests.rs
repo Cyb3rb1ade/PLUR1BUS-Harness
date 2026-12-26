@@ -170,6 +170,9 @@ mod durability;
 #[path = "engine_drain_tests.rs"]
 mod drain;
 
+#[path = "engine_stuck_plan_tests.rs"]
+mod stuck_plan;
+
 #[path = "engine_forget_neo_tests.rs"]
 mod forget_neo;
 
@@ -2042,30 +2045,35 @@ fn admission_lease(root: &Path) -> String {
     scope.to_string_lossy().into_owned()
 }
 
-/// RE-D159 / W3: failures before a recovery step are counted, so nothing stays open forever.
+/// RE-D159 / W3: failures before a recovery step are counted, so nothing stays open forever. A
+/// host that is gone is no failure of the record: it is there, and finished, when the host is back.
 #[test]
 fn a_record_whose_host_keeps_failing_is_closed_after_five_attempts() {
-    let scratch = killed("admitted");
-    let root = scratch.path().to_path_buf();
-    fs::write(root.join("fail"), "").unwrap();
-    for _ in 0..6 {
-        let host = Arc::new(CrashHost {
-            inner: host(&root),
-            root: root.clone(),
-            phase: "toggle".into(),
-        });
-        let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
-        let _ = engine_capture::ProcessCapture::open(&engine, &root.join("db"));
+    for (phase, kept) in [("recovery-refused", false), ("toggle", true)] {
+        let scratch = killed("admitted");
+        let root = scratch.path().to_path_buf();
+        fs::write(root.join("fail"), "").unwrap();
+        for round in 0..6 {
+            let host = Arc::new(CrashHost {
+                inner: host(&root),
+                root: root.clone(),
+                phase: phase.into(),
+            });
+            let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+            let _ = engine_capture::ProcessCapture::open(&engine, &root.join("db"));
+            recovery_settled(&engine);
+            engine.close(None).unwrap();
+            let left = admissions_with_content(&root);
+            assert_eq!(left > 0, kept || round < 5, "{phase} {round}");
+        }
+        fs::remove_file(root.join("fail")).unwrap();
+        let engine = ProcessEngine::new(host(&root), Some(Seam::FlatEmbedder)).unwrap();
+        engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
         recovery_settled(&engine);
-        engine.close(None).unwrap();
+        assert_eq!(pending_admissions(&root), 0);
+        assert_eq!(admissions_with_content(&root), 0);
+        assert_eq!(rows(&root, "agent").len(), if kept { 2 } else { 0 });
     }
-    fs::remove_file(root.join("fail")).unwrap();
-    let engine = ProcessEngine::new(host(&root), Some(Seam::FlatEmbedder)).unwrap();
-    engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
-    recovery_settled(&engine);
-    assert_eq!(pending_admissions(&root), 0);
-    assert_eq!(admissions_with_content(&root), 0);
-    assert!(rows(&root, "agent").is_empty());
 }
 
 /// Make the first prepared Neo capture plan row foreign: its replay fails deterministically.
@@ -2089,8 +2097,9 @@ fn tamper_neo_plan(root: &Path) {
 /// RE-D159 / Ruling 10, RE-D162 / m7: for every retained kind and trigger, other owners
 /// capture on every open (another agent, another agent's owner and a second owner of the
 /// same agent), the affected owner is free again after at most five attempts, and no turn
-/// text stays after a revocation. For the transient triggers the bound is exact: retained
-/// after each of five failed attempts, closed by the sixth open without another attempt.
+/// text stays after a revocation. For a host that fails the bound is exact: retained after
+/// each of five failed attempts, closed by the sixth open without another attempt. A host that is
+/// gone is not counted: the work is retained by every open and finished when the host is back.
 #[test]
 fn every_retained_kind_and_trigger_stays_isolated_and_bounded() {
     for kind in ["admission", "neo"] {
@@ -2151,7 +2160,7 @@ fn every_retained_kind_and_trigger_stays_isolated_and_bounded() {
                     store.upsert(std::slice::from_ref(&row)).unwrap();
                 }
             }
-            let counted = matches!(trigger, "transient" | "host-failed");
+            let counted = trigger == "host-failed";
             // Six opens: one more than the attempt bound.
             for round in 0..6 {
                 let host = Arc::new(CrashHost {
@@ -2206,6 +2215,10 @@ fn every_retained_kind_and_trigger_stays_isolated_and_bounded() {
                     let retained = admissions_with_content(&root) + neo_plans_with_content(&root);
                     assert_eq!(retained > 0, round < 5, "{case} {round}: {retained}");
                 }
+                if trigger == "transient" {
+                    let retained = admissions_with_content(&root) + neo_plans_with_content(&root);
+                    assert!(retained > 0, "{case} {round}");
+                }
                 if trigger == "revoked" {
                     assert_eq!(admissions_with_content(&root), 0, "{case} {round}");
                     assert_eq!(neo_plans_with_content(&root), 0, "{case} {round}");
@@ -2215,6 +2228,8 @@ fn every_retained_kind_and_trigger_stays_isolated_and_bounded() {
                 // Closed after five failed attempts, while the host still fails.
                 assert_eq!(admissions_with_content(&root), 0, "{case}");
                 assert_eq!(neo_plans_with_content(&root), 0, "{case}");
+            }
+            if matches!(trigger, "transient" | "host-failed") {
                 fs::remove_file(root.join("fail")).unwrap();
             }
             if trigger == "maintenance" {

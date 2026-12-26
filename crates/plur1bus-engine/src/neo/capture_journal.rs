@@ -367,16 +367,10 @@ impl CaptureJournal {
                 // for an earlier plan of this binding do not carry over to a later one.
                 self.forget_binding_attempts(&binding);
                 check()?;
-                // Prepared embedding metadata must settle before a new capture can change its
-                // sources. EpisodeStore/EmbeddingDrain startup recovery owns that ordering.
-                let pending = binding
-                    .file
-                    .replace("native-capture-pending-", "native-embedding-pending-");
-                if super::episode_io::read(&directory, &pending, &binding.proof, cancel)?.is_some()
-                {
-                    return Err(StoreError::Busy.into());
-                }
-                self.cap(&binding, &directory, cancel, &check)?;
+                // A prepared embedding publication does not hold up the turn: a capture only adds
+                // rows of its own, and the publication names the rows it is about. Only what takes
+                // rows out of the journals has to wait for it, and that is the cap.
+                self.cap_when_settled(&binding, &directory, cancel, &check)?;
                 let now = Utc
                     .timestamp_millis_opt(at_ms.unwrap_or_else(|| self.host.now_ms()))
                     .single()
@@ -495,12 +489,9 @@ impl CaptureJournal {
         let cancel = limits.cancel;
         self.with_leases(binding, directory, principal, agent, limits, |check| {
             // Active durable plans must settle before compaction can remove source evidence.
-            match self.cap(binding, directory, cancel, check) {
-                Err(EngineError::Store(StoreError::Busy)) => (),
-                result => result?,
-            }
+            self.cap_when_settled(binding, directory, cancel, check)?;
             let result = action(check)?;
-            self.cap(binding, directory, cancel, check)?;
+            self.cap_when_settled(binding, directory, cancel, check)?;
             Ok(result)
         })
     }
@@ -572,17 +563,18 @@ impl CaptureJournal {
         );
         #[cfg(test)]
         let _held = Span::start(directory.path(), Phase::Held);
+        // The host is asked last: when nothing but its answer is missing, the leases are held.
         let check = || -> Result<(), EngineError> {
             #[cfg(test)]
             let _checking = Span::start(directory.path(), Phase::Check);
-            self.check(binding, principal, agent, &cancel)?;
+            cancel.check()?;
             directory.assert_unchanged()?;
             locks.assert_unchanged()?;
             kernel.check(&locks)?;
             if !neo.is_neo_owned() {
                 return Err(StoreError::Unavailable.into());
             }
-            Ok(())
+            self.check(binding, principal, agent, &cancel)
         };
         check()?;
         action(&check)

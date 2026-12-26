@@ -348,6 +348,21 @@ pub(super) fn publish(
     Ok(())
 }
 
+/// Whether the vector file of a prepared append holds anything while it does not say yet whose
+/// space it is.
+pub(super) fn begun(
+    dir: &TrustedDirectory,
+    plan: &Json,
+    cancel: &Cancel,
+) -> Result<bool, EngineError> {
+    if plan == &Json::Null || load(dir, SPACE, cancel)? != Json::Null {
+        return Ok(false);
+    }
+    let generation = Generation::from_json(field(plan, "manifest")?.clone())?;
+    let bytes = journal_io::bytes(dir, &generation.file, cancel)?;
+    Ok(bytes.is_some_and(|bytes| !bytes.is_empty()))
+}
+
 /// Give up a prepared append. Bytes of it that are already written stay without an entry; the
 /// file is then no longer empty, so it has to say whose space it is.
 pub(super) fn withdraw(

@@ -7,10 +7,7 @@ use super::{
     wal::kernel_lock,
 };
 use crate::{
-    context::{
-        workspace_keys::{undecided, unrecorded},
-        RequestContext,
-    },
+    context::{workspace_keys::undecided, RequestContext},
     contract::{Cancel, CaptureOptions, EngineError, HostServices, StoreError, TurnRecord},
     neo::turn_batch::{valid_metadata, MessageMetadata},
     store::{
@@ -266,6 +263,11 @@ pub(super) struct Admission<'a> {
     lease: kernel_lock::KernelLease,
     name: String,
     pub record: Record,
+    /// A step of this attempt failed for something else than the record
+    /// ([`super::failure::held_up`]).
+    pub held_up: bool,
+    /// Neo has the turn of this attempt, or a plan for it that will be written.
+    pub in_neo: bool,
     closed: std::cell::Cell<bool>,
 }
 fn digest(value: &impl Serialize) -> Result<String, StoreError> {
@@ -588,6 +590,8 @@ impl Admissions {
             lease,
             name,
             record,
+            held_up: false,
+            in_neo: false,
             closed: std::cell::Cell::new(false),
         };
         guard.check(cancel)?;
@@ -798,14 +802,6 @@ impl Admissions {
             } else {
                 Assessment::Ready
             },
-        )
-    }
-    /// Whether nobody has said yet which key the agent of `record` keeps.
-    pub fn is_unrecorded(&self, record: &Record) -> bool {
-        unrecorded(
-            self.host.as_ref(),
-            &record.turn.agent_id,
-            &record.proof.workspace,
         )
     }
     /// Lease a retained record's scope and apply `change` to the record's current version.

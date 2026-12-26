@@ -342,7 +342,7 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   const job = jobBlocks(yaml).test;
   assert.match(job, /^      fail-fast: false$/m);
   assert.match(job, /^      matrix: \$\{\{ fromJSON\(inputs\.shards\) \}\}$/m);
-  assert.match(job, /^    timeout-minutes: 65$/m);
+  assert.match(job, /^    timeout-minutes: \$\{\{ inputs\.os == 'ubuntu-24\.04' && matrix\.shard == 'engine' && 75 \|\| 65 \}\}$/m);
   const steps = stepsOf(job).split(/(?=^      - )/m);
   const find = name => steps.find(step => step.startsWith(`      - name: ${name}\n`));
   for (const name of ['Build Rust library tests', 'Build Rust tests and examples']) {
@@ -387,10 +387,10 @@ test('Rust shard execution keeps the test targets, native checks and deadlines',
   const packages = find('Run Rust package tests');
   const docs = find('Run Rust workspace doctests');
   const windows = find('Test the native engine on Windows');
-  for (const step of [packages, docs, windows]) {
-    assert.match(step, /^        timeout-minutes: 30$/m);
-    assert.match(step, /--no-fail-fast/);
-  }
+  // Only the engine on Ubuntu, one runner for its whole suite, has more than 30 minutes.
+  assert.match(packages, /^        timeout-minutes: \$\{\{ inputs\.os == 'ubuntu-24\.04' && matrix\.shard == 'engine' && 40 \|\| 30 \}\}$/m);
+  for (const step of [docs, windows]) assert.match(step, /^        timeout-minutes: 30$/m);
+  for (const step of [packages, docs, windows]) assert.match(step, /--no-fail-fast/);
   assert.match(packages, /matrix\.shard != 'doctests'/);
   const macPlan = find('Select complete macOS CLI test targets');
   assert.match(macPlan, /inputs\.os == 'macos-15' && runner\.os == 'macOS' && matrix\.shard == 'cli'/);

@@ -42,6 +42,14 @@ pub struct NativeNeoCaptureHook {
 }
 /// How long the pass waits beyond a binding's budget for its attempt to return.
 const ATTEMPT_GRACE: Duration = Duration::from_secs(1);
+/// A step of a turn that ran out of time while its caller still has some has waited for the workspace
+/// all that time: somebody else has it.
+fn waited(error: EngineError, cancel: &Cancel) -> EngineError {
+    match error {
+        EngineError::Cancelled(_) if !cancel.is_cancelled() => StoreError::Busy.into(),
+        error => error,
+    }
+}
 impl NativeNeoCaptureHook {
     /// Bind the same effective configuration/policy and recover prepared Neo plans before
     /// returning: every owner binding once, each under its own budget.
@@ -167,6 +175,34 @@ impl NativeNeoCaptureHook {
             episodes.recover_key(&binding, &budget, &bounds)
         })
     }
+    /// Note the plans that a step which failed left open in this workspace: the recovery comes
+    /// back for them. Asks no host, which may be what is gone.
+    fn left_behind(&self, workspace: &str) {
+        for key in self.beside(workspace, &Cancel::never()) {
+            if !self.retained.concerns(&key) {
+                self.retained.mark(&key);
+            }
+        }
+    }
+    fn beside(&self, workspace: &str, cancel: &Cancel) -> Vec<String> {
+        // A directory that cannot be read now is read again by the next inventory.
+        self.episodes
+            .keys_beside(workspace, cancel)
+            .unwrap_or_default()
+    }
+    /// Finish the open plans of this workspace, each for the person who made it and under the
+    /// same rules as after a restart. True when none is left.
+    fn finish_beside(&self, workspace: &str, cancel: &Cancel) -> bool {
+        self.left_behind(workspace);
+        let bounds = Bounds::new(cancel.clone());
+        for key in self.beside(workspace, cancel) {
+            if self.start(&key, &bounds) {
+                let wait = cancel.limited_to(Instant::now() + self.episodes.plan_budget());
+                self.retained.join(&key, &wait, cancel);
+            }
+        }
+        self.beside(workspace, cancel).is_empty()
+    }
     /// The pre-store journal step; `at_ms` is the turn's own time when it is resumed.
     fn record(
         &self,
@@ -189,10 +225,10 @@ impl NativeNeoCaptureHook {
                         .episodes
                         .finish_revision_of(&context.workspace_key, cancel)? =>
                 {
-                    record()?;
+                    record().map_err(|error| waited(error, cancel))?;
                 }
                 recorded => {
-                    recorded?;
+                    recorded.map_err(|error| waited(error, cancel))?;
                 }
             }
             if !turn.incognito {
@@ -201,25 +237,26 @@ impl NativeNeoCaptureHook {
         }
         Ok(())
     }
-    /// The post-store step; `waited` as in [`EpisodeStore::finish_inner`].
+    /// The post-store step; `resumed` is `waited` in [`EpisodeStore::finish_inner`].
     fn finish(
         &self,
         turn: &TurnRecord,
         context: &RequestContext,
-        waited: bool,
+        resumed: bool,
         metadata: Option<&[MessageMetadata]>,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         // CaptureRuntime reports the inline fallback when deferred scheduling is unavailable.
         // Optional narrative enrichment uses that same inline path; no job is scheduled here.
-        self.episodes.finish_inner(
+        let finished = self.episodes.finish_inner(
             turn,
             context,
             cancel,
             self.enabled && !context.background(),
             metadata,
-            waited,
-        )?;
+            resumed,
+        );
+        finished.map_err(|error| waited(error, cancel))?;
         self.settle(turn, cancel);
         Ok(())
     }
@@ -318,6 +355,12 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
     }
     fn has_retained(&self) -> bool {
         self.retained.waiting()
+    }
+    fn retry_retained(&self, bounds: &Bounds) {
+        self.recover_retained(bounds);
+    }
+    fn on_left_behind(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.retained.on_mark(wake);
     }
     fn recover_retained(&self, bounds: &Bounds) {
         let shutdown = &bounds.shutdown;
@@ -425,7 +468,7 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
     fn after_capture(
         &self,
         turn: &TurnRecord,
-        _context: &RequestContext,
+        context: &RequestContext,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         if !self.enabled || !self.auto_drain || turn.incognito {
@@ -453,13 +496,33 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
             })?;
         // The margin is the time to publish what is embedded by then.
         let embedding = deadline_now() + remaining;
-        drain.drain_within(
-            &turn.principal,
-            &turn.agent,
-            &self.options,
-            embedding,
-            cancel,
-        )?;
-        Ok(())
+        let run = || {
+            drain.drain_within(
+                &turn.principal,
+                &turn.agent,
+                &self.options,
+                embedding,
+                cancel,
+            )
+        };
+        let drained = match run() {
+            // Everybody in the workspace shares one vector file. A plan that somebody left open
+            // is finished as its own person's first, then it is this drain's turn.
+            Err(EngineError::Store(StoreError::Busy))
+                if self.finish_beside(&context.workspace_key, cancel) =>
+            {
+                run()
+            }
+            drained => drained,
+        };
+        match drained {
+            Ok(Some(_)) => Ok(()),
+            // Its turn comes when the other one is done.
+            Ok(None) => Err(StoreError::Busy.into()),
+            Err(error) => {
+                self.left_behind(&context.workspace_key);
+                Err(error)
+            }
+        }
     }
 }

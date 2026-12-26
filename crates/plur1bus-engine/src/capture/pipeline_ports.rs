@@ -280,6 +280,12 @@ pub trait NeoCaptureHook: Send + Sync {
     /// the end of all recovery ends it.
     fn recover_retained(&self, _bounds: &Bounds) {}
 
+    /// Only the waiting bindings once more, without what else a pass does.
+    fn retry_retained(&self, _bounds: &Bounds) {}
+
+    /// Have `wake` called when a plan is left behind while the engine runs. It does not wait.
+    fn on_left_behind(&self, _wake: std::sync::Arc<dyn Fn() + Send + Sync>) {}
+
     /// Discard prepared plans that are past their age bound and what interrupted writes
     /// left behind; nothing is resumed.
     fn expire_retained(&self, _bounds: &Bounds) {}
