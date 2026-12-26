@@ -12,8 +12,8 @@ use serde_json::Value;
 use crate::config::effective_config;
 use crate::context::RequestContext;
 use crate::contract::{
-    Cancel, CaptureOptions, CaptureResult, EmbedKind, EngineError, HostServices, StoreError,
-    TurnRecord,
+    AgentContext, Cancel, CaptureOptions, CaptureResult, EmbedKind, EngineError, HostServices,
+    Principal, StoreError, TurnRecord,
 };
 use crate::embedding::{batch::validate_vectors, EmbeddingProvider};
 use crate::ops::memory::ReadStores;
@@ -73,8 +73,11 @@ pub struct CapturePipeline {
     /// (RE-D162): from the inventory, after a transient failure, maintenance or their
     /// budget. Recovered by the background pass and before that owner's own next turn.
     retained: Arc<super::retained::Retained>,
-    /// The last look at what is held up left a record that has had no attempt of its own.
+    /// The last look at what is held up left a record that waits for something else than itself.
     held_up: std::sync::atomic::AtomicBool,
+    /// Those records, by scope and turn. Any other one with an attempt of its own waits for the
+    /// next start or its owner's next turn.
+    waits: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Top-level entries of the admission root that nobody owns, at the last inventory:
     /// kept, reported, never blocking anyone.
     foreign: std::sync::atomic::AtomicUsize,
@@ -86,6 +89,10 @@ pub struct CapturePipeline {
     drains: Arc<super::drain_lane::Lane>,
     /// Drains that lost their host, for the recovery to run again.
     unfinished: Arc<super::drain_lane::Unfinished<(TurnRecord, RequestContext)>>,
+    /// Queue entries of an earlier process may still be there that no drain stands for.
+    entries_open: std::sync::atomic::AtomicBool,
+    /// Whose they are, until the host proves the caller.
+    owed: std::sync::Mutex<Vec<(Principal, AgentContext)>>,
     /// Every table a request reads, for whether it could read a card with the same text.
     sources: Option<Arc<dyn ReadStores>>,
 }
@@ -141,6 +148,9 @@ impl CapturePipeline {
             cutoff_failed,
             retained: Arc::default(),
             held_up: std::sync::atomic::AtomicBool::new(false),
+            waits: Default::default(),
+            entries_open: std::sync::atomic::AtomicBool::new(true),
+            owed: Default::default(),
             unsynced: Default::default(),
             foreign: std::sync::atomic::AtomicUsize::new(0),
             compactor: None,

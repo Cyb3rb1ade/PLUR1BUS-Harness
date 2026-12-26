@@ -3,6 +3,8 @@ use super::*;
 use crate::neo::{
     caller::{self, Caller},
     derived_fields::{field, str_field, validate_object},
+    embedding_drain::Impact,
+    embedding_plan::waiting_owners,
     embedding_vectors, revision_io,
 };
 use crate::text::json::parse_json;
@@ -122,7 +124,7 @@ fn modified_ms(directory: &TrustedDirectory, name: &str) -> Option<i64> {
 pub(in crate::neo) struct PlanInventory {
     pub plans: Vec<PendingPlans>,
     pub unreadable: usize,
-    /// Bindings whose plan files are all settled: no rows, no caller, nothing to recover.
+    /// Bindings whose plan files are all settled: no rows, nothing to recover.
     pub settled: usize,
 }
 /// What the current host and policy allow for one binding's prepared plans.
@@ -218,6 +220,67 @@ pub(crate) fn pending_work(neo: &Path) -> Result<(Bound, u64), EngineError> {
         }
     }
     Ok((pending, unreadable))
+}
+/// The callers below the Neo root whose queue entries wait for a drain that takes this impact,
+/// from the last capture plan of each binding. A process that ended after the answer and before the
+/// drain leaves neither a plan nor a record, only these. Looks only: whoever drains for such a
+/// caller asks the host, the policy and the deletions as ever. What cannot be read is left out.
+pub(crate) fn waiting_callers(
+    neo: &Path,
+    impact: Impact,
+    cancel: &Cancel,
+) -> Result<Vec<(Principal, AgentContext)>, EngineError> {
+    let mut waiting = Vec::new();
+    let root = optional(TrustedDirectory::open(neo))?;
+    let workspaces = root.map(|root| optional(root.open_child("workspaces")));
+    let Some(workspaces) = workspaces.transpose()?.flatten() else {
+        return Ok(waiting);
+    };
+    for workspace in fs::read_dir(workspaces.path()).map_err(StoreError::from)? {
+        cancel.check()?;
+        let name = workspace.map_err(StoreError::from)?.file_name();
+        let Some(directory) = name
+            .to_str()
+            .and_then(|name| workspaces.open_child(name).ok())
+        else {
+            continue;
+        };
+        let owners = waiting_owners(&directory, impact, cancel).unwrap_or_default();
+        if owners.is_empty() {
+            continue;
+        }
+        for file in fs::read_dir(directory.path()).map_err(StoreError::from)? {
+            let file = file.map_err(StoreError::from)?.file_name();
+            let Some(file) = file.to_str() else { continue };
+            if !matches!(pending_kind(file), Ok(Some(CAPTURE))) {
+                continue;
+            }
+            let caller = || -> Result<Option<Caller>, EngineError> {
+                let bytes = journal_io::bytes(&directory, file, cancel)?;
+                let bytes = bytes.ok_or(StoreError::Corrupt)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?;
+                let plan = parse_json(text).map_err(|_| StoreError::Corrupt)?;
+                let ownership = field(&plan, "ownership")?;
+                let mut owner = [String::new(), String::new(), String::new()];
+                for (to, key) in
+                    owner
+                        .iter_mut()
+                        .zip(["agentId", "ownerUserId", "workspaceIdentity"])
+                {
+                    *to = str_field(ownership, key)?.to_utf8_lossy();
+                }
+                if !owners.contains(&owner) {
+                    return Ok(None);
+                }
+                Ok(Some(caller::decode(field(&plan, "caller")?)?))
+            };
+            // One from before the plan kept its caller has none: the person's next turn drains.
+            if let Ok(Some(caller)) = caller() {
+                waiting.push((caller.principal, caller.agent));
+            }
+        }
+    }
+    Ok(waiting)
 }
 /// The agent and the workspace key of each session state, and how many files nobody can read.
 pub(crate) fn session_owners(neo: &Path) -> Result<(Bound, u64), EngineError> {

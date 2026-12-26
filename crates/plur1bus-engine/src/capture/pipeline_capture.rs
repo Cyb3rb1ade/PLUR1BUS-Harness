@@ -62,6 +62,7 @@ impl CaptureWorker for CapturePipeline {
             neo.recover_retained(&steps.bounds());
         }
         self.pass(steps, Reach::All);
+        self.take_up_entries(steps);
     }
 
     fn retry_held_up(self: Arc<Self>, steps: &RecoverySteps) -> bool {
@@ -69,10 +70,12 @@ impl CaptureWorker for CapturePipeline {
         if let Some(neo) = &self.neo {
             neo.retry_retained(&steps.bounds());
         }
-        self.retry_drains(&steps.shutdown);
         self.pass(steps, Reach::HeldUp);
+        self.take_up_entries(steps);
+        self.retry_drains(&steps.shutdown);
         self.held_up.load(SeqCst)
             || self.unfinished.any()
+            || !lock(&self.owed).is_empty()
             || self.neo.as_ref().is_some_and(|neo| neo.has_retained())
     }
 
@@ -236,7 +239,8 @@ const ATTEMPT_GRACE: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reach {
     All,
-    /// Those that have had no attempt of their own: what held them up may be over.
+    /// Those that have had no attempt of their own, or whose last one was held up by something
+    /// else: that may be over.
     HeldUp,
     /// Those past the age bound; nothing is resumed.
     Expired,
@@ -309,13 +313,16 @@ impl CapturePipeline {
         let mut clean = !more;
         // RE-D162: retained input older than seven days is discarded, never resumed.
         let now = self.host.now_ms();
-        for entry in entries {
+        let mut entries = entries.into_iter();
+        while let Some(entry) = entries.next() {
             match entry {
                 Entry::Record(record) => {
                     let outcome = if expired(record.at_ms, now) {
                         self.close_terminally(steps, &record, "recovery-expired", &budget)
                     } else if reach == Reach::Expired
-                        || (reach == Reach::HeldUp && record.recovery_attempts > 0)
+                        || (reach == Reach::HeldUp
+                            && record.recovery_attempts > 0
+                            && !lock(&self.waits).contains(&waiting_name(&record)))
                     {
                         Ok(false)
                     } else if reach == Reach::HeldUp && !self.goes_on(steps, &record, &budget) {
@@ -328,6 +335,13 @@ impl CapturePipeline {
                         Ok(done) => clean &= done,
                         Err(error) => {
                             self.deferred(steps, &error);
+                            // The scope's time is over. The records behind this one had none.
+                            if reach != Reach::Expired {
+                                self.wait_on(entries.filter_map(|entry| match entry {
+                                    Entry::Record(record) => Some(record),
+                                    Entry::Unreadable { .. } => None,
+                                }));
+                            }
                             return false;
                         }
                     }
@@ -424,6 +438,7 @@ impl CapturePipeline {
         cancel: &Cancel,
         own: bool,
     ) -> Result<bool, EngineError> {
+        lock(&self.waits).remove(&waiting_name(record));
         let made = match self.admissions.note_attempt(record, cancel) {
             Ok(None) => return Ok(true),
             Ok(Some(made)) => made,
@@ -466,8 +481,8 @@ impl CapturePipeline {
                         // No attempt of the owner's: give the counted one back, also when
                         // this delivery's budget has just run out.
                         let _ = self.admissions.revert_attempt(record, &acknowledge());
-                        if own && record.recovery_attempts == 0 {
-                            self.held_up.store(true, SeqCst);
+                        if own {
+                            self.wait_on([record]);
                         }
                     }
                     if let EngineError::Cancelled(cancelled) = error {
@@ -741,6 +756,8 @@ impl CapturePipeline {
             .admissions
             .begin(turn, context, options, cancel, mode)?;
         let result = if admission.record.phase == Phase::PostStore {
+            // The attempt that wrote the queue entries may have ended before their drain.
+            neo_started = true;
             self.finish_post(turn, context, options, replay, &mut admission, cancel)
         } else if replay.primary_settled()? {
             Err(StoreError::Corrupt.into())
@@ -891,6 +908,59 @@ impl CapturePipeline {
                 drop(ticket);
             }
         }));
+    }
+
+    /// These records wait for something else than themselves: the pass comes back for them.
+    fn wait_on(&self, records: impl IntoIterator<Item = impl std::borrow::Borrow<Record>>) {
+        let mut waits = lock(&self.waits);
+        for record in records {
+            waits.insert(waiting_name(record.borrow()));
+            self.held_up.store(true, SeqCst);
+        }
+    }
+
+    /// Queue entries that an earlier process left without a drain: hand them to the drains that
+    /// are to run again. A process that ends between an answer and its drain leaves nothing else
+    /// behind, and the person may never say anything again. While plans or records wait, there
+    /// can be more of them, so this looks again.
+    fn take_up_entries(self: &Arc<Self>, steps: &RecoverySteps) {
+        let Some(neo) = &self.neo else { return };
+        if self.entries_open.load(SeqCst) {
+            match neo.waiting_callers(&steps.shutdown) {
+                Ok(callers) => {
+                    *lock(&self.owed) = callers;
+                    let more = neo.has_retained() || self.held_up.load(SeqCst);
+                    self.entries_open.store(more, SeqCst);
+                }
+                Err(error) => self.deferred(steps, &error),
+            }
+        }
+        let owed = std::mem::take(&mut *lock(&self.owed));
+        for (principal, agent) in owed {
+            let asked = {
+                let (host, principal, agent) =
+                    (self.host.clone(), principal.clone(), agent.clone());
+                steps.bounds().host_call(
+                    principal.agent_id.clone().as_str(),
+                    "capture-recovery",
+                    &steps.shutdown,
+                    self.scope_budget(),
+                    move || RequestContext::build(&principal, &agent, host.as_ref()),
+                )
+            };
+            let context = asked.unwrap_or(Err(crate::contract::HostError::Unavailable.into()));
+            match context.and_then(|context| Ok((drain_turn(&principal, &agent)?, context))) {
+                Ok((turn, context)) => {
+                    let owner = whose(&turn, &context);
+                    self.unfinished.ended(owner, Some((turn, context)));
+                }
+                Err(error) if failure::held_up(&error) || waits_for_operator(&error) => {
+                    lock(&self.owed).push((principal, agent));
+                }
+                // Nobody the host still knows: the entries stay for a turn that proves them.
+                Err(error) => self.warn(&error, CaptureLogStage::NeoCapture, 1),
+            }
+        }
     }
 
     /// Run the drains that lost their host once more, one after the other.
@@ -1377,6 +1447,24 @@ fn whose(turn: &TurnRecord, context: &RequestContext) -> drain_lane::Owner {
         person: context.owner_user_id.clone(),
         workspace: context.workspace_key.clone(),
     }
+}
+fn lock<T>(value: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+/// A record among those that wait: its owner's scope and its turn.
+fn waiting_name(record: &Record) -> String {
+    let scope = record.scope().unwrap_or_default();
+    format!("{scope}/{}", turn_key_of(&record.turn).unwrap_or_default())
+}
+/// A turn without messages for a drain of this caller's entries.
+fn drain_turn(principal: &Principal, agent: &AgentContext) -> Result<TurnRecord, EngineError> {
+    serde_json::from_value(serde_json::json!({
+        "agentId": principal.agent_id, "principal": principal, "agent": agent,
+        "messages": [], "incognito": false,
+    }))
+    .map_err(|_| StoreError::InvalidInput.into())
 }
 /// The turn without its messages: a drain reads the queue, and one that waits must not hold the
 /// turn's text.

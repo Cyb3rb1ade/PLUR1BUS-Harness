@@ -368,6 +368,187 @@ fn a_start_goes_on_with_what_was_left_behind() {
     engine.close(None).unwrap();
 }
 
+/// The process ends after an answer and before its drain. That leaves neither a plan nor a record,
+/// and the person says nothing any more: the next start takes the entries up, also when its host
+/// comes later.
+#[test]
+fn a_start_takes_up_entries_that_nobody_embedded() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    entries_left(root, &host);
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    engine.resume_left_behind();
+    assert!(engine.capture.is_composed());
+    assert!(engine.capture.recovered_for_test(Duration::from_secs(180)));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(waiting(root) > 0);
+    host.set_away(false);
+    eventually("the entries stay pending", || waiting(root) == 0);
+    complete(root, 1);
+    engine.close(None).unwrap();
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    engine.resume_left_behind();
+    assert!(!engine.capture.is_composed());
+    engine.close(None).unwrap();
+}
+
+/// What was switched off meanwhile holds for them too: the embedding for all, or the capture in
+/// this workspace.
+#[test]
+fn entries_of_an_earlier_process_need_what_every_drain_needs() {
+    for off in ["drain", "workspace"] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let host = drain_host(root);
+        entries_left(root, &host);
+        let left = waiting(root);
+        host.set_away(false);
+        if off == "drain" {
+            let mut config = serde_json::to_value(host.config()).unwrap();
+            config["neo"]["embeddingDrain"]["enabled"] = json!(false);
+            host.set_config(serde_json::from_value(config).unwrap());
+        } else {
+            revoke_for(root, &turn(root, "owner-a", 0));
+        }
+        let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+        engine.resume_left_behind();
+        assert_eq!(engine.capture.is_composed(), off == "workspace", "{off}");
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(waiting(root), left, "{off}");
+        engine.close(None).unwrap();
+    }
+}
+
+/// One turn is stored and answered. Its host is gone before the drain, and the process ends.
+fn entries_left(root: &Path, host: &Arc<FakeHost>) {
+    let engine = open(host.clone());
+    drain_lane::gate(&root.join("db"), Some(false));
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    host.set_away(true);
+    drain_lane::gate(&root.join("db"), None);
+    drained(root);
+    engine.close(None).unwrap();
+    assert!(waiting(root) > 0);
+    assert_eq!(stuck(root), 0);
+    assert_eq!(admission_files(root), Vec::<PathBuf>::new());
+}
+
+/// A turn whose host goes while Neo writes it, and the end of its process: one record waits.
+fn record_left(root: &Path, host: &Arc<FakeHost>) {
+    let engine = open(host.clone());
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    drained(root);
+    {
+        let probe = Probe::start(&partition(root).join("turn-journal.jsonl"));
+        let gone = host.clone();
+        probe.after_sync("ordered-file", move || gone.set_away(true));
+        capture(&engine, turn(root, "owner-a", 1));
+    }
+    engine.close(None).unwrap();
+    assert_eq!(admission_files(root).len(), 1);
+}
+fn record(root: &Path) -> Value {
+    let bytes = fs::read(&admission_files(root)[0]).unwrap();
+    serde_json::from_slice::<Value>(&bytes).unwrap()["record"].clone()
+}
+fn count_attempts(root: &Path, attempts: u32, own: bool) {
+    let mut record = record(root);
+    record["recoveryAttempts"] = json!(attempts);
+    if own {
+        record["ownAttempts"] = json!(true);
+    } else {
+        record.as_object_mut().unwrap().remove("ownAttempts");
+    }
+    let text = json!({"record":record}).to_string();
+    fs::write(&admission_files(root)[0], text).unwrap();
+}
+
+/// A record that has had attempts of its own waits for a host like every other one, and goes on
+/// with it. Before, only a start or the person's next turn tried it again.
+#[test]
+fn a_record_with_earlier_attempts_goes_on_once_the_host_is_back() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    record_left(root, &host);
+    count_attempts(root, 3, true);
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    engine.resume_left_behind();
+    assert!(engine.capture.recovered_for_test(Duration::from_secs(180)));
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(record(root)["recoveryAttempts"], 3);
+    host.set_away(false);
+    eventually("the record stays", || admission_files(root).is_empty());
+    drained(root);
+    eventually("the entries stay pending", || waiting(root) == 0);
+    complete(root, 2);
+    engine.close(None).unwrap();
+}
+
+/// Earlier versions counted waiting for another plan or the host. Such a record is not used up.
+#[test]
+fn attempts_that_an_earlier_version_counted_do_not_use_a_record_up() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    record_left(root, &host);
+    count_attempts(root, 5, false);
+    host.set_away(false);
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    engine.resume_left_behind();
+    assert!(engine.capture.recovered_for_test(Duration::from_secs(180)));
+    eventually("the record stays", || admission_files(root).is_empty());
+    drained(root);
+    complete(root, 2);
+    engine.close(None).unwrap();
+}
+
+/// The card is stored and the rest of the turn waits. Recovery finishes it, and what it finds in
+/// the queue gets its vectors, also where the plan of an earlier version names no caller.
+#[test]
+fn a_turn_finished_after_its_card_gets_its_vectors() {
+    use crate::capture::pipeline::PostPoint;
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    drained(root);
+    let gone = host.clone();
+    let once = std::sync::atomic::AtomicBool::new(false);
+    crate::capture::pipeline::at_post_points(root.join("state"), move |point, _| {
+        if point == PostPoint::Acknowledged && !once.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            gone.set_away(true);
+        }
+    });
+    capture(&engine, turn(root, "owner-a", 1));
+    drained(root);
+    engine.close(None).unwrap();
+    assert_eq!(record(root)["phase"], "post-store");
+    assert!(waiting(root) > 0);
+    for entry in fs::read_dir(partition(root)).unwrap().flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .unwrap()
+            .starts_with("native-capture-pending-")
+        {
+            let mut plan: Value = serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
+            plan["caller"] = Value::Null;
+            fs::write(entry.path(), plan.to_string()).unwrap();
+        }
+    }
+    host.set_away(false);
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    engine.resume_left_behind();
+    eventually("the record stays", || admission_files(root).is_empty());
+    eventually("the entries stay pending", || waiting(root) == 0);
+    complete(root, 2);
+    engine.close(None).unwrap();
+}
+
 /// The host goes before anything is prepared: no plan is left, only entries that nobody embedded.
 #[test]
 fn a_drain_without_a_host_runs_again_once_it_is_back() {

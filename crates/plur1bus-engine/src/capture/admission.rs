@@ -185,12 +185,20 @@ pub(super) struct Record {
     /// Recovery attempts so far, counted before each attempt (RE-D156); bounded.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub recovery_attempts: u32,
+    /// The attempts were counted since waiting for something else is none. An earlier version also
+    /// counted those, so without this mark they are read as zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    own_attempts: bool,
     /// `rows` holds the last row of a turn none of whose texts failed. Saved with that row's
     /// digest, before the row is written; from the result on, the result tells.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
 }
 impl Record {
+    /// The owner scope this record belongs to.
+    pub fn scope(&self) -> Result<String, StoreError> {
+        scope_of(&self.proof.agent, &self.proof.owner)
+    }
     /// The chat columns that were written with this row.
     pub fn stamp_of(&self, row: &str) -> OriginStamp {
         self.stamps.get(row).cloned().unwrap_or_default()
@@ -554,6 +562,7 @@ impl Admissions {
             reminders: BTreeMap::new(),
             post_skipped: Vec::new(),
             recovery_attempts: 0,
+            own_attempts: false,
             whole: false,
         };
         let (scope, name) = Self::place(&expected)?;
@@ -868,6 +877,7 @@ impl Admissions {
             let before = current.recovery_attempts;
             if before < super::failure::MAX_RECOVERY_ATTEMPTS {
                 current.recovery_attempts = before + 1;
+                current.own_attempts = true;
                 validate(&current)?;
                 write(
                     dir,

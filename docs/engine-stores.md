@@ -21,7 +21,7 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `behavior-cards.jsonl`, `retrieval-ledger.jsonl`, `reply-outcomes.jsonl`, `reconsolidation-events.jsonl`, `reaction-ledger.jsonl` | `store::ledger`, `store::ledger_types` | Node JSONL record shapes. |
 | `run-state.json`, `snapshot.json`, `.emotional-state.json`, `semantic-lens-index.json`, `hook-state.json`, re-embedding state | `store::state_file` | Tolerant JSON load and atomic replace. Invalid state remains a distinct failure; only an absent file returns no state. |
 | `workspaces/<canonical>/native-hook-state-<binding-sha256>.json` | `neo::session_store` | Native S2 checkpoint extension (RE-D60): exact ownership proof plus `agentEnd` session state. Bound to agent, person, workspace key and the ID of the root ("A root is known by its ID"); a checkpoint of another root or key is refused, never begun anew. 4 MiB maximum, atomic fsync/replace. Never adopts ownerless Node `hook-state.json` implicitly. |
-| `workspaces/<canonical>/native-capture-pending-<binding-sha256>.json` | `neo::capture_journal` | Native frozen capture plan (RE-D62): proof of agent, person, workspace key and root ID, plus the exact five journal batches. Atomic fsync before record writes; empty settled plan after journals and both indices are durable. Recovery reauthorizes the original principal; the copy of a whole root goes on ("A root is known by its ID"). 64 MiB and 50,000 planned records maximum. |
+| `workspaces/<canonical>/native-capture-pending-<binding-sha256>.json` | `neo::capture_journal` | Native frozen capture plan (RE-D62): proof of agent, person, workspace key and root ID, plus the exact five journal batches. Atomic fsync before record writes; empty settled plan after journals and both indices are durable; it keeps only the caller, for queue entries that no drain came for. Recovery reauthorizes the original principal; the copy of a whole root goes on ("A root is known by its ID"). 64 MiB and 50,000 planned records maximum. |
 | `workspaces/<canonical>/native-episode-pending-<binding-sha256>.json` | `neo::episode_store` | RE-D64 frozen episode rows, source/predecessor digests, session key and exact previous/next checkpoint. Same ownership proof as capture. Empty settlement only after durable episode publication and checkpoint commit; pending work is never evicted. |
 | `workspaces/<canonical>/native-embedding-pending-<binding-sha256>.json` | `neo::embedding_drain` | RE-D66 original caller, exact old/new queue and source revisions, vector manifest and binary prefix SHA256/suffix. Retained until durable publication and index refresh; recovered without provider inference. |
 | `workspaces/<canonical>/native-vector-space.json` | `neo::embedding_drain` | Which workspace key, root ID and model the shared Node Float32 sidecar belongs to. Nonempty unbound legacy files require explicit migration; dimension alone does not establish model compatibility. |
@@ -2838,19 +2838,25 @@ recovery pass; the process uses `CaptureRuntime::compose` and
 `NativeNeoCaptureHook::open_deferred`.
 
 Recovery runs behind the composition. The engine process composes capture by
-itself when it starts and an earlier process left a record or a plan behind.
+itself when it starts and an earlier process left a record, a plan or queue entries behind.
 A background pass
 (`capture-recovery-pass`) goes through the pending set once, Neo bindings first,
 then owner scopes, one after the other. Work that is held up from outside, then or
 later while the engine runs (a plan or a record whose host went away, a drain that
 lost it), brings the pass back after one second, and after twice as long each
 time it does not help, up to an hour. These further rounds touch only plans, such
-drains and records without an attempt of their own. Each attempt runs on its own thread
+drains and records that have had no attempt of their own or whose last one was held up like that.
+A process that ends between an answer and its drain leaves only entries in the queue. The pass
+finds them with the caller that the last capture plan of the binding keeps, and runs that
+person's drain as after a capture: the host has to prove the caller, and the policy, the deletions
+and the settings hold as ever. The settled plan of an earlier version names no caller. Its entries
+wait for the person's next turn, as before. Each attempt runs on its own thread
 (`capture-recovery`, `neo-recovery`) under its own budget. The pass only waits for
 it, at most the budget plus one second, and then goes on. An attempt's own host
 calls run on a helper thread with the attempt's budget (RE-D163), so a host that
 does not return ends the attempt with its budget and keeps no key busy. While an attempt
-counts itself (`recoveryAttempts`), assesses the record (host, policy) or waits
+counts itself (`recoveryAttempts`; with `ownAttempts`, because earlier versions counted waiting
+too, and without that mark the number is read as zero), assesses the record (host, policy) or waits
 for its own scope lease, it holds neither an admission ticket nor a queue slot.
 A budget that runs out defers the key; the attempt was counted and the bound of
 five stays. Budgets:
@@ -3165,7 +3171,7 @@ of Neo is written or resumed, but an existing Neo root is still swept this way.
 Journals already written stay. A plan file that cannot be read stays and is
 reported, as before; it may be in the pin's format. A binding whose plan files
 are all settled (a capture plan without rows, an episode or embedding file whose
-plan is null) holds no turn content and no caller: it is counted and logged, not
+plan is null) holds no turn content: it is counted and logged, not
 listed, and nothing of a valid plan is lost by that. Discarded plans are logged
 with the number of their files.
 

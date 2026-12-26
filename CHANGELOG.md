@@ -198,6 +198,7 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   not wait for such plans any more, the engine finishes them by itself, also right after a start, and waiting for the core
   is no failed attempt. A home in which Neo stands still goes on with this version. A `memory add` that a stopping core
   cut off between Neo and the memory card is finished instead of appearing in Neo a second time after the replay.
+  After a start the engine also takes up what waits in the embedding queue although its process ended before embedding it.
 
 - **An agent keeps its mood when its directory moves (Rust engine).** With a fixed workspace key the mood file no longer
   names the directory. The one from before is taken over once and stays where it is (`docs/engine-stores.md`, "Mood goes
