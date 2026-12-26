@@ -66,7 +66,12 @@ pub(super) fn read_with_budget(
     )
     .map_err(|_| StoreError::Corrupt)?;
     let record: Envelope = serde_json::from_value(value).map_err(|_| StoreError::Corrupt)?;
-    Ok(record.record)
+    Ok(record.record.map(|mut record| {
+        if !record.own_attempts {
+            record.recovery_attempts = 0;
+        }
+        record
+    }))
 }
 pub(super) fn write(
     dir: &TrustedDirectory,

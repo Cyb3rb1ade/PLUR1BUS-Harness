@@ -9,7 +9,7 @@
 use super::{
     capture_journal::CaptureJournal,
     derived_fields::{field, object, set, text},
-    embedding_drain::{DrainOptions, DrainResult},
+    embedding_drain::{DrainOptions, DrainResult, Impact},
     embedding_publication::Session,
     embedding_vectors::{self, Snapshot},
     journal_io, journal_memo,
@@ -176,6 +176,32 @@ fn queue_of(
     positions
         .retain(|&at| owned[at].1 && optional(&rows[at], "scope") == Some(&text("agent_private")));
     Ok((rows, positions))
+}
+/// Whose entries in this workspace directory wait for a drain that takes this impact, each as
+/// agent, person and workspace key. Looks only.
+pub(super) fn waiting_owners(
+    dir: &TrustedDirectory,
+    wanted: Impact,
+    cancel: &Cancel,
+) -> Result<HashSet<[String; 3]>, EngineError> {
+    let rows = journal_io::shared_rows(dir, QUEUE, cancel)?;
+    Ok(latest_queue_positions(&rows)?
+        .into_iter()
+        .map(|at| &rows[at])
+        .filter(|item| {
+            is_pending(item)
+                && optional(item, "scope") == Some(&text("agent_private"))
+                && wanted.accepts(&impact(item))
+        })
+        .map(|item| {
+            ["agentId", "ownerUserId", "workspaceKey"].map(|key| {
+                optional(item, key)
+                    .map(string)
+                    .unwrap_or_default()
+                    .to_utf8_lossy()
+            })
+        })
+        .collect())
 }
 fn is_pending(item: &Json) -> bool {
     optional(item, "status") == Some(&text("pending"))

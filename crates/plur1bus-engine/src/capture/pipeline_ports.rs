@@ -2,7 +2,9 @@
 
 use crate::capture::retained::Bounds;
 use crate::context::RequestContext;
-use crate::contract::{Cancel, CaptureOptions, EngineError, MemoryRow, TurnRecord};
+use crate::contract::{
+    AgentContext, Cancel, CaptureOptions, EngineError, MemoryRow, Principal, TurnRecord,
+};
 use crate::neo::turn_batch::MessageMetadata;
 use crate::store::origin_stamp::OriginStamp;
 use crate::text::js::JsString;
@@ -274,6 +276,15 @@ pub trait NeoCaptureHook: Send + Sync {
     /// Whether an owner binding's prepared plans wait or are being recovered.
     fn has_retained(&self) -> bool {
         false
+    }
+
+    /// Who has queue entries that no plan and no drain stands for: what a process left that ended
+    /// between an answer and its drain. Files only; no host is asked.
+    fn waiting_callers(
+        &self,
+        _cancel: &Cancel,
+    ) -> Result<Vec<(Principal, AgentContext)>, EngineError> {
+        Ok(Vec::new())
     }
 
     /// One pass over the waiting bindings, one after the other, each under its own budget;

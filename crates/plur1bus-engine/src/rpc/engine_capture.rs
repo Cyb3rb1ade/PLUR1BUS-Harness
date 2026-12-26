@@ -26,7 +26,8 @@ use crate::{
         LlmParams, LlmPort, LlmResult, TurnRecord,
     },
     neo::{
-        capture_hook::NativeNeoCaptureHook, capture_journal::pending_work,
+        capture_hook::{entries_wait, NativeNeoCaptureHook},
+        capture_journal::pending_work,
         turn_batch::MessageMetadata,
     },
     ops::{reembedding::state::MigrationStateStore, tombstone_refs::MissingRefs},
@@ -296,9 +297,14 @@ impl ProcessCapture {
     /// say something. Without such work nothing is composed.
     pub(super) fn resume(engine: &ProcessEngine, base: &Path) {
         let config = serde_json::to_value(engine.operations.host_handle().config());
-        let neo = engine_warm::neo_root(&config.unwrap_or_default()["neo"], base);
+        let config = config.unwrap_or_default();
+        let neo = engine_warm::neo_root(&config["neo"], base);
         let records = retained_work(base).is_ok_and(|(records, _)| !records.is_empty());
-        if records || pending_work(&neo).is_ok_and(|(plans, _)| !plans.is_empty()) {
+        let plans = || pending_work(&neo).is_ok_and(|(plans, _)| !plans.is_empty());
+        let entries = || {
+            crate::config::effective_config(&config).is_ok_and(|config| entries_wait(&neo, &config))
+        };
+        if records || plans() || entries() {
             // The status reports a composition that failed, and the next turn tries again.
             let _ = Self::open(engine, base);
         }

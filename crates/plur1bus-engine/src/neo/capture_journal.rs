@@ -53,7 +53,7 @@ mod normal_insert_recovery;
 #[path = "capture_recovery.rs"]
 mod recovery;
 pub(in crate::neo) use recovery::{attempts_file, ATTEMPTS};
-pub(crate) use recovery::{open_plans, pending_work, session_owners};
+pub(crate) use recovery::{open_plans, pending_work, session_owners, waiting_callers};
 pub(in crate::neo) use recovery::{past_age_bound, PendingPlans, PlanAssessment};
 #[cfg(test)]
 #[path = "capture_offset_tests.rs"]
@@ -733,7 +733,7 @@ impl CaptureJournal {
             Ok(())
         };
         check()?;
-        let mut plan = plan.records;
+        let (mut plan, caller) = (plan.records, plan.caller);
         if waited {
             without_forgotten(&mut plan, &self.forgotten_of_plan(&original)?)?;
         }
@@ -813,7 +813,9 @@ impl CaptureJournal {
             &binding.file,
             &binding.proof,
             &vec![Vec::new(); FILES.len()],
-            &Json::Null,
+            // Whose queue entries these were: a drain that never came is made up for with it
+            // ([`waiting_callers`]). The entries themselves name an owner, not a caller.
+            &caller,
         )?;
         Ok(JournalResult {
             turns: counts[0],

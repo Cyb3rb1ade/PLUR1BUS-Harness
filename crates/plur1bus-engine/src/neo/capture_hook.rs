@@ -16,8 +16,8 @@ use crate::{
     },
     context::RequestContext,
     contract::{
-        deadline_now, Cancel, CaptureOptions, EngineError, HostServices, LlmPort, StoreError,
-        TurnRecord,
+        deadline_now, AgentContext, Cancel, CaptureOptions, EngineError, HostServices, LlmPort,
+        Principal, StoreError, TurnRecord,
     },
 };
 use std::{
@@ -39,6 +39,17 @@ pub struct NativeNeoCaptureHook {
     retained: Arc<Retained>,
     /// Plan files the last inventory could not read or attribute.
     unreadable: std::sync::atomic::AtomicUsize,
+}
+/// Whether queue entries below this Neo root wait for a drain that this effective configuration
+/// runs after captures. Looks only.
+pub(crate) fn entries_wait(neo: &Path, config: &serde_json::Value) -> bool {
+    let drain = &config["neo"]["embeddingDrain"];
+    let runs = config["neo"]["enabled"] != false && drain["enabled"] != false;
+    let Ok(impact) = Impact::from_config(drain["impact"].as_str()) else {
+        return false;
+    };
+    runs && super::capture_journal::waiting_callers(neo, impact, &Cancel::never())
+        .is_ok_and(|callers| !callers.is_empty())
 }
 /// How long the pass waits beyond a binding's budget for its attempt to return.
 const ATTEMPT_GRACE: Duration = Duration::from_secs(1);
@@ -319,7 +330,7 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         self.unreadable
             .store(unreadable, std::sync::atomic::Ordering::Release);
         if settled > 0 {
-            // Settled plan files hold no rows and no caller: nothing to recover, nothing
+            // Settled plan files hold no rows and nothing to recover: nothing
             // is lost by leaving them out (RE-D163).
             log::info!("neo: {settled} settled plan bindings hold no work and are not listed");
         }
@@ -355,6 +366,15 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
     }
     fn has_retained(&self) -> bool {
         self.retained.waiting()
+    }
+    fn waiting_callers(
+        &self,
+        cancel: &Cancel,
+    ) -> Result<Vec<(Principal, AgentContext)>, EngineError> {
+        if !self.enabled || !self.auto_drain {
+            return Ok(Vec::new());
+        }
+        self.episodes.waiting_callers(self.options.impact, cancel)
     }
     fn retry_retained(&self, bounds: &Bounds) {
         self.recover_retained(bounds);
