@@ -197,6 +197,9 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   were discarded, so messages were missing from the Neo journal for good (the memory cards were stored). The journal does
   not wait for such plans any more, the engine finishes them by itself, also right after a start, and waiting for the core
   is no failed attempt. A home in which Neo stands still goes on with this version.
+- **What Neo remembers of removed journal rows has an end (Rust engine).** `native-append-history.json` grew until it was
+  full; from then on the Neo journals could not be shortened any more. Entries older than 30 days now go once a journal has
+  more than 20,000 of them or the file more than 32 MiB. A file that is full already is shortened by the next turn.
 - **A message that Neo cannot take is set aside and named instead of being dropped (Rust engine).** After five failed
   attempts, or when Neo refuses it, an open capture is kept for seven days; `plur1bus 1staid check` (`memory.neo`) names
   the agent, how many messages wait or were set aside, and why. `memory forget` reaches them. The same check now also names

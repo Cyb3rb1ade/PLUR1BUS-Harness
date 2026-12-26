@@ -153,26 +153,78 @@ fn a_full_journal_of_two_persons_loses_only_rows_of_its_writer_and_no_turn() {
     assert!(known.iter().all(|row| row["ownerUserId"] != other));
 }
 
-/// The evidence of what left the journals has a hard limit of its own. When it is full nothing can
-/// leave them any more, and the next turn is recorded all the same.
+/// The evidence of what left the journals was full in earlier versions, and then nothing could
+/// leave them any more. The next turn gives it its bound and the journal its cap.
 #[test]
-fn a_full_dedupe_history_ends_the_cap_and_no_turn() {
+fn a_full_dedupe_history_is_shortened_and_the_cap_goes_on() {
     let (f, original) = seeded();
     let known: Vec<_> = (0..50_000)
         .map(|i| json!({"id":format!("gone-{i}")}))
         .collect();
-    let history = json!({"version":"1","records":[known,[],[],[],[]]}).to_string();
+    let history = json!({"version":"1","records":[known,[],[],[],[{"id":"queued"}]]});
     let path = f.directory.join("native-append-history.json");
-    fs::write(&path, &history).unwrap();
+    fs::write(&path, format!("{history}\n")).unwrap();
     let recorded = f
         .journal
         .record(&beside(&f), &f.context, &Cancel::never())
         .unwrap();
     assert_eq!(recorded.turns, 1);
-    let live = fs::read(f.directory.join("turn-journal.jsonl")).unwrap();
-    assert!(live.starts_with(&original) && live.len() > original.len());
-    assert!(!f.directory.join("archives").exists());
-    assert_eq!(fs::read_to_string(path).unwrap(), history);
+    let live = rows(&f.directory, "turn-journal.jsonl");
+    assert_eq!(live.len(), 500);
+    assert!(f.directory.join("archives").exists());
+    let history = rows(&f.directory, "native-append-history.json").remove(0);
+    let known = history["records"][0].as_array().unwrap();
+    assert_eq!(known.len(), 20_000);
+    assert_eq!(history["records"][4], json!([]));
+    // Every row that went now is known, and of the others the last ones.
+    let ids: Vec<_> = known
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    let before: Vec<Value> = original
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    let went: Vec<_> = before[..before.len() + 1 - live.len()]
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids[ids.len() - went.len()..], went);
+    let first = format!("gone-{}", 50_000 - (ids.len() - went.len()));
+    assert_eq!(ids[0], first);
+    // So the turn that was in the first row is no new one.
+    let again = f.journal.record(&f.turn, &f.context, &Cancel::never());
+    assert_eq!(again.unwrap().turns, 0);
+}
+
+/// The evidence is written before the rows go. A cap that ended in between leaves both, and the
+/// next one adds nothing twice.
+#[test]
+fn evidence_of_a_cap_that_was_cut_off_counts_once() {
+    let (f, original) = seeded();
+    fs::write(f.directory.join("archives"), b"blocked").unwrap();
+    let next = beside(&f);
+    let cut = f.journal.record(&next, &f.context, &Cancel::never());
+    assert!(cut.is_err());
+    let known = |f: &Fixture| {
+        let history = rows(&f.directory, "native-append-history.json").remove(0);
+        history["records"][0].as_array().unwrap().clone()
+    };
+    let evidence = known(&f);
+    assert_eq!(evidence.len(), 200);
+    assert_eq!(
+        fs::read(f.directory.join("turn-journal.jsonl")).unwrap(),
+        original
+    );
+    fs::remove_file(f.directory.join("archives")).unwrap();
+    let recorded = f.journal.record(&next, &f.context, &Cancel::never());
+    assert_eq!(recorded.unwrap().turns, 1);
+    let live = rows(&f.directory, "turn-journal.jsonl");
+    assert_eq!(live.len(), 500);
+    let after = known(&f);
+    assert_eq!(after[..evidence.len()], evidence);
+    assert_eq!(after.len() + live.len(), 701);
 }
 
 /// A turn of the same person as [`Fixture::turn`], in words of its own.

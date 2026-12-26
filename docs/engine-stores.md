@@ -422,7 +422,13 @@ archive append; RY-A's value-based monthly archive remains separate work.
 `native-append-history.json` retains bounded ownership/deduplication evidence after
 live truncation. It is not a data grant. Without that native evidence, content dedupe
 uses the configured tail while complete live ID collisions are still checked. Native
-plans never derive permission from the ownerless Node compatibility index. Private
+plans never derive permission from the ownerless Node compatibility index. It names only rows
+that were removed, and none of the embedding queue. When a cap or the retention adds to it, entries
+older than 30 days go, the oldest first, where a journal has more than 20,000 of them or the file more
+than 32 MiB. Younger ones go only above 45,000 entries or 48 MiB; the log then says
+`dedupe-history-shortened`. A message whose entry is gone counts as a new one if it is delivered
+again. The IDs of the same words in one session are looked up in their order, so there this also
+holds for a younger repetition behind an entry that is gone. Private
 `.native-neo-cap-<uuid>.tmp` files may survive a killed process; 128 such remnants
 or 50,000 directory entries refuse further staging rather than deleting unknown work.
 

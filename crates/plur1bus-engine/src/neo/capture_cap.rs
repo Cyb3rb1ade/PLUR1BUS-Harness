@@ -104,7 +104,7 @@ impl CaptureJournal {
                     goes
                 })
                 .collect();
-            over.push((name, source, goes, count == rows.len()));
+            over.push((name, source, goes));
         }
         if over.is_empty() {
             return Ok(());
@@ -123,19 +123,16 @@ impl CaptureJournal {
         // RS1b: a cap removes source rows. Its evidence, archive and replacement keep their
         // full syncs, each durable before the next destructive step, even inside a capture.
         crate::store::durability::undeferred(|| {
-            // R-CAP-7: the dedupe evidence is written here, where rows leave the journal. Of a
-            // journal with rows of others only that of the rows that go.
-            if over.iter().any(|(_, _, _, alone)| *alone) {
-                super::super::append_history::preserve(dir, cancel, &guarded)?;
-            }
-            for (name, source, goes, alone) in over {
-                let index = FILES.iter().position(|file| *file == name);
-                if let (false, Some(index)) = (alone, index) {
+            // R-CAP-7: the dedupe evidence is written here, where rows leave the journal, and only
+            // of the rows that go.
+            for (name, source, goes) in over {
+                if let Some(index) = FILES.iter().position(|file| *file == name) {
                     let rows = journal_io::shared_rows(dir, name, cancel)?;
                     let gone = rows.iter().zip(&goes).filter(|(_, goes)| **goes);
                     let gone = gone.map(|(row, _)| row);
+                    let now = self.host.now_ms();
                     super::super::append_history::preserve_removed(
-                        dir, index, gone, cancel, &guarded,
+                        dir, index, gone, now, cancel, &guarded,
                     )?;
                 }
                 super::super::append_cap::archive(

@@ -421,7 +421,7 @@ fn history_rows(f: &Fixture, n: usize) -> String {
 /// Review W4: every projection falls back to the full path when advancing fails.
 #[test]
 fn a_failed_advance_falls_back_to_the_full_projection() {
-    use super::super::{append_history, candidate_projection, journal_index, memo_lru};
+    use super::super::{candidate_projection, journal_index, memo_lru};
     let f = fixture();
     std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 20)).unwrap();
     capture(&f, "first");
@@ -438,11 +438,52 @@ fn a_failed_advance_falls_back_to_the_full_projection() {
         candidate_projection::rebuild_full(&f.dir, &[], &cancel).unwrap()
     );
     assert!(!memo_lru::injected("candidate-index"));
-    memo_lru::fail_next("append-history");
-    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
-    assert!(!memo_lru::injected("append-history"));
-    let history = append_history::read(&f.dir, &cancel).unwrap();
-    assert_eq!(history[0].len(), 21);
+}
+
+/// Keep the evidence of these rows of the turn journal, as a cap does that takes them.
+fn take(f: &Fixture, rows: std::ops::Range<usize>) {
+    use super::super::append_history;
+    let cancel = Cancel::never();
+    let live = journal_io::shared_rows(&f.dir, FILES[0], &cancel).unwrap();
+    append_history::preserve_removed(&f.dir, 0, live[rows].iter(), 0, &cancel, &|| Ok(())).unwrap();
+}
+
+/// The evidence goes on from what is remembered of it, in the order in which rows went, and a
+/// row counts once however often its cap was tried.
+#[test]
+fn the_dedupe_history_goes_on_from_the_remembered_one() {
+    use super::super::append_history;
+    let f = fixture();
+    std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 20)).unwrap();
+    take(&f, 0..10);
+    take(&f, 0..10);
+    take(&f, 5..20);
+    let kept = append_history::read(&f.dir, &Cancel::never()).unwrap();
+    let ids: Vec<_> = kept[0]
+        .iter()
+        .map(|row| journal_io::id(row).unwrap())
+        .collect();
+    let live = journal_io::shared_rows(&f.dir, FILES[0], &Cancel::never()).unwrap();
+    let expected: Vec<_> = live
+        .iter()
+        .map(|row| journal_io::id(row).unwrap())
+        .collect();
+    assert_eq!(ids, expected);
+}
+
+/// Nobody asks for an entry of the embedding queue whose target is known already.
+#[test]
+fn the_embedding_queue_leaves_no_evidence() {
+    use super::super::append_history;
+    let f = fixture();
+    let queue = FILES
+        .iter()
+        .position(|name| *name == "embedding-queue.jsonl");
+    let entry = [row(&f, "queued")];
+    let cancel = Cancel::never();
+    append_history::preserve_removed(&f.dir, queue.unwrap(), entry.iter(), 0, &cancel, &|| Ok(()))
+        .unwrap();
+    assert!(!f.dir.path().join("native-append-history.json").exists());
 }
 
 /// Review W3 (P8): a dedupe history replaced by another writer is the starting point, not
@@ -451,9 +492,9 @@ fn a_failed_advance_falls_back_to_the_full_projection() {
 fn a_dedupe_history_from_another_writer_is_kept() {
     use super::super::append_history;
     let f = fixture();
-    capture(&f, "first");
+    std::fs::write(f.dir.path().join(FILES[0]), history_rows(&f, 2)).unwrap();
     let cancel = Cancel::never();
-    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
+    take(&f, 0..1);
     let path = f.dir.path().join("native-append-history.json");
     let mut history: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -461,8 +502,9 @@ fn a_dedupe_history_from_another_writer_is_kept() {
     foreign["id"] = serde_json::json!("from-another-writer");
     history["records"][0].as_array_mut().unwrap().push(foreign);
     std::fs::write(&path, format!("{history}\n")).unwrap();
-    append_history::preserve(&f.dir, &cancel, &|| Ok(())).unwrap();
+    take(&f, 0..2);
     let kept = append_history::read(&f.dir, &cancel).unwrap();
+    assert_eq!(kept[0].len(), 3);
     assert!(kept[0]
         .iter()
         .any(|row| journal_io::id(row).unwrap() == JsString::from("from-another-writer")));
