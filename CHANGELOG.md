@@ -192,6 +192,12 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **Neo no longer stops for an agent when the core is killed or loses its connection (Rust engine).** An embedding step
+  that was cut off left a plan open that refused every further message of the person; after five of them the open captures
+  were discarded, so messages were missing from the Neo journal for good (the memory cards were stored). The journal does
+  not wait for such plans any more, the engine finishes them by itself, also right after a start, and waiting for the core
+  is no failed attempt. A home in which Neo stands still goes on with this version.
+
 - **An agent keeps its mood when its directory moves (Rust engine).** With a fixed workspace key the mood file no longer
   names the directory. The one from before is taken over once and stays where it is (`docs/engine-stores.md`, "Mood goes
   with the directory").

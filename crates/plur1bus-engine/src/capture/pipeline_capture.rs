@@ -69,12 +69,16 @@ impl CaptureWorker for CapturePipeline {
         if let Some(neo) = &self.neo {
             neo.retry_retained(&steps.bounds());
         }
+        self.retry_drains(&steps.shutdown);
         self.pass(steps, Reach::HeldUp);
-        self.held_up.load(SeqCst) || self.neo.as_ref().is_some_and(|neo| neo.has_retained())
+        self.held_up.load(SeqCst)
+            || self.unfinished.any()
+            || self.neo.as_ref().is_some_and(|neo| neo.has_retained())
     }
 
     fn on_left_behind(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.retained.on_mark(wake.clone());
+        self.unfinished.on_left(wake.clone());
         if let Some(neo) = &self.neo {
             neo.on_left_behind(wake);
         }
@@ -841,30 +845,14 @@ impl CapturePipeline {
         };
         let ticket = drain_lane::Ticket::new(&self.base_db, &owner);
         let (lane, log) = (self.drains.clone(), self.log.clone());
+        let (unfinished, whose) = (self.unfinished.clone(), owner.clone());
         let limit = self.scope_budget();
         let (mut turn, context) = (turn.clone(), context.clone());
         // The drain reads the queue; a waiting one must not hold the turn's text.
         turn.messages = Vec::new();
         let job: drain_lane::Job = Box::new(move |stop: &Cancel| {
-            let maintenance = stop.limited_to(Instant::now() + limit);
-            // After the answer the caller's cancellation no longer reaches the drain; the
-            // lane's stop signal and its own time limit do.
-            turn.cancel = maintenance.clone();
-            let durability = crate::store::durability::Capture::begin();
-            let drained = hook.after_capture(&turn, &context, &maintenance);
-            let synced = durability.finish();
-            let failed = match (drained, synced) {
-                (Err(error), _) => Some(error),
-                (Ok(()), Err(error)) => Some(StoreError::from(error).into()),
-                (Ok(()), Ok(())) => None,
-            };
-            if let Some(error) = failed {
-                log.record(SafeCaptureLog::from_error(
-                    CaptureLogStage::NeoCapture,
-                    &error,
-                    1,
-                ));
-            }
+            let again = drain_now(&hook, &log, &mut turn, &context, limit, stop);
+            unfinished.ended(whose, again.then_some((turn, context)));
         });
         crate::store::durability::after_finish(Box::new(move |synced| {
             if !synced {
@@ -876,6 +864,24 @@ impl CapturePipeline {
                 drop(ticket);
             }
         }));
+    }
+
+    /// Run the drains that lost their host once more, one after the other.
+    fn retry_drains(&self, stop: &Cancel) {
+        let Some(hook) = &self.neo else { return };
+        for (owner, (mut turn, context)) in self.unfinished.take() {
+            let again = stop.is_cancelled()
+                || drain_now(
+                    hook,
+                    &self.log,
+                    &mut turn,
+                    &context,
+                    self.scope_budget(),
+                    stop,
+                );
+            self.unfinished
+                .ended(owner, again.then_some((turn, context)));
+        }
     }
 
     /// Before an unfinished turn's record goes, leave no rows behind that only this record
@@ -1328,6 +1334,37 @@ impl CapturePipeline {
         post_point(self.host.state_dir(), PostPoint::Answering, cancel);
         Ok(result)
     }
+}
+
+/// One drain within `limit`, its writes made durable at its end. True when it failed for
+/// something else than itself ([`failure::held_up`]) and has to run again.
+fn drain_now(
+    hook: &Arc<dyn NeoCaptureHook>,
+    log: &Arc<dyn CaptureLogSink>,
+    turn: &mut TurnRecord,
+    context: &RequestContext,
+    limit: Duration,
+    stop: &Cancel,
+) -> bool {
+    let maintenance = stop.limited_to(Instant::now() + limit);
+    // After the answer the caller's cancellation no longer reaches the drain; the lane's
+    // stop signal and its own time limit do.
+    turn.cancel = maintenance.clone();
+    let durability = crate::store::durability::Capture::begin();
+    let drained = hook.after_capture(turn, context, &maintenance);
+    let synced = durability.finish();
+    let failed = match (drained, synced) {
+        (Err(error), _) => Some(error),
+        (Ok(()), Err(error)) => Some(StoreError::from(error).into()),
+        (Ok(()), Ok(())) => None,
+    };
+    let Some(error) = failed else { return false };
+    log.record(SafeCaptureLog::from_error(
+        CaptureLogStage::NeoCapture,
+        &error,
+        1,
+    ));
+    failure::held_up(&error)
 }
 
 /// Where `finish_post` stands, for tests whose caller gives up exactly there.

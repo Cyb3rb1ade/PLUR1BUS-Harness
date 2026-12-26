@@ -128,3 +128,35 @@ export function slowCall(phase: { adopt: boolean } | null, reply: unknown) {
   const answer = out?.journaled === true ? "journaled" : out?.stored === 1 ? "stored" : "other";
   return { restart, answer };
 }
+
+/** What Neo made of these messages, read from the files. `counts`: for each text, how many user messages of the journals
+ *  say it (a line that is written again under its ID is the same message). The rest is what is still open. */
+export function neoState(home: string, texts: readonly string[]) {
+  const base = join(home, "state", "lancedb");
+  const walk = (dir: string): string[] => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+    return entries.flatMap((entry) => entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
+  };
+  // The last line may be half written while the engine runs.
+  const rows = (file: string): Record<string, unknown>[] => readFileSync(file, "utf8").split("\n").slice(0, -1)
+    .filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
+  const neo = walk(join(base, "_neo"));
+  const named = (name: string) => neo.filter((file) => file.endsWith(name));
+  const messages = new Map<string, Set<string>>();
+  for (const row of named("/turn-journal.jsonl").flatMap(rows)) {
+    if (row.role !== "user") continue;
+    const text = String(row.content);
+    messages.set(text, (messages.get(text) ?? new Set()).add(`${row.agentId} ${row.id}`));
+  }
+  const embeddings = new Map<string, unknown>();
+  for (const file of named("/embedding-queue.jsonl")) for (const row of rows(file)) embeddings.set(`${file} ${row.id}`, row.status);
+  return {
+    counts: texts.map((text) => messages.get(text)?.size ?? 0),
+    records: walk(join(base, "_capture-admissions")).filter((file) => /[0-9a-f]{64}\.json$/.test(file)).length,
+    plans: neo.filter((file) => /native-(episode|embedding)-pending-[0-9a-f]{64}\.json$/.test(file))
+      .filter((file) => JSON.parse(readFileSync(file, "utf8")).plan !== null).length,
+    pending: [...embeddings.values()].filter((status) => status === "pending").length,
+  };
+}

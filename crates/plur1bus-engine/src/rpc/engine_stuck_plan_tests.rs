@@ -253,6 +253,7 @@ fn a_plan_is_finished_without_another_turn_once_the_host_is_back() {
     assert_eq!(stuck(root), 1);
     host.set_away(false);
     eventually("the plan stays open", || stuck(root) == 0);
+    eventually("the entries stay pending", || waiting(root) == 0);
     complete(root, 1);
     engine.close(None).unwrap();
 }
@@ -363,4 +364,87 @@ fn a_start_goes_on_with_what_was_left_behind() {
     engine.resume_left_behind();
     assert!(!engine.capture.is_composed());
     engine.close(None).unwrap();
+}
+
+/// The host goes before anything is prepared: no plan is left, only entries that nobody embedded.
+#[test]
+fn a_drain_without_a_host_runs_again_once_it_is_back() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    drain_lane::gate(&root.join("db"), Some(false));
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    host.set_away(true);
+    drain_lane::gate(&root.join("db"), None);
+    drained(root);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(waiting(root) > 0);
+    assert_eq!(stuck(root), 0);
+    host.set_away(false);
+    eventually("the entries stay pending", || waiting(root) == 0);
+    complete(root, 1);
+    engine.close(None).unwrap();
+}
+
+/// Rows go out of the journals only when no plan is open. The cap that had to wait runs with the
+/// next turn, and takes no message along that is not in the archive.
+#[test]
+fn the_cap_that_waited_for_a_plan_runs_once_it_is_finished() {
+    const MOST: usize = 500;
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["neo"]["maxRecords"] = json!(MOST);
+    host.set_config(serde_json::from_value(config).unwrap());
+    let engine = open(host.clone());
+    let first = turn(root, "owner-a", 0);
+    host_gone_after(root, &host, &engine, first, "vectors.0.f32");
+    engine.close(None).unwrap();
+    assert_eq!(stuck(root), 1);
+    // More than the journal may hold, as turns that went on beside the plan leave it.
+    let journal = partition(root).join("turn-journal.jsonl");
+    let mut text = fs::read_to_string(&journal).unwrap();
+    let row = json_lines(&journal).remove(0);
+    for n in 0..MOST + 20 {
+        let mut more = row.clone();
+        more["id"] = json!(format!("turn_filler{n}"));
+        more["content"] = json!(format!("filler {n}"));
+        text.push_str(&format!("{more}\n"));
+    }
+    fs::write(&journal, text).unwrap();
+    host.set_away(false);
+    let engine = open(host.clone());
+    for n in 1..3 {
+        assert_eq!(capture(&engine, turn(root, "owner-a", n))["stored"], 1);
+        drained(root);
+    }
+    assert_eq!(stuck(root), 0);
+    assert_eq!(waiting(root), 0);
+    engine.close(None).unwrap();
+    let left = json_lines(&journal).len();
+    assert!(left < MOST + 20, "{left} rows");
+    let everywhere = fs::read_to_string(&journal).unwrap() + &archived(root);
+    for content in (0..3)
+        .map(self::text)
+        .chain((0..MOST + 20).map(|n| format!("filler {n}\"")))
+    {
+        assert!(everywhere.contains(&content), "{content}");
+    }
+}
+
+/// The rows that the cap has archived.
+fn archived(root: &Path) -> String {
+    use std::io::Read;
+    let mut all = String::new();
+    for entry in fs::read_dir(partition(root).join("archives"))
+        .unwrap()
+        .flatten()
+    {
+        flate2::read::MultiGzDecoder::new(fs::File::open(entry.path()).unwrap())
+            .read_to_string(&mut all)
+            .unwrap();
+    }
+    all
 }

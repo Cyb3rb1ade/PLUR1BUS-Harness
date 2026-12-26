@@ -867,8 +867,14 @@ vector appends and only their final metadata revision. Old-manifest readers reta
 unchanged vector prefix; atomic batch visibility across journals is not promised.
 
 The sidecar is workspace-wide. Another binding's open embedding plan blocks a new drain
-until that publication settles, preserving its frozen prefix. Capture of a binding with an
-open embedding plan waits for recovery. `EpisodeStore::recover_pending` now inventories and
+until that publication settles, preserving its frozen prefix; the drain has that plan finished
+for the person who made it, under the rules of recovery, and then does its own work. A capture
+never waits for an embedding plan, neither its own person's nor another's: it only adds rows of
+its own, and the plan names the rows it is about. Only the cap (`neo.maxRecords`), which takes
+rows out, waits until no plan is open. Once the rows with vectors are written, the rest of a
+publication (queue, seal, indices, clearing the plan) needs no answer from the host any more. A
+plan that is given up after its vectors were begun writes the space marker first, so that later
+drains can use the vector file. `EpisodeStore::recover_pending` now inventories and
 replays embedding plans after prepared episode work; `NativeNeoCaptureHook::open` and
 `EmbeddingDrain::new` finish that prepared work before admission without new inference.
 The low-level EpisodeStore constructor remains read-only. This does not replay the Lance WAL,
@@ -2530,7 +2536,10 @@ content (an out-of-range time, empty text, an invalidated or foreign key match,
 a tombstone) drops only that reminder; the turn stays. Each recovery attempt is
 counted durably in the record before anything else runs (`recoveryAttempts`,
 RE-D159); after five unsuccessful attempts the record is closed
-(`recovery-exhausted`). The replay WAL is described in RE-D159.
+(`recovery-exhausted`). What fails for something else than the record is no
+attempt and is given back (`capture::failure::held_up`): a busy lease or another
+plan, a host that is gone (`HostError::Unavailable`), maintenance, a stop. A
+deadline that ran out and a host that answers with an error are counted. The replay WAL is described in RE-D159.
 
 `postSkipped` and `recoveryAttempts` are new record fields. An older binary reads
 such a record as malformed; rolling back across this change is not supported
@@ -2646,7 +2655,8 @@ Recovery per owner:
   failure. Where the retry runs and what it holds: RE-D162.
 - Every attempt is counted durably before anything else runs, including the
   host, policy and workspace checks; maintenance gives the counted attempt back,
-  also when it starts between the check and the attempt. So does a transient failure
+  also when it starts between the check and the attempt. So does whatever held the
+  attempt up from outside (RE-D156), and a transient failure
   of an attempt that another person's delivery started. After five attempts the
   record or plan is closed (`recovery-exhausted`). A crash between counting and
   giving back costs one attempt.
@@ -2820,9 +2830,15 @@ pending set: owner scopes (admissions) and owner bindings (Neo plans,
 recovery pass; the process uses `CaptureRuntime::compose` and
 `NativeNeoCaptureHook::open_deferred`.
 
-Recovery runs behind the composition. A background pass
-(`capture-recovery-pass`) goes through the pending set once, owner scopes first,
-then Neo bindings, one after the other. Each attempt runs on its own thread
+Recovery runs behind the composition. The engine process composes capture by
+itself when it starts and an earlier process left a record or a plan behind.
+A background pass
+(`capture-recovery-pass`) goes through the pending set once, Neo bindings first,
+then owner scopes, one after the other. Work that is held up from outside, then or
+later while the engine runs (a plan or a record whose host went away, a drain that
+lost it), brings the pass back after one second, and after twice as long each
+time it does not help, up to an hour. These further rounds touch only plans, such
+drains and records without an attempt of their own. Each attempt runs on its own thread
 (`capture-recovery`, `neo-recovery`) under its own budget. The pass only waits for
 it, at most the budget plus one second, and then goes on. An attempt's own host
 calls run on a helper thread with the attempt's budget (RE-D163), so a host that
@@ -2844,7 +2860,7 @@ five stays. Budgets:
 
 One write step per record. The row work of a retained record is one job in its
 agent's capture queue, as a turn's is. In that job the scope lease and the turn
-lease are only tried; a busy lease defers the record (counted). The pin serializes
+lease are only tried; a busy lease defers the record (not counted). The pin serializes
 captures per agent, not per owner: `lib/runtime-scheduler.js` keys the capture
 queue by agent (`enqueueCapture`, `agentId || "default"`) and runs
 `maxConcurrentCapturePerAgent: 1` job at a time (`drainCapture`); a queued turn

@@ -84,6 +84,8 @@ pub struct CapturePipeline {
     compactor: Option<Arc<FragmentCompactor>>,
     /// RS1c (R-CAP-8): the Neo embedding drains, after the answers.
     drains: Arc<super::drain_lane::Lane>,
+    /// Drains that lost their host, for the recovery to run again.
+    unfinished: Arc<super::drain_lane::Unfinished<(TurnRecord, RequestContext)>>,
     /// Every table a request reads, for whether it could read a card with the same text.
     sources: Option<Arc<dyn ReadStores>>,
 }
@@ -143,6 +145,7 @@ impl CapturePipeline {
             foreign: std::sync::atomic::AtomicUsize::new(0),
             compactor: None,
             drains: Arc::default(),
+            unfinished: Arc::default(),
             sources: None,
         })
     }
