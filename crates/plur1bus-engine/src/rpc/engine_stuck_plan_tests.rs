@@ -487,3 +487,39 @@ fn a_record_outlives_every_start_beside_a_writer_that_does_not_let_go() {
     complete(root, 2);
     engine.close(None).unwrap();
 }
+
+/// A host that stays away is asked after 1, 2, 4 ... seconds, and the log hears of it once.
+#[test]
+fn a_host_that_stays_away_makes_no_tight_loop_and_no_full_log() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let engine = open(host.clone());
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    drained(root);
+    {
+        let probe = Probe::start(&partition(root).join("turn-journal.jsonl"));
+        let gone = host.clone();
+        probe.after_sync("ordered-file", move || gone.set_away(true));
+        capture(&engine, turn(root, "owner-a", 1));
+    }
+    let pipeline = engine.capture.pipeline_for_test();
+    let before = engine.capture.retries_for_test();
+    std::thread::sleep(Duration::from_secs(16));
+    // At 1, 3, 7 and 15 seconds; a slow machine comes back less often.
+    let retries = engine.capture.retries_for_test() - before;
+    assert!((2..=5).contains(&retries), "{retries} rounds in 16 seconds");
+    let (met, told) = pipeline.told_for_test();
+    assert!(met > told, "{met} {told}");
+    // One line for each stage that ran into it.
+    assert!((1..=2).contains(&told), "{told} lines");
+    assert_eq!(admission_files(root).len(), 1);
+    // The next time is another state, and is told again.
+    host.set_away(false);
+    capture(&engine, turn(root, "owner-a", 2));
+    eventually("the record stays", || admission_files(root).is_empty());
+    drained(root);
+    complete(root, 3);
+    drop(pipeline);
+    engine.close(None).unwrap();
+}

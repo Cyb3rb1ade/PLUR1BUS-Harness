@@ -72,9 +72,13 @@ impl CaptureWorker for CapturePipeline {
         }
         self.retry_drains(&steps.shutdown);
         self.pass(steps, Reach::HeldUp);
-        self.held_up.load(SeqCst)
+        let left = self.held_up.load(SeqCst)
             || self.unfinished.any()
-            || self.neo.as_ref().is_some_and(|neo| neo.has_retained())
+            || self.neo.as_ref().is_some_and(|neo| neo.has_retained());
+        if !left {
+            self.told.over();
+        }
+        left
     }
 
     fn on_left_behind(&self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -659,6 +663,7 @@ impl CapturePipeline {
             &agent,
             QueueMeta {
                 cancel: cancel.clone(),
+                recovery: true,
                 ..QueueMeta::default()
             },
             Box::new(move |effective| {
@@ -891,12 +896,20 @@ impl CapturePipeline {
         let ticket = drain_lane::Ticket::new(&self.base_db, &owner);
         let (lane, log) = (self.drains.clone(), self.log.clone());
         let (unfinished, whose) = (self.unfinished.clone(), owner.clone());
+        let told = self.told.clone();
         let limit = self.scope_budget();
         let (mut turn, context) = (turn.clone(), context.clone());
         // The drain reads the queue; a waiting one must not hold the turn's text.
         turn.messages = Vec::new();
         let job: drain_lane::Job = Box::new(move |stop: &Cancel| {
-            let again = drain_now(&hook, &log, &mut turn, &context, limit, stop);
+            let again = drain_now(
+                &hook,
+                (&log, told.as_ref()),
+                &mut turn,
+                &context,
+                limit,
+                stop,
+            );
             unfinished.ended(whose, again.then_some((turn, context)));
         });
         crate::store::durability::after_finish(Box::new(move |synced| {
@@ -918,7 +931,7 @@ impl CapturePipeline {
             let again = stop.is_cancelled()
                 || drain_now(
                     hook,
-                    &self.log,
+                    (&self.log, self.told.as_ref()),
                     &mut turn,
                     &context,
                     self.scope_budget(),
@@ -1398,7 +1411,7 @@ impl CapturePipeline {
 /// something else than itself ([`failure::held_up`]) and has to run again.
 fn drain_now(
     hook: &Arc<dyn NeoCaptureHook>,
-    log: &Arc<dyn CaptureLogSink>,
+    (log, told): (&Arc<dyn CaptureLogSink>, &super::super::logging::HeldUp),
     turn: &mut TurnRecord,
     context: &RequestContext,
     limit: Duration,
@@ -1417,11 +1430,10 @@ fn drain_now(
         (Ok(()), Ok(())) => None,
     };
     let Some(error) = failed else { return false };
-    log.record(SafeCaptureLog::from_error(
-        CaptureLogStage::NeoCapture,
-        &error,
-        1,
-    ));
+    let stage = CaptureLogStage::NeoCapture;
+    if told.tells(stage, &error) {
+        log.record(SafeCaptureLog::from_error(stage, &error, 1));
+    }
     failure::held_up(&error)
 }
 

@@ -196,6 +196,14 @@ impl ProcessCapture {
         };
         runtime.wait_recovered(Some(budget))
     }
+    /// Test support: how often the pass came back for work that was held up.
+    #[cfg(test)]
+    pub(super) fn retries_for_test(&self) -> u64 {
+        match &self.lock().slot {
+            Slot::Ready(composed) => composed.runtime.retries_for_test(),
+            _ => 0,
+        }
+    }
     /// Test support: have the recovery pass look at the host's clock now; whether it swept.
     #[cfg(test)]
     pub(super) fn look_at_clock_for_test(&self, budget: Duration) -> Option<bool> {

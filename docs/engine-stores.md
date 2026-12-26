@@ -2861,7 +2861,8 @@ A background pass
 then owner scopes, one after the other. Work that is held up from outside, then or
 later while the engine runs (a plan or a record whose host went away, a drain that
 lost it), brings the pass back after one second, and after twice as long each
-time it does not help, up to an hour. These further rounds touch only plans, such
+time it does not help, up to an hour. The log hears of a state like that when it
+begins and then once an hour, not with every round. These further rounds touch only plans, such
 drains and records without an attempt of their own. Each attempt runs on its own thread
 (`capture-recovery`, `neo-recovery`) under its own budget. The pass only waits for
 it, at most the budget plus one second, and then goes on. An attempt's own host
