@@ -1434,7 +1434,11 @@ fn a_foreign_delivery_that_runs_out_of_time_gives_the_attempt_back() {
     config["runtime"]["captureTimeoutMs"] = json!(6_000);
     inner.set_config(serde_json::from_value(config).unwrap());
     let (engine, core, _) = cut_off_on(inner, root, &live(root), after_rows(1), false, None);
-    let record = || fs::read(admission_files(root).remove(0)).unwrap();
+    // Not the temporary file of a write that is just going on.
+    let record = || {
+        let whole = |file: &PathBuf| file.extension().is_some_and(|end| end == "json");
+        fs::read(admission_files(root).into_iter().find(whole).unwrap()).unwrap()
+    };
     let before = record();
     let counted = Arc::new(AtomicBool::new(false));
     let (seen, release) = (counted.clone(), root.join("release"));

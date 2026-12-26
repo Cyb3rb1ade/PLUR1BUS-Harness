@@ -920,8 +920,7 @@ impl CapturePipeline {
         }
     }
 
-    /// Queue entries that an earlier process left without a drain: hand them to the drains that
-    /// are to run again. A process that ends between an answer and its drain leaves nothing else
+    /// Queue entries that an earlier process left without a drain: run that drain now. A process that ends between an answer and its drain leaves nothing else
     /// behind, and the person may never say anything again. While plans or records wait, there
     /// can be more of them, so this looks again.
     fn take_up_entries(self: &Arc<Self>, steps: &RecoverySteps) {
@@ -951,10 +950,9 @@ impl CapturePipeline {
             };
             let context = asked.unwrap_or(Err(crate::contract::HostError::Unavailable.into()));
             match context.and_then(|context| Ok((drain_turn(&principal, &agent)?, context))) {
-                Ok((turn, context)) => {
-                    let owner = whose(&turn, &context);
-                    self.unfinished.ended(owner, Some((turn, context)));
-                }
+                // The same lane as after a capture: a turn of this person meanwhile does not find
+                // another drain at work, and whoever waits for the drains waits for this one.
+                Ok((turn, context)) => self.drain_after_answer(neo.clone(), &turn, &context),
                 Err(error) if failure::held_up(&error) || waits_for_operator(&error) => {
                     lock(&self.owed).push((principal, agent));
                 }
