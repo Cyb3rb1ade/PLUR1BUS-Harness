@@ -28,12 +28,23 @@ const FULL_BYTES: u64 = journal_io::MAX_BYTES as u64 / 10 * 9;
 /// No journal with so few bytes has [`FULL_ROWS`] rows; it is not read.
 const FEW_BYTES: u64 = FULL_ROWS as u64 * 64;
 
+/// What is remembered of rows that left the journals. Once it is full nothing can leave them any more.
+const HISTORY: &str = "native-append-history.json";
+/// The most entries it has for one journal.
+fn remembered(bytes: &[u8]) -> usize {
+    #[derive(serde::Deserialize)]
+    struct History {
+        records: Vec<Vec<serde::de::IgnoredAny>>,
+    }
+    let history = serde_json::from_slice::<History>(bytes);
+    let lengths = history.map_or_else(|_| Vec::new(), |history| history.records);
+    lengths.iter().map(Vec::len).max().unwrap_or(0)
+}
+
 /// The journals of this workspace directory that are nearly full, each with the agent it names.
 fn nearly_full(directory: &TrustedDirectory, cancel: &Cancel) -> Vec<Value> {
     let mut full = Vec::new();
-    let names = super::append_cap::FILES
-        .into_iter()
-        .chain(["native-append-history.json"]);
+    let names = super::append_cap::FILES.into_iter().chain([HISTORY]);
     for file in names {
         let size = directory
             .open_file(file)
@@ -45,8 +56,9 @@ fn nearly_full(directory: &TrustedDirectory, cancel: &Cancel) -> Vec<Value> {
         }
         // One that is over the limit cannot be read any more.
         let bytes = journal_io::bytes(directory, file, cancel).ok().flatten();
-        let rows = bytes.as_deref().map_or(0, |bytes| {
-            bytes.iter().filter(|byte| **byte == b'\n').count()
+        let rows = bytes.as_deref().map_or(0, |bytes| match file {
+            HISTORY => remembered(bytes),
+            _ => bytes.iter().filter(|byte| **byte == b'\n').count(),
         });
         if size < FULL_BYTES && rows < FULL_ROWS {
             continue;
@@ -179,6 +191,19 @@ mod tests {
                 &json!(FULL_ROWS)
             )
         );
+        std::fs::remove_file(directory.join("turn-journal.jsonl")).unwrap();
+        let history = |rows: usize| {
+            let known: Vec<_> = (0..rows)
+                .map(|row| json!({"id":format!("turn_{row}"),"agentId":"bernd","words":"x".repeat(40)}))
+                .collect();
+            let history = json!({"version":"1","records":[[],known,[],[],[]]});
+            std::fs::write(directory.join(HISTORY), history.to_string()).unwrap();
+            let state = check(root.path(), &root.path().join("_neo"), 0).unwrap();
+            state["nearlyFull"].clone()
+        };
+        assert_eq!(history(FULL_ROWS - 1), json!([]));
+        assert_eq!(history(FULL_ROWS)[0]["journal"], HISTORY);
+        std::fs::remove_file(directory.join(HISTORY)).unwrap();
         // Over the limit it cannot be read any more, and is told all the same.
         let beyond = usize::try_from(journal_io::MAX_BYTES as u64 / row.len() as u64).unwrap() + 1;
         assert_eq!(
