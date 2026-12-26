@@ -398,12 +398,18 @@ RY-A maintenance; append performs no age/value retention. These keys carry
 
 Under the existing workspace leases, a completed append bounds the eleven Neo
 journals. Active capture, episode, embedding and operation receipts must settle
-before their source evidence can be removed. Sources must belong to the current
-caller; a required cap involving foreign owners is refused. A held source descriptor,
+before their source evidence can be removed; until then the journal grows on. A caller
+only ever archives rows of its own. In a journal that several persons share each one caps
+the own oldest rows with the own next turn: what is above the bound, down to an equal part
+of it, or to what the others leave below the 50,000 rows (1,000 are kept free), and never
+below 100. The rows of the others stay as they are and in their order, and the evidence
+names none of them. Two identities of one person count as two, because no rule tells which
+belong together. A cap that is not possible is reported (`journal-not-capped`) and never
+refuses the turn. A held source descriptor,
 modification time and SHA-256 bind the exact bytes checked for ownership to the
 archive publication. Read-side correction idempotency checks do not compact files.
 
-Removed prefixes are first published as private, synced gzip chunks at
+Removed rows are first published as private, synced gzip chunks at
 `workspaces/<canonical>/archives/<journal>.cap-<source-revision-sha256>.gz`.
 Only then is the live file replaced through the held directory. The key distinguishes
 later physical source revisions even when their prefixes contain identical bytes;
