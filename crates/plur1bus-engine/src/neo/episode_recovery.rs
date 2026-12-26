@@ -2,7 +2,8 @@
 use super::*;
 use crate::capture::retained::Bounds;
 use crate::contract::{
-    AgentId, EgressGate, EngineConfig, HostError, JournalBacklog, PlatformCapabilities, SecretPort,
+    AgentContext, AgentId, EgressGate, EngineConfig, HostError, JournalBacklog,
+    PlatformCapabilities, Principal, SecretPort,
 };
 use crate::neo::{
     capture_journal::REVISION, derived_fields::set, merged_order::field, session_store::Checkpoint,
@@ -181,6 +182,14 @@ impl EpisodeStore {
         let revisions = self.journal.unfinished_revisions(cancel)?;
         keys.extend(revisions.iter().map(|name| format!("{name}/{REVISION}")));
         Ok((keys, inventory.unreadable, inventory.settled))
+    }
+    /// See [`crate::neo::capture_journal::waiting_callers`].
+    pub(in crate::neo) fn waiting_callers(
+        &self,
+        impact: crate::neo::embedding_drain::Impact,
+        cancel: &Cancel,
+    ) -> Result<Vec<(Principal, AgentContext)>, EngineError> {
+        crate::neo::capture_journal::waiting_callers(self.journal.root_path(), impact, cancel)
     }
     /// The bindings with prepared plans in the directory of this workspace key, as they are now.
     /// No host is asked, nothing is leased.
