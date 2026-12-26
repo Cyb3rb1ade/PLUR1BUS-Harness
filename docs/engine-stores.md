@@ -3017,6 +3017,13 @@ first compares the turn's rows with the digests in the record:
   planned, so any redelivery captures the turn. The aborted capture reports
   `stored: 0`, so its caller does not take a part for the whole.
 
+Neo gets a turn before its cards are stored, and what it has is not taken back. An
+incomplete turn that Neo has, or has an open plan for, therefore keeps its record after an
+abort, and recovery finishes it for its owner. A redelivery under the other person key first has
+that record recovered and then hears `duplicate-turn`. Without the record it would get a
+second row in Neo under an ID of its own, and the queue entries of the first one would wait
+until that person says something again.
+
 If any of this fails, the record stays and its scope is marked, but never past the
 seven days: an expired record is discarded even if its rows could not be released.
 Killed half way, the next start resumes the record. Ownerless rows are left as they are: until

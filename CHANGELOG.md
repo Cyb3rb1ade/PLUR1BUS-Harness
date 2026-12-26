@@ -196,7 +196,8 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
   that was cut off left a plan open that refused every further message of the person; after five of them the open captures
   were discarded, so messages were missing from the Neo journal for good (the memory cards were stored). The journal does
   not wait for such plans any more, the engine finishes them by itself, also right after a start, and waiting for the core
-  is no failed attempt. A home in which Neo stands still goes on with this version.
+  is no failed attempt. A home in which Neo stands still goes on with this version. A `memory add` that a stopping core
+  cut off between Neo and the memory card is finished instead of appearing in Neo a second time after the replay.
 - **What Neo remembers of removed journal rows has an end (Rust engine).** `native-append-history.json` grew until it was
   full; from then on the Neo journals could not be shortened any more. Entries older than 30 days now go once a journal has
   more than 20,000 of them or the file more than 32 MiB. A file that is full already is shortened by the next turn.

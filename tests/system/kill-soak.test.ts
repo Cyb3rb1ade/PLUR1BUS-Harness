@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { extendAsPlugin, tableCards } from "./plugin-table.ts";
-import { journalDrain, journalFiles, lastReplay, neoState, slowCall } from "./soak-diagnostics.ts";
+import { captureLog, journalDrain, journalFiles, lastReplay, neoDetails, neoState, slowCall } from "./soak-diagnostics.ts";
 import {
   ENGINE_IMPL, REAL, cli, coreChild, coreLegacyPid, corePid, daemonStatus, home, homePids, killPid, logWarnings, reapHome, restartSupervisor, sleep, startDaemon, stopDaemon, supervisorPid, waitFor,
 } from "./helpers.ts";
@@ -410,6 +410,11 @@ describe("M1b-2a-H3 acceptance 2 — kill soak", { skip: (process.platform === "
         const { counts: messages, ...left } = neo;
         t.diagnostic(`neo ${(performance.now() - started).toFixed(0)} ms after the cards: ${JSON.stringify(left)}`);
         const wrong = facts.flatMap((f, k) => messages[k] === 1 ? [] : [{ i: f.i, how: f.how, n: messages[k] }]);
+        if (wrong.length > 0 || open(neo)) {
+          t.diagnostic(`neo details: ${JSON.stringify(neoDetails(h, wrong.map((f) => factText(f.i))))}`);
+          t.diagnostic(`turns stored live since the second supervisor kill: ${JSON.stringify(facts.filter((f) => f.how === "stored" && f.i >= Math.floor((2 * N) / 3)).map((f) => f.i))}`);
+          for (const line of captureLog(h)) t.diagnostic(line);
+        }
         assert.deepEqual(wrong, [], `messages not in the Neo journal exactly once: ${JSON.stringify(wrong)}`);
         assert.deepEqual(left, { records: 0, plans: 0, pending: 0 }, "nothing is left open in Neo");
       }
