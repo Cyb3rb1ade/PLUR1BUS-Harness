@@ -516,10 +516,9 @@ fn a_turn_finished_after_its_card_gets_its_vectors() {
     assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
     drained(root);
     let gone = host.clone();
-    let once = std::sync::atomic::AtomicBool::new(false);
+    let once = AtomicBool::new(false);
     crate::capture::pipeline::at_post_points(root.join("state"), move |point, _| {
-        if point == PostPoint::Acknowledged && !once.swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
+        if point == PostPoint::Acknowledged && !once.swap(true, Ordering::SeqCst) {
             gone.set_away(true);
         }
     });
