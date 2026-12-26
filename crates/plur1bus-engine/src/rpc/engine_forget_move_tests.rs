@@ -124,8 +124,11 @@ fn what_is_forgotten_does_not_come_back_on_a_new_computer() {
     let everybody: BTreeSet<_> = everybody.into_iter().collect();
     assert_eq!(world.tells(&told), everybody);
 
-    // The backup has the diary from before.
+    // The backup has the diary and the promoted copy from before.
     let entry = text(&told.diary);
+    let knowledge = world.host.workspace_dir(&"agent".parse().unwrap());
+    let knowledge = knowledge.unwrap().unwrap().join("memory/KNOWLEDGE.md");
+    let copied = text(&knowledge);
     world.forget();
     assert_eq!(world.tells(&told), BTreeSet::new());
     let backup = tempfile::tempdir().unwrap();
@@ -133,12 +136,16 @@ fn what_is_forgotten_does_not_come_back_on_a_new_computer() {
     copy(world.root(), backup.path());
     let diary = told.diary.strip_prefix(world.root()).unwrap().to_owned();
     fs::write(backup.path().join(diary), &entry).unwrap();
+    let inside = knowledge.strip_prefix(world.root()).unwrap();
+    fs::write(backup.path().join(inside), &copied).unwrap();
 
     // Without the record they all are back, so this test would see it.
     world.arrives(backup.path(), false);
     assert_eq!(world.tells(&told), everybody);
+    assert_eq!(text(&knowledge), copied);
     world.arrives(backup.path(), true);
     assert_eq!(world.tells(&told), BTreeSet::new());
+    assert_eq!(text(&knowledge), "# Knowledge\n");
 
     // Nor does it become a card again when it is said once more.
     world.later(DAY);

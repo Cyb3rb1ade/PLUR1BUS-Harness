@@ -7,11 +7,13 @@
 //! Removed by default: the registered service unit, the `plur1bus` binary (and the `.old-*` files an update leaves
 //! next to it), `runtime/` (Node, the core payload), `update/` (update state and snapshots), `manifest.json` and
 //! `run/`. Kept: everything else under the home (config, agents, stores, skills, modules, logs, ...). `--purge` removes
-//! the home itself; by default it first writes a backup next to the home (`--no-backup` skips it).
+//! the home itself; by default it first writes a backup next to the home (`--no-backup` skips it). What that backup does
+//! not have ([`Plan::no_copy`]) is named before anything goes, and media it should have had and has not keep the home.
 //!
 //! Windows cannot delete a running executable. There the binary is removed by a one-shot `.cmd` script that waits for
 //! this process to exit ([`windows_cleanup_script`]); the platform is injected ([`Os`]) so the plan and the script are
 //! testable everywhere.
+use crate::backup::media;
 use crate::output::Out;
 use crate::paths::Layout;
 use crate::service::{self, Manager, Runner};
@@ -36,6 +38,9 @@ pub struct UninstallArgs {
     /// With --purge: do not write a backup first
     #[arg(long, requires = "purge", conflicts_with = "backup_out")]
     pub no_backup: bool,
+    /// With --purge: leave images, videos and attachments out of the backup; they are deleted for good
+    #[arg(long, requires = "purge", conflicts_with = "no_backup")]
+    pub no_media: bool,
     /// With --purge: where the backup goes (default: next to the home, never inside it)
     #[arg(long, value_name = "FILE", requires = "purge")]
     pub backup_out: Option<PathBuf>,
@@ -87,6 +92,8 @@ pub struct BackupPlan {
     /// The exact file when `--backup-out` names it; otherwise the name is chosen when the backup is written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
+    /// `--no-media`.
+    pub without_media: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -104,6 +111,8 @@ pub struct Plan {
     /// Present with `--purge` unless `--no-backup`; interactively the person may still decline it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<BackupPlan>,
+    /// Only with `--purge`: what goes with the home and is in no backup. Kinds of data and numbers, no file names.
+    pub no_copy: Vec<String>,
     pub notes: Vec<String>,
     pub nothing_to_remove: bool,
 }
@@ -115,6 +124,7 @@ pub struct Inputs<'a> {
     pub binary: Option<PathBuf>,
     pub purge: bool,
     pub no_backup: bool,
+    pub no_media: bool,
     pub backup_out: Option<PathBuf>,
     pub os: Os,
     pub supervisor_running: bool,
@@ -222,6 +232,20 @@ fn leftovers(binary: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// What a purge of `home` deletes without a copy of it anywhere.
+fn no_copy(home: &Path, media_saved: bool) -> Vec<String> {
+    let mut lost = Vec::new();
+    let media = media::survey(&home.join("media"));
+    if !media_saved && media.items > 0 {
+        lost.push(format!("media ({})", media.amount()));
+    }
+    if media.unreadable > 0 {
+        lost.push(format!("{} media that cannot be read", media.unreadable));
+    }
+    lost.extend(media::not_archived(home).into_iter().map(String::from));
+    lost
+}
+
 /// Builds the plan from the current state. Same inputs, same plan: `--dry-run` and the real run call this alike.
 pub fn plan(inp: &Inputs) -> Result<Plan, PlanError> {
     let home = inp.layout.home.clone();
@@ -284,8 +308,10 @@ pub fn plan(inp: &Inputs) -> Result<Plan, PlanError> {
 
     let mut keep: Vec<String> = Vec::new();
     let mut backup = None;
+    let mut lost = Vec::new();
     if inp.purge {
         if exists_nofollow(&home) {
+            lost = no_copy(&home, !inp.no_backup && !inp.no_media);
             // The home takes everything in it along; only what lies outside stays an item of its own.
             remove.retain(|i| !i.path.starts_with(&home));
             // A running executable inside the home (Windows) is removed with the home, after this process exits.
@@ -330,6 +356,7 @@ pub fn plan(inp: &Inputs) -> Result<Plan, PlanError> {
                 backup = Some(BackupPlan {
                     dir,
                     file: inp.backup_out.clone(),
+                    without_media: inp.no_media,
                 });
             }
         }
@@ -352,6 +379,7 @@ pub fn plan(inp: &Inputs) -> Result<Plan, PlanError> {
         remove,
         keep,
         backup,
+        no_copy: lost,
         notes,
         nothing_to_remove: nothing,
     })
@@ -395,6 +423,12 @@ pub fn render_plan(p: &Plan) -> String {
     }
     if p.purge {
         s.push_str("  purge    the data goes with the home\n");
+        if !p.no_copy.is_empty() {
+            s.push_str(&format!(
+                "  no copy  deleted for good, in no backup: {}\n",
+                p.no_copy.join(", ")
+            ));
+        }
     } else if !p.keep.is_empty() {
         s.push_str(&format!(
             "  keep     {} (data; --purge removes it)\n",
@@ -490,6 +524,8 @@ pub struct BackupDone {
     pub path: PathBuf,
     pub bytes: u64,
     pub files: usize,
+    /// Media that should be in it, could not be read and are still in the home.
+    pub media_unreadable: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -530,6 +566,8 @@ pub trait Host {
     fn stop_daemon(&mut self) -> Result<bool, String>;
     fn remove_service(&mut self) -> Result<bool, String>;
     fn backup(&mut self, plan: &BackupPlan) -> Result<BackupDone, String>;
+    /// Asks whether `unreadable` media that are not in the backup may be deleted all the same. A script cannot say yes.
+    fn accept_loss(&mut self, unreadable: usize) -> bool;
     fn remove_path(&mut self, path: &Path) -> std::io::Result<()>;
     fn spawn_cleanup(&mut self, script: &str) -> std::io::Result<PathBuf>;
     fn pid(&self) -> u32;
@@ -540,11 +578,27 @@ pub trait Host {
 pub fn execute(p: &Plan, want_backup: bool, host: &mut dyn Host) -> Result<Outcome, Abort> {
     let mut o = Outcome::default();
     if let (true, Some(b)) = (want_backup, &p.backup) {
-        o.backup = Some(host.backup(b).map_err(|m| Abort {
+        let done = host.backup(b).map_err(|m| Abort {
             code: "E_NOT_AVAILABLE",
             reason: "backup-failed",
             message: format!("{m}; nothing was changed (use --no-backup to purge without one)"),
-        })?);
+        })?;
+        let lost = if b.without_media {
+            0
+        } else {
+            done.media_unreadable
+        };
+        if lost > 0 && !host.accept_loss(lost) {
+            return Err(Abort {
+                code: "E_STORAGE",
+                reason: "media-not-saved",
+                message: format!(
+                    "{lost} media or records about them in <home>/media could not be read and are not in the backup {}; nothing was removed. Make them readable and repeat, or delete them for good with --no-media",
+                    done.path.display()
+                ),
+            });
+        }
+        o.backup = Some(done);
     }
     if p.stop_daemon {
         match host.stop_daemon() {
@@ -621,6 +675,8 @@ struct RealHost<'a> {
     out: &'a Out,
     layout: &'a Layout,
     runner: Box<dyn Runner>,
+    /// `--yes`: nobody is asked.
+    yes: bool,
 }
 
 impl Host for RealHost<'_> {
@@ -640,7 +696,7 @@ impl Host for RealHost<'_> {
         service::uninstall(self.runner.as_ref(), self.layout).map_err(|e| e.to_string())
     }
     fn backup(&mut self, plan: &BackupPlan) -> Result<BackupDone, String> {
-        use crate::backup::create::{self, Snapshot};
+        use crate::backup::create::{self, CreateOpts, Snapshot};
         let path = plan.file.clone().unwrap_or_else(|| {
             plan.dir.join(format!(
                 "plur1bus-backup-{}.tar.gz",
@@ -666,12 +722,28 @@ impl Host for RealHost<'_> {
             .map_err(|e| e.to_string())?;
         drop(c);
         let snap = Snapshot::from_rpc(&snap).map_err(|e| e.to_string())?;
-        let r = create::create(self.layout, &path, &snap).map_err(|e| e.to_string())?;
+        let opts = CreateOpts {
+            no_media: plan.without_media,
+            ..CreateOpts::default()
+        };
+        let r =
+            create::create_with_opts(self.layout, &path, &snap, opts).map_err(|e| e.to_string())?;
         Ok(BackupDone {
             path: r.path,
             bytes: r.bytes,
             files: r.files,
+            media_unreadable: r.media.unreadable,
         })
+    }
+    fn accept_loss(&mut self, unreadable: usize) -> bool {
+        !self.yes
+            && ask(
+                self.out,
+                &format!(
+                    "{unreadable} media or records about them could not be read and are NOT in the backup. Delete them for good all the same?"
+                ),
+                false,
+            )
     }
     fn remove_path(&mut self, path: &Path) -> std::io::Result<()> {
         let meta = match std::fs::symlink_metadata(path) {
@@ -709,6 +781,17 @@ fn ask(out: &Out, question: &str, default: bool) -> bool {
     }
 }
 
+/// What the person says yes to. Data without a copy is part of the question, not only of the plan above it.
+fn question(p: &Plan) -> String {
+    if p.no_copy.is_empty() {
+        return "apply this plan?".to_owned();
+    }
+    format!(
+        "This deletes for good, and no backup has it: {}. Apply this plan?",
+        p.no_copy.join(", ")
+    )
+}
+
 pub fn run(out: &Out, layout: &Layout, args: UninstallArgs) {
     super::refuse_in_container(out, "uninstall");
     let r = super::service::runner(out);
@@ -718,6 +801,7 @@ pub fn run(out: &Out, layout: &Layout, args: UninstallArgs) {
         binary: crate::update::target_binary().ok(),
         purge: args.purge,
         no_backup: args.no_backup,
+        no_media: args.no_media,
         backup_out: args.backup_out.clone(),
         os: Os::current(),
         supervisor_running: super::daemon::supervisor_present(layout),
@@ -750,7 +834,13 @@ pub fn run(out: &Out, layout: &Layout, args: UninstallArgs) {
     if !out.json {
         crate::output::say(&render_plan(&p));
     }
-    super::module::confirm(out, "apply this plan?", args.yes);
+    super::module::confirm(out, &question(&p), args.yes);
+    if args.yes && !p.no_copy.is_empty() {
+        crate::output::say_err(&format!(
+            "plur1bus: WARNING: deleted for good with the home, in no backup: {}",
+            p.no_copy.join(", ")
+        ));
+    }
     // `--yes` takes the documented default (back up); a person at the terminal may decline it.
     let want_backup = p.backup.is_some()
         && (args.yes
@@ -763,6 +853,7 @@ pub fn run(out: &Out, layout: &Layout, args: UninstallArgs) {
         out,
         layout,
         runner: r,
+        yes: args.yes,
     };
     let o = match execute(&p, want_backup, &mut host) {
         Ok(o) => o,
@@ -879,6 +970,7 @@ mod tests {
             binary: Some(f.bin.clone()),
             purge,
             no_backup: false,
+            no_media: false,
             backup_out: None,
             os,
             supervisor_running: true,
@@ -1075,6 +1167,8 @@ mod tests {
         calls: Vec<String>,
         daemon: Option<Result<bool, String>>,
         backup_err: Option<String>,
+        media_unreadable: usize,
+        accept_loss: bool,
         fail_path: Option<PathBuf>,
     }
     impl Host for Mock {
@@ -1094,8 +1188,13 @@ mod tests {
                     path: plan.dir.join("b.tar.gz"),
                     bytes: 1,
                     files: 1,
+                    media_unreadable: self.media_unreadable,
                 }),
             }
+        }
+        fn accept_loss(&mut self, unreadable: usize) -> bool {
+            self.calls.push(format!("accept {unreadable}"));
+            self.accept_loss
         }
         fn remove_path(&mut self, path: &Path) -> std::io::Result<()> {
             self.calls.push(format!(
@@ -1129,6 +1228,80 @@ mod tests {
         assert!(
             o.backup.is_some() && o.daemon_stopped && o.service_removed && o.failures.is_empty()
         );
+    }
+
+    fn medium(home: &Path, id: &str) {
+        let dir = home.join("media/outputs").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("0.png"), "png").unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"files":[{"path":"0.png","bytes":3}]}"#,
+        )
+        .unwrap();
+    }
+
+    /// Whatever no backup has is named in the plan and in the question, and not by the names of files.
+    #[test]
+    fn a_purge_names_what_is_in_no_backup() {
+        let f = fx();
+        let of = |change: &dyn Fn(&mut Inputs)| {
+            let mut i = inputs(&f, true, Os::Unix);
+            change(&mut i);
+            plan(&i).ok().unwrap()
+        };
+        let p = of(&|_| {});
+        assert!(p.no_copy.is_empty());
+        assert_eq!(question(&p), "apply this plan?");
+
+        medium(&f.home, "secret-id");
+        std::fs::create_dir_all(f.home.join("data/ext/empty")).unwrap();
+        std::fs::create_dir_all(f.home.join("mcp/crm/1.0.0")).unwrap();
+        std::fs::write(f.home.join("mcp/crm/1.0.0/x"), "x").unwrap();
+        let p = of(&|_| {});
+        assert_eq!(p.no_copy, ["mcp"], "media are in the backup");
+        std::fs::write(f.home.join("data/ext/empty/notes"), "x").unwrap();
+        for change in [
+            &(|i: &mut Inputs| i.no_media = true) as &dyn Fn(&mut Inputs),
+            &|i| i.no_backup = true,
+        ] {
+            let p = of(change);
+            assert_eq!(p.no_copy[1..], ["data/ext", "mcp"]);
+            assert!(p.no_copy[0].starts_with("media (1 image, video or attachment, "));
+            for text in [render_plan(&p), question(&p)] {
+                assert!(text.contains("for good"), "{text}");
+                assert!(text.contains(&p.no_copy.join(", ")), "{text}");
+                assert!(!text.contains("secret-id"), "{text}");
+            }
+        }
+        // Without --purge everything stays.
+        let p = plan(&inputs(&f, false, Os::Unix)).ok().unwrap();
+        assert!(p.no_copy.is_empty() && p.keep.contains(&"media".to_string()));
+    }
+
+    /// Media the backup should have and has not: nothing goes without a yes to exactly that.
+    #[test]
+    fn unsaved_media_keep_the_home() {
+        let f = fx();
+        let p = plan(&inputs(&f, true, Os::Unix)).ok().unwrap();
+        let run = |p: &Plan, accept_loss| {
+            let mut m = Mock {
+                media_unreadable: 2,
+                accept_loss,
+                ..Mock::default()
+            };
+            (execute(p, true, &mut m), m.calls)
+        };
+        let (refused, calls) = run(&p, false);
+        assert_eq!(refused.err().unwrap().reason, "media-not-saved");
+        assert_eq!(calls, ["backup", "accept 2"]);
+        let (done, calls) = run(&p, true);
+        assert!(done.is_ok() && calls.contains(&"rm .plur1bus".to_string()));
+        // Said yes to before.
+        let mut i = inputs(&f, true, Os::Unix);
+        i.no_media = true;
+        let (done, calls) = run(&plan(&i).ok().unwrap(), false);
+        assert!(done.is_ok() && !calls.contains(&"accept 2".to_string()));
     }
 
     #[test]

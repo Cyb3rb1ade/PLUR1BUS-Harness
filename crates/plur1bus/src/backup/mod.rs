@@ -1,18 +1,21 @@
 //! M8 backup and restore (`plur1bus backup create|verify|restore`, docs/superpowers/plans/2026-10-06-m8-backup-restore.md).
 //!
-//! The archive is a `tar.gz` whose first entry is `manifest.json` (schema `plur1bus.backup/2`, a SHA-256 per file) and
+//! The archive is a `tar.gz` whose first entry is `manifest.json` (schema `plur1bus.backup/2`, with media `/3`, a SHA-256 per file) and
 //! whose other entries are `data/<archive path>`. The engine- and SQLite-owned parts are staged by the core
 //! (`admin.backup.snapshot`, RULING R1/R6); everything else is a point-in-time copy of an allow-listed unit. Nothing
 //! here reads a secret store (R4). The module is reached only from `commands::backup`, never from `supervisor/`.
+pub mod after;
 pub mod archive;
 mod config_json;
 mod config_policy;
 pub mod create;
 mod forgotten;
 pub mod manifest;
+pub mod media;
 pub mod redact;
 pub mod restore;
 mod retention;
+mod space;
 mod store_guard;
 mod tombstones;
 mod writer_guard;
@@ -47,7 +50,9 @@ impl BackupError {
         let code = match self.reason {
             "core-running" => "E_LOCKED",
             "core-unavailable" => "E_CORE_UNAVAILABLE",
-            "io" | "restore-failed" | "source-busy" | "snapshot-mismatch" => "E_STORAGE",
+            "io" | "restore-failed" | "source-busy" | "snapshot-mismatch" | "insufficient-disk" => {
+                "E_STORAGE"
+            }
             "exists" => "E_CONFLICT",
             _ => "E_INVALID_PARAMS",
         };
@@ -65,7 +70,13 @@ impl std::error::Error for BackupError {}
 
 impl From<std::io::Error> for BackupError {
     fn from(e: std::io::Error) -> Self {
-        BackupError::new("io", e.to_string())
+        let reason = match e.kind() {
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+                "insufficient-disk"
+            }
+            _ => "io",
+        };
+        BackupError::new(reason, e.to_string())
     }
 }
 

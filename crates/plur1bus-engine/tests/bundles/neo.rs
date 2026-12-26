@@ -59,6 +59,8 @@ mod neo_prelude;
 mod neo_recovery_identity;
 #[path = "../neo_revisions.rs"]
 mod neo_revisions;
+#[path = "../neo_root_id.rs"]
+mod neo_root_id;
 #[path = "../neo_routing.rs"]
 mod neo_routing;
 #[path = "../neo_session_store.rs"]

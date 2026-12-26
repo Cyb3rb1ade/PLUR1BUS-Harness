@@ -200,7 +200,7 @@ fn defaults(id: &str, agent: &str, vector_slot: usize) -> Map<String, Value> {
 }
 
 /// A row of `agent` with invented text; `extra` overrides the defaults.
-fn card(number: u32, agent: &str, body: &str, extra: Value) -> Map<String, Value> {
+pub fn card(number: u32, agent: &str, body: &str, extra: Value) -> Map<String, Value> {
     let id = card_id(number);
     let mut row = defaults(&id, agent, number as usize);
     row.insert("text".into(), body.into());
@@ -211,7 +211,7 @@ fn card(number: u32, agent: &str, body: &str, extra: Value) -> Map<String, Value
 }
 
 /// One batch in the table's own schema. A missing value takes the type's zero, as the plugin
-/// does for its columns; `vector` holds the slot of the unit vector.
+/// does for its columns; `vector` holds the slot of the unit vector, or the numbers themselves.
 fn batch(schema: &Arc<Schema>, rows: &[Map<String, Value>]) -> RecordBatch {
     let columns = schema
         .fields()
@@ -241,6 +241,13 @@ fn batch(schema: &Arc<Schema>, rows: &[Map<String, Value>]) -> RecordBatch {
                     let mut list = FixedSizeListBuilder::new(Float32Builder::new(), *width)
                         .with_field(child.clone());
                     for value in values {
+                        if let Some(numbers) = value.and_then(Value::as_array) {
+                            for number in numbers {
+                                list.values().append_value(number.as_f64().unwrap() as f32);
+                            }
+                            list.append(true);
+                            continue;
+                        }
                         let slot = value.and_then(Value::as_u64).map(|n| n as usize);
                         for i in 0..*width as usize {
                             let one = slot.is_some_and(|n| n % *width as usize == i);
@@ -255,6 +262,18 @@ fn batch(schema: &Arc<Schema>, rows: &[Map<String, Value>]) -> RecordBatch {
         })
         .collect();
     RecordBatch::try_new(schema.clone(), columns).unwrap()
+}
+
+/// A table as 7.29.3 creates it, with `rows` (see [`card`]).
+pub fn write_table(directory: &Path, setup: &Setup<'_>, shared: bool, rows: &[Map<String, Value>]) {
+    tokio::runtime::Runtime::new().unwrap().block_on(table(
+        directory,
+        setup,
+        true,
+        shared,
+        &[],
+        rows,
+    ));
 }
 
 async fn append(table: &Table, rows: &[Map<String, Value>]) {
@@ -299,7 +318,11 @@ async fn add_columns(table: &Table, columns: &[(String, String)]) {
     }
 }
 
+/// The indexes of all tables in a process are sorted in one pool of memory, and a few at a time use it up.
+static INDEXING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn finish(directory: &Path, table: &Table, setup: &Setup<'_>, dimension: usize) {
+    let alone = INDEXING.lock().await;
     let schema = table.schema().await.unwrap();
     for (column, index) in [
         ("id", Index::BTree(BTreeIndexBuilder::default())),
@@ -317,6 +340,7 @@ async fn finish(directory: &Path, table: &Table, setup: &Setup<'_>, dimension: u
                 .unwrap();
         }
     }
+    drop(alone);
     let (identity, id) = if dimension == setup.dimension {
         (setup.identity_json.to_owned(), setup.identity_id.to_owned())
     } else {

@@ -4,6 +4,7 @@ use super::{
     derived_fields::{field, set, str_field, text, validate_object},
     embedding_plan::{self, QUEUE, TARGETS},
     embedding_vectors, episode_io, journal_io,
+    ownership::Ownership,
 };
 use crate::{
     context::RequestContext,
@@ -18,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) struct Session<'a> {
     pub dir: &'a TrustedDirectory,
-    pub proof: &'a Json,
+    pub proof: &'a Ownership,
     pub name: String,
     pub ctx: &'a RequestContext,
     pub check: &'a dyn Fn() -> Result<(), EngineError>,
@@ -192,8 +193,23 @@ pub(super) fn resume(session: &Session<'_>, cancel: &Cancel) -> Result<usize, En
         now: session.now,
         caller: field(&plan, "caller")?.clone(),
     };
-    preflight(&original, &plan, cancel)?;
     let changes = changes(&plan)?;
+    let forgotten = session.journal.forgotten_of_plan(&ctx)?;
+    for change in changes {
+        let name = file(change)?;
+        let kind = TARGETS.iter().position(|target| *target == name);
+        if kind.is_some_and(|kind| {
+            field(change, "before")
+                .is_ok_and(|row| embedding_plan::is_forgotten(&forgotten, &ctx, kind, row))
+        }) {
+            // Its queue entry stays pending; the next drain settles it as deleted.
+            embedding_vectors::withdraw(session.dir, field(&plan, "vectors")?, &check)?;
+            check()?;
+            episode_io::write(session.dir, &session.name, session.proof, Json::Null)?;
+            return Ok(0);
+        }
+    }
+    preflight(&original, &plan, cancel)?;
     embedding_vectors::publish(session.dir, field(&plan, "vectors")?, cancel, &check)?;
     let mut appended = 0;
     session.dir.publish_jsonl(|publication| {

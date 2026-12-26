@@ -415,3 +415,66 @@ fn verify_names_a_refusal_a_crash_a_missing_engine_and_a_foreign_flag() {
         assert_eq!(document["reason"], "flag-not-applicable", "{args:?}");
     }
 }
+
+/// `import deletions` writes only with the home to itself, and says in the audit log what it did, without a path or
+/// a word of a card.
+#[cfg(unix)]
+#[test]
+fn deletions_forwards_to_the_engine_and_notes_what_was_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let made = bin()
+        .arg("--home")
+        .arg(&home)
+        .args(["agent", "create", "bernd"])
+        .assert();
+    made.success();
+    let run = |args: &[&str], code: i32| {
+        let out = bin()
+            .env("PLUR1BUS_ENGINE_BIN", dir.path().join("fake-engine"))
+            .arg("--home")
+            .arg(&home)
+            .args(["--json", "import", "deletions"])
+            .args(args)
+            .assert()
+            .code(code);
+        json_of(&out.get_output().stdout)
+    };
+    let argv = || std::fs::read_to_string(dir.path().join("argv")).unwrap_or_default();
+    let audited = || {
+        let log = std::fs::read_to_string(home.join("logs/audit.log")).unwrap_or_default();
+        log.matches("import.deletions").count()
+    };
+    fake_engine(
+        dir.path(),
+        r#"{"ok":true,"schema":"import.deletions/1","value":{"applied":false,"changes":true},"human":"x","exit":0}"#,
+    );
+    assert_eq!(run(&[], 1)["reason"], "source-unknown");
+    assert_eq!(argv(), "", "the engine was not asked");
+    let document = run(&["--against", "/old"], 0);
+    assert_eq!(document["schema"], "import.deletions/1");
+    let store = home.join("state").join("lancedb");
+    let expected = format!(
+        "import-deletions\n--root\n{}\n--from\n/old\n",
+        store.display()
+    );
+    assert_eq!(argv(), expected);
+    assert_eq!(audited(), 0);
+
+    fake_engine(
+        dir.path(),
+        r#"{"ok":true,"schema":"import.deletions/1","value":{"applied":true,"changes":true,"forgotten":2},"human":"x","exit":0}"#,
+    );
+    run(&["--against", "/old", "--apply"], 0);
+    assert_eq!(argv(), format!("{expected}--apply\n"));
+    assert_eq!(audited(), 1);
+
+    fake_engine(
+        dir.path(),
+        r#"{"ok":false,"error":"E_STORAGE","reason":"source-damaged","message":"2 lines","exit":1}"#,
+    );
+    let refused = run(&["--against", "/old", "--apply"], 1);
+    assert_eq!(refused["error"], "E_STORAGE");
+    assert_eq!(refused["reason"], "source-damaged");
+    assert_eq!(audited(), 1);
+}

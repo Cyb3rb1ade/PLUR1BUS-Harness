@@ -123,6 +123,9 @@ impl NativeCuration {
         }
         let workspace = TrustedDirectory::open(&path)?;
         let _gate = self.context.mutation()?;
+        // An earlier decision that was cut off comes first. It may be about this very record.
+        self.journal
+            .finish_revision_of(&ctx.workspace_key, cancel)?;
         let reader = self
             .journal
             .curation_reader(principal, agent, ctx, cancel)?;

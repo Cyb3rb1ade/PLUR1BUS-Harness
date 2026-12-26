@@ -105,7 +105,7 @@ A test file with no mode carries a reason instead (test support, a package that 
 | `packages/channels-slack` | 15 | 17 | 0 | 15 | 0 | 0 | 0 | 0 | 0 |
 | `packages/channels-telegram` | 10 | 12 | 0 | 10 | 0 | 0 | 0 | 0 | 0 |
 | `packages/config-schema` | 10 | 42 | 0 | 0 | 0 | 0 | 0 | 10 | 0 |
-| `packages/core` | 803 | 1084 | 1 | 664 | 2 | 3 | 2 | 132 | 0 |
+| `packages/core` | 803 | 1085 | 1 | 664 | 2 | 3 | 2 | 132 | 0 |
 | `packages/documents` | 14 | 9 | 3 | 14 | 0 | 0 | 0 | 0 | 0 |
 | `packages/embedding-adapters` | 27 | 25 | 0 | 0 | 0 | 27 | 0 | 0 | 0 |
 | `packages/hostctl` | 10 | 21 | 0 | 10 | 0 | 0 | 0 | 0 | 0 |
@@ -124,16 +124,16 @@ A test file with no mode carries a reason instead (test support, a package that 
 
 | Mode | Test files |
 |---|---:|
-| `V` | 556 |
+| `V` | 557 |
 | `T` | 922 |
 | `S` | 0 |
 | `W` | 399 |
 | `B` | 168 |
 | no mode, with a reason | 121 |
 | unassigned owner | 0 |
-| **all** | **1650** |
+| **all** | **1651** |
 
-Test files for mode S are the suites of `tests/system/` (34, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
+Test files for mode S are the suites of `tests/system/` (35, table at the end): they run on both legs of `PLUR1BUS_CORE_IMPL`.
 
 ## Unassigned
 
@@ -3335,6 +3335,7 @@ Columns: file · mode · reason (the reason names why a test has no mode, or wha
 | `packages/core/test/import/pending-maintenance.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/pipeline-batch4.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/plugin-classification.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
+| `packages/core/test/import/plugin-installation.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/preview.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/prompt/execute.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
 | `packages/core/test/import/prompt/export.test.ts` | V | mapper and plan outputs over the committed fixtures; the import may stay TypeScript for 0.1 (Q1) |
@@ -3559,6 +3560,7 @@ Neither `src` nor tests; kept visible so nothing hides.
 | `tests/system/model-discovery.test.ts` | P4-44 |  |
 | `tests/system/model-switch.test.ts` | P4-43 |  |
 | `tests/system/modules.test.ts` | P4-10 | named in the P4-10 PR |
+| `tests/system/move-from-plugin.test.ts` | P4-51 | a plugin's store taken over, recalled in two direct chats, backed up and restored elsewhere |
 | `tests/system/move-node-to-rust.test.ts` | P4-51 | one installation started on the Node engine and then on the native one |
 | `tests/system/oauth.test.ts` | P4-80b |  |
 | `tests/system/portable-backup.test.ts` | P4-51 |  |

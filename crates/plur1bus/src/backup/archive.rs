@@ -1,4 +1,4 @@
-//! Reading and writing the `plur1bus.backup/2` archive (format 1 is still read): a `tar.gz` with `manifest.json` first and `data/<path>` after.
+//! Reading and writing the `plur1bus.backup/2` archive (`/3` with media; format 1 is still read): a `tar.gz` with `manifest.json` first and `data/<path>` after.
 //!
 //! RULING R3: the SHA-256 per file detects corruption and truncation, it does not authenticate the archive (it is not
 //! signed). [`visit`] is the one reader: `backup verify`, the post-create check and `restore` all go through it, so a
@@ -282,8 +282,18 @@ pub fn visit(
 /// `backup verify`: [`visit`], and every record of what was forgotten can be read (`tombstones-damaged`). Without that a
 /// restore would bring back what the unreadable part names.
 pub fn verify(path: &Path) -> Result<Manifest, BackupError> {
+    verify_and_read(path).map(|(manifest, _)| manifest)
+}
+
+/// [`verify`], and the configuration in the archive if it has a readable one.
+pub fn verify_and_read(path: &Path) -> Result<(Manifest, Option<serde_json::Value>), BackupError> {
+    const LARGEST_CONFIG: u64 = 16 * 1024 * 1024;
     let mut records = Vec::new();
+    let mut config = Vec::new();
     let manifest = visit(path, &mut |f, r| {
+        if f.path == "config.json" && f.bytes <= LARGEST_CONFIG {
+            r.read_to_end(&mut config).map_err(classify)?;
+        }
         if let Some(agent) = registry_of(&f.path) {
             let mut bytes = Vec::new();
             r.read_to_end(&mut bytes).map_err(classify)?;
@@ -295,7 +305,7 @@ pub fn verify(path: &Path) -> Result<Manifest, BackupError> {
     for (path, agent, bytes) in &records {
         super::tombstones::read(bytes, agent, &format!("{path} in the archive"))?;
     }
-    Ok(manifest)
+    Ok((manifest, serde_json::from_slice(&config).ok()))
 }
 
 #[cfg(test)]

@@ -6,7 +6,9 @@ use super::{
     derived_fields::{object, text},
     embedding_plan::Beside,
     journal_io::{self, FILES},
-    merged::{optional, Layout},
+    merged::{optional, Layout, RecordKind},
+    ownership::Ownership,
+    root_adoption::{self, NeoFiles, CAPTURE, WAITING_CAPTURE},
     sources::Forgotten,
 };
 use crate::{
@@ -19,6 +21,7 @@ use crate::{
         atomic_write::atomic_write,
         directory::TrustedDirectory,
         lock::{Lock, LockGuard},
+        root_id::RootId,
     },
     text::{
         js::JsString,
@@ -49,13 +52,15 @@ mod normal_duplicate_recovery;
 mod normal_insert_recovery;
 #[path = "capture_recovery.rs"]
 mod recovery;
-pub(crate) use recovery::pending_by_agent;
+pub(in crate::neo) use recovery::{attempts_file, ATTEMPTS};
 pub(in crate::neo) use recovery::{past_age_bound, PendingPlans, PlanAssessment};
+pub(crate) use recovery::{pending_work, session_owners};
 #[cfg(test)]
 #[path = "capture_offset_tests.rs"]
 mod offset_tests;
 #[path = "capture_revision_recovery.rs"]
 mod revision_recovery;
+pub(in crate::neo) use revision_recovery::REVISION;
 #[path = "capture_transaction.rs"]
 mod transaction;
 
@@ -74,6 +79,13 @@ pub struct JournalResult {
     pub queued: usize,
 }
 impl JournalResult {
+    fn add(&mut self, other: &Self) {
+        self.turns += other.turns;
+        self.candidates += other.candidates;
+        self.reactions += other.reactions;
+        self.behavior += other.behavior;
+        self.queued += other.queued;
+    }
     fn total(&self) -> usize {
         self.turns + self.candidates + self.reactions + self.behavior + self.queued
     }
@@ -81,7 +93,7 @@ impl JournalResult {
 struct Binding {
     ctx: RequestContext,
     workspace: TrustedDirectory,
-    proof: Json,
+    proof: Ownership,
     file: String,
     layout: Layout,
 }
@@ -108,6 +120,8 @@ impl Drop for DecideAfresh {
 /// Trusted root plus actual host/policy adapters. Opening creates no persistent state.
 pub struct CaptureJournal {
     root: TrustedDirectory,
+    /// What tells this root from another one across restarts.
+    root_id: RootId,
     host: Arc<dyn HostServices>,
     policy: Arc<dyn CapturePolicy>,
 }
@@ -149,6 +163,7 @@ impl CaptureJournal {
         self.root.assert_unchanged()?;
         Ok(Self {
             root: TrustedDirectory::open(self.root.path())?,
+            root_id: self.root_id.clone(),
             host,
             policy: self.policy.clone(),
         })
@@ -161,6 +176,7 @@ impl CaptureJournal {
     ) -> Result<Self, StoreError> {
         Ok(Self {
             root: TrustedDirectory::open(root)?,
+            root_id: RootId::default(),
             host,
             policy,
         })
@@ -184,34 +200,16 @@ impl CaptureJournal {
             return Err(StoreError::Unavailable.into());
         }
         workspace.assert_unchanged()?;
-        let mut proof = object(vec![
-            ("version", Json::Number("1".into())),
-            ("agentId", text(ctx.agent_id.as_str())),
-            ("ownerUserId", text(&ctx.owner_user_id)),
-            ("workspaceIdentity", text(&ctx.workspace_key)),
-            (
-                "workspaceDirectory",
-                text(workspace.path().to_str().ok_or(StoreError::InvalidInput)?),
-            ),
-            (
-                "neoRoot",
-                text(self.root.path().to_str().ok_or(StoreError::InvalidInput)?),
-            ),
-        ]);
-        let digest = format!("{:x}", Sha256::digest(write_json(&proof).as_bytes()));
-        for (name, dir) in [
-            ("workspaceFileIdentity", &workspace),
-            ("neoRootFileIdentity", &self.root),
-        ] {
-            let (volume, inode) = dir.identity_parts();
-            super::derived_fields::set(&mut proof, name, text(&format!("{volume:x}:{inode:x}")))?;
-        }
+        // Only now, for a caller who may write: the root may get its ID here.
+        let root_id = self.root_id.settle(&self.root, &NeoFiles)?;
+        self.root_id.stays(&workspace)?;
+        let proof = Ownership::of(&ctx, &workspace, &self.root, Some(&root_id))?;
         Ok(Binding {
             layout: Layout::for_key(&ctx.workspace_key),
             ctx,
             workspace,
+            file: proof.file(CAPTURE),
             proof,
-            file: format!("native-capture-pending-{digest}.json"),
         })
     }
     /// Make what earlier captures wrote for the workspace with this key durable: every source
@@ -276,7 +274,12 @@ impl CaptureJournal {
         // run. Work that hands text to a provider never reuses it ([`DecideAfresh`]).
         let key = crate::store::durability::scope_id()
             .filter(|_| !AFRESH.get())
-            .map(|scope| (scope, format!("{}|{principal:?}|{agent:?}", binding.file)));
+            .map(|scope| {
+                (
+                    scope,
+                    format!("{}|{principal:?}|{agent:?}", binding.proof.here()),
+                )
+            });
         if key
             .as_ref()
             .is_some_and(|key| CHECKED.with(|checked| checked.borrow().as_ref() == Some(key)))
@@ -322,6 +325,19 @@ impl CaptureJournal {
         metadata: Option<&[super::turn_batch::MessageMetadata]>,
         cancel: &Cancel,
     ) -> Result<JournalResult, EngineError> {
+        // A turn with a time of its own is resumed.
+        self.record_turn(turn, expected, at_ms, metadata, at_ms.is_some(), cancel)
+    }
+    /// `waited`: the turn may have been forgotten since it was said.
+    pub(super) fn record_turn(
+        &self,
+        turn: &TurnRecord,
+        expected: &RequestContext,
+        at_ms: Option<i64>,
+        metadata: Option<&[super::turn_batch::MessageMetadata]>,
+        waited: bool,
+        cancel: &Cancel,
+    ) -> Result<JournalResult, EngineError> {
         if turn.incognito {
             return Ok(JournalResult::default());
         }
@@ -346,7 +362,7 @@ impl CaptureJournal {
                     check()
                 };
                 super::revision_io::guard_pending(&directory, cancel)?;
-                self.replay(&binding, &directory, cancel, &check)?;
+                self.replay(&binding, &directory, cancel, &check, true)?;
                 // RE-D162 / m1: the owner's own live replay succeeded; the attempts counted
                 // for an earlier plan of this binding do not carry over to a later one.
                 self.forget_binding_attempts(&binding);
@@ -388,7 +404,7 @@ impl CaptureJournal {
                 )?;
                 // A new plan starts with no attempt counted.
                 self.forget_binding_attempts(&binding);
-                self.replay(&binding, &directory, cancel, &check)
+                self.replay(&binding, &directory, cancel, &check, waited)
             },
         )
     }
@@ -419,7 +435,7 @@ impl CaptureJournal {
         let limits = cancel.into();
         self.with_locks(&binding, &directory, principal, agent, limits, |check| {
             super::revision_io::guard_pending(&directory, cancel)?;
-            self.replay(&binding, &directory, cancel, check)
+            self.replay(&binding, &directory, cancel, check, true)
                 .map(|r| r.total())
         })
     }
@@ -431,7 +447,7 @@ impl CaptureJournal {
         cancel: &Cancel,
         action: impl FnOnce(
             &TrustedDirectory,
-            &Json,
+            &Ownership,
             &str,
             &dyn Fn() -> Result<(), EngineError>,
         ) -> Result<T, EngineError>,
@@ -457,7 +473,7 @@ impl CaptureJournal {
     pub(super) fn authorize_caller(
         &self,
         caller: &super::caller::Caller,
-        proof: &Json,
+        proof: &Ownership,
         cancel: &Cancel,
     ) -> Result<RequestContext, EngineError> {
         cancel.check()?;
@@ -628,12 +644,85 @@ impl CaptureJournal {
         })
         .map(Some)
     }
+    /// The deletions on record, for a plan that waits: one that cannot be read leaves the plan
+    /// where it is, it does not refuse it.
+    pub(in crate::neo) fn forgotten_of_plan(
+        &self,
+        context: &RequestContext,
+    ) -> Result<Forgotten, EngineError> {
+        self.forgotten(context).map_err(|error| match error {
+            EngineError::Store(StoreError::Corrupt) => StoreError::Unavailable.into(),
+            error => error,
+        })
+    }
+    /// Finish the decision that was cut off in the workspace with this key.
+    pub(crate) fn finish_revision_of(
+        &self,
+        workspace: &str,
+        cancel: &Cancel,
+    ) -> Result<bool, EngineError> {
+        self.finish_revision(&Layout::for_key(workspace).canonical, cancel)
+    }
+    /// Give the root its ID, and its files from before that. Done when the engine starts, so no
+    /// capture waits for the syncs.
+    pub(in crate::neo) fn settle_root(&self) -> Result<(), EngineError> {
+        self.root.assert_unchanged()?;
+        self.root_id.settle(&self.root, &NeoFiles).map(drop)
+    }
+    /// Only the second half of [`Self::settle_root`]: a root without files stays as it is.
+    pub(in crate::neo) fn adopt_files(&self) -> Result<(), EngineError> {
+        self.root.assert_unchanged()?;
+        self.root_id.peek(&self.root, &NeoFiles).map(drop)
+    }
+    /// Write the prepared plan, and after it every one that waits for its place. `waited` says
+    /// that messages of the plan may have been forgotten since it was prepared.
     fn replay(
         &self,
         binding: &Binding,
         directory: &TrustedDirectory,
         cancel: &Cancel,
         check: &dyn Fn() -> Result<(), EngineError>,
+        waited: bool,
+    ) -> Result<JournalResult, EngineError> {
+        let mut done = self.replay_one(binding, directory, cancel, check, waited)?;
+        while Self::next_waiting(binding, directory, check)? {
+            done.add(&self.replay_one(binding, directory, cancel, check, true)?);
+        }
+        Ok(done)
+    }
+    /// Put the next waiting plan in the place of the settled one ([`super::root_adoption`]).
+    fn next_waiting(
+        binding: &Binding,
+        directory: &TrustedDirectory,
+        check: &dyn Fn() -> Result<(), EngineError>,
+    ) -> Result<bool, EngineError> {
+        let own = binding
+            .file
+            .strip_prefix(CAPTURE)
+            .and_then(|name| name.strip_suffix(".json"))
+            .ok_or(StoreError::Corrupt)?;
+        let Some((waiting, next)) = root_adoption::next_waiting(directory, own, WAITING_CAPTURE)?
+        else {
+            return Ok(false);
+        };
+        check()?;
+        waiting.assert_unchanged()?;
+        std::fs::rename(
+            waiting.path().join(next),
+            directory.path().join(&binding.file),
+        )
+        .map_err(StoreError::from)?;
+        waiting.sync_entries()?;
+        directory.sync_entries()?;
+        Ok(true)
+    }
+    fn replay_one(
+        &self,
+        binding: &Binding,
+        directory: &TrustedDirectory,
+        cancel: &Cancel,
+        check: &dyn Fn() -> Result<(), EngineError>,
+        waited: bool,
     ) -> Result<JournalResult, EngineError> {
         let Some(plan) = journal_io::read_plan(directory, &binding.file, &binding.proof, cancel)?
         else {
@@ -652,7 +741,10 @@ impl CaptureJournal {
             Ok(())
         };
         check()?;
-        let plan = plan.records;
+        let mut plan = plan.records;
+        if waited {
+            without_forgotten(&mut plan, &self.forgotten_of_plan(&original)?)?;
+        }
         let existing = preflight(directory, &plan, &original, cancel)?;
         let mut counts = [0; 5];
         directory.publish_jsonl(|publication| {
@@ -739,6 +831,35 @@ impl CaptureJournal {
             queued: counts[4],
         })
     }
+}
+
+/// Take the forgotten messages out of a plan, with all that was derived from them.
+fn without_forgotten(plan: &mut [Vec<Json>], forgotten: &Forgotten) -> Result<(), StoreError> {
+    let [sources @ .., queue] = plan else {
+        return Err(StoreError::Corrupt);
+    };
+    let kinds = [
+        RecordKind::Turns,
+        RecordKind::Candidates,
+        RecordKind::Reactions,
+        RecordKind::Behavior,
+    ];
+    let mut gone = std::collections::HashSet::new();
+    for (kind, rows) in kinds.into_iter().zip(sources) {
+        let mut kept = Vec::new();
+        for row in rows.drain(..) {
+            if forgotten.hides(kind, &row) {
+                gone.insert(journal_io::id(&row)?);
+            } else {
+                kept.push(row);
+            }
+        }
+        *rows = kept;
+    }
+    queue.retain(|row| {
+        !matches!(super::merged_order::field(row, "targetId"), Some(Json::String(id)) if gone.contains(id))
+    });
+    Ok(())
 }
 
 /// Each source's existing rows as `(id, owned)` facts, after validating the plan.

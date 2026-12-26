@@ -142,7 +142,7 @@ impl NativeMerge {
                     state::bounded_row(&source.row, cancel)?;
                     let value = Snapshot {
                         source,
-                        proof: write_json(proof),
+                        proof: proof.here(),
                         binding: binding.into(),
                         physical: store.physical_binding()?,
                     };

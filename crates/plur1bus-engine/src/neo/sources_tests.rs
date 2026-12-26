@@ -306,7 +306,7 @@ fn every_raw_read_of_the_journals_has_a_reason() {
     // written a second time, or lost.
     const WRITER: &str = "a writer needs every row";
     const EPISODES: &str = "asks the deletions before a turn is told, and again after that";
-    let expected: [(&str, Option<usize>, &str); 31] = [
+    let expected: [(&str, Option<usize>, &str); 33] = [
         (
             "capture/shared_scope.rs",
             Some(2),
@@ -354,6 +354,11 @@ fn every_raw_read_of_the_journals_has_a_reason() {
         ("neo/episode_plan.rs", Some(2), EPISODES),
         ("neo/episode_rebuild.rs", Some(3), EPISODES),
         (
+            "neo/episode_recovery.rs",
+            Some(1),
+            "looks which messages an episode names already, and hands on none",
+        ),
+        (
             "neo/forgotten_dreams.rs",
             Some(2),
             "looks for the dreams that told of what is forgotten, and for their diary entries",
@@ -373,6 +378,11 @@ fn every_raw_read_of_the_journals_has_a_reason() {
         ("neo/merged.rs", Some(3), "drops what is hidden itself"),
         ("neo/retention.rs", None, WRITER),
         ("neo/revision_io.rs", None, WRITER),
+        (
+            "neo/root_adoption.rs",
+            None,
+            "gives whole files their new owner",
+        ),
         ("neo/sources.rs", Some(2), "the filter itself"),
     ];
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

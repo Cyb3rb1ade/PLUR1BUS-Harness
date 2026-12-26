@@ -319,6 +319,46 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.join(LEASES)).unwrap().count(), 1);
     }
 
+    /// A record that waits belongs to the directory this process began it in. A new process
+    /// takes the directory it finds for the one of the workspace key.
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "test assertions")]
+    fn a_retained_record_is_refused_in_a_workspace_replaced_under_the_process() {
+        let (root, host, admissions, dir) = fixture();
+        let turn: TurnRecord = serde_json::from_value(json!({
+            "agentId":"agent","sessionKey":"fixture","runId":"replaced","incognito":false,
+            "agent":{"origin":"user","background":false},
+            "principal":{"agentId":"agent","workspace":"workspace:v1:fixture","channel":"cli",
+                "accountId":"fixture","chat":{"id":"fixture","kind":"direct"},"trust":"inferred"},
+            "messages":[{"role":"user","content":"Remember the fixture convention."}]
+        }))
+        .unwrap();
+        let ctx = RequestContext::build(&turn.principal, &turn.agent, host.as_ref()).unwrap();
+        let options: CaptureOptions = serde_json::from_value(json!({})).unwrap();
+        let mode = Begin {
+            metadata: None,
+            inherits_rows: false,
+            recovery: false,
+        };
+        let begin = |admissions: &Admissions| {
+            let admission = admissions.begin(&turn, &ctx, &options, &Cancel::never(), mode)?;
+            admission.check(&Cancel::never())
+        };
+        begin(&admissions).unwrap();
+        begin(&admissions).unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::rename(&workspace, root.path().join("aside")).unwrap();
+        std::fs::create_dir(&workspace).unwrap();
+        assert!(matches!(
+            begin(&admissions),
+            Err(EngineError::Store(StoreError::Corrupt))
+        ));
+        let base = dir.parent().unwrap();
+        let space = "a".repeat(64);
+        let restarted = Admissions::new(base, host, Arc::new(Allow), &json!({}), space).unwrap();
+        begin(&restarted).unwrap();
+    }
+
     /// RE-D162 / m4, D4: top-level files of the two earlier branch formats are removed
     /// without migration and with one directory sync; everything else stays and is counted;
     /// scopes are classified from names alone.

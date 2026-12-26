@@ -364,6 +364,8 @@ table row that says otherwise.
 - Code that runs as the person's OS user and can read the secret store holds the key and can forge a valid chain.
 - Rolling the whole file back to an older, fully consistent copy is not detected.
 - Deleting the database file removes every grant and request; the fresh empty chain verifies. Nothing becomes approved by it.
+- A backup has this file and not the two keys. Restored on another computer the chain is broken (`mac-mismatch`) until both keys
+  are passed on or the file is moved away: `docs/ops/backup-restore.md`, „Auf einem anderen Rechner“.
 - The store detects tampering by anything weaker than these; it does not stop malware with the person's rights.
 - `verify()` runs when asked (CLI or RPC), at core start (skipped if the store file is absent, so first use still opens the
   keychain) and daily as the system job `approvals.integrity` (`packages/core/src/approvals/integrity-job.ts`).

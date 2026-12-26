@@ -163,6 +163,9 @@ fn a_value_out_of_a_fixed_list_stays() {
 #[test]
 fn a_text_stays_only_in_its_form() {
     let fingerprint = format!("embedding:v1:sha256:{}", "0123456789abcdef".repeat(4));
+    let commit = "0123456789abcdef0123".repeat(2);
+    // A hash of a length no revision has could be a key.
+    let unknown = "0123456789abcdef".repeat(3);
     let texts = texts();
     // The same answer in every field of this form.
     let kept = |shape: Shape, value: &str| {
@@ -182,7 +185,7 @@ fn a_text_stays_only_in_its_form() {
         (
             Shape::Language,
             vec!["de", "en-GB"],
-            vec!["", "de; see me", "/home/somebody"],
+            vec!["de; see me", "/home/somebody"],
         ),
         (
             Shape::TimeZone,
@@ -215,8 +218,48 @@ fn a_text_stays_only_in_its_form() {
                 "C:/Users/somebody/model",
                 "C:\\Users\\somebody\\model",
                 "home/somebody/models/one",
-                "",
             ],
+        ),
+        (
+            Shape::Label,
+            vec!["q8", "float32", "l2", "none"],
+            vec!["of somebody", "a/b", "-a"],
+        ),
+        (
+            Shape::Revision,
+            vec![commit.as_str(), "v2", "2026-01-01", "release_1.2"],
+            vec!["refs/heads/somebody", "a b", unknown.as_str()],
+        ),
+        (
+            Shape::Prefix,
+            vec!["query: ", "query:", "title: none | text: "],
+            vec!["for somebody: ", "query: somebody "],
+        ),
+        (
+            Shape::PrefixScheme,
+            vec![
+                "none",
+                r#"["query: ","passage: ","mean",512]"#,
+                r#"["","","",null]"#,
+                r#"["task: search result | query: ","title: none | text: ","mean",null]"#,
+            ],
+            vec![
+                "for somebody",
+                r#"["for somebody: ","passage: ","mean",null]"#,
+                r#"["query: ","passage: ","of somebody",null]"#,
+                r#"["query: ","passage: ","mean","somebody"]"#,
+                r#"["query: ","passage: ","mean",null,"somebody"]"#,
+            ],
+        ),
+        (
+            Shape::Id,
+            vec![
+                "7001",
+                "-1001234567890",
+                "telegram:7001",
+                "@somebody:host.example",
+            ],
+            vec!["a b", "/home/somebody", BACKUP_PLACEHOLDER],
         ),
         (
             Shape::Place,
@@ -227,6 +270,7 @@ fn a_text_stays_only_in_its_form() {
         for text in good {
             assert!(kept(shape, text), "{shape:?} {text}");
         }
+        assert_eq!(kept(shape, ""), shape != Shape::Place, "{shape:?}");
         for text in bad.into_iter().chain([key.as_str()]) {
             assert!(!kept(shape, text), "{shape:?} {text}");
         }
@@ -293,4 +337,70 @@ fn what_nobody_replaced_has_to_stay_valid() {
     let mut copy = wrong.clone();
     copy["engine"]["neo"]["mode"] = json!(BACKUP_PLACEHOLDER);
     assert_eq!(cfg::broken_beside(&wrong, &copy, &[]), None);
+}
+
+/// The harness schema hands this setting through, and the engine does not start with a value it does not know.
+#[test]
+fn a_value_the_engine_does_not_know_cannot_be_set() {
+    let base = |engine: &str| {
+        let mut config = cfg::defaults();
+        config["engine"]["implementation"] = json!(engine);
+        config
+    };
+    let set = |engine: &str, key: &str, value: Value| {
+        let outcome = cfg::set(&base(engine), key, value);
+        outcome.map(drop).map_err(|error| error.to_string())
+    };
+    let recall = "engine.recall.contextWeighting.recall";
+    assert_eq!(set("rust", recall, json!("imported")), Ok(()));
+    for engine in ["node", "rust"] {
+        assert_eq!(set(engine, recall, json!("shadow")), Ok(()));
+    }
+    let refused = |engine: &str, key: &str, value: Value, said: &[&str]| {
+        let error = set(engine, key, value).unwrap_err();
+        for said in said {
+            assert!(error.contains(said), "{error}");
+        }
+    };
+    let values = "must be one of shadow, active, imported, not";
+    refused(
+        "rust",
+        recall,
+        json!("improted"),
+        &[recall, values, "improted"],
+    );
+    refused("rust", recall, json!(true), &[values]);
+    let all = "engine.recall.contextWeighting";
+    refused("rust", all, json!("active"), &["must be an object"]);
+    refused(
+        "rust",
+        all,
+        json!({"list": "imported"}),
+        &["shadow, active, not"],
+    );
+    refused(
+        "rust",
+        "engine.recall.contextWeighting.lits",
+        json!("active"),
+        &["there are", "list"],
+    );
+    refused(
+        "rust",
+        "engine.recall",
+        json!({"contextWeighting": {"mode": "on"}}),
+        &["mode must be"],
+    );
+    let node = [
+        "only the Rust engine",
+        "plur1bus config set engine.implementation rust",
+    ];
+    refused("node", recall, json!("imported"), &node);
+    refused("node", all, json!({"recall": "imported"}), &node);
+
+    // One placeholder after another can be replaced, and other changes are not held up.
+    let mut old = base("rust");
+    let hold = cfg::BACKUP_PLACEHOLDER;
+    old["engine"]["recall"] = json!({"contextWeighting": {"mode": hold, "recall": hold}});
+    assert!(cfg::set(&old, recall, json!("active")).is_ok());
+    assert!(cfg::set(&old, "engine.language", json!("de")).is_ok());
 }

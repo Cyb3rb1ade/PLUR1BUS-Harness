@@ -3,6 +3,7 @@ use super::{
     derived_fields::{object, validate_object},
     episode_plan, journal_io,
     merged_order::field,
+    ownership::Ownership,
     session_store::Checkpoint,
 };
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
 pub(super) fn read(
     dir: &TrustedDirectory,
     name: &str,
-    proof: &Json,
+    proof: &Ownership,
     cancel: &Cancel,
 ) -> Result<Option<Json>, EngineError> {
     let Some(bytes) = journal_io::bytes(dir, name, cancel)? else {
@@ -24,7 +25,7 @@ pub(super) fn read(
     let value = parse_json(std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?)
         .map_err(|_| StoreError::Corrupt)?;
     validate_object(&value)?;
-    if field(&value, "ownership") != Some(proof) {
+    if field(&value, "ownership") != Some(proof.kept()) {
         return Err(StoreError::Corrupt.into());
     }
     match field(&value, "plan") {
@@ -39,10 +40,10 @@ pub(super) fn read(
 pub(super) fn write(
     dir: &TrustedDirectory,
     name: &str,
-    proof: &Json,
+    proof: &Ownership,
     plan: Json,
 ) -> Result<(), EngineError> {
-    let value = object(vec![("ownership", proof.clone()), ("plan", plan)]);
+    let value = object(vec![("ownership", proof.kept().clone()), ("plan", plan)]);
     if write_json(&value).len() + 1 > journal_io::MAX_BYTES {
         return Err(StoreError::InvalidInput.into());
     }
@@ -142,7 +143,7 @@ pub(super) fn preflight(
 pub(super) struct Publication<'a> {
     pub dir: &'a TrustedDirectory,
     pub name: &'a str,
-    pub proof: &'a Json,
+    pub proof: &'a Ownership,
     pub ctx: &'a RequestContext,
     pub check: &'a dyn Fn() -> Result<(), EngineError>,
 }

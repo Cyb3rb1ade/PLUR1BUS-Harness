@@ -3,7 +3,7 @@ use super::{
     capture_journal::{CaptureJournal, JournalResult},
     derived_fields::str_field,
     episode_io::{self, Publication},
-    episode_plan::{self, Build},
+    episode_plan::{self, Build, Messages},
     session_store::SessionStore,
     turn_batch::MessageMetadata,
 };
@@ -121,7 +121,7 @@ impl EpisodeStore {
         metadata: &[MessageMetadata],
         cancel: &Cancel,
     ) -> Result<usize, EngineError> {
-        self.finish_inner(turn, context, cancel, true, Some(metadata))
+        self.finish_inner(turn, context, cancel, true, Some(metadata), true)
     }
 
     pub(super) fn finish(
@@ -131,9 +131,11 @@ impl EpisodeStore {
         cancel: &Cancel,
         episodes: bool,
     ) -> Result<usize, EngineError> {
-        self.finish_inner(turn, context, cancel, episodes, None)
+        // Whoever calls this kept the turn until now.
+        self.finish_inner(turn, context, cancel, episodes, None, true)
     }
 
+    /// `waited`: the turn is resumed, and its messages may have been forgotten since.
     pub(super) fn finish_inner(
         &self,
         turn: &TurnRecord,
@@ -141,6 +143,7 @@ impl EpisodeStore {
         cancel: &Cancel,
         episodes: bool,
         metadata: Option<&[MessageMetadata]>,
+        waited: bool,
     ) -> Result<usize, EngineError> {
         if turn.incognito {
             return Ok(0);
@@ -148,7 +151,7 @@ impl EpisodeStore {
         let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(300));
         if episodes {
             self.journal
-                .record_with_metadata(turn, context, None, metadata, &cancel)?;
+                .record_turn(turn, context, None, metadata, waited, &cancel)?;
         }
         let session = JsString::from(
             turn.session_key
@@ -174,12 +177,7 @@ impl EpisodeStore {
                     &cancel,
                     check,
                     |checkpoint| {
-                        let now = Utc
-                            .timestamp_millis_opt(self.host.now_ms())
-                            .single()
-                            .ok_or(StoreError::InvalidInput)?
-                            .to_rfc3339_opts(SecondsFormat::Millis, true);
-                        let now = JsString::from(now.as_str());
+                        let now = self.now()?;
                         let plan = if episodes {
                             let mood = self.mood.read(
                                 &turn.principal,
@@ -187,23 +185,9 @@ impl EpisodeStore {
                                 &cancel,
                                 |state, time| state.describe(time),
                             )?;
-                            let names = || {
-                                check()?;
-                                let workspace =
-                                    crate::store::directory::TrustedDirectory::open(Path::new(
-                                        &str_field(proof, "workspaceDirectory")?.to_utf8_lossy(),
-                                    ))?;
-                                let names = super::participant_names::resolve(
-                                    &workspace,
-                                    context.agent_id.as_str(),
-                                    &cancel,
-                                )?;
-                                check()?;
-                                Ok(names)
-                            };
+                            let names = || names(proof, context, check, &cancel);
                             let input = Build {
-                                turn,
-                                metadata,
+                                messages: Messages::Turn(turn, metadata),
                                 ctx: context,
                                 dir,
                                 session: &session,
@@ -246,4 +230,27 @@ impl EpisodeStore {
                 )
             })
     }
+    /// The host's clock as the journals write it.
+    fn now(&self) -> Result<JsString, StoreError> {
+        let now = Utc
+            .timestamp_millis_opt(self.host.now_ms())
+            .single()
+            .ok_or(StoreError::InvalidInput)?
+            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        Ok(JsString::from(now.as_str()))
+    }
+}
+/// What the workspace calls the person and the agent.
+fn names(
+    proof: &super::ownership::Ownership,
+    context: &RequestContext,
+    check: &dyn Fn() -> Result<(), EngineError>,
+    cancel: &Cancel,
+) -> Result<super::participant_names::ParticipantNames, EngineError> {
+    check()?;
+    let workspace =
+        crate::store::directory::TrustedDirectory::open(Path::new(proof.workspace_directory()))?;
+    let names = super::participant_names::resolve(&workspace, context.agent_id.as_str(), cancel)?;
+    check()?;
+    Ok(names)
 }

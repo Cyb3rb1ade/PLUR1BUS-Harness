@@ -20,11 +20,13 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `conflict-log.jsonl`, `conflict-resolved.jsonl`, `memory-candidates.jsonl`, `destructive-ops.jsonl` | `store::ledger`, `store::ledger_types` | Typed records through tolerant JSON; a lone UTF-16 surrogate stays an escaped surrogate when serialized. |
 | `behavior-cards.jsonl`, `retrieval-ledger.jsonl`, `reply-outcomes.jsonl`, `reconsolidation-events.jsonl`, `reaction-ledger.jsonl` | `store::ledger`, `store::ledger_types` | Node JSONL record shapes. |
 | `run-state.json`, `snapshot.json`, `.emotional-state.json`, `semantic-lens-index.json`, `hook-state.json`, re-embedding state | `store::state_file` | Tolerant JSON load and atomic replace. Invalid state remains a distinct failure; only an absent file returns no state. |
-| `workspaces/<canonical>/native-hook-state-<binding-sha256>.json` | `neo::session_store` | Native S2 checkpoint extension (RE-D60): exact ownership proof plus `agentEnd` session state. Principal/physical-workspace-bound, with held filesystem identities checked inside the envelope. Replacement/restore identity changes require explicit rebinding; they never silently reset progress. 4 MiB maximum, atomic fsync/replace. Never adopts ownerless Node `hook-state.json` implicitly. |
-| `workspaces/<canonical>/native-capture-pending-<binding-sha256>.json` | `neo::capture_journal` | Native frozen capture plan (RE-D62): physical root/workspace identities and canonical principal proof, plus the exact five journal batches. Atomic fsync before record writes; empty settled plan after journals and both indices are durable. Recovery reauthorizes the original principal; restore/replacement requires explicit rebinding. 64 MiB and 50,000 planned records maximum. |
-| `workspaces/<canonical>/native-episode-pending-<binding-sha256>.json` | `neo::episode_store` | RE-D64 frozen episode rows, source/predecessor digests, session key and exact previous/next checkpoint. Same physical ownership proof as capture. Empty settlement only after durable episode publication and checkpoint commit; pending work is never evicted. |
+| `workspaces/<canonical>/native-hook-state-<binding-sha256>.json` | `neo::session_store` | Native S2 checkpoint extension (RE-D60): exact ownership proof plus `agentEnd` session state. Bound to agent, person, workspace key and the ID of the root ("A root is known by its ID"); a checkpoint of another root or key is refused, never begun anew. 4 MiB maximum, atomic fsync/replace. Never adopts ownerless Node `hook-state.json` implicitly. |
+| `workspaces/<canonical>/native-capture-pending-<binding-sha256>.json` | `neo::capture_journal` | Native frozen capture plan (RE-D62): proof of agent, person, workspace key and root ID, plus the exact five journal batches. Atomic fsync before record writes; empty settled plan after journals and both indices are durable. Recovery reauthorizes the original principal; the copy of a whole root goes on ("A root is known by its ID"). 64 MiB and 50,000 planned records maximum. |
+| `workspaces/<canonical>/native-episode-pending-<binding-sha256>.json` | `neo::episode_store` | RE-D64 frozen episode rows, source/predecessor digests, session key and exact previous/next checkpoint. Same ownership proof as capture. Empty settlement only after durable episode publication and checkpoint commit; pending work is never evicted. |
 | `workspaces/<canonical>/native-embedding-pending-<binding-sha256>.json` | `neo::embedding_drain` | RE-D66 original caller, exact old/new queue and source revisions, vector manifest and binary prefix SHA256/suffix. Retained until durable publication and index refresh; recovered without provider inference. |
-| `workspaces/<canonical>/native-vector-space.json` | `neo::embedding_drain` | Private physical-workspace/model identity binding for the shared Node Float32 sidecar. Nonempty unbound legacy files require explicit migration; dimension alone does not establish model compatibility. |
+| `workspaces/<canonical>/native-vector-space.json` | `neo::embedding_drain` | Which workspace key, root ID and model the shared Node Float32 sidecar belongs to. Nonempty unbound legacy files require explicit migration; dimension alone does not establish model compatibility. |
+| `_neo/root-id.json`, `_capture-admissions/root-id.json` | `store::root_id` | `{version, id, adopting}`: the random ID (UUID v4) of the root, private (`0600`), written with a full sync before any file names it. `.root-id.lock` beside it is held while a root gets its ID. |
+| `workspaces/<canonical>/.native-waiting-plans/<binding-sha256>.<earlier-sha256>.json` | `neo::root_adoption` | Open capture plans, and as `….episode.json` episode plans, from before the ID that wait for the place of the one before them. Gone after the first replay; the seven-day bound applies. |
 | `workspaces/<canonical>/.native-capture-leases/workspace.lock` | shared native kernel lease | Persistent kernel-held workspace lease plus the actual Node `.neo-write.lock`. Caller cancellation and a 300-second ceiling bound a call; every mutation rechecks both leases, physical identity, current host mapping and capture policy. |
 | `workspaces/<canonical>/.native-capture-leases/embedding-drain.lock` | `neo::embedding_drain` | Persistent kernel-held lease of the one embedding drain that works on the workspace, held while its provider works and always taken before `workspace.lock`. Only drains take it; a capture's drain that finds it held ends without waiting, the job waits up to the Neo budget (20 s by default). The file holds nothing, and the lease ends with its process. |
 | `workspaces/<canonical>/.native-hook-leases/<state-file>.lock` | shared native kernel lease | Persistent inode; kernel-held exclusive lock, cancellation while waiting, no TTL takeover or unlink on release. Process death releases ownership. |
@@ -745,6 +747,28 @@ The checkpoint is not advanced by retry exhaustion. Once committed, absent episo
 corruption, not permission to regenerate an acknowledged episode. Readers can observe individual
 rows during publication; this does not promise atomic batch visibility.
 
+An open episode goes on in the group of messages that holds its own. A turn that comes late, more
+than 30 minutes older than the open episode, gets an episode of its own and leaves the open one as
+it is. This differs from the Node plugin on purpose (ruling of 25 December 2026): there the late
+turn gets the ID of the open episode, and one of the two is lost. The recorded Node case `gap--100` in
+`tests/neo_episode_state.rs` checks both results.
+The open episode does not go on if the limit of 50 messages would part it, or if it ends more than
+30 minutes after the present time and the new turn does not belong to it: then the clock was set
+back, and the new episode is the open one.
+
+Before this rule a late turn could leave a session whose state is behind its episode:
+the newest line has only the late messages. If the stored lines are whole and the line that the
+state was written with is there, the session goes on with a new episode, and the engine reports
+`episode-state-behind`. The stored lines are not repaired: the messages missing
+in the newest one are in the journal and in the cards, and no reader of the Rust engine needs them
+from an episode. A damaged line, a missing one and a state
+that is ahead of the file stay errors. Turns from the time when the session stood still are in the
+journal and in no episode.
+
+If a message of an open plan was forgotten meanwhile, the plan is made again from the messages that
+are left, without a provider. It is given up (`episode-plan-given-up`) only if it does not fit the
+files any more.
+
 Open episodes and remembered turn IDs live in `agentEnd.episodeSessions`, keyed by the same
 opaque prefixed session key as `sessionWatermarks`. Eviction follows the existing 500-session
 map, the ID suffix remains 2,000, and the full private checkpoint retains its 4 MiB limit. The
@@ -793,7 +817,7 @@ separate from this per-plan identity restoration.
 EpisodeStore's low-level `open` itself remains read-only. Recovery inventories only committed
 `native-capture-pending-<sha256>.json` and `native-episode-pending-<sha256>.json` files. Each
 active file must match the original caller's canonical workspace directory, logical filename,
-physical ownership proof and current policy. The full read-only inventory precedes replay;
+ownership proof and current policy. The full read-only inventory precedes replay;
 links, corrupt/unrestorable identities and misplaced active plans fail closed. Uncommitted
 atomic-write temporary siblings are neither read as plans nor deleted.
 
@@ -920,7 +944,7 @@ other drain up to the Neo budget and is otherwise recorded as `skipped/already_r
 `CapturePipeline` retains each admitted original TurnRecord, Principal, AgentContext and
 CaptureOptions in a private `_capture-admissions/<sha256>.json` envelope before Neo or Lance
 work. The plan binds the effective config, vector-space identity, original caller, canonical
-workspace and physical workspace/admission directory. Its batch clock does not move on retry.
+workspace and the ID of the admission root ("A root is known by its ID"). Its batch clock does not move on retry.
 The Node-compatible `_capture-turns` row-ID WAL remains unchanged; its turn lease is always
 acquired before the admission lease. Another authorized chat with the same Node replay key
 cannot borrow the original capture's pending input or rollback rows.
@@ -1082,13 +1106,13 @@ the actual workspace. The transition preserves all source fields, including opaq
 UTF-16 values, and does not broaden scope. `global_user` permits another agent of
 exactly the same owner; source agent/scope/owner survive into its derived queue.
 This adapter does not add cross-workspace discovery or broaden the existing
-private-only embedding drain. Stale snapshots, backwards host clocks, changed
-physical workspaces and revoked original callers fail closed. A changed revision
+private-only embedding drain. Stale snapshots, backwards host clocks, workspaces
+replaced under the process and revoked original callers fail closed. A changed revision
 requires a fresh decision, unlike Node's permissive stale-hint fallback.
 
 One private `native-revision-state.json` per workspace retains the pending or last
-completed operation, original serialized caller and physical ownership proof,
-action/time, and exact pre-append lengths/SHA-256 values. The source revision is
+completed operation, original serialized caller and ownership proof ("A root is
+known by its ID"), action/time, and exact pre-append lengths/SHA-256 values. The source revision is
 fsynced first, the mandatory private audit is fsynced next, and only then is the
 embedding queue published. Keep/drop creates no queue entry, matching Node.
 Audit fields follow the actual command source, plus operation ID and explicit
@@ -1106,6 +1130,24 @@ changed sources, corrupt plans, symlinks and hardlinks refuse without overwrite.
 An audit failure leaves the private plan and blocks queue publication. The actual
 EmbeddingDrain also refuses while a revision is pending, including startup replay
 of prepared vector publication; it cannot bypass the audit through an older queue.
+
+**A decision that was cut off** keeps every Neo writer of its workspace waiting: nobody
+may see a revision without its audit. The engine finishes it at the start, before the
+next message of that workspace is recorded, and before the next decision there; without
+an open one a capture does not look twice and syncs nothing more. Person, decision, time and
+audit entry are those of the plan, whoever finds it.
+
+One that can never be finished is given up, and nobody was told that it was done: the
+entry is gone or says something else by now, its message was forgotten, the agent has
+another workspace or none, capture is switched off there, or the plan cannot be read.
+Rows already written stay. If the decision was entered in the audit and never carried
+out, a second entry with `outcome: "withdrawn"` says so; if it was carried out, its
+entry stays or is written now. `withdrawn-revisions.jsonl` beside the journals notes the
+operation, because the audit lies in the workspace of the caller, which cannot always be
+reached. The log says `neo-revision`, `given-up`.
+
+Everything else waits: a key file, a policy or a configuration that cannot be read,
+maintenance, a lost root ID, a busy store.
 
 Limits: 8 MiB private receipt, 1 MiB new record, 64 MiB / 50,000 rows per journal,
 1,024 UTF-16 units per source ID. No external provider or new dependency is needed.
@@ -2174,6 +2216,30 @@ entry again. The narrative is still in `dream-diary.jsonl`, like the messages in
   forgotten in between, the job takes the entry back.
 - The file is replaced as a whole, under the lease of the diary, and never through a link.
 
+**What was promoted from the card** (`KNOWLEDGE.md` in `memory/` of the workspace and of the persons below
+`_knowledge/`) goes with it (`ops::promoted_copy::take_out`). Recall leaves such a copy out anyway, but the
+workspace is open to the file tools of every chat.
+
+- **Only what the promotion wrote.** The marker of a copy is a hash over the agent, the ID and the text of
+  its card. If it still fits the quote below it, the copy goes from marker to quote, with either kind of line
+  break. What somebody wrote below stays under a heading with the date alone, and so does every other byte.
+  A copy with another text or without its marker stays (`changed-copies-kept`): the file tools show it as
+  before, recall does not.
+- **Which cards.** The forgotten one, those it replaced or was merged from, and the dreams and what was made
+  of them (`refs.neo.dreams`). While a corrected card is alive the copy of its earlier text stays.
+- **Which files.** Those of the persons, and the one in the directory the agent works in now. The key of a card
+  can name another directory, which is left alone. `knowledge-cache.json` has the text too and is dropped.
+- **When.** `forget` does it after its `committed` line, for one second at most, under the locks of a
+  promotion, and stands whatever comes of it. The recovery pass does what is left (`copies-not-taken-out`),
+  also with Neo switched off: for deletions from before, for those a restore or `import deletions` added, and
+  for a file that came back. It looks again once the registry or one of the files changed.
+- **A file that cannot be read** keeps no other copy back. While it is, or while `control/workspace-keys.json`
+  is damaged and nothing may be changed, the pass reports it every hour, but it only looks whether that was
+  put right. Then it searches again.
+- **What was kept aside** by `knowledge-to-person` in `_knowledge-backup/` is cleaned by the pass in the same
+  way, not by `forget` itself: no chat can open it.
+- **What it does not reach:** backups, and a version control in the workspace.
+
 Persona lines and the notes of `proactive-check` (`proactive.json`) made before the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
 
 Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
@@ -2443,8 +2509,8 @@ against the current state:
   write saves the admission first.
 - Another capture-semantic configuration (the projection in RE-D162) or vector
   space: closed (`config-changed`); the library cannot prove the remaining steps
-  idempotent under a new configuration. Another workspace or root identity: closed
-  (`workspace-identity-changed`), never written into another workspace. Another
+  idempotent under a new configuration. A record of another admission root: closed
+  (`workspace-identity-changed`), never written into another store. Another
   caller resolution: closed (`caller-changed`).
 
 Failures are terminal unless they are on an explicit transient list
@@ -3814,7 +3880,7 @@ remains open.
 
 Agent ownership is recorded separately from administrative rights. For a legacy agent with no unambiguous owner, an Owner or Admin can use `plur1bus agent assign-owner <agent> <person>`. The selected person must be active and able to use the agent. The command only assigns the initial owner. For locally authenticated Rust CLI captures, the person key is the same as for Desktop and job authorization. An unassigned or unverifiable agent cannot run private background jobs.
 
-Rust stores the mood of a proved local person under a file name derived from their owner, agent and workspace binding. An existing workspace mood is read as a starting point only when the complete binding matches. A replayed legacy offline CLI entry keeps its historical identity and uses the older capture path.
+Rust stores the mood of a proved local person under a file name derived from their owner, agent and workspace binding. An existing workspace mood is read as a starting point only when the complete binding matches; with a fixed workspace key the directory is no part of it ("Mood goes with the directory" below). A replayed legacy offline CLI entry keeps its historical identity and uses the older capture path.
 On a copied physical Lance store, `plur1bus-engine ownerless-inventory --store <directory>` counts NULL and empty owner keys without reading memory content or writing anything. Run it once per physical store, including old read namespaces. An absent owner column counts all rows. For historical repair, review the source turn's authenticated person and exact workspace against the row's original capture provenance. Keep rows without a unique proved mapping unchanged. Agent ownership or a local username alone cannot prove who made the capture.
 
 ### RE-D229 · Scoped jobs and private diaries
@@ -3966,7 +4032,7 @@ A reminder belongs to the person who made it. Capture stores agent, person and w
 
 A due reminder comes up in the `reminder` block of a recall by its person in a direct chat: never for somebody else, never in a group, never for a speaker nobody can name. The chat it was made in does not matter, also in `active`, because only the person who made it can see it there. This exemption is the block's alone. The card with the same text follows the origin check like any other.
 
-A reminder comes up once. Recall marks it `presented` with `remindedAt`, as Node does, provided it is still as it was read. Recall does not wait for another change of the store: if the mark cannot be set at once, the reminder comes up again. A reminder shown while its webhook delivery is on the way counts as settled.
+A reminder comes up once. Recall marks it `presented` with `remindedAt`, as Node does, provided it is still as it was read. Recall does not wait for another change of the store: if the mark cannot be set at once, the reminder comes up again. A reminder shown while its webhook delivery is on the way counts as settled. If the webhook took the request and never answered, the job ends as `incomplete` with `reminder_delivery_unconfirmed` and does not send again; `reminder_status_write_failed` is left for a status that could not be written.
 
 The key of a reminder is made of agent, directory, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. It names no person, so capture also compares the person: the same reminder of two people is two.
 
@@ -4029,24 +4095,27 @@ The Core asks as origin `system` where no person asks: dreams choose cards, an i
 
 What was promoted into the workspace before stays there and stays open to the file tools. The file belongs to the user as well, so nothing moves or removes it by itself.
 
-**`plur1bus-engine knowledge-to-person --root <store base>`** moves these copies to the file of their person. Without `--apply` it reads only and prints what it would do, as numbers. It is meant for after the switch to `active`: in `shadow` the workspace is still where dreams write and recall reads. Stop the Harness before `--apply`. The command takes the locks of a promotion, but the file tools of a running agent do not know them.
+**`plur1bus-engine knowledge-to-person --home <Harness home>`** moves these copies to the file of their person. Without `--apply` it reads only and prints what it would do, as numbers. The home says where each agent works and under which key its cards are filed now. The key on a card can name a directory of another computer, so **`--root <store base>`** looks in the directories the cards name and only counts. It is meant for after the switch to `active`: in `shadow` the workspace is still where dreams write and recall reads. Stop the Harness before `--apply`. The command takes the locks of a promotion, but the file tools of a running agent do not know them.
 
 A copy moves if it still is exactly what the promotion wrote below its marker, its card is alive and certainly the private card of one agent, one person and this workspace, and the forecast does not show the card in every chat. Everything else stays, and `stay` counts why:
 
 | Field | Counts |
 |---|---|
-| `files`, `changedFiles` | `KNOWLEDGE.md` files found in the workspaces the cards name, and those that change |
+| `files`, `changedFiles` | `KNOWLEDGE.md` files found, and those that change |
+| `workspacesWithoutFile`, `workspacesNotFound` | workspaces in which nothing was promoted, and those whose directory is not there |
+| `agentsWithoutWorkspace` | the names of the agents without a directory. Empty with `--root`, which knows no agents |
 | `copies` | sections that name a card |
 | `moved`, `alreadyInPersonFile` | copies that go to the file of their person, and those it holds already. Both leave the workspace |
 | `notesKept` | moved copies with something written by hand below. That stays, under a heading with the date alone |
 | `stay.readInEveryChat` | recall shows the card in every chat, so its copy may lie there |
 | `stay.withoutProvedPerson` | the card names nobody the Harness knows, or its rows disagree |
-| `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not |
+| `stay.cardGone` | the card is forgotten or dead, so nobody can tell whose it was. Recall leaves these copies out, the file tools do not. The copy of a forgotten card is only there until the engine has taken it out, or if somebody changed it |
+| `stay.cardOfAnotherWorkspace` | the card is alive, but filed under another key than the workspace has now. `plur1bus memory workspace-key show` says which keys an agent has cards under |
 | `stay.changedByHand`, `stay.withoutMarker` | the text is not the one that was promoted, or the marker is missing |
 | `stay.personFileFull` | the file of the person would grow beyond 2 MiB, more than recall reads |
 | `busyFiles` | files somebody else was writing to. Run it again |
 
-The old files are kept first in `_knowledge-backup/<time>/` below the store base, one directory for each workspace with the place it came from in `place.json`. Then the file of the person is written, and last the one of the workspace. If the command is cut off, a copy can lie in both, and the next run finishes. The backup holds the text of the copies. Nothing removes it, also not a later forget, so delete it when all is well.
+The old files are kept first in `_knowledge-backup/<time>/` below the store base, one directory for each workspace with the place it came from in `place.json`. Then the file of the person is written, and last the one of the workspace. If the command is cut off, a copy can lie in both, and the next run finishes. The backup holds the text of the copies. The recovery pass takes the copy of a forgotten card out of it, but not one that somebody changed, and nothing removes the backup itself. So delete it when all is well.
 
 **Before the switch to `active`**, `plur1bus-engine origin-forecast --root <store base>` says what would be left. It reads only, prints numbers only and asks the check itself:
 
@@ -4057,6 +4126,7 @@ The old files are kept first in `_knowledge-backup/<time>/` below the store base
 | `cards.readIn` | where they could be read: `everyChat`, `everyDirectChat` (a model judged them banal), `ownChatOnly`, `noChat` |
 | `cardsWithoutPerson` | cards that name no person |
 | `cardsUnderAccountName` | cards from a direct chat whose key has a name for the bot account where the Harness has the id of the bot, as the plugin's host writes it. No chat of the Harness is that one, also where `readIn` says `ownChatOnly`. Counted for Telegram, Discord, Slack, Signal and Matrix, whose ids have a form of their own |
+| `accountNames` | for Telegram, the names that could be assigned to a bot and what that shows ("Account names of a plugin"): `names`, `cards` that recall would show in their direct chat with every name assigned, `assignedNames` and `assignedCards` with the file as it is, and `file` (`none`, `ok`, `unusable`) |
 | `sharedCopies` | the same for the copies in shared tables, as an agent without the original sees them |
 | `chats` | different chats in which a card would be kept |
 | `promotedInWorkspace` | `KNOWLEDGE.md` files found, copies of cards in them, and those recall would not show in every chat (`notInEveryChat`) |
@@ -4070,7 +4140,62 @@ Recall, recall comparison, warm-up, `memory.list` and `memory.show` share one ch
 
 `recall.contextWeighting.mode` is `shadow` or `active`; `recall`, `warm`, `list`, `show` and `change` in the same object override it for one path, and comparison follows `recall`. `shadow` is the default: answers do not change, and one log line per request (`recall origin: …`) holds the path, the mode, the kind of chat and counts, without IDs, text or chat names. Where only the engine's own tables are asked, `shadow` does not read their origin columns, because that took 3.5 to 4.5 ms per recall in a release build; every card then counts as unjudged. `active` applies the check as soon as one private or shared table of the request has plugin columns, and then to all of them: a card that only tables without these columns hold has an unknown origin and stays back, and beside a plugin's table that includes the cards the engine's own tables hold from before their origin columns. Where only the engine's own tables are asked, the check applies to the cards written since they have the columns. Where no table has them nothing is applied. A shared table that is there and cannot be opened or read makes the request fail in `active`. There is no setting that turns the check off.
 
-The read lock on tables with plugin columns (`native-recall-origin-unverified`) is separate and does not depend on this setting. While it stands, these tables are refused before the check runs, so neither mode reads them. When the lock is removed, it has to stay for every path that is not `active`. A card on such a table that this engine corrected before a correction cleared the judgment can still carry `banal`/`llm` for a text nobody judged. Taking the table over (RS2-11) has to clear `banal` once on every row with a `previousVersion`.
+The read lock on tables with plugin columns (`native-recall-origin-unverified`) is separate, and neither mode opens it: these tables are refused before the check runs. The one word that opens it is `imported`, for recall alone (next section). A card on such a table that this engine corrected before a correction cleared the judgment can still carry `banal`/`llm` for a text nobody judged. Taking the table over (RS2-11) has to clear `banal` once on every row with a `previousVersion` before cards of other chats are ever served from it.
+
+### Recall from tables a plugin wrote (RS2-11a)
+
+`recall.contextWeighting.recall: "imported"` lets recall read tables with plugin columns in a proved direct chat, and serves the cards of that chat only. It is off unless an operator sets it. The value belongs to `recall`; `mode` and the other paths do not take it.
+
+| Request | Answer with `imported` |
+|---|---|
+| no table with plugin columns, private or shared | as in `shadow` |
+| such a table, a person writes in a proved direct chat | the cards of this chat |
+| such a table, any other request: group, channel, chat not proved, background | refused as before (`native-recall-origin-unverified`) |
+| warm-up, comparison, `memory.list`, `memory.show`, expanding a card, proposals, curation, `promote`, `share`, all jobs | refused as before |
+
+**One place opens the lock**, `EngineStores::admit_recall`. It asks the check of this request (`OriginFilter::open_imported`), not the configuration, and hands the same check on to retrieval. `Store::origin_unverified_now` answers as before, so an entry that is added later is shut.
+
+**What comes up in such a chat.**
+
+- Cards certainly made in it: same provider, bot account and peer, with the rules above. Cards of other chats stay away whoever judged them, also those of the same person in another direct chat, and so do cards whose key is missing, contradicts `origin` or names the account by a name that nobody has assigned to this bot (next section).
+- Patterns that rest on cards of this chat only, and lines of the learned voice profile that are known to come from it. The part of the voice that a person wrote stays.
+- The reminders of the person who asks, wherever they made them.
+- No knowledge file at all, neither `memory/KNOWLEDGE.md` nor the private one. A text without a card in it names no chat (the import puts the old `MEMORY.md` there), and a section with one is the copy of a card that the search finds itself.
+
+The search for further cards ends at 2000 rows here too. A direct chat with few cards in a large table can therefore miss some. With `recall.hybridEnabled`, the word statistics count all rows of the table, so cards of other chats can change the order of the cards served, never which chat they come from.
+
+Capture follows: beside such a table only a text this chat can find makes a new one a duplicate. Otherwise something said again in a direct chat would be dropped because a group has it, and recall would not find it.
+
+**The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import leaves behind. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So `plur1bus import deletions` takes them over and says so in `<store base>/control/imported-deletions.json` ("Taken over deletions" below). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
+
+**Back:** set `recall` to `shadow` or remove it. Recall changes no card; reminders it has shown stay marked as shown.
+
+### Account names of a plugin (RS2-12c)
+
+The host of a plugin writes a direct chat as `agent:<agent>:telegram:<account name>:direct:<user id>`, where somebody chose the name in its configuration; without one it is `default`. The Harness has the id of the bot in that place. Nothing in a store says which name is which bot, so such a card is not in the chat of its person until somebody says so. `<store base>/control/chat-accounts.json` holds the answer:
+
+```json
+{"schemaVersion":1,"accounts":[{"channel":"telegram","name":"default","botId":"123456","recordedAt":1796083200000}]}
+```
+
+**The request is translated, never the card.** Where recall opens a plugin's table (`imported`), `OriginFilter::open_imported` reads the file and gives the asking chat the names of its bot. A card under such a name is then from this chat if it is a direct chat with the same user id. Everything else in the check stays: a contradicting `origin`, a copy from another chat and a deletion record still hold it back. Two cards are never compared by such names, and no other path reads the file. Capture follows recall: what a card under an assigned name says already is not stored again.
+
+**It joins bots, never persons.** Telegram gives a user one id, which is the same for every bot and in a private chat also the id of the chat (<https://core.telegram.org/api/bots/ids>). The host writes that id into the key, so a wrong name can show a person at most what they themselves said to another bot. The bot may be a new one that the plugin never had. Two cases to know:
+
+- With `identityLinks` the host writes a chosen name in place of the user id. Such a chat is assigned to nobody. If somebody chose the id of one person as the name for several, the plugin kept them as one person, and so does this.
+- Only `session.dmScope: per-account-channel-peer` puts the account into every such key. At `main`, the default of the host, the key is `agent:<agent>:main`, which names neither bot nor person; only the chats of further accounts that no binding gives to an agent have the long form there. Cards without an account in their key stay back, and no assignment helps.
+
+**Nothing is guessed.** Without the file no name stands for anything. The file counts as a whole or not at all: if it is damaged, of another version, a link, not this user's or open to others (Unix), names another channel, holds something that is no name or no bot id, or has two entries for one name, the cards stay back and the log says `chat-accounts-unusable`. A bot may have several names. A name that is itself a number of up to 20 digits is read as the id of a bot and cannot be assigned.
+
+**The command** `plur1bus memory chat-account` writes it (`ops/chat_accounts.rs`; the CLI takes the locks of a restore, `plur1bus-engine chat-account` reads and writes).
+
+- `show` lists the names in the direct chats of the store with their cards, chats and bot. If the direct chats of the store name only one bot id, it is suggested; nobody assigns it but the person who runs the command.
+- `set --name <name> --bot <id>` and `clear [--name <name>]` show what would change. `--apply` does it, with the Core stopped. Only a name the store has can be set. `clear` without a name takes the file away, also a damaged one, and everything is as before.
+- It prints names, bot ids and numbers. The audit log holds numbers only.
+
+An import replaces the store with its `control/`, so the names have to be set again after it. A backup holds the file.
+
+**Other channels** are not covered. Signal writes the same two things, a name and a person, but a phone number can pass to another person. On Discord, Slack and Matrix the host names the user and the Harness the room, so the account is not the only difference.
 
 ### Fixed workspace keys (Z1 to Z3)
 
@@ -4088,7 +4213,7 @@ An agent's workspace key is the real path of its directory. `<store base>/contro
 
 **An entry with the key of the agent's own directory changes no byte** of keys, folder names or Neo ids, and neither does the lack of a file. Without a file the cost is one look whether it exists, about 0.5 µs per request context in a release build. With it, it is 14 µs, or 22 µs with ten entries. A recall builds 3 contexts and a capture 45. An older fault remains until the entry is there: if a Core is started past the CLI with a home typed in another spelling, on a file system that ignores case, it claims the typed one and the engine finds the one on the disk, and the request is refused.
 
-**How a key is written down (`rpc/engine_keys.rs`).** A thread of its own does it, once per agent and process, behind the opening of the agent or its first turn. No turn and no recall waits for it. First it looks for something of this agent under another key: cards in its own tables and in the shared pools of workspaces, Neo journals, and capture switched off. If there is something, the agent has moved before. Then nothing is written, the agent goes on under its directory as before, and the log says `earlier-key-found`. Cards that name no workspace are no sign. The search may take ten seconds; opening an agent with 100,000 cards, searching them and writing the entry together took less than 0.1 s in a release build. If it runs out of time, nothing is written and the next start searches again (`search-incomplete`). Before the write, under `control/workspace-keys.lock`, the engine asks once more for the directory, and searches again if it has changed. If the write fails, everything goes on as without the file (`not-recorded`).
+**How a key is written down (`rpc/engine_keys.rs`).** A thread of its own does it, once per agent and process, behind the opening of the agent or its first turn. **The first thing that is stored for an agent waits for it**, so that no backup holds something whose key it does not name: two seconds at most, and never longer than half of the time the caller has left. After that the agent goes on as without the file, and the entry follows. This is so for captures, for memory operations, for jobs and for the mood that a recall notes beside its search, without which it does not end. Lists and statistics never wait, and what only asks makes no store for the key. Only the first write of an agent in a process can wait. An agent that has an entry waits for no search, and the later writes look into memory only and read no file. First the thread looks for something of this agent under another key: cards in its own tables and in the shared pools of workspaces, Neo journals and states of sessions, unfinished captures, plans (also those in `.native-waiting-plans`) and decisions, and capture switched off. If there is something, the agent has moved before. Then nothing is written, the agent goes on under its directory as before, and the log says `earlier-key-found`. Cards that name no workspace are no sign. The search may take ten seconds; opening an agent with 100,000 cards, searching them and writing the entry together took less than 0.1 s in a release build. If it runs out of time, nothing is written and the next start searches again (`search-incomplete`). Before the write, under `control/workspace-keys.lock`, the engine asks once more for the directory, and searches again if it has changed. If the write fails, everything goes on as without the file (`not-recorded`).
 
 **Agents that work in one directory** share its key, as they always did. Their entries are written in one replacement of the file and name each other; if one of them has something under another key, none is written. A further agent that comes to work there is added in the same way, and it is served from its first request on. All that holds only while everyone with that key works in the directory and has a `recorded` entry. If one has moved away, a new agent in the old directory is refused, because the key belongs to those who left with it. The engine never adds a name to an entry with source `import`.
 
@@ -4101,7 +4226,9 @@ The process log gets one `engine.status.degraded` record per category and minute
 
 **How a lost file is noticed.** For each entry it writes, the engine leaves a note with the key in `<store base>/_workspace-keys/<agent>.json`. The file is written first. An entry without a note gets one; a note without the file or its entry, or with another key, refuses. This also holds after a restart and after a restore from a backup without the file. A backup from before both counts as a first start, and the search finds out if it was restored elsewhere. Whoever edits the file by hand has to change the notes as well; `workspace-key` does both.
 
-**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
+**Unfinished work that was begun under an earlier key** is not dropped as long as no entry says which key the agent keeps. It waits as during maintenance, and new turns go on. No attempt is counted, also not when the engine closes in the middle of one. After `workspace-key set` with that key the next start finishes it. If the agent is to keep the key of its directory, the earlier one has to be set first, because the command does not give up unfinished work (`captures-pending`); the message names it. The seven-day limit on retained text still applies.
+
+**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, `reembedding-state.json`, because a newer one could name a generation that was not copied, and `imported-deletions.json`, because a newer one could vouch for deletion records that are not in the copy. For `chat-accounts.json` the place does not matter: it says nothing about the age of the data, and where an entry is missing the cards stay back. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
 
 To find a conflict the engine asks the Core for the directories of the other agents it knows, which are those the file names and those with a folder in the store or in one of its namespaces. It does so once per agent and version of the file and keeps only the good answer; if the Core does not answer, the request fails as for any other missing host answer. An agent that comes into the directory later is judged on its own request.
 
@@ -4109,14 +4236,14 @@ To find a conflict the engine asks the Core for the directories of the other age
 
 **The operator's command (`workspace_key/`).** `plur1bus memory workspace-key show|set|clear|repair` works on the store without a Core. The CLI takes the locks of a restore and asks; `plur1bus-engine workspace-key`, a hidden subcommand, reads and writes. The steps from an import to the first start are in [`import.md`](import.md) 2.4.1.
 
-- `show` lists for each agent the fixed key, the key of its directory and every other key the store has something of it under: private cards, reminders, shared cards, Neo journal lines, capture switched off. Archived, superseded and deleted cards do not count, and a card that is in several generations counts once. It only reads and needs no lock.
+- `show` lists for each agent the fixed key, the key of its directory and every other key the store has something of it under: private cards, reminders, shared cards, Neo journal lines, capture switched off. Unfinished captures and states of sessions are counted as well. Archived, superseded and deleted cards do not count, and a card that is in several generations counts once. It only reads and needs no lock.
 - **Files kept for single persons hang on the key, too.** Their folder is named by a hash of agent, person and key: the knowledge file that recall reads (`_knowledge/`), the style profile (`_reflection/`, `persona-voice*.json`), skill proposals (`_skills/`), and in the agent's directory its mood towards the person (`.emotional-state-….json`). `show` counts them under each key, and `set` and `clear` say beforehand how many are no longer read. They are neither moved nor joined, and the former key brings them back. The hash cannot be read backwards, so they are found through the persons that cards and journals name; folders of anybody else are given as one number (`unassignedFolders`), also before a change, because the count may then be too low. Conversations that wait for their episode (`_post-turn/`) are counted as well and get none under another key. Not counted is what jobs keep for themselves and derive anew (`_consolidation/`, `_semantic/`, `_proactive/`, `_emotion_refine/`, reports in `_reflection/`). Private dream diaries hang on agent and person alone and are not affected.
 - `set` takes only a key that `show` finds for the agent or for one of those named with `--share-with`. All of them get an entry with source `import` in one replacement of the file. Whoever has the key already must be named, and nobody who has another key is moved along.
 - `clear` removes entry and note. Who shared the key keeps it, and its entry no longer names the agent. Then the directory decides again, and the next start searches as on a first one.
 - `repair` brings file and notes in line. Without a usable file it builds one from the notes. An entry made that way has the source `import`, because the note does not say more and that is the stricter of the two, and agents whose notes name one key share it; the question names them. A file whose text is valid and only its rights are too wide is taken as it is, except for entries without a note. If file and note name different keys, `--from file` or `--from notes` has to say whom to believe. A note that cannot be read is written anew from the file; without an entry nobody can tell the key, and the agent stays refused until `clear`.
 - `repair` does not wait for unfinished captures, because without a file none can be finished. What was captured under a key that is given up is dropped at the next start; the preview says for whom. It also ends when agents are still refused afterwards, and names them: `set` and `clear` need a file that can be used. From a usable file it shuts nobody out.
 - A change by `set` or `clear` is refused if an agent would then be refused that is served today, or if one that is served today would lose recall to a shared table that a plugin wrote. An agent whose own table is refused already gets the key all the same.
-- For `set` and `clear`, an agent that gets another key must have no unfinished capture (`_capture-admissions/`, prepared Neo plans), because that work is bound to the old one.
+- For `set` and `clear`, an agent that gets another key must have no unfinished capture (`_capture-admissions/`, prepared Neo plans, a decision that was cut off) that is bound to another key than the new one.
 - Capture that is off for an agent stays off: if it is not off under the new key, the command switches it off there before it writes the key.
 - Before writing, the key file, the notes and `workspace-policy.json` are copied to `backups/workspace-keys-<time>-<id>/`. The file is replaced first, then the notes. After an interruption in between the engine refuses the agent until the same command has run again; `clear` and the key in the note work as well.
 
@@ -4126,8 +4253,64 @@ A key contains a path and often the name of a person. Messages, the JSON documen
 
 **Capture switched off** (`control/workspace-policy.json`) is filed under the key. The Node engine does not know the fixed keys and files it under the directory. For an agent that keeps its key in another directory, off under either of the two is off, and switching sets both.
 
-**What still hangs on the real directory.** Mood and Neo session state are bound to key and directory and begin anew after a move; the old files stay. A retained capture or Neo plan from the old directory is dropped, so stop the Core with nothing pending before moving. Turns are not doubled, because their ids hang on the key. Nor are they told twice: which turns an episode tells is session state, but where that begins anew, after a move or because its file is lost, the episodes themselves are asked. If the very same words are said again in the same session, no second episode is made of them. An episode that was open before the move does not go on; what is said next begins another one.
+**Mood goes with the directory.** Its files lie in the directory of the agent (`.emotional-state-….json`, `.current-mood-….txt`). As long as no key is fixed, their name and the owner in them hold the real path. With a fixed key both hold agent, person and key alone (`ownership.version` 2), and a move with the directory changes nothing. If the agent works in another directory and the old one is left behind, its mood stays there and begins anew.
+
+- *Files from before* are taken over once, with the first update under the fixed key. A file counts if its owner names this agent, this person and this key, whatever directory it names, and if it has the name that owner gives it. Of several the newest counts, by the time in the state and not by that of the file. New state and display file are written; every file from before stays where it is. The log says so (`mood`: `earlier-file-left` for further ones of the same person, `earlier-file-unreadable` for one that cannot be read).
+- *Older identities* (`user:v1:`) share `.emotional-state.json`. It keeps its name, and only its owner is written anew.
+- *A key file that cannot be used* refuses the request. Nothing is read, taken over or begun anew until it is repaired.
+- *Two copies of a home* go on for themselves: a directory that a file names is never opened, only the one the agent works in. If two homes give the same agent the same directory and key, they share the mood as before, and the locks in `.mood-leases/` keep their updates apart.
+- *After `clear`* the file from before counts again, until the key is written down anew. An engine from before this change does not see the new file and goes on with the old one.
+
+**Neo goes on, too.** Its session state, retained captures and prepared Neo plans hang on the key and the ID of their root and go on ("A root is known by its ID"), also an episode that was open. Turns are not doubled, because their ids hang on the key. Nor are they told twice: which turns an episode tells is session state, but where that begins anew because its file is lost, the episodes themselves are asked. If the very same words are said again in the same session, no second episode is made of them.
 
 **Changing to the Node engine and back.** While key and directory are the same, both engines file alike. After a move the Node engine files shared cards, journals and reminders under the directory, and this engine does not see them. It says so at the next opening of the agent (`cards-under-the-directory`) and joins nothing. `plur1bus config set engine.implementation` names these agents before it asks, and first those whose capture is off under the key only, because the Node engine would capture again. The web interface and a change by hand say nothing; there `1staid check` does, also with the Node engine selected.
 
-**The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. So do not give an agent the key of a plugin's workspace before the lock is lifted.
+The Node engine knows one mood per directory, for all persons: `.emotional-state.json` and `.current-mood.txt`, without an owner. It does not see the files per person. It begins with what `.emotional-state.json` holds, also if this engine wrote it for an older identity, or anew, and overwrites it. Back in this engine every person goes on from their own file as it was before the change; the mood of the Node engine is taken for nobody. An older identity, whose mood lies in that one file, gets none until the file is moved away.
+
+**The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. `imported` opens only recall in direct chats. So do not give an agent the key of a plugin's workspace if it has to be served elsewhere too.
+
+### Taken over deletions
+
+An import takes over the tables of a plugin store and nothing beside them. What the plugin knows of forgotten and of private cards comes with `plur1bus import deletions` (`ops/import_deletions.rs`; for users: `docs/import.md` 10.8). Until then nobody can say whether a card in such a table was forgotten.
+
+**The proof** is `<store>/control/imported-deletions.json`, mode `0600`, no link, written last:
+
+```json
+{"schemaVersion":1,"at":1796169600000,"tables":["agent-alpha",".plur1bus-shared/workspaces/w-1f"],
+ "deletions":[{"agentId":"agent-alpha","rows":12}],"verdictLines":3}
+```
+
+- `tables`: the directories of the tables it speaks for, relative to the store, as in the flat layout. A table below `generations/<g>/` is the same table embedded anew: the part behind that counts.
+- `deletions`: for each agent, how many different `tombstoneId` the rows with `"adopted":1` in `_tombstones/<agent>.jsonl` have. There is always at least one: the move writes a row with `sourceOp: "import-receipt"` and the status `failed`, which hides nothing.
+- `verdictLines`: how many lines that are not empty `_sensitivity/verdicts.jsonl` has.
+
+**It holds** only if the file can be read, is this user's and open to nobody else (Unix), has this version, names the table, and at least as many rows and lines are there as it says. More is fine: records are only ever added. Otherwise the deletions of the table are not proved, and a reader that needs the proof refuses. Recall and `import verify` ask the same function (`store/imported_deletions.rs`). A proof that cannot be used is written anew by the next `import deletions --apply`.
+
+- *Backup and copy.* The records lie beside the store. Whoever copies only the store, or records from before the proof, has a proof without its rows, and it does not hold.
+- *Another import* replaces the store as a whole, and the proof goes with the old one. Taking an import back removes the store or brings the old one back with its own proof. The import for Hermes copies the whole directory, also a `control/` in it. A proof from there does not hold, because the rows it counts, at least the receipt, are not here.
+- *Later lines.* What the engine makes up for in a record is one more line of the same deletion. It keeps the mark and the id, so the number stays.
+- *Not noticed:* somebody replaces the directory of a single table by hand.
+
+**What is taken over.** The records beside the old store, and those inside it from when one of its directories was the store itself. The last committed record of each deletion goes in, unchanged but for the mark. In doubt it stays forgotten: an attempt without an end counts as committed. One that failed is left out, because its card was left there on purpose.
+
+- *Fingerprints.* 7.18.4 takes the fingerprint of the whole text of a group message, 7.29.3 leaves out the line with the speaker. If the card is still in a table, both are recorded. If not, a text with such a line is also compared without it.
+- *Workspaces and persons.* The plugin names both otherwise (`workspace:v1:`, `user:v1:`), and a fixed workspace key settles only one of them. A record with the mark therefore holds for every request of the same kind (private, workspace, person) to that agent, with a fixed key or without.
+- *Verdicts.* Only `personal` and `confidential` go in, and only where they are stricter than what is there. A level that cannot be read counts as `confidential`. A `banal` is left out; it would release nothing here anyway.
+
+**Limits.** If a card is gone from every table and 7.18.4 recorded it with its speaker, the same words without that line can become a card again. Old light dreams and other things the plugin made of a forgotten card are not looked for; native recall shows none of the plugin's dreams. Copies the plugin promoted into `KNOWLEDGE.md` do go, with the next recovery pass ("What was promoted from the card").
+
+### A root is known by its ID
+
+Plans, checkpoints and open captures are only good for the store they were written in. They used to say so with the path, the device and the inode of the workspace and of the root. A backup that is restored, a copy on a new disk and a moved home have others. Then Neo refused its own files for good: turns were stored as cards, but no journal line, no episode and no embedding was written any more, and nobody was told. A capture that was open when the backup was made was dropped.
+
+**Now** each of the two roots, `_neo` and `_capture-admissions`, has a random ID in `root-id.json`. A file names the agent, the person, the workspace key and that ID. The ID is copied with the root, so a copy goes on where the original stopped. `workspaces/` out of another root has another ID and is refused as before. The file name hashes agent, person and key without the ID, so that a file of another root is found and refused, not overlooked.
+
+**Within a process nothing changes.** The held directories are still compared by device and inode at every step, and an open store remembers the workspace directories it has seen. One that is replaced is refused until the engine starts anew.
+
+**Files from before the ID** are taken over once, when a root gets its ID: `_neo` when the engine starts, `_capture-admissions` with the first capture or before its first records are read. The owner in the file, its name and its directory have to fit together. Files of one owner from several paths become one: of each session the furthest checkpoint, and every open capture and episode plan one after the other. An episode plan was made for one checkpoint; one that waits adds what it has to the checkpoint it finds, and one whose messages are told already is dropped. If its episode went on elsewhere meanwhile, it is given up (`earlier-plan-superseded`). Of several open embedding plans the one goes on that fits the vector file; what the others had is still pending in the queue and is embedded again. A file that cannot be read or does not fit stays where it is (`earlier-file-left`); if it is the caller's own checkpoint, the session is refused instead of beginning at zero. New files are written before the old ones go, and `adopting` stays true until all are done, so a takeover that is cut off is finished under the same ID. Once a root has an ID, no file without one is taken over. An old backup replaces the whole root, has no ID, and is taken over anew.
+
+**A lost or damaged ID** refuses all work on that root and is reported (`root-id`: `root-id-missing`, `root-id-damaged`). The engine never writes a new one beside files that name another, because that would cut them off. Open plans and captures wait, and no attempt is counted. To repair it, stop the Core and put `root-id.json` back from the backup. Without one the ID stands in every file that names it, as `neoRootId` or `rootId`: write `{"version":1,"id":"<that ID>","adopting":false}` with mode `0600`.
+
+**What was forgotten meanwhile stays forgotten.** A plan or a capture that waited asks the tombstones before it writes, also those that a restore added. Journal rows of a forgotten message and their queue entries are left out; an embedding plan that has one is given up and the rest is embedded again. An episode plan that has one is made again from its other messages, for the checkpoint that there is then.
+
+**Not covered.** The directory of an agent may be deleted and made anew under the same path; its old checkpoint then goes on, like its cards and journals, which hang on the key as well. Two copies of one home have the same ID, which does no harm while each runs for itself. A version of the engine from before the ID does not see the new files: it begins its sessions at zero and does not embed. What it writes is not taken over afterwards. The receipt of a job-ledger migration still names inodes; it only exists while the migration runs and is in no backup. Merges, inserts, duplicates, interferences and confirmed conflicts are not connected to the running engine. A receipt of theirs from before the ID is skipped and keeps nobody waiting; what they need before they are connected stands at `NativeMerge`, `NativeInterference` and `ConflictLedger`.

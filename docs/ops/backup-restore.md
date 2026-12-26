@@ -21,7 +21,8 @@ sich ein anderer, noch nicht vorhandener Zielpfad wählen.
 Das Archiv enthält den Memory-Store und SQLite-Datenbanken (durch den Core konsistent kopiert) sowie Konfiguration,
 Agents, Skills, Module, Extensions, Katalog, Capture-Journal, Systemjob-Ledger, die privaten Traumtagebücher
 (`state/dream-diaries`, nur die `DREAMS.md`) und das Verzeichnis dessen, was vergessen wurde (`state/_tombstones`, siehe
-[unten](#vergessene-erinnerungen-nach-einem-restore)). Der Secret-Store wird nie gelesen:
+[unten](#vergessene-erinnerungen-nach-einem-restore)) und Bilder, Videos und Anhänge (`media`, siehe
+[unten](#bilder-videos-und-anhänge)). Der Secret-Store wird nie gelesen:
 Laufzeittokens (`run/`), API-Schlüssel im Schlüsselbund und die verschlüsselte Fallback-Datei sind nicht enthalten.
 Secret-Referenzen in `config.json` bleiben unverändert: Namen im Secret-Store, Umgebungs- oder Dateireferenzen und die
 vom gepinnten Engine-Vertrag unterstützten strukturierten Referenzen sind keine Secret-Werte. Sie werden beim Restore
@@ -39,9 +40,23 @@ deren Werte, im bestehenden Feld `secrets.note` als versionierte Zeile
 
 Einstellungen unter `engine`, die nur das Schema der Engine kennt, sind meist keine Secrets. `create` entscheidet je Feld:
 Werte aus festen Listen (etwa `engine.recall.contextWeighting.mode`), Sprache, Zeitzonen, Zeitpläne, Modellnamen,
-Namespaces und die aktive Generation bleiben stehen. Pfade, Nutzer- und Chat-IDs sowie Freitext werden ersetzt, ebenso
+Namespaces, die aktive Generation und die Angaben zum Vektorraum (`engine.embedding.revision`, `dtype`,
+`normalization`, `prefixScheme` und unter `local` Revision und Präfixe) bleiben stehen. Pfade und Freitext werden ersetzt, ebenso
 ein Wert, der nicht in sein Feld passt, zum Beispiel eine Adresse statt eines Modellnamens. `create` und `restore`
 nennen auf stderr zu jeder ersetzten Einstellung den Befehl, mit dem du sie neu setzt, und die erlaubten Werte.
+Eine ersetzte `engine.embedding.instruction` oder ein eigenes Präfix musst du genau so wieder eintragen, wie es war:
+Mit einem anderen Text gilt der Vektorraum als ein anderer, und die Engine lehnt den vorhandenen Speicher ab.
+
+**Erlaubnislisten bleiben im Archiv.** Die IDs von Chats und Personen in `channels.*.allowlist`, `userAllowlist` und
+`dmAllowlist` sowie unter `engine.security` sind keine Secrets, und ohne sie erreicht nach einem Restore niemand den Bot.
+In der Konfiguration des Archivs stehen damit auch die IDs anderer Personen; ihre Gespräche enthält das Archiv ohnehin.
+Bewahre es entsprechend auf.
+
+Kein Platzhalter hält den Start auf, außer unter `engine`, wo die Rust-Engine das Feld nennt. Ein eigener Sprachkatalog
+(`voice.local.catalogOverride`) kommt ganz mit oder, wenn einer seiner Texte wie ein Secret aussieht, gar nicht.
+**Archive früherer Versionen** haben Platzhalter in den Erlaubnislisten, mit denen nichts startet. `restore` nimmt sie
+heraus und nennt die Liste mit ihrem Befehl; bis du sie neu setzt, erhält niemand eine Antwort, der darin fehlt. Hat eine frühere
+Version ein solches Archiv schon eingespielt, repariert derselbe `config set`-Befehl die Datei, auch bei laufendem Daemon.
 
 `backup restore` meldet diese Schlüssel ausdrücklich als **„Secret neu eintragen“** (in der englischen CLI:
 `Re-enter secret`), auch beim Probelauf und mit `--json` auf stderr; die JSON-Ergebnisstruktur bleibt unverändert.
@@ -79,11 +94,46 @@ Dateirechte: Das Manifest hält die Rechte der Quelldateien fest (ein ausführba
 ausführbar). Beim Restore bleiben nur die Rechte des Besitzers erhalten, nichts wird breiter; `<home>/backups/` und
 `pre-restore-<id>/` sind `0700`.
 
+### Bilder, Videos und Anhänge
+
+`create` nimmt `<home>/media` standardmäßig mit: erzeugte Bilder und Videos, Anhänge aus Kanälen, die Zuordnung zu Agent
+und Person und `preferences.json`. Der Bestand ist auf 1 GiB begrenzt, um so viel kann ein Archiv größer werden. Mit
+`--no-media` bleiben sie draußen. Aufträge (`media/jobs`, mit Prompts und Kopien der Referenzbilder) und Zwischenstände
+kommen nie mit.
+
+* **Nur 30 Tage:** Der Core löscht jedes Medium 30 Tage nach seiner Entstehung, auch ein eingespieltes. Aus einem älteren
+  Archiv verschwinden sie beim ersten Start wieder. Willst du ein Bild behalten, kopiere es aus dem Home heraus.
+* **Kein zweiter Platzbedarf:** Bis das Archiv fertig ist, zeigen harte Links auf die Dateien. Wo das nicht geht, wird
+  kopiert. Reicht der Platz für die Medien am Ziel nicht, bricht `create` mit `insufficient-disk` ab, bevor es das Archiv
+  beginnt. `restore` rechnet mit allem, was es entpackt. Beide lassen nichts Halbes liegen.
+* **Während der Sicherung gelöscht:** Das ist kein Fehler; die Ausgabe nennt die Anzahl. Was da ist und sich nicht lesen
+  lässt, hält den Rest nicht auf, steht als Warnung auf stderr und als `media.unreadable` in der JSON-Ausgabe.
+* **Links** werden nicht verfolgt. Ist `media` selbst ein Link, kommt nichts davon ins Archiv.
+* **Einspielen:** Der vorhandene Ordner wandert als Ganzes nach `pre-restore-<id>/`. Ein Archiv ohne Medien lässt ihn, wie
+  er ist, und `restore` sagt es auf stderr.
+* **Vergessen:** `memory forget` löscht kein Bild. Im Home ist es nach 30 Tagen weg, in einem Archiv bleibt es.
+
+### Was in keinem Archiv ist
+
+`create` (auch mit `--dry-run`), `verify` und `restore` nennen diese Orte, wenn dort etwas liegt, und
+`uninstall --purge` nennt sie, bevor es löscht:
+
+| Ort | Inhalt | Was tun |
+|---|---|---|
+| `data/ext/<name>` | eigene Daten der Erweiterungen | selbst kopieren |
+| `mcp/<name>` | installierte MCP-Pakete | auf dem neuen Rechner neu installieren |
+| `state/_proposals` | offene Änderungsvorschläge zu geteilten Karten | vorher entscheiden |
+| `state/tool-results`, `state/subagent-results` | volle Ergebnisse, von denen der Chatverlauf nur einen Auszug hat | bei Bedarf kopieren |
+| `state/worktrees` | Arbeitsbäume externer Agenten | Arbeit vorher committen |
+| `capability-calibration.json` | eigene Abstimmung der Werkzeugauswahl | selbst kopieren |
+
 ### Archivformat
 
-Seit den Traumtagebüchern und dem Verzeichnis des Vergessenen ist das Format `plur1bus.backup/2`. Archive im Format 1
-lassen sich weiter prüfen und einspielen. Eine ältere CLI lehnt Archive im Format 2 mit `unsupported-format` ab
-(„archive format 2 is not supported (this binary reads 1)“), bevor sie etwas ändert: Aktualisiere sie zuerst.
+Seit den Traumtagebüchern und dem Verzeichnis des Vergessenen ist das Format `plur1bus.backup/2`, mit Medien
+`plur1bus.backup/3`. Ohne Medien bleibt es bei 2, damit die vorige Version das Archiv lesen kann. Archive im Format 1
+lassen sich weiter prüfen und einspielen. Eine ältere CLI lehnt ein neueres Format mit `unsupported-format` ab
+(„archive format 3 is not supported (this binary reads 1 to 2); a newer plur1bus wrote it: update this one first“), bevor
+sie etwas ändert: Aktualisiere sie zuerst.
 
 ## Backup erstellen und prüfen
 
@@ -112,6 +162,12 @@ Systemdienst-Registrierung steuert `daemon` den Supervisor.
 
    ```sh
    plur1bus backup create --include-api-accounts --out "/pfad/zum/ziel/backup-mit-konten.tar.gz"
+   ```
+
+   Ohne Bilder, Videos und Anhänge:
+
+   ```sh
+   plur1bus backup create --no-media
    ```
 
    Unter PowerShell beispielsweise:
@@ -200,6 +256,51 @@ den aktuellen Cache nicht; nach erfolgreichem Austausch liegt der bisherige Cach
    Falls eine Store-Migration erforderlich ist, beachte die [CLI-Anleitung zu `admin migrate`](../cli.md#plur1bus-admin-migrate):
    der Befehl benötigt die aktuelle und die Ziel-Schema-Version als `--from` und `--to`. Die ersetzten Dateien
    bleiben im genannten `pre-restore`-Verzeichnis.
+
+### Auf einem anderen Rechner
+
+Der Secret-Store ist in keinem gewöhnlichen Archiv. `restore` nennt am Ende, was fehlt, mit dem Befehl dazu, auch beim
+Probelauf. `secret set` und `login` brauchen einen laufenden Core, also zuerst `plur1bus daemon start`.
+
+| Es fehlt | Folge | Befehl |
+|---|---|---|
+| Token und Schlüssel, die die Konfiguration beim Namen nennt, etwa das Bot-Token | Der Kanal oder Anbieter ist nicht verbunden | `printf %s "$SECRET" \| plur1bus secret set channels.telegram.botToken` |
+| Anmeldungen bei Anbietern | Kein Agent antwortet | `plur1bus login <anbieter>` |
+| `approvals.chain-key.v1` und `approvals.signing-key.v1` | Der neue Core legt andere an. Alle Freigaben sind ausgesetzt, neue nicht möglich | siehe unten |
+
+Die beiden Schlüssel der Freigaben übernimmst du vom alten Rechner und startest danach neu:
+
+```sh
+plur1bus secret get approvals.chain-key.v1 --reveal                         # alter Rechner
+printf %s "$SECRET" | plur1bus secret set approvals.chain-key.v1            # neuer Rechner
+plur1bus daemon restart                                                     # wenn beide gesetzt sind
+```
+
+Gibt es den alten Rechner nicht mehr, verschiebe bei gestopptem Daemon `<home>/state/approvals.sqlite` an einen anderen
+Ort. Anfragen und dauerhafte Erlaubnisse beginnen dann von vorn. Danach meldet `plur1bus approval verify`, dass alles
+stimmt. Das [portable verschlüsselte Backup](../portable-backup.md) nimmt die Secrets mit.
+
+### Neo nach einem Restore (Rust-Engine)
+
+Journale, Episoden, Einbettungen und Aufnahmen, die beim Backup noch offen waren, laufen nach dem Einspielen weiter, auch
+in einem anderen Heim. Die Engine erkennt den Store an einer Zufalls-ID, die mitkopiert wird (`root-id.json` in `_neo` und
+in `_capture-admissions`), nicht mehr am Ort auf der Platte. Ein Backup von vor dieser ID wird beim ersten Start
+übernommen, ebenso ein Store, in dem Neo seit einem früheren Restore stillsteht. Was in der Zwischenzeit nicht
+aufgezeichnet wurde, trägt die Engine nicht nach.
+
+* **ID verloren oder beschädigt:** Die Engine legt keine neue an, sondern lehnt die Arbeit an diesem Store ab
+  (`root-id-missing`, `root-id-damaged` im Log). Offenes wartet. Core stoppen und `root-id.json` aus dem Backup
+  zurücklegen; ohne Backup hilft [`engine-stores.md`](../engine-stores.md), „A root is known by its ID“.
+* **Schreibsperre:** Die Sperre eines Neo-Arbeitsbereichs (`.neo-write.lock`) kommt nicht mehr ins Backup, und `restore`
+  lässt sie aus älteren Archiven weg.
+* **Arbeitsbereichsschlüssel fehlt:** Archive älterer Versionen enthalten Daten, aber manchmal nicht, unter welchem Schlüssel
+  ihr Agent arbeitet. In einem Home mit anderem Pfad sind geteilte Karten, Erinnerungen und Journale dann unsichtbar.
+  `restore` fragt deshalb am Ende die Rust-Engine und nennt auf stderr den fertigen Befehl
+  `plur1bus memory workspace-key set …`. Führe ihn **vor dem ersten Start** des Core aus, sonst wird Neues getrennt davon
+  abgelegt. Gibt es mehrere Möglichkeiten, zeigt `plur1bus memory workspace-key show` sie. `restore` setzt nie selbst
+  etwas. Antwortet die Engine nicht binnen 20 Sekunden oder fehlt sie, gelingt das Einspielen trotzdem, mit einem Hinweis.
+* **`unsafe-path`:** `create` scheiterte gelegentlich damit, wenn während der Kopie ein Ordner verschwand, meist diese
+  Sperre. Das zählt jetzt wie eine verschwundene Datei. Links und ausgetauschte Ordner lehnt `create` weiter ab.
 
 ### Vergessene Erinnerungen nach einem Restore
 
@@ -330,7 +431,8 @@ Nach einer Wiederherstellung sind Dienstbereitschaft, Archivprüfung und Audit-I
 | `create`, `verify` oder `restore` meldet `tombstones-damaged` | Das Verzeichnis dessen, was vergessen wurde, ist an der genannten Stelle nicht lesbar. Ohne sie käme Vergessenes zurück, deshalb wurde nichts geändert. Die genannte Zeile in der Datei reparieren und wiederholen; bei einem Archiv eine intakte Kopie verwenden. |
 | `verify` oder `restore` meldet `unsupported-format` mit einer höheren Formatnummer | Das Archiv stammt von einer neueren Version. Zuerst `plur1bus` aktualisieren. |
 | Snapshot meldet `source-busy` | Der Store änderte sich während der Snapshot-Erstellung. Erneut versuchen, wenn weniger Schreibaktivität stattfindet. |
-| Snapshot meldet `insufficient-disk` | Für den Snapshot ist nicht genug Speicherplatz verfügbar. Speicher freigeben und erneut versuchen. |
+| Snapshot, `create` oder `restore` meldet `insufficient-disk` | Der Speicherplatz reicht nicht; `create` und `restore` nennen das Laufwerk. Platz schaffen und erneut versuchen. Bei `create` hilft auch ein anderes Ziel mit `--out` oder `--no-media`. |
+| `create` warnt, dass Medien nicht gelesen werden konnten | Sie sind beschädigt, gehören jemand anderem oder sind Links, und stehen nicht im Archiv. Rechte unter `<home>/media` prüfen. |
 | Der Core warnt beim Start vor einem Restore, der noch Tombstones einzuspielen hat | Der Marker `state/.restore-reapply-tombstones` liegt noch, weil die Engine das Einspielen nicht (vollständig) ausführen konnte. Die Warnung nennt den Grund. Siehe „Vergessene Erinnerungen nach einem Restore“. |
 | Snapshot meldet `store-outside-home` | Der konfigurierte Store liegt außerhalb des Home-Verzeichnisses; dieser Backup-Befehl verweigert ihn, statt den Pfad zu erraten. |
 

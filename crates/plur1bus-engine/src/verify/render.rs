@@ -1,7 +1,52 @@
 //! The readable form of a verification. Counts, names and states only.
 
-use super::{compare::Comparison, compare::Pair, inventory::Inventory, Verdict};
+use super::{
+    compare::Comparison,
+    compare::Pair,
+    inventory::{Deletions, Inventory, StoreEntry},
+    Verdict,
+};
 use std::fmt::Write;
+
+fn taken_over(out: &mut String, deletions: &Deletions) {
+    let state = match deletions.state {
+        "yes" => "deletion records and verdicts of the old store: taken over",
+        "no" => "deletion records and verdicts of the old store: NOT taken over; run `plur1bus import deletions`",
+        "incomplete" => "deletion records and verdicts of the old store: taken over once, and not all of it is here now; run `plur1bus import deletions`",
+        _ => "",
+    };
+    if !state.is_empty() {
+        let _ = writeln!(out, "  {state}");
+    }
+    if deletions.state != "no" && !deletions.tables.is_empty() {
+        let _ = writeln!(out, "      not for: {}", deletions.tables.join(", "));
+    }
+}
+
+/// How the recall of the plugin's cards is opened, as far as it is still to do. Not said of a source.
+fn way_to_recall(out: &mut String, tree: &Inventory) {
+    let plugin = |store: &StoreEntry| !store.facts.columns.plugin.is_empty();
+    let Some(deletions) = &tree.deletions_taken_over else {
+        return;
+    };
+    if !tree.stores.iter().any(plugin) {
+        return;
+    }
+    let mut steps = Vec::new();
+    if !matches!(deletions.state, "yes" | "none-needed") {
+        steps.push("plur1bus import deletions --apply");
+    }
+    steps.extend([
+        "plur1bus memory chat-account show      (Telegram; then set --name <name> --bot <bot id> --apply)",
+        "plur1bus config set engine.implementation rust --yes",
+        "plur1bus config set engine.recall.contextWeighting.recall imported --yes",
+    ]);
+    let _ = writeln!(
+        out,
+        "  so that people find the cards of their own direct chats again, unless it is done (with the core stopped):\n    {}",
+        steps.join("\n    ")
+    );
+}
 
 fn tree(out: &mut String, title: &str, tree: &Inventory) {
     let _ = writeln!(out, "{title}: {}", tree.root);
@@ -98,7 +143,7 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
         if !columns.plugin.is_empty() {
             let _ = writeln!(
                 out,
-                "      native recall refuses this store (native-recall-origin-unverified)"
+                "      a plugin wrote this table: the Rust engine refuses it (native-recall-origin-unverified), but for the recall of people in their own direct chats, once that is opened"
             );
         }
     }
@@ -113,11 +158,21 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
         }
         let _ = writeln!(out);
     }
+    if let Some(deletions) = &tree.deletions_taken_over {
+        taken_over(out, deletions);
+    }
+    way_to_recall(out, tree);
+    let here = tree.deletions_taken_over.as_ref();
+    let taken = here.is_some_and(|deletions| deletions.state == "yes");
     let _ = writeln!(
         out,
         "  companion data that `plur1bus import` does NOT take over:"
     );
     for item in &tree.not_carried_by_import {
+        // `plur1bus import deletions` did.
+        if taken && matches!(item.kind, "tombstones" | "sensitivity-verdicts") {
+            continue;
+        }
         if !item.inspected {
             let _ = writeln!(out, "    {}: not inspected (give --workspace)", item.kind);
             continue;

@@ -1,6 +1,6 @@
 //! Confirmed primary safeUpdate with a durable frozen plan and exact before/after replay.
 use super::*;
-use crate::{ops::conflict_application_state as state, store::RowPatch, text::json::write_json};
+use crate::{ops::conflict_application_state as state, store::RowPatch};
 /// Trusted native host adapter. The runtime must supply an actual explicit-confirmation verifier.
 /// It must check purpose, exact fingerprint/operation/caller, proof and expiry, and permit an
 /// idempotent retry of the same grant if receipt publication failed. No default allow exists.
@@ -108,8 +108,7 @@ impl ConflictLedger {
                     .position(|(file, _, _)| file == &name)
                     .map(|i| inventory.remove(i));
                 let replayed = old.is_some();
-                let proof: Value =
-                    serde_json::from_str(&write_json(proof)).map_err(|_| StoreError::Corrupt)?;
+                let proof = proof.receipt()?;
                 let (mut receipt, old_bytes) = match old {
                     Some((_, receipt, bytes)) => {
                         if receipt.plan != plan.payload()

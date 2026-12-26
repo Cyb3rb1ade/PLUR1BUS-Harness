@@ -109,7 +109,7 @@ impl NormalCandidatePlan {
                 CaptureJournal::guard_non_merge_pending(dir, cancel)?;
                 super::super::super::conflict_application_state::guard_pending(dir, cancel)?;
                 state::guard_pending(dir, cancel)?;
-                let proof = write_json(proof);
+                let proof = proof.here();
                 if self
                     .proof
                     .as_ref()

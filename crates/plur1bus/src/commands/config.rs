@@ -298,7 +298,6 @@ pub(crate) fn apply(
     yes: bool,
     dry_run: bool,
 ) -> Applied {
-    let started = Instant::now();
     let items: Vec<Value> = changes
         .iter()
         .map(|(k, v)| json!({ "key": k, "value": v }))
@@ -309,8 +308,18 @@ pub(crate) fn apply(
             if let Some(r) = expect {
                 params["ifRevision"] = json!(r);
             }
-            let preview =
-                call(&mut client, "config.set", params).unwrap_or_else(|e| fail_rpc(out, &e));
+            let preview = match call(&mut client, "config.set", params) {
+                Ok(preview) => preview,
+                // It runs no configuration because of what an old archive left in the file. Then this is a repair of
+                // the file, as by hand, and the supervisor reads it again by itself.
+                Err(e)
+                    if reason_of(&e) == Some("config-unavailable")
+                        && cfg::load_without_placeholders(&layout.config_path()).is_some() =>
+                {
+                    return apply_direct(out, layout, &changes, expect, yes, dry_run)
+                }
+                Err(e) => fail_rpc(out, &e),
+            };
             if dry_run {
                 return Applied {
                     value: preview,
@@ -326,95 +335,126 @@ pub(crate) fn apply(
                 supervised: true,
             }
         }
-        Ok(Route::Direct) => {
-            let loaded = cfg::load(&layout.config_path())
-                .unwrap_or_else(|e| out.fail("E_CONFIG_INVALID", &e.to_string(), json!({})));
-            let current = cfg::revision(&loaded.config);
-            if expect.is_some_and(|r| r != current) {
-                fail_rpc(out, &conflict(&current));
-            }
-            let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
-            let extra = match keys.as_slice() {
-                [one] => json!({ "key": one }),
-                many => json!({ "keys": many }),
-            };
-            let plan = cfg::set_many(&loaded.config, &changes)
-                .unwrap_or_else(|e| out.fail("E_CONFIG_INVALID", &e.to_string(), extra.clone()));
-            let model_errors =
-                cfg::model_assignment_errors(&loaded.config, &plan.after, &layout.catalog_models());
-            if !model_errors.is_empty() {
-                out.fail("E_CONFIG_INVALID", &model_errors.join("; "), extra.clone());
-            }
-            if let Some(policy) = crate::privacy::running_violation(layout, &plan.after) {
-                out.fail(
-                    "E_DENIED",
-                    &policy.message(),
-                    json!({"reason":policy.reason()}),
-                );
-            }
-            // B13: a changed `modules.<name>` must satisfy its manifest's configSchema, as through the supervisor.
-            let module_errors = crate::modules::config_errors(
-                &crate::modules::scan(layout),
-                &loaded.config,
-                &plan.after,
-            );
-            if !module_errors.is_empty() {
-                out.fail(
-                    "E_CONFIG_INVALID",
-                    &format!(
-                        "the configuration would be invalid: {}",
-                        module_errors.join("; ")
-                    ),
-                    extra,
-                );
-            }
-            if let Some(violation) = crate::coexistence::store_violation(
-                &plan.after,
-                &crate::coexistence::HostEnvironment::current(),
-            ) {
-                out.fail(
-                    "E_CONFIG_INVALID",
-                    &violation.message(),
-                    json!({ "reason": "foreign-host-store-path" }),
-                );
-            }
-            // Final review FR-I1, as through the supervisor.
-            if let Some(message) =
-                crate::commands::core::rust_core_refusal(layout, &loaded.config, &plan.after)
-            {
-                out.fail(
-                    "E_CONFIG_INVALID",
-                    &message,
-                    json!({ "reason": "core-binary-missing" }),
-                );
-            }
-            let restart = json!({
-                "live": plan.restart.live,
-                "core": plan.restart.core,
-                "modules": plan.restart.modules
-            });
-            let result = |applied: bool, dry: bool, revision: String| {
-                json!({
-                    "applied": applied, "dryRun": dry, "changed": plan.changed, "restart": restart,
-                    "revision": revision, "restarted": [], "durationMs": started.elapsed().as_millis() as u64,
-                })
-            };
-            let preview = result(false, true, current);
-            if dry_run {
-                return Applied {
-                    value: preview,
-                    supervised: false,
-                };
-            }
-            confirm(out, &preview, false, yes);
-            cfg::write_atomic(&layout.config_path(), &plan.after)
-                .unwrap_or_else(|e| out.fail("E_INTERNAL", &e.to_string(), json!({})));
-            Applied {
-                value: result(true, false, cfg::revision(&plan.after)),
-                supervised: false,
-            }
-        }
+        Ok(Route::Direct) => apply_direct(out, layout, &changes, expect, yes, dry_run),
         Err(e) => fail_rpc(out, &e),
+    }
+}
+
+/// Names what an earlier version's archive left in the file, is not valid and goes with this write, unless the change
+/// sets it anyway.
+fn say_dropped(dropped: &[String], changes: &[(String, Value)]) {
+    let set = |name: &String| {
+        let mut keys = changes.iter().map(|(key, _)| key);
+        keys.any(|key| name.starts_with(&format!("{key}.")) || name == key)
+    };
+    let left: Vec<_> = dropped.iter().filter(|name| !set(name)).cloned().collect();
+    for notice in crate::backup::after::settings(&left) {
+        crate::output::say_err(&format!("plur1bus: {notice}"));
+    }
+}
+
+/// Why config.json cannot be read, and how to set again what an earlier version's archive left in it.
+fn invalid_file(layout: &Layout, error: &cfg::ConfigError) -> String {
+    let dropped = cfg::load_without_placeholders(&layout.config_path()).map(|(_, dropped)| dropped);
+    let mut lines = vec![error.to_string()];
+    lines.extend(crate::backup::after::settings(&dropped.unwrap_or_default()));
+    lines.join("\n")
+}
+
+/// `config set` without a supervisor: straight into config.json.
+fn apply_direct(
+    out: &Out,
+    layout: &Layout,
+    changes: &[(String, Value)],
+    expect: Option<&str>,
+    yes: bool,
+    dry_run: bool,
+) -> Applied {
+    let started = Instant::now();
+    let path = layout.config_path();
+    let (config, dropped) = match cfg::load(&path) {
+        Ok(loaded) => (loaded.config, Vec::new()),
+        Err(e) => cfg::load_without_placeholders(&path)
+            .unwrap_or_else(|| out.fail("E_CONFIG_INVALID", &e.to_string(), json!({}))),
+    };
+    say_dropped(&dropped, changes);
+    let current = cfg::revision(&config);
+    if expect.is_some_and(|r| r != current) {
+        fail_rpc(out, &conflict(&current));
+    }
+    let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
+    let extra = match keys.as_slice() {
+        [one] => json!({ "key": one }),
+        many => json!({ "keys": many }),
+    };
+    let plan = cfg::set_many(&config, changes)
+        .unwrap_or_else(|e| out.fail("E_CONFIG_INVALID", &e.to_string(), extra.clone()));
+    let model_errors = cfg::model_assignment_errors(&config, &plan.after, &layout.catalog_models());
+    if !model_errors.is_empty() {
+        out.fail("E_CONFIG_INVALID", &model_errors.join("; "), extra.clone());
+    }
+    if let Some(policy) = crate::privacy::running_violation(layout, &plan.after) {
+        out.fail(
+            "E_DENIED",
+            &policy.message(),
+            json!({"reason":policy.reason()}),
+        );
+    }
+    // B13: a changed `modules.<name>` must satisfy its manifest's configSchema, as through the supervisor.
+    let module_errors =
+        crate::modules::config_errors(&crate::modules::scan(layout), &config, &plan.after);
+    if !module_errors.is_empty() {
+        out.fail(
+            "E_CONFIG_INVALID",
+            &format!(
+                "the configuration would be invalid: {}",
+                module_errors.join("; ")
+            ),
+            extra,
+        );
+    }
+    if let Some(violation) = crate::coexistence::store_violation(
+        &plan.after,
+        &crate::coexistence::HostEnvironment::current(),
+    ) {
+        out.fail(
+            "E_CONFIG_INVALID",
+            &violation.message(),
+            json!({ "reason": "foreign-host-store-path" }),
+        );
+    }
+    // Final review FR-I1, as through the supervisor.
+    if let Some(message) = crate::commands::core::rust_core_refusal(layout, &config, &plan.after) {
+        out.fail(
+            "E_CONFIG_INVALID",
+            &message,
+            json!({ "reason": "core-binary-missing" }),
+        );
+    }
+    let restart = json!({
+        "live": plan.restart.live,
+        "core": plan.restart.core,
+        "modules": plan.restart.modules
+    });
+    let result = |applied: bool, dry: bool, revision: String| {
+        json!({
+            "applied": applied, "dryRun": dry, "changed": plan.changed, "restart": restart,
+            "revision": revision, "restarted": [], "durationMs": started.elapsed().as_millis() as u64,
+        })
+    };
+    let preview = result(false, true, current);
+    if dry_run {
+        return Applied {
+            value: preview,
+            supervised: false,
+        };
+    }
+    confirm(out, &preview, false, yes);
+    cfg::write_atomic(&layout.config_path(), &plan.after)
+        .unwrap_or_else(|e| out.fail("E_INTERNAL", &e.to_string(), json!({})));
+    Applied {
+        value: result(true, false, cfg::revision(&plan.after)),
+        supervised: false,
     }
 }
 
@@ -434,6 +474,13 @@ fn emit_warnings(layout: &Layout, changes: Option<&[(String, Value)]>) {
         };
         for line in super::firstaid_keys::engine_change(layout, &config, &plan.after) {
             crate::output::say_err(&line);
+        }
+        let node = |config: &Value| config["engine"]["implementation"] != "rust";
+        if node(&plan.after)
+            && !node(&config)
+            && !plan.after["engine"]["recall"]["contextWeighting"].is_null()
+        {
+            crate::output::say_err("warning: the Node engine does not know engine.recall.contextWeighting and does not start with it. Take it out of config.json before the next start");
         }
         config = plan.after;
     }
@@ -489,8 +536,9 @@ pub fn run(out: &Out, layout: &Layout, cmd: ConfigCmd) {
                 Err(e) => fail_rpc(out, &e),
             };
             let v = routed.unwrap_or_else(|| {
-                let loaded = cfg::load(&layout.config_path())
-                    .unwrap_or_else(|e| out.fail("E_CONFIG_INVALID", &e.to_string(), json!({})));
+                let loaded = cfg::load(&layout.config_path()).unwrap_or_else(|e| {
+                    out.fail("E_CONFIG_INVALID", &invalid_file(layout, &e), json!({}))
+                });
                 let revision = cfg::revision(&loaded.config);
                 get_result(layout, &loaded.config, &revision, key.as_deref(), tier)
                     .unwrap_or_else(|error| {

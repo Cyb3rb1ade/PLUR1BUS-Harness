@@ -13,11 +13,10 @@
 //! [`REAPPLY_MARKER`] behind (written before the first swap, removed again by a clean roll-back); the next core start
 //! re-applies the committed tombstones to the restored rows before it serves a recall and removes the marker once that
 //! succeeded (`packages/core/src/restore-reapply.ts`).
-use super::archive::{verify, visit};
+use super::archive::{verify_and_read, visit};
 use super::create::{ensure_backups_dir, Cleanup};
 use super::manifest::{
-    is_derived_cache, is_sqlite_name, redacted_config_keys, Kind, Manifest, REGISTRY,
-    SQLITE_SIDECARS,
+    is_left_out, is_sqlite_name, redacted_config_keys, Kind, Manifest, REGISTRY, SQLITE_SIDECARS,
 };
 use super::tombstones::Merge;
 use super::{now_ms, short_id, utc_stamp, BackupError};
@@ -88,6 +87,18 @@ pub struct RestoreReport {
     /// `--keep` notes for CLI stderr only (retention skipped, or a copy that could not be removed); never in the JSON.
     #[serde(skip)]
     pub retention_warnings: Vec<String>,
+    /// What this archive does not have or what will not last (`media::notices`), for CLI stderr only, as above.
+    #[serde(skip)]
+    pub notices: Vec<String>,
+    /// The secrets the configuration in the archive uses, by name, with the setting. For CLI stderr only, as above.
+    #[serde(skip)]
+    pub secret_names: Vec<(String, String)>,
+    /// There are agents, which speak to somebody through a sign-in. For CLI stderr only, as above.
+    #[serde(skip)]
+    pub agents: bool,
+    /// There are approvals or permissions, which only the old computer's keys prove. For CLI stderr only, as above.
+    #[serde(skip)]
+    pub approvals: bool,
     /// The `--keep` of this run, for the human text only.
     #[serde(skip)]
     pub keep: Option<usize>,
@@ -229,7 +240,7 @@ fn set_mode(_: &Path, _: Option<u32>) -> io::Result<()> {
 fn extract(archive: &Path, staging: &Path, opts: &RestoreOpts) -> Result<Manifest, BackupError> {
     let mut written = 0usize;
     let manifest = visit(archive, &mut |f, r| {
-        if is_derived_cache(&f.path) {
+        if is_left_out(&f.path) {
             // visit drains and hashes even an omitted payload. A damaged legacy cache must
             // still fail verification, but its database and sidecars never become live state.
             return Ok(());
@@ -253,7 +264,7 @@ fn extract(archive: &Path, staging: &Path, opts: &RestoreOpts) -> Result<Manifes
         fs::create_dir_all(live(staging, &u.archive))?;
     }
     for d in &manifest.dirs {
-        if !is_derived_cache(d) {
+        if !is_left_out(d) {
             fs::create_dir_all(live(staging, d))?;
         }
     }
@@ -430,7 +441,7 @@ pub fn restore(
     opts: &RestoreOpts,
 ) -> Result<RestoreReport, BackupError> {
     let home = &layout.home;
-    let manifest = verify(archive)?;
+    let (manifest, config) = verify_and_read(archive)?;
     let on_record = super::tombstones::check(home, &manifest.store_target)?;
     let (units, removed) = plan(&manifest, home);
     let mut report = RestoreReport {
@@ -447,6 +458,15 @@ pub fn restore(
         redacted_config_keys: redacted_config_keys(&manifest.secrets.note)?,
         nothing_on_record: !on_record && !manifest.has_registry(),
         retention_warnings: Vec::new(),
+        notices: super::media::notices(&manifest, now_ms()),
+        agents: config.as_ref().is_some_and(|config| {
+            let agents = config["agents"].as_object();
+            agents.is_some_and(|agents| !agents.is_empty())
+        }),
+        secret_names: config.map_or_else(Vec::new, |config| {
+            super::after::secret_names(layout, &config)
+        }),
+        approvals: true,
         keep: opts.keep,
     };
     if opts.dry_run {
@@ -464,6 +484,14 @@ pub fn restore(
     // Held until the restore returns: no legacy core that outlived its front door writes the units being swapped.
     let _legacy = hold_legacy_lock(layout)?;
 
+    // Everything is unpacked beside the live state before anything is swapped, and what is replaced only changes its name.
+    let need = manifest
+        .files
+        .iter()
+        .filter(|f| !is_left_out(&f.path))
+        .fold(0_u64, |sum, f| sum.saturating_add(f.bytes));
+    super::space::require(home, need, "Make room and repeat the restore")?;
+
     let id = format!("{}-{}", utc_stamp(now_ms()), short_id());
     let staging = home.join(format!(".restore-{id}"));
     // `backups/` holds the replaced state below: private, like `create` makes it (it may not exist yet, or have been made
@@ -472,6 +500,7 @@ pub fn restore(
     create_private_dirs(&staging)?;
     let mut cleanup = Cleanup(staging.clone());
     extract(archive, &staging, opts)?;
+    let opened = super::redact::open_staged_config(&staging)?;
     // A webhook secret `create` redacted gets a fresh value here, never the placeholder the archive carries.
     super::redact::refill_staged_config(&staging)?;
     // Under the fences: nobody adds to the live registries any more.
@@ -517,6 +546,10 @@ pub fn restore(
     }
     hold_point(opts, "done");
     report.applied = true;
+    report.redacted_config_keys.extend(opened);
+    report.redacted_config_keys.sort_unstable();
+    report.redacted_config_keys.dedup();
+    report.approvals = super::after::has_approvals(home);
     report.pre_restore = pre.exists().then(|| pre.display().to_string());
     if let Some(keep) = opts.keep {
         // Only after a swap that went through, under the fences. "A re-apply is still owed" is the marker existing before
@@ -538,6 +571,7 @@ pub fn restore(
 
 #[cfg(test)]
 mod tests {
+    use super::super::archive::verify;
     use super::super::create::{self, CreateOpts, SnapFile};
     use super::*;
     use std::collections::BTreeMap;
@@ -661,6 +695,7 @@ mod tests {
                 root.path(),
                 CreateOpts {
                     include_api_accounts,
+                    ..CreateOpts::default()
                 },
                 None,
             );
@@ -699,6 +734,7 @@ mod tests {
             root.path(),
             CreateOpts {
                 include_api_accounts: true,
+                ..CreateOpts::default()
             },
             Some(&incoming),
         );
@@ -731,6 +767,7 @@ mod tests {
             root.path(),
             CreateOpts {
                 include_api_accounts: true,
+                ..CreateOpts::default()
             },
             Some(incoming.as_bytes()),
         );
@@ -926,6 +963,54 @@ mod tests {
             !exists(&store.join(LATER_NOTE)),
             "a note without its entry would refuse the agent"
         );
+    }
+
+    /// The proof counts the records beside the store (`docs/engine-stores.md`, "Taken over deletions"). An archive
+    /// brings both, also the record of a move that hides nothing, and the verdicts with them.
+    #[test]
+    fn a_restore_brings_back_what_a_move_from_a_plugin_took_over() {
+        const PROOF: &str = "control/imported-deletions.json";
+        const VERDICTS: &str = "_sensitivity/verdicts.jsonl";
+        let line = |id: &str, status: &str| {
+            let mut row: serde_json::Value = serde_json::from_str(REGISTRY_LINE).unwrap();
+            row["tombstoneId"] = id.into();
+            row["status"] = status.into();
+            row["adopted"] = 1.into();
+            format!("{row}\n")
+        };
+        let taken = format!("{}{}", line("receipt", "failed"), line("one", "committed"));
+        let d = tempfile::tempdir().unwrap();
+        let src = Layout::new(d.path().join("src"));
+        let mut snapshot = create::testkit::staged(&src, b"BACKED-UP-DB", false);
+        for (name, contents) in [(PROOF, "the proof"), (VERDICTS, "the verdicts")] {
+            let path = snapshot.dir.join("store").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            let (sha256, bytes) = super::super::archive::hash_file(&path).unwrap();
+            snapshot.files.push(SnapFile {
+                path: format!("store/{name}"),
+                bytes,
+                sha256,
+            });
+        }
+        fs::write(with_registry(&src).join("bernd.jsonl"), &taken).unwrap();
+        let out = d.path().join("backup.tar.gz");
+        create::create(&src, &out, &snapshot).unwrap();
+        // Into an empty home, and into one with a record of its own.
+        for own in [false, true] {
+            let dst = Layout::new(d.path().join(format!("dst-{own}")));
+            if own {
+                with_registry(&dst);
+            }
+            assert!(apply(&dst, &out, None).unwrap().applied);
+            let store = dst.state().join("lancedb");
+            for (name, contents) in [(PROOF, "the proof"), (VERDICTS, "the verdicts")] {
+                assert_eq!(fs::read_to_string(store.join(name)).unwrap(), contents);
+            }
+            let kept = fs::read_to_string(dst.state().join("_tombstones/bernd.jsonl")).unwrap();
+            let before = if own { REGISTRY_LINE } else { "" };
+            assert_eq!(kept, format!("{before}{taken}"));
+        }
     }
 
     #[test]

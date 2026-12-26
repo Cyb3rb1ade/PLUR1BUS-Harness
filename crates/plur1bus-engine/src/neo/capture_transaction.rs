@@ -148,7 +148,7 @@ impl CaptureJournal {
         extra: &dyn Fn() -> Result<(), EngineError>,
         action: impl FnOnce(
             &TrustedDirectory,
-            &Json,
+            &Ownership,
             &str,
             &dyn Fn() -> Result<(), EngineError>,
         ) -> Result<T, EngineError>,
@@ -175,7 +175,7 @@ impl CaptureJournal {
         extra: &dyn Fn() -> Result<(), EngineError>,
         action: impl FnOnce(
             &TrustedDirectory,
-            &Json,
+            &Ownership,
             &str,
             &dyn Fn() -> Result<(), EngineError>,
         ) -> Result<T, EngineError>,
@@ -202,7 +202,7 @@ impl CaptureJournal {
         extra: &dyn Fn() -> Result<(), EngineError>,
         action: impl FnOnce(
             &TrustedDirectory,
-            &Json,
+            &Ownership,
             &str,
             &dyn Fn() -> Result<(), EngineError>,
         ) -> Result<T, EngineError>,
@@ -229,7 +229,7 @@ impl CaptureJournal {
         extra: &dyn Fn() -> Result<(), EngineError>,
         action: impl FnOnce(
             &TrustedDirectory,
-            &Json,
+            &Ownership,
             &str,
             &dyn Fn() -> Result<(), EngineError>,
         ) -> Result<T, EngineError>,
@@ -256,7 +256,7 @@ impl CaptureJournal {
         extra: &dyn Fn() -> Result<(), EngineError>,
         action: impl FnOnce(
             &TrustedDirectory,
-            &Json,
+            &Ownership,
             &str,
             &dyn Fn() -> Result<(), EngineError>,
         ) -> Result<T, EngineError>,
@@ -282,7 +282,7 @@ impl CaptureJournal {
         extra: &dyn Fn() -> Result<(), EngineError>,
         action: impl FnOnce(
             &TrustedDirectory,
-            &Json,
+            &Ownership,
             &str,
             &dyn Fn() -> Result<(), EngineError>,
         ) -> Result<T, EngineError>,
@@ -315,7 +315,7 @@ impl CaptureJournal {
         extra: &dyn Fn() -> Result<(), EngineError>,
         action: impl FnOnce(
             &TrustedDirectory,
-            &Json,
+            &Ownership,
             &str,
             &dyn Fn() -> Result<(), EngineError>,
         ) -> Result<T, EngineError>,
@@ -336,7 +336,7 @@ impl CaptureJournal {
                 check()
             };
             super::super::revision_io::guard_pending(&directory, cancel)?;
-            self.replay(&binding, &directory, cancel, &guarded)?;
+            self.replay(&binding, &directory, cancel, &guarded, true)?;
             guarded()?;
             let name = binding
                 .file

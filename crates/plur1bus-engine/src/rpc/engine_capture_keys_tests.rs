@@ -1,6 +1,6 @@
 //! Capture, recovery and reads with `control/workspace-keys.json` (Z1): what a file that cannot
 //! be used holds back and what comes back with its repair, and what a move with a fixed key does
-//! to the state that also hangs on the real directory.
+//! to the state beside the cards.
 #![allow(clippy::panic, reason = "isolated fixture errors are fatal")]
 
 use super::*;
@@ -68,7 +68,7 @@ fn journal_rows(root: &Path) -> Vec<(String, String, Vec<Value>)> {
     found
 }
 
-fn turn_ids(root: &Path) -> Vec<String> {
+pub(super) fn turn_ids(root: &Path) -> Vec<String> {
     journal_rows(root)
         .into_iter()
         .filter(|(_, name, _)| name == "turn-journal.jsonl")
@@ -79,7 +79,7 @@ fn turn_ids(root: &Path) -> Vec<String> {
 
 /// The turns every episode is made of, episode by episode. An open episode that goes on has a row
 /// for each time it grew; the last one counts.
-fn episode_turns(root: &Path) -> Vec<String> {
+pub(super) fn episode_turns(root: &Path) -> Vec<String> {
     let rows = journal_rows(root)
         .into_iter()
         .filter(|(_, name, _)| name == "episodes.jsonl")
@@ -187,15 +187,15 @@ fn retained_work_outlasts_a_damaged_key_file_and_is_stored_once_after_its_repair
 
 /// What the operator's command counts as unfinished work of the agent; it reads the files alone.
 fn waiting(root: &Path) -> (usize, usize) {
-    let of = |(found, unreadable): (BTreeMap<String, u64>, u64)| {
+    let of = |(found, unreadable): (Vec<(String, String)>, u64)| {
         assert_eq!(unreadable, 0);
-        assert!(found.keys().all(|agent| agent == "agent"), "{found:?}");
-        usize::try_from(found.get("agent").copied().unwrap_or(0)).unwrap()
+        assert!(found.iter().all(|(agent, _)| agent == "agent"), "{found:?}");
+        found.len()
     };
     let base = root.join("db");
     (
-        of(crate::capture::retained_by_agent(&base).unwrap()),
-        of(crate::neo::capture_journal::pending_by_agent(&base.join("_neo")).unwrap()),
+        of(crate::capture::retained_work(&base).unwrap()),
+        of(crate::neo::capture_journal::pending_work(&base.join("_neo")).unwrap()),
     )
 }
 
@@ -245,6 +245,80 @@ fn a_waiting_capture_keeps_its_agent_from_getting_another_key() {
         assert_eq!(waiting(root), (0, 0), "{phase}");
         assert_eq!(clear().unwrap().value["changes"], true, "{phase}");
     }
+}
+
+/// After a restore the command may come before the first start. Plans from before the root had an
+/// ID count, and so do those that wait for their place behind another one.
+#[test]
+fn plans_that_wait_after_a_restore_keep_their_agent_from_getting_another_key() {
+    use crate::workspace_key::{run, Action, Request};
+    let scratch = killed("neo-plan");
+    let root = scratch.path();
+    fs::write(
+        root.join("config.json"),
+        json!({"schemaVersion":1, "engine":{"baseDbPathOverride":root.join("db")},
+            "agents":{"agent":{}}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::remove_dir_all(root.join("db/_capture-admissions")).unwrap();
+    let old = key_of(&root.join("workspace-agent"));
+    write_keys(root, &[("agent", &old, &[])]);
+    let refused = || {
+        let request = Request {
+            home: root.to_owned(),
+            action: Action::Clear {
+                agent: "agent".into(),
+            },
+            apply: None,
+            paths: false,
+        };
+        run(&request).unwrap_err().reason
+    };
+    let plan = neo_plan_files(root)
+        .into_iter()
+        .find(|path| path.to_str().unwrap().contains("native-capture-pending-"))
+        .unwrap();
+    let directory = plan.parent().unwrap().to_owned();
+    let mut value: Value = serde_json::from_slice(&fs::read(&plan).unwrap()).unwrap();
+    fs::remove_file(&plan).unwrap();
+    assert_eq!(waiting(root), (0, 0));
+
+    // Not taken over yet: the owner is named by the directories, and the ID of the root is not
+    // there.
+    fs::remove_file(root.join("db/_neo/root-id.json")).unwrap();
+    let mut ownership = value["ownership"].clone();
+    ownership.as_object_mut().unwrap().remove("neoRootId");
+    ownership["version"] = json!(1);
+    for (key, at) in [
+        ("workspaceDirectory", "/before/workspace"),
+        ("neoRoot", "/before/neo"),
+        ("workspaceFileIdentity", "1:2"),
+        ("neoRootFileIdentity", "1:3"),
+    ] {
+        ownership[key] = json!(at);
+    }
+    value["ownership"] = ownership;
+    let earlier = directory.join(format!("native-capture-pending-{}.json", "a".repeat(64)));
+    fs::write(&earlier, value.to_string()).unwrap();
+    assert_eq!(waiting(root), (0, 1));
+    assert_eq!(refused(), "captures-pending");
+    fs::remove_file(earlier).unwrap();
+
+    // Taken over, and behind another plan.
+    let episode = json!({"ownership":value["ownership"],
+        "plan":{"caller":value["caller"], "session":"fixture", "content":USER}});
+    let queue = directory.join(".native-waiting-plans");
+    fs::create_dir(&queue).unwrap();
+    let name = |ending: &str| format!("{}.{}{ending}", "a".repeat(64), "b".repeat(64));
+    for (ending, value) in [(".json", &value), (".episode.json", &episode)] {
+        let file = queue.join(name(ending));
+        fs::write(&file, value.to_string()).unwrap();
+        assert_eq!(waiting(root), (0, 1), "{ending}");
+        assert_eq!(refused(), "captures-pending", "{ending}");
+        fs::remove_file(file).unwrap();
+    }
+    assert_eq!(waiting(root), (0, 0));
 }
 
 /// No restart is needed: after the repair the owner's next turn finishes what waited.
@@ -450,9 +524,8 @@ fn listing(directory: &Path, prefix: &str) -> Vec<(String, Vec<u8>)> {
     found
 }
 
-/// Mood and session state also hang on the real directory and begin anew after a move. The
-/// journals go on where they were: the same turn adds nothing, and a new one adds what it adds
-/// to an agent that stayed.
+/// The journals, the session state and the mood go on where they were: the same turn adds nothing, and
+/// a new one adds what it adds to an agent that stayed.
 #[test]
 fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
     let run = |moves: bool| {
@@ -498,7 +571,13 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
         assert_eq!(first_state.len(), 1);
 
         let host = if moves {
-            move_agent(&root)
+            let host = move_agent(&root);
+            // What lies in the directory comes along.
+            let display = listing(&old, ".current-mood");
+            for (name, bytes) in mood.iter().chain(&display) {
+                fs::write(root.join("workspace-new").join(name), bytes).unwrap();
+            }
+            host
         } else {
             neo_host(&root)
         };
@@ -528,19 +607,37 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
                 assert_eq!(at, folder, "one folder for the one key");
                 (name, rows.len())
             })
-            // A session that begins anew may end its episodes elsewhere.
+            // Where an episode ends is no matter of this test.
             .filter(|(name, _)| name != "episodes.jsonl")
             .collect();
+        let state = states();
+        assert_eq!(state.len(), 1, "the session goes on");
+        assert_eq!(state[0].0, first_state[0].0);
+        assert_ne!(state[0].1, first_state[0].1);
 
         if moves {
             assert_eq!(listing(&old, ".emotional-state"), mood, "left as it was");
-            let new = listing(&root.join("workspace-new"), ".emotional-state");
-            assert_eq!(new.len(), 1);
-            assert_ne!(new[0].0, mood[0].0);
-            let states = states();
-            assert_eq!(states.len(), 2);
-            assert!(states.contains(&first_state[0]), "left as it was");
         }
+        let now = if moves {
+            "workspace-new"
+        } else {
+            "workspace-agent"
+        };
+        let felt: Vec<_> = listing(&root.join(now), ".emotional-state")
+            .into_iter()
+            .map(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).unwrap()["state"].clone())
+            .max_by(|a, b| {
+                let joy = |state: &Value| state["current"]["joy"].as_f64().unwrap();
+                joy(a).total_cmp(&joy(b))
+            })
+            .into_iter()
+            .collect();
+        let first: Value = serde_json::from_slice(&mood[0].1).unwrap();
+        assert_ne!(
+            felt,
+            [first["state"].clone()],
+            "the second recall adds to the first"
+        );
 
         // Another agent, the same person: none of it.
         let mut request = json!({"a":{"origin":"user","background":false}, "q":{"since":0}});
@@ -552,14 +649,13 @@ fn a_move_with_a_fixed_key_stores_nothing_twice_and_shows_nothing_foreign() {
             methods::dispatch(&engine, "engine.memory.list", &request, &Cancel::never()).unwrap();
         assert_eq!(list["items"], json!([]), "{list}");
         assert!(listing(&root.join("workspace-other"), ".emotional-state").is_empty());
-        (sizes, rows(&root, "agent").len(), ids.len())
+        (sizes, rows(&root, "agent").len(), ids.len(), felt)
     };
     assert_eq!(run(true), run(false));
 }
 
-/// Which turns a session has told as an episode is part of the state that begins anew. If the very
-/// same words are said again in the same session after a move, the turns are stored once as before,
-/// and no second episode is made of them: another run wrote them.
+/// If the very same words are said again in the same session after a move, the turns are stored
+/// once as before, and no second episode is made of them: another run wrote them.
 #[test]
 fn the_same_words_again_after_a_move_make_no_second_episode() {
     for moves in [false, true] {
@@ -584,8 +680,8 @@ fn the_same_words_again_after_a_move_make_no_second_episode() {
 }
 
 /// A host that names no run and sends the whole conversation each time: only the session state and
-/// the episodes themselves say what was told. When the state begins anew, after a move or because
-/// its file is lost, the episodes do.
+/// the episodes themselves say what was told. When the state begins anew because its file is
+/// lost, the episodes do.
 #[test]
 fn what_an_episode_tells_is_not_told_again_when_the_session_state_begins_anew() {
     for (moves, lost) in [(false, false), (true, false), (false, true)] {
@@ -641,10 +737,10 @@ fn what_an_episode_tells_is_not_told_again_when_the_session_state_begins_anew() 
     }
 }
 
-/// Unfinished work names the real directory. After a move it is dropped, not taken over, and
-/// the turn is stored once when it comes again.
+/// Unfinished work names the key and the ID of the store, not the directory. After a move it
+/// is finished, and the turn is not stored again when it comes again.
 #[test]
-fn unfinished_work_of_the_old_directory_is_dropped_and_never_doubled() {
+fn unfinished_work_is_finished_after_a_move_and_never_doubled() {
     for phase in ["admitted-user", "neo-plan"] {
         let scratch = killed(phase);
         let root = scratch.path().to_path_buf();
@@ -652,13 +748,61 @@ fn unfinished_work_of_the_old_directory_is_dropped_and_never_doubled() {
         assert_eq!(admissions_with_content(&root), 0, "{phase}");
         assert_eq!(neo_plans_with_content(&root), 0, "{phase}");
         assert_eq!(capture_state(&engine), None, "{phase}");
+        assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
+        assert_eq!(turn_ids(&root).len(), 2, "{phase}");
+        // The likely case: the work is finished at the start, then the same turn comes again.
         let again = || from_new_directory(&root, user_turn(&root, "owner-a", "run-crash"));
         capture(&engine, again());
         assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
+        assert_eq!(turn_ids(&root).len(), 2, "{phase}");
         assert_eq!(capture(&engine, again())["reason"], "duplicate-turn");
         assert_eq!(rows(&root, "agent").len(), 2, "{phase}");
         let ids = turn_ids(&root);
         assert_eq!(unique(&ids), ids.len(), "{phase}: {ids:?}");
+        engine.close(None).unwrap();
+    }
+}
+
+/// What was forgotten before the move is not brought back by the work that waited, nor by the
+/// same turn when it comes again.
+#[test]
+fn unfinished_work_brings_back_nothing_that_was_forgotten_before_the_move() {
+    let forget = |engine: &ProcessEngine, root: &Path| {
+        let cards = rows(root, "agent");
+        assert_eq!(cards.len(), 2);
+        for card in cards {
+            let request = json!({"id":card.id});
+            forget_neo::call(engine, root, "owner-a", "engine.memory.forget", request);
+        }
+    };
+    for phase in ["admitted-user", "neo-plan"] {
+        let scratch = killed(phase);
+        let root = scratch.path().to_path_buf();
+        // The deletion comes from where the turn was finished, as with a restored backup.
+        let twin = forget_neo::scratch();
+        let engine = open(neo_host(twin.path()), twin.path());
+        capture(&engine, user_turn(twin.path(), "owner-a", "run-crash"));
+        forget(&engine, twin.path());
+        engine.close(None).unwrap();
+        let (from, to) = (twin.path().join("_tombstones"), root.join("_tombstones"));
+        fs::create_dir_all(&to).unwrap();
+        for file in fs::read_dir(from).unwrap().flatten() {
+            fs::copy(file.path(), to.join(file.file_name())).unwrap();
+        }
+        let engine = open(move_agent(&root), &root);
+        let nothing = |when: &str| {
+            assert_eq!(admissions_with_content(&root), 0, "{phase} {when}");
+            assert_eq!(neo_plans_with_content(&root), 0, "{phase} {when}");
+            let cards = rows(&root, "agent");
+            let left = cards.iter().filter(|row| row.status != "deleted").count();
+            assert_eq!(left, 0, "{phase} {when}");
+            assert_eq!(turn_ids(&root).len(), 0, "{phase} {when}");
+        };
+        nothing("after the start");
+        let again = from_new_directory(&root, user_turn(&root, "owner-a", "run-crash"));
+        capture(&engine, again);
+        let cards = rows(&root, "agent");
+        assert!(cards.iter().all(|row| row.status == "deleted"), "{phase}");
         engine.close(None).unwrap();
     }
 }
@@ -803,11 +947,12 @@ fn key_file_cost_per_call() {
             let mut found = [("no file", Vec::new(), 0), ("one entry", Vec::new(), 0)];
             for round in 0..rounds {
                 for ((_, root, engine), (_, took, loads)) in stores.iter().zip(&mut found) {
-                    LOADS.store(0, Ordering::SeqCst);
+                    let base = root.join("db");
+                    LOADS.lock().unwrap().remove(&base);
                     let started = Instant::now();
                     call(root, engine, round);
                     took.push(started.elapsed());
-                    *loads = LOADS.load(Ordering::SeqCst);
+                    *loads = LOADS.lock().unwrap().get(&base).copied().unwrap_or(0);
                 }
             }
             for (label, mut took, loads) in found {

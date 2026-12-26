@@ -57,12 +57,42 @@ enum Command {
     /// the origin check would not show the card in every chat. Without --apply it reads only and prints
     /// numbers.
     KnowledgeToPerson {
-        /// The configured store base, beside which the deletion registries lie.
+        /// The Harness home. Its agents say which workspaces there are.
+        #[arg(long, required_unless_present = "root", conflicts_with = "root")]
+        home: Option<PathBuf>,
+        /// Only count, in the workspaces the cards of this store base name.
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Move them. The old files are kept below the store base.
+        #[arg(long, conflicts_with = "root")]
+        apply: bool,
+    },
+    /// Say whether Neo and the open captures can work on this store. Reads only and prints one line.
+    #[command(hide = true)]
+    NeoCheck {
+        /// The configured store base.
         #[arg(long)]
         root: PathBuf,
-        /// Move them. The old files are kept below the store base.
+        /// The Neo root, where it does not lie in the store base.
+        #[arg(long)]
+        neo: Option<PathBuf>,
+    },
+    /// Take over what a plugin store knows of deletions and private cards (called by the CLI, which
+    /// holds the locks of the home); prints one JSON envelope line.
+    #[command(hide = true)]
+    ImportDeletions {
+        /// The store of the Harness.
+        #[arg(long)]
+        root: PathBuf,
+        /// The store the import read from.
+        #[arg(long)]
+        from: PathBuf,
+        /// Write; otherwise only say what would be written.
         #[arg(long)]
         apply: bool,
+        /// Go on although lines of the source cannot be read.
+        #[arg(long)]
+        skip_unreadable: bool,
     },
     /// Read-only check of a memory store tree; prints one JSON envelope line.
     VerifyStore {
@@ -94,6 +124,19 @@ enum Command {
         #[arg(long, global = true)]
         paths: bool,
     },
+    /// Show, set or clear which bot an account name of a plugin stands for (called by the CLI, which
+    /// holds the locks of the home); prints one JSON envelope line.
+    #[command(hide = true)]
+    ChatAccount {
+        #[command(subcommand)]
+        action: AccountAction,
+        /// The Harness home (required).
+        #[arg(long, global = true)]
+        home: Option<PathBuf>,
+        /// Write; otherwise only say what would change.
+        #[arg(long, global = true)]
+        apply: bool,
+    },
     /// Serve the authenticated engine RPC endpoint for one Harness home.
     #[command(hide = true)]
     Serve {
@@ -114,6 +157,24 @@ fn now_ms() -> Result<i64, (u8, String)> {
         .ok()
         .and_then(|since| i64::try_from(since.as_millis()).ok())
         .ok_or_else(|| (2, "the clock is not set".to_owned()))
+}
+
+#[derive(Subcommand)]
+enum AccountAction {
+    /// Say which names the store has and what they stand for.
+    Show,
+    /// Let a name stand for a bot.
+    Set {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        bot: String,
+    },
+    /// Take one name back, or all.
+    Clear {
+        #[arg(long)]
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -160,9 +221,10 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             instance,
             test_internals,
         } => (home, lifeline, instance, test_internals),
-        Command::VerifyStore { .. } | Command::WorkspaceKey { .. } => {
-            return Err((2, "handled before".into()))
-        }
+        Command::VerifyStore { .. }
+        | Command::WorkspaceKey { .. }
+        | Command::ImportDeletions { .. }
+        | Command::ChatAccount { .. } => return Err((2, "handled before".into())),
         Command::RemindersWithoutPerson { root } => {
             let count = plur1bus_engine::jobs::stranded_reminders(&root)
                 .map_err(|error| (2, error.to_string()))?;
@@ -190,9 +252,25 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             .map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }
-        Command::KnowledgeToPerson { root, apply } => {
-            let numbers = plur1bus_engine::ops::knowledge_to_person(&root, now_ms()?, apply)
+        Command::NeoCheck { root, neo } => {
+            let root = root
+                .canonicalize()
                 .map_err(|error| (2, error.to_string()))?;
+            let neo = neo.unwrap_or_else(|| root.join("_neo"));
+            let state = plur1bus_engine::neo::check::check(&root, &neo, now_ms()?)
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(io::stdout().lock(), "{state}").map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
+        Command::KnowledgeToPerson { home, root, apply } => {
+            use plur1bus_engine::ops::{knowledge_to_person, knowledge_to_person_forecast};
+            let numbers = match (home, root) {
+                (Some(home), _) => knowledge_to_person(&home, now_ms()?, apply),
+                (None, Some(root)) => knowledge_to_person_forecast(&root, now_ms()?)
+                    .map_err(|error| error.to_string()),
+                (None, None) => Err("--home or --root is required".to_owned()),
+            }
+            .map_err(|error| (2, error))?;
             writeln!(io::stdout().lock(), "{numbers}").map_err(|error| (2, error.to_string()))?;
             return Ok(());
         }
@@ -323,6 +401,50 @@ fn verify_store(request: &plur1bus_engine::verify::Request) -> ExitCode {
     ExitCode::from(exit)
 }
 
+/// The same envelope for the deletions.
+fn import_deletions(request: &plur1bus_engine::ops::import_deletions::Request) -> ExitCode {
+    use plur1bus_engine::ops::import_deletions::{run, SCHEMA};
+    std::panic::set_hook(Box::new(|_| {}));
+    let (envelope, exit) = match run(request) {
+        Ok(outcome) => (
+            serde_json::json!({"ok":true, "schema":SCHEMA, "value":outcome.value,
+                "human":outcome.human, "exit":0}),
+            0,
+        ),
+        Err(failure) => (
+            serde_json::json!({"ok":false, "error":failure.error, "reason":failure.reason,
+                "message":failure.message, "exit":1}),
+            1,
+        ),
+    };
+    if writeln!(io::stdout().lock(), "{envelope}").is_err() {
+        return ExitCode::from(1);
+    }
+    ExitCode::from(exit)
+}
+
+/// The same envelope for the account names.
+fn chat_account(request: &plur1bus_engine::ops::chat_accounts::Request) -> ExitCode {
+    use plur1bus_engine::ops::chat_accounts::{run, SCHEMA};
+    std::panic::set_hook(Box::new(|_| {}));
+    let (envelope, exit) = match run(request) {
+        Ok(outcome) => (
+            serde_json::json!({"ok":true, "schema":SCHEMA, "value":outcome.value,
+                "human":outcome.human, "exit":0}),
+            0,
+        ),
+        Err(failure) => (
+            serde_json::json!({"ok":false, "error":failure.error, "reason":failure.reason,
+                "message":failure.message, "exit":1}),
+            1,
+        ),
+    };
+    if writeln!(io::stdout().lock(), "{envelope}").is_err() {
+        return ExitCode::from(1);
+    }
+    ExitCode::from(exit)
+}
+
 /// The same envelope for the workspace keys.
 fn workspace_key(request: &plur1bus_engine::workspace_key::Request) -> ExitCode {
     std::panic::set_hook(Box::new(|_| {}));
@@ -358,6 +480,53 @@ fn main() -> ExitCode {
                 against,
                 workspaces,
             })
+        }
+        Command::ImportDeletions {
+            root,
+            from,
+            apply,
+            skip_unreadable,
+        } => {
+            let now_ms = match now_ms() {
+                Ok(now) => now,
+                Err((code, text)) => {
+                    let _ = writeln!(io::stderr().lock(), "plur1bus-engine: {text}");
+                    return ExitCode::from(code);
+                }
+            };
+            return import_deletions(&plur1bus_engine::ops::import_deletions::Request {
+                root,
+                from,
+                apply,
+                skip_unreadable,
+                now_ms,
+            });
+        }
+        Command::ChatAccount {
+            action,
+            home,
+            apply,
+        } => {
+            use plur1bus_engine::ops::chat_accounts::{Action, Request};
+            let action = match action {
+                AccountAction::Show => Action::Show,
+                AccountAction::Set { name, bot } => Action::Set { name, bot },
+                AccountAction::Clear { name } => Action::Clear { name },
+            };
+            let now = now_ms();
+            let (Some(home), Ok(now_ms)) = (home, now) else {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "plur1bus-engine: --home is missing, or the clock is not set"
+                );
+                return ExitCode::from(2);
+            };
+            return chat_account(&Request {
+                home,
+                action,
+                apply,
+                now_ms,
+            });
         }
         Command::WorkspaceKey {
             action,

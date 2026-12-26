@@ -11,10 +11,13 @@ use std::{
 use serde::Deserialize;
 
 use crate::{
-    capture::emotion_store::mood_file,
+    capture::{emotion_store::mood_is_kept, retained_work},
     context::{workspace_keys::edit::key_of_field, workspace_pool_key},
     contract::StoreError,
-    neo::merged::Layout,
+    neo::{
+        capture_journal::{pending_work, session_owners},
+        merged::Layout,
+    },
     ops::workspace_policy::PolicyStore,
     recall::knowledge,
     store::{FiledRow, OpenMode, Store},
@@ -37,6 +40,10 @@ pub(super) struct Counts {
     pub files: Files,
     /// Conversations that wait for their episode.
     pub waiting: u64,
+    /// Unfinished captures, plans and decisions that are bound to this key.
+    pub open: u64,
+    /// States of sessions.
+    pub sessions: u64,
     /// Automatic capture is switched off.
     pub capture_off: bool,
 }
@@ -130,6 +137,7 @@ impl Survey {
             }
         }
         survey.journals(&neo.join("workspaces"));
+        survey.bound(base, neo);
         survey.policy(base);
         survey
     }
@@ -172,11 +180,7 @@ impl Survey {
                     .is_some_and(|kind| kind == "json")
             });
             let waiting = waiting.count() as u64;
-            let mood = directory.is_some_and(|directory| {
-                let file = mood_file(agent, owner, key, directory);
-                file.len() > ".emotional-state-.json".len()
-                    && Path::new(directory).join(file).is_file()
-            });
+            let mood = directory.is_some_and(|it| mood_is_kept(agent, owner, key, Path::new(it)));
             let [knowledge, voice, skills] = found;
             let files = Files {
                 knowledge,
@@ -300,6 +304,28 @@ impl Survey {
                         }
                         _ => {}
                     }
+                }
+            }
+        }
+    }
+
+    /// What is bound to a key without a journal line or a card that says so.
+    fn bound(&mut self, base: &Path, neo: &Path) {
+        type Count = fn(&mut Counts) -> &mut u64;
+        let parts: [(_, Count); 3] = [
+            (retained_work(base), |counts| &mut counts.open),
+            (pending_work(neo), |counts| &mut counts.open),
+            (session_owners(neo), |counts| &mut counts.sessions),
+        ];
+        for (found, count) in parts {
+            let Ok((found, unreadable)) = found else {
+                self.unreadable += 1;
+                continue;
+            };
+            self.unreadable += unreadable;
+            for (agent, key) in found {
+                if let Some(key) = key_of_field(&key) {
+                    *count(self.at(&agent, key)) += 1;
                 }
             }
         }

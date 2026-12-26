@@ -188,6 +188,9 @@ mod abort;
 #[path = "engine_capture_isolation_tests.rs"]
 mod isolation;
 
+#[path = "engine_late_episode_tests.rs"]
+mod late_episode;
+
 #[path = "engine_capture_compaction_tests.rs"]
 mod compaction;
 
@@ -209,7 +212,9 @@ fn admission_files(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
     {
-        if entry.file_name().to_string_lossy().starts_with('.') {
+        let name = entry.file_name();
+        // The ID of the root is no record.
+        if name.to_string_lossy().starts_with('.') || name == "root-id.json" {
             continue;
         }
         if entry.path().is_dir() {
@@ -1220,10 +1225,12 @@ fn retained_entry_case(drift: &str) {
         assert_eq!(again["stored"], 2, "{drift}: {again}");
         let foreign = capture(&engine, foreign_owner_turn(&root, "run-foreign-restart"));
         assert_eq!(foreign["stored"], 2, "{drift}: {foreign}");
-        // Revocation, config drift and a changed workspace close the entry terminally.
+        // Revocation and config drift close the entry terminally. A directory of the same key
+        // in the place of the old one is a restored one to a new process: the turn is finished.
         assert_eq!(pending_admissions(&root), 0, "{drift}");
         // The row written before the crash stays, as at the pin; nothing is rewritten.
-        assert_eq!(rows(&root, "agent").len(), 1, "{drift}");
+        let stored = if drift == "workspace" { 2 } else { 1 };
+        assert_eq!(rows(&root, "agent").len(), stored, "{drift}");
     }
 }
 

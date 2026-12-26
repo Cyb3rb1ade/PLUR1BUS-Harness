@@ -15,6 +15,14 @@ use std::{
 };
 
 const TABLE_TRIES: usize = 3;
+/// What names the workspace key of everything else in the store, in the order it is copied after
+/// all of that. The key of an agent is written before anything that carries it, so whatever was
+/// copied finds its key here; the file is written before its notes, so a copied note finds its
+/// entry. The other files in `control/` keep their place before the data: a copy may switch capture
+/// back on, name a new generation of the tables or vouch for imported deletion records only
+/// together with data that is not older. `chat-accounts.json` could stand anywhere: it says nothing
+/// about the age of the data, and without an entry the cards of a chat stay back.
+const LAST: [&str; 2] = ["store/_workspace-keys", "store/control/workspace-keys.json"];
 const TABLE_ORDER: [&str; 4] = ["data", "_indices", "_deletions", "_transactions"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -174,6 +182,13 @@ fn derived_cache(relative: &str) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("llm-result-cache-v1"))
 }
 
+/// The write lock of a Neo workspace: a directory that exists for the length of a write, under
+/// a second name while it goes. In a copy nobody holds it, and nobody would release it.
+fn write_lock(relative: &str) -> bool {
+    let name = relative.rsplit('/').next().unwrap_or_default();
+    relative.starts_with("store/") && name.starts_with(".neo-write.lock")
+}
+
 /// A file in the recall counters' directory of the copied store.
 fn counter_file(relative: &str) -> bool {
     let mut parts = relative.split('/').skip(1);
@@ -181,6 +196,17 @@ fn counter_file(relative: &str) -> bool {
         .next()
         .is_some_and(|part| part.eq_ignore_ascii_case("_recall-stats"))
         && parts.next().is_some()
+}
+
+/// Whether there is nothing at all under this name any more, in a directory that is still the
+/// one that is copied. A link or another directory in its place is something.
+fn went(source: &TrustedDirectory, name: &str) -> Result<bool, SnapshotError> {
+    source.assert_unchanged()?;
+    match fs::symlink_metadata(source.path().join(name)) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(io(error)),
+    }
 }
 
 #[cfg(test)]
@@ -329,6 +355,28 @@ impl<'a> Copier<'a> {
         self.separated(source)?;
         self.copy_directory_inner(source, relative, false)
     }
+    /// Copy what [`Self::copy_directory`] left out of the store, once everything else is copied.
+    pub(crate) fn copy_last(&mut self, store: &TrustedDirectory) -> Result<(), SnapshotError> {
+        for relative in LAST {
+            check(self.cancel)?;
+            let path = relative.strip_prefix("store/").unwrap_or(relative);
+            let copied = match path.rsplit_once('/') {
+                None => store
+                    .open_child(path)
+                    .map_err(SnapshotError::from)
+                    .and_then(|notes| self.copy_directory(&notes, relative)),
+                Some((parent, name)) => store
+                    .open_child(parent)
+                    .map_err(SnapshotError::from)
+                    .and_then(|parent| self.copy_file(&parent, name, relative)),
+            };
+            match copied {
+                Err(SnapshotError::NotFound) => {}
+                copied => copied?,
+            }
+        }
+        Ok(())
+    }
     fn copy_directory_inner(
         &mut self,
         source: &TrustedDirectory,
@@ -345,11 +393,16 @@ impl<'a> Copier<'a> {
         let dest = self.destination(relative)?;
         for name in names(source)? {
             check(self.cancel)?;
-            let result = self.copy_entry(source, &name, &format!("{relative}/{name}"), in_table);
-            if result == Err(SnapshotError::NotFound) && !in_table {
-                continue;
+            let entry = format!("{relative}/{name}");
+            match self.copy_entry(source, &name, &entry, in_table) {
+                Err(SnapshotError::NotFound) if !in_table => {}
+                // A directory that went while it was copied is refused as if another one stood
+                // in its place. It is gone like a file that went, with what was copied of it.
+                Err(SnapshotError::UnsafePath) if !in_table && went(source, &name)? => {
+                    self.forget(&entry)?;
+                }
+                result => result?,
             }
-            result?;
         }
         source.assert_unchanged()?;
         dest.assert_unchanged()?;
@@ -362,7 +415,7 @@ impl<'a> Copier<'a> {
         relative: &str,
         in_table: bool,
     ) -> Result<(), SnapshotError> {
-        if derived_cache(relative) {
+        if derived_cache(relative) || write_lock(relative) || LAST.contains(&relative) {
             return Ok(());
         }
         let kind = match fs::symlink_metadata(source.path().join(name)) {

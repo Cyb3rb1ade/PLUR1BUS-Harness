@@ -4,6 +4,10 @@ use crate::capture::retained::Bounds;
 use crate::contract::{
     AgentId, EgressGate, EngineConfig, HostError, JournalBacklog, PlatformCapabilities, SecretPort,
 };
+use crate::neo::{
+    capture_journal::REVISION, derived_fields::set, merged_order::field, session_store::Checkpoint,
+};
+use crate::text::json::TolerantJsonValue as Json;
 
 /// A host whose workspace answer for one agent was taken before any lease (RE-D163). The
 /// replay of that agent's binding asks it nothing that could fail to return: under the
@@ -92,6 +96,8 @@ impl EpisodeStore {
     /// This does not replay the independent Lance capture WAL or invent episodes.
     pub fn recover_pending(&self, cancel: &Cancel) -> Result<RecoveryReport, EngineError> {
         let bounds = Bounds::new(cancel.clone());
+        // A refusal is reported, and the plans wait.
+        let _ = self.journal.adopt_files();
         let inventory = self.journal.recovery_plans(cancel)?;
         let mut report = RecoveryReport {
             bindings: inventory.plans.len(),
@@ -157,6 +163,10 @@ impl EpisodeStore {
             narrative: self.narrative.clone(),
         })
     }
+    /// See [`CaptureJournal::settle_root`].
+    pub(in crate::neo) fn settle_root(&self) -> Result<(), EngineError> {
+        self.journal.settle_root()
+    }
     /// The bindings with prepared plans (`<workspace directory>/<binding digest>`) and the
     /// number of plan files that cannot be read or attributed. Directory entries and plan
     /// files only: no host is asked, nothing is leased (RE-D162).
@@ -167,7 +177,9 @@ impl EpisodeStore {
         cancel: &Cancel,
     ) -> Result<(Vec<String>, usize, usize), EngineError> {
         let inventory = self.journal.recovery_plans(cancel)?;
-        let keys = inventory.plans.iter().map(binding_key).collect();
+        let mut keys: Vec<_> = inventory.plans.iter().map(binding_key).collect();
+        let revisions = self.journal.unfinished_revisions(cancel)?;
+        keys.extend(revisions.iter().map(|name| format!("{name}/{REVISION}")));
         Ok((keys, inventory.unreadable, inventory.settled))
     }
     /// The bindings whose prepared plans are past the age bound, read from the directories
@@ -201,6 +213,9 @@ impl EpisodeStore {
         let Some((canonical, digest)) = key.split_once('/') else {
             return true;
         };
+        if digest == REVISION {
+            return self.finish_revision(canonical, budget, bounds).is_ok();
+        }
         match self.journal.binding_plans(canonical, digest, budget) {
             Ok(Some(plans)) => {
                 self.recover_plans(&plans, budget, bounds, &mut RecoveryReport::default())
@@ -208,6 +223,29 @@ impl EpisodeStore {
             Ok(None) => true,
             Err(_) => false,
         }
+    }
+    /// See [`CaptureJournal::finish_revision`]; the host is asked as for a binding's plans.
+    fn finish_revision(
+        &self,
+        canonical: &str,
+        budget: &Cancel,
+        bounds: &Bounds,
+    ) -> Result<bool, EngineError> {
+        // Without a caller who can be read no host is asked.
+        let Ok(Some(caller)) = self.journal.revision_caller(canonical, budget) else {
+            return self.journal.finish_revision(canonical, budget);
+        };
+        self.resolved(&caller.principal.agent_id, budget, bounds)?
+            .journal
+            .finish_revision(canonical, budget)
+    }
+    /// See [`CaptureJournal::finish_revision_of`].
+    pub(in crate::neo) fn finish_revision_of(
+        &self,
+        workspace: &str,
+        cancel: &Cancel,
+    ) -> Result<bool, EngineError> {
+        self.journal.finish_revision_of(workspace, cancel)
     }
     /// Whether a binding still has a prepared plan.
     pub(in crate::neo) fn has_plans(&self, key: &str, cancel: &Cancel) -> bool {
@@ -325,14 +363,21 @@ impl EpisodeStore {
             Ok(made) => made,
             Err(_) => return Ok(PlanOutcome::Deferred),
         };
+        #[cfg(test)]
+        crate::capture::retained::counted::point(self.host.state_dir(), &bounds.shutdown);
         if made >= MAX_RECOVERY_ATTEMPTS {
             return Ok(PlanOutcome::Closed("recovery-exhausted"));
         }
         let outcome = (|| -> Result<PlanOutcome, EngineError> {
-            let Some((caller, _)) = &plans.caller else {
+            let Some((caller, ownership)) = &plans.caller else {
                 return Ok(PlanOutcome::Closed("workspace-identity-changed"));
             };
             let view = self.resolved(&caller.principal.agent_id, cancel, bounds)?;
+            if crate::neo::ownership::undecided(view.host.as_ref(), &caller.principal, ownership)? {
+                // The plans wait until the key is settled, and that is no attempt.
+                let _ = self.journal.note_plan_attempt(plans, -1);
+                return Ok(PlanOutcome::Deferred);
+            }
             match view.journal.assess_plans(plans, cancel)? {
                 PlanAssessment::Ready => {}
                 PlanAssessment::Revoked => {
@@ -379,20 +424,120 @@ impl EpisodeStore {
             }
             Ok(other) => Ok(other),
             // Like maintenance: the plans wait for the operator, and that is no attempt.
-            Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
+            Err(error)
+                if crate::context::workspace_keys::refusal(&error).is_some()
+                    || crate::store::root_id::refusal(&error).is_some() =>
+            {
                 let _ = self.journal.note_plan_attempt(plans, -1);
                 Ok(PlanOutcome::Deferred)
             }
             Err(error) => match classify(&error) {
-                FailureClass::Transient => Err(error),
+                FailureClass::Transient => {
+                    // The engine closes before it was clear whether the plans wait for their key.
+                    if bounds.shutdown.is_cancelled()
+                        && plans.caller.as_ref().is_some_and(|(caller, ownership)| {
+                            let host = self.host.as_ref();
+                            crate::neo::ownership::unrecorded(host, &caller.principal, ownership)
+                        })
+                    {
+                        let _ = self.journal.note_plan_attempt(plans, -1);
+                    }
+                    Err(error)
+                }
                 FailureClass::Terminal(reason) => Ok(PlanOutcome::Closed(reason)),
             },
         }
     }
+    /// Publish the prepared episode plan, and after it every earlier one that waits.
     pub(super) fn resume_episode(
         &self,
         dir: &crate::store::directory::TrustedDirectory,
-        proof: &crate::text::json::TolerantJsonValue,
+        proof: &crate::neo::ownership::Ownership,
+        name: &str,
+        check: &dyn Fn() -> Result<(), EngineError>,
+        cancel: &Cancel,
+    ) -> Result<usize, EngineError> {
+        let mut done = self.resume_one(dir, proof, name, check, cancel)?;
+        while self.next_episode(dir, proof, name, check, cancel)? {
+            done += self.resume_one(dir, proof, name, check, cancel)?;
+        }
+        Ok(done)
+    }
+    /// Put the next waiting episode plan in the place of the settled one
+    /// ([`crate::neo::root_adoption`]). It was made for another checkpoint than the one there is
+    /// now; what it adds to it, it adds to this one. One whose messages an episode tells by now
+    /// has nothing to add.
+    fn next_episode(
+        &self,
+        dir: &crate::store::directory::TrustedDirectory,
+        proof: &crate::neo::ownership::Ownership,
+        name: &str,
+        check: &dyn Fn() -> Result<(), EngineError>,
+        cancel: &Cancel,
+    ) -> Result<bool, EngineError> {
+        use crate::neo::{journal_io, root_adoption};
+        let own = name
+            .strip_prefix(root_adoption::EPISODE)
+            .and_then(|name| name.strip_suffix(".json"))
+            .ok_or(StoreError::Corrupt)?;
+        let ending = root_adoption::WAITING_EPISODE;
+        let Some((waiting, file)) = root_adoption::next_waiting(dir, own, ending)? else {
+            return Ok(false);
+        };
+        let settled = || -> Result<bool, EngineError> {
+            check()?;
+            waiting.remove_file(&file)?;
+            Ok(true)
+        };
+        let Some(mut plan) = episode_io::read(&waiting, &file, proof, cancel)? else {
+            return settled();
+        };
+        let caller =
+            crate::neo::caller::decode(field(&plan, "caller").ok_or(StoreError::Corrupt)?)?;
+        let context = self.journal.authorize_caller(&caller, proof, cancel)?;
+        let mut told = Vec::new();
+        for episode in episode_plan::array(&plan, "episodes")? {
+            told.extend(episode_plan::strings(episode_plan::array(
+                episode,
+                "memoryIds",
+            )?)?);
+        }
+        let existing = journal_io::rows(dir, "episodes.jsonl", cancel)?;
+        if episode_plan::in_episodes(&existing, &told, &context).len() == told.len() {
+            return settled();
+        }
+        let session = str_field(&plan, "session")?.clone();
+        let fits = self.sessions.transaction(
+            &caller.principal,
+            &caller.agent,
+            &session,
+            cancel,
+            check,
+            |checkpoint| {
+                let state = checkpoint.state().clone();
+                let next = field(&plan, "next").ok_or(StoreError::Corrupt)?;
+                let next = root_adoption::furthest(&[&state, next])?;
+                checkpoint.validate(&next)?;
+                let adds = next != state;
+                set(&mut plan, "previous", state)?;
+                set(&mut plan, "next", next)?;
+                Ok(adds)
+            },
+        )?;
+        match episode_io::preflight(dir, &plan, &context, cancel) {
+            Ok(_) if fits => episode_io::write(dir, name, proof, plan)?,
+            // Another episode went on from the same one: this plan cannot any more.
+            Ok(_) | Err(EngineError::Store(StoreError::Corrupt | StoreError::InvalidInput)) => {
+                crate::rpc::diagnostics::degraded("neo-root", "earlier-plan-superseded");
+            }
+            Err(error) => return Err(error),
+        }
+        settled()
+    }
+    fn resume_one(
+        &self,
+        dir: &crate::store::directory::TrustedDirectory,
+        proof: &crate::neo::ownership::Ownership,
         name: &str,
         check: &dyn Fn() -> Result<(), EngineError>,
         cancel: &Cancel,
@@ -401,9 +546,8 @@ impl EpisodeStore {
             return Ok(0);
         };
         let session = str_field(&plan, "session")?;
-        let caller = crate::neo::caller::decode(
-            crate::neo::merged_order::field(&plan, "caller").ok_or(StoreError::Corrupt)?,
-        )?;
+        let caller =
+            crate::neo::caller::decode(field(&plan, "caller").ok_or(StoreError::Corrupt)?)?;
         let context = self.journal.authorize_caller(&caller, proof, cancel)?;
         let original_check = || -> Result<(), EngineError> {
             check()?;
@@ -412,6 +556,8 @@ impl EpisodeStore {
             }
             Ok(())
         };
+        let forgotten = self.journal.forgotten_of_plan(&context)?;
+        let void = episode_plan::tells_forgotten(&plan, dir, &forgotten, cancel)?;
         let publication = Publication {
             dir,
             proof,
@@ -425,7 +571,81 @@ impl EpisodeStore {
             session,
             cancel,
             &original_check,
-            |checkpoint| episode_io::replay(&publication, &plan, checkpoint, cancel),
+            |checkpoint| {
+                if !void {
+                    return episode_io::replay(&publication, &plan, checkpoint, cancel);
+                }
+                let anew = self.told_anew(&publication, &plan, &caller, checkpoint, cancel)?;
+                original_check()?;
+                let Some(anew) = anew else {
+                    let settled = crate::text::json::TolerantJsonValue::Null;
+                    episode_io::write(dir, name, proof, settled)?;
+                    return Ok(0);
+                };
+                episode_io::write(dir, name, proof, anew.clone())?;
+                episode_io::replay(&publication, &anew, checkpoint, cancel)
+            },
         )
+    }
+    /// The plan again for what is left of its messages, without the forgotten ones and without a
+    /// provider. `None` when an episode tells all of them by now, or when the plan does not fit
+    /// the files any more: then it is given up, and the checkpoint stays before its turns.
+    fn told_anew(
+        &self,
+        publication: &Publication<'_>,
+        plan: &Json,
+        caller: &crate::neo::caller::Caller,
+        checkpoint: &Checkpoint<'_>,
+        cancel: &Cancel,
+    ) -> Result<Option<Json>, EngineError> {
+        let Publication {
+            dir,
+            proof,
+            ctx,
+            check,
+            ..
+        } = *publication;
+        let state = checkpoint.state();
+        if Some(state) == field(plan, "next") {
+            return Ok(None);
+        }
+        let told = || -> Result<Option<Json>, EngineError> {
+            if Some(state) != field(plan, "previous") {
+                return Err(StoreError::Corrupt.into());
+            }
+            let now = self.now()?;
+            let mood =
+                self.mood
+                    .read(&caller.principal, &caller.agent, cancel, |state, time| {
+                        state.describe(time)
+                    })?;
+            let input = Build {
+                messages: Messages::Plan(plan),
+                ctx,
+                dir,
+                session: str_field(plan, "session")?,
+                now: &now,
+                mood: &mood,
+                names: &|| names(proof, ctx, check, cancel),
+                narrative: None,
+                check,
+                forgotten: &|| self.journal.forgotten_of_plan(ctx),
+            };
+            let Some(mut anew) = episode_plan::build(&input, state, cancel)? else {
+                return Ok(None);
+            };
+            let caller = field(plan, "caller").ok_or(StoreError::Corrupt)?;
+            set(&mut anew, "caller", caller.clone())?;
+            checkpoint.validate(field(&anew, "next").ok_or(StoreError::Corrupt)?)?;
+            episode_io::preflight(dir, &anew, ctx, cancel)?;
+            Ok(Some(anew))
+        };
+        match told() {
+            Err(EngineError::Store(StoreError::Corrupt | StoreError::InvalidInput)) => {
+                crate::rpc::diagnostics::degraded("neo", "episode-plan-given-up");
+                Ok(None)
+            }
+            told => told,
+        }
     }
 }

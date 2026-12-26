@@ -51,7 +51,7 @@ pub(super) fn run(
         return result(&control, Value::Null, false);
     }
 
-    let admitted = match engine.operations.enter(&query.principal, &query.agent) {
+    let admitted = match engine.operations.look(&query.principal, &query.agent) {
         Ok(admitted) => admitted,
         // An operator has to act; an empty answer would hide that (Z1).
         Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {

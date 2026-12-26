@@ -139,7 +139,21 @@ impl ProcessEngine {
         options: RunOptions,
         cancel: &Cancel,
     ) -> Result<JobRun, EngineError> {
+        self.before_job(&authority, &options, cancel);
         self.jobs.run_authorized(authority, options, cancel)
+    }
+
+    /// A job stores something under the key of its agent, not every one through an operation.
+    fn before_job(
+        &self,
+        authority: &crate::jobs::authority::JobAuthority,
+        options: &RunOptions,
+        cancel: &Cancel,
+    ) {
+        if let Some(keys) = self.keys.as_ref().filter(|_| options.dry_run != Some(true)) {
+            keys.gate()
+                .before_write(&authority.request().agent_id, cancel);
+        }
     }
 
     /// Whether this promotion goes to the file of a person, whom only the host can prove (RS2-7g).
@@ -177,6 +191,7 @@ impl ProcessEngine {
         cancel: &Cancel,
         batch: crate::jobs::registry::partition::Batch<'_>,
     ) -> Result<JobRun, EngineError> {
+        self.before_job(&authority, &options, cancel);
         self.jobs.run_partitioned(authority, options, cancel, batch)
     }
 
@@ -580,6 +595,9 @@ impl ProcessEngine {
             }
         });
         let slot = memory.as_ref().map(|memory| memory.native.clone());
+        if let Some(keys) = &keys {
+            operations.set_key_gate(keys.gate());
+        }
         // R-Ü9-5d: every gated memory read path judges its own request context.
         operations.set_read_gate(Arc::new(engine_origin::OriginGate::new(
             live_stores.clone(),
@@ -819,6 +837,9 @@ impl Engine for ProcessEngine {
             .unwrap_or(Duration::from_secs(30))
             .saturating_sub(started.elapsed());
         let memory_drained = self.operations.close_within(left);
+        if let Some(memory) = &self.memory {
+            memory.native.close();
+        }
         let stores_closed = self.live_stores.close();
         self.subscribers
             .lock()
@@ -1781,6 +1802,12 @@ mod warm_tests;
 #[path = "engine_recall_tests.rs"]
 mod recall_tests;
 
+#[cfg(test)]
+#[path = "engine_import_deletions_tests.rs"]
+mod import_deletions_tests;
+#[cfg(test)]
+#[path = "engine_imported_tests.rs"]
+mod imported_tests;
 #[cfg(test)]
 #[path = "engine_moved_workspace_tests.rs"]
 mod moved_workspace_tests;

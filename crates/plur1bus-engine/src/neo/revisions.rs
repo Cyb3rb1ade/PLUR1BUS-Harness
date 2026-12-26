@@ -3,7 +3,7 @@
 //! confirmation, or ProcessEngine/Core activation is inferred by constructing this native adapter.
 use super::{
     capture_journal::CaptureJournal,
-    derived_fields::{bool_field, field, set, str_field, text},
+    derived_fields::{bool_field, field, set, text},
     revision_io as io, revision_plan as plan,
 };
 use crate::{
@@ -91,6 +91,12 @@ pub struct RevisionResult {
     /// `behavior` or `candidates`.
     pub store: String,
 }
+#[cfg(test)]
+thread_local! {
+    /// The stage after which a revision on this thread stops, as if the process were gone.
+    pub(crate) static CUT_OFF: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
 /// C4 operation adapter; each call retains and revalidates the actual original caller.
 pub struct RevisionStore {
     journal: Arc<CaptureJournal>,
@@ -143,6 +149,10 @@ impl RevisionStore {
         self
     }
     fn observe(&self, _stage: &str) -> Result<(), EngineError> {
+        #[cfg(test)]
+        if CUT_OFF.get() == Some(_stage) {
+            return Err(StoreError::Unavailable.into());
+        }
         #[cfg(feature = "testkit")]
         if let Some(observer) = &self.observer {
             observer(_stage)?;
@@ -241,9 +251,8 @@ impl RevisionStore {
             |dir, proof, _, check| {
                 // A prepared embedding mutation must finish before its source is revised.
                 super::embedding_publication::guard_other_pending(dir, "", cancel)?;
-                let workspace = TrustedDirectory::open(std::path::Path::new(
-                    &str_field(proof, "workspaceDirectory")?.to_utf8_lossy(),
-                ))?;
+                let workspace =
+                    TrustedDirectory::open(std::path::Path::new(proof.workspace_directory()))?;
                 let old = io::state(dir, cancel)?;
                 let state = match (&old, request) {
                     (None, None) => return Ok(None),
@@ -255,7 +264,9 @@ impl RevisionStore {
                                     == Some(&text(&r.operation_id.to_string()))
                             }) =>
                     {
-                        if field(old, "ownership")? != proof || field(old, "caller")? != &caller {
+                        if field(old, "ownership")? != proof.kept()
+                            || field(old, "caller")? != &caller
+                        {
                             return Err(StoreError::InvalidInput.into());
                         }
                         if let Some(request) = request {

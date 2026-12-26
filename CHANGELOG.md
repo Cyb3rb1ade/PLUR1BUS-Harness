@@ -192,19 +192,71 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 
 ### Fixed
 
+- **An agent keeps its mood when its directory moves (Rust engine).** With a fixed workspace key the mood file no longer
+  names the directory. The one from before is taken over once and stays where it is (`docs/engine-stores.md`, "Mood goes
+  with the directory").
+
+- **Forgetting a memory also takes its copy out of `KNOWLEDGE.md` (Rust engine).** Dreams copy important cards into the
+  `KNOWLEDGE.md` of the workspace, or into that of their person. Recall no longer used the copy of a forgotten card, but
+  every chat could still read it with the file tools. Now it goes with the card, also for what was forgotten earlier and
+  after a restore. Your own notes below a copy stay, and so does a copy you changed.
+
+- **A morning or evening review with only some settings no longer stops the memory (Rust engine).** With, for example, only
+  `engine.morningReview.cron` set, the engine started and then refused every new card with `invalid-input`.
+
 - **A backup keeps the settings of the engine.** `backup create` took every text the shared configuration schema does not
   know for a secret, also a mode, a time zone or a namespace of the engine. After a restore the Rust engine did not start,
   or it started with a placeholder as its namespace and did not find the cards. Values from fixed lists, language, time
-  zones, schedules, model names, namespaces and the active generation now stay; paths, ids and free text are replaced as
+  zones, schedules, model names, namespaces, the active generation and what identifies the vector space now stay; paths and free text are replaced as
   before. `backup create` and `backup restore` name each replaced engine setting with the command that sets it again,
   also for older archives, and the Rust engine refuses to start while a placeholder is left. `backup create` fails with
   `config-not-restorable` rather than archive another namespace.
+
+- **A backup carries images, videos and attachments, and says what it does not have.** `backup create` archives
+  `<home>/media` with the record of whose each medium is, without the generation jobs; `--no-media` leaves them out. After
+  a move or `uninstall --purge` they were lost without a word. Such an archive has format `plur1bus.backup/3`, which an
+  earlier version refuses with `unsupported-format`; without media it stays 2. The core still removes every medium 30 days
+  after it was made, a restored one as well. `backup create`, `verify` and `restore` name what is not in the archive, such
+  as `data/ext` and `mcp`. `uninstall --purge` names it before it deletes, and stops with the new reason `media-not-saved`
+  if media could not be read. Too little room is refused with `insufficient-disk` before anything large is written.
+
+- **A restored home starts, and the restore says what is still to do.** `backup create` replaced the ids of chats and people in
+  `channels.telegram.allowlist`, `userAllowlist` and `engine.security` as if they were secrets, and nothing started with the
+  placeholders. They now stay in the archive, those of other people too. From older archives `backup restore` takes the
+  placeholders out and names the setting; `config set` repairs a home that was restored before. The restore also names the secrets
+  another computer does not have, with their commands, among them the two keys without which approvals do not count.
+
+- **The way from the plugin is told step by step.** `import openclaw|hermes --apply` and `import verify` name the commands that
+  come next. `config set` refuses a value of `engine.recall.contextWeighting` that the engine does not know, and `imported` with
+  the Node engine.
+
+- **A restore says how to bring back memories of another directory.** Archives of earlier versions can hold cards, reminders
+  and journals without the workspace key they are filed under; in a home of another path they were invisible, and only
+  `1staid check` said so later. With the Rust engine, `backup restore` now ends with the `memory workspace-key set` command
+  to run before the first start of the core. It never sets a key itself.
 
 - **What was forgotten stays forgotten on a new computer.** `backup create` now archives the record of what was forgotten
   and the private dream diaries. `backup restore` never replaces that record, it adds what is missing. The archive format
   is `plur1bus.backup/2`; older archives can still be restored, with a warning if neither they nor the home know what was
   forgotten. An older `plur1bus` refuses new archives (`unsupported-format`): update it first. A damaged record refuses
   `create`, `verify` and `restore` with the new reason `tombstones-damaged` (`docs/ops/backup-restore.md`).
+- **Neo goes on after a restore (Rust engine).** A restored, copied or moved store was refused by its own Neo files:
+  messages became cards, but journals, episodes and embeddings stood still without a word, and a capture that was open
+  was dropped. The store is now recognised by a random ID that is copied with it. Files from before are taken over at
+  the first start, also in a store that stands still since an earlier restore. Messages that were not recorded meanwhile
+  are not added later. An engine from before this version does not see the new files.
+- **Forgotten stays forgotten after an import.** `plur1bus import deletions` takes over what the old plugin store knows
+  of forgotten and of private cards; the import itself takes over the tables only. It shows what it would do, `--apply`
+  does it, and the old store is only read. In doubt a card stays forgotten or private. `import verify` says whether it
+  was done.
+- **A decision that was cut off no longer stops Neo (Rust engine).** If the engine ended while a decision under
+  Memory > Curation was being written, nothing was recorded in the Neo journals of that workspace any more. The decision
+  is now finished at the next start or with the next message. If that is not possible any more, for instance because the
+  message was forgotten, it is given up and the audit says so.
+- `1staid check` has a new last row `memory.neo` (Rust engine): whether the Neo journals and the open captures know
+  their store, and whether a decision was cut off or given up.
+- `backup create` no longer fails now and then with `unsafe-path` while the Core is at work. The write lock of a Neo
+  workspace is left out of backups, and out of the restore of older ones.
 - `daemon stop` no longer answers "not running" for a supervisor that does not answer. It asks again until the stop
   budget is over, then fails with `E_LOCKED` (exit 3, `supervisor-unresponsive`). `uninstall` removes nothing,
   `service uninstall` and `update` change nothing in that case; an update rollback waits until the daemon has stopped.

@@ -62,10 +62,35 @@ pub enum Shape {
     Schedule,
     /// `org/name:version`, and neither an address nor a path
     Model,
+    /// `q8`, `l2`: a short word
+    Label,
+    /// The hash of a commit, or a plain name like `v2`
+    Revision,
+    /// What a local model wants in front of a text; one of [`PREFIXES`]
+    Prefix,
+    /// A short word, or the prefixes, the pooling and the limit of tokens as the engine writes them down
+    PrefixScheme,
     /// Where the engine puts cards. It must never be replaced: they would go somewhere else.
     Place,
+    /// The id of a chat, a person or an agent, as a channel or the harness gives it
+    Id,
+    /// The name of a secret in the secret store, never its value
+    SecretName,
 }
-use Shape::{Language, Model, Place, Schedule, TimeZone};
+use Shape::{
+    Id, Label, Language, Model, Place, Prefix, PrefixScheme, Revision, Schedule, SecretName,
+    TimeZone,
+};
+
+/// The prefixes of the models the engine knows. Another one is a text somebody wrote, and is replaced.
+pub const PREFIXES: [&str; 6] = [
+    "query: ",
+    "passage: ",
+    "Query: ",
+    "Document: ",
+    "task: search result | query: ",
+    "title: none | text: ",
+];
 
 /// The fields whose text stays, one by one. `*` is a name or a place in a list.
 pub const KEPT: &[(&str, Shape)] = &[
@@ -75,6 +100,15 @@ pub const KEPT: &[(&str, Shape)] = &[
     ("criticalPush.model", Model),
     ("dreaming.frequency", Schedule),
     ("dreaming.timezone", TimeZone),
+    // These say in which vector space the cards are. With one of them missing the engine takes it for another space and
+    // refuses the store, so they stay together. A change of the model writes them into the configuration.
+    ("embedding.dtype", Label),
+    ("embedding.local.passagePrefix", Prefix),
+    ("embedding.local.queryPrefix", Prefix),
+    ("embedding.local.revision", Revision),
+    ("embedding.normalization", Label),
+    ("embedding.prefixScheme", PrefixScheme),
+    ("embedding.revision", Revision),
     ("embedding.routes.*.identity.model", Model),
     ("embedding.routes.*.namespace", Place),
     ("emotion.t3.model", Model),
@@ -100,6 +134,9 @@ pub const KEPT: &[(&str, Shape)] = &[
     ("reranker.local.model", Model),
     ("reranker.model", Model),
     ("schicht15.model", Model),
+    // Without the lists of who may do what nobody may, or everybody.
+    ("security.allowedChatIds.*", Id),
+    ("security.allowedUserIds.*", Id),
     ("skillMiner.cron", Schedule),
     ("skillMiner.model", Model),
     ("skillMiner.timezone", TimeZone),
@@ -111,15 +148,8 @@ pub const KEPT: &[(&str, Shape)] = &[
 /// asked for yet.
 pub const REPLACED: &[&str] = &[
     "baseDbPath",
-    "embedding.dtype",
     "embedding.instruction",
     "embedding.local.cacheDir",
-    "embedding.local.passagePrefix",
-    "embedding.local.queryPrefix",
-    "embedding.local.revision",
-    "embedding.normalization",
-    "embedding.prefixScheme",
-    "embedding.revision",
     "embedding.routes.*.agentId",
     "embedding.routes.*.identity.artifacts.*.path",
     "embedding.routes.*.identity.artifacts.*.sha256",
@@ -180,8 +210,6 @@ pub const REPLACED: &[&str] = &[
     "reranker.local.cacheDir",
     "reranker.local.dtype",
     "reranker.local.revision",
-    "security.allowedChatIds.*",
-    "security.allowedUserIds.*",
 ];
 
 /// The fields that hold a credential, the name of one or where it is, or an address with one in it. They are marked in the harness
@@ -333,6 +361,10 @@ impl Field {
     }
 
     fn keeps(&self, text: &str) -> bool {
+        // There is nothing in it to replace.
+        if text.is_empty() {
+            return self.shape() != Some(Place);
+        }
         self.values().map_or_else(
             || self.shape().is_some_and(|shape| shape.fits(text)),
             |values| values.iter().any(|value| *value == text),
@@ -341,9 +373,16 @@ impl Field {
 }
 
 impl Shape {
-    fn fits(self, text: &str) -> bool {
-        // A fingerprint is a hash, so it looks like a key.
-        if self == Place && is_fingerprint(text) {
+    pub(crate) fn fits(self, text: &str) -> bool {
+        // A hash looks like a key, and so can a list of prefixes.
+        let known = match self {
+            Place => is_fingerprint(text),
+            Revision => matches!(text.len(), 40 | 64) && is_hex(text),
+            Prefix => is_prefix(text),
+            PrefixScheme => is_prefix_scheme(text),
+            _ => false,
+        };
+        if known {
             return true;
         }
         let all = |extra: &str| {
@@ -351,17 +390,18 @@ impl Shape {
                 .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
         };
         let size = |most: usize| (1..=most).contains(&text.len());
+        let word = text.starts_with(|c: char| c.is_ascii_alphanumeric());
         let formed = match self {
             Language => size(35) && all("-_"),
             TimeZone => size(64) && all("/_+-:"),
             Schedule => size(128) && all("*/,-#? "),
             Model => is_model(text),
-            Place => {
-                size(64)
-                    && all("._-")
-                    && text.starts_with(|c: char| c.is_ascii_alphanumeric())
-                    && text != BACKUP_PLACEHOLDER
-            }
+            Label | PrefixScheme => size(32) && all("_-") && word,
+            Revision => size(64) && all("._-") && word,
+            Prefix => false,
+            Place => size(64) && all("._-") && word && text != BACKUP_PLACEHOLDER,
+            Id => size(128) && all("._:@#+!-") && text != BACKUP_PLACEHOLDER,
+            SecretName => size(128) && all("._:/@-") && word && text != BACKUP_PLACEHOLDER,
         };
         formed && !looks_like_pasted_key(&Value::String(text.to_owned()))
     }
@@ -369,8 +409,36 @@ impl Shape {
 
 fn is_fingerprint(text: &str) -> bool {
     let hash = text.strip_prefix("embedding:v1:sha256:");
-    let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-    hash.is_some_and(|hash| hash.len() == 64 && hash.bytes().all(hex))
+    hash.is_some_and(|hash| hash.len() == 64 && is_hex(hash))
+}
+
+fn is_hex(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Also without the space at its end, as a fingerprint has it.
+fn is_prefix(text: &str) -> bool {
+    let mut known = PREFIXES.iter();
+    known.any(|prefix| text == *prefix || text == prefix.trim_end())
+}
+
+/// `["query: ","passage: ","mean",512]`
+fn is_prefix_scheme(text: &str) -> bool {
+    let Ok(Value::Array(parts)) = serde_json::from_str(text) else {
+        return false;
+    };
+    let [query, passage, pooling, limit] = &parts[..] else {
+        return false;
+    };
+    let prefix = |part: &Value| {
+        part.as_str()
+            .is_some_and(|text| text.is_empty() || is_prefix(text))
+    };
+    let pooling = pooling
+        .as_str()
+        .is_some_and(|text| text.is_empty() || Label.fits(text));
+    prefix(query) && prefix(passage) && pooling && (limit.is_null() || limit.is_u64())
 }
 
 /// The name of a model: `name`, `org/name` or `provider/org/name`, perhaps with a version. An address and a path are
@@ -544,4 +612,52 @@ fn faults(validator: &jsonschema::Validator, value: &Value, prefix: &str) -> Vec
         .iter_errors(value)
         .map(|error| name(error.instance_path.to_string()))
         .collect()
+}
+
+const CONTEXT_WEIGHTING: &str = "engine.recall.contextWeighting";
+
+/// What is wrong with the changes to `engine.recall.contextWeighting`. The harness schema hands it through and the
+/// engine does not start with a value it does not know, without saying which. Only what the changes set is looked at:
+/// one placeholder after another can be replaced.
+pub fn context_weighting_faults(after: &Value, changes: &[(String, Value)]) -> Vec<String> {
+    let below = format!("{CONTEXT_WEIGHTING}.");
+    let mut set = Vec::new();
+    for (key, _) in changes {
+        if let Some(name) = key.strip_prefix(&below) {
+            set.push(name.split('.').next().unwrap_or_default().to_owned());
+        } else if below.starts_with(&format!("{key}.")) {
+            match super::get(after, Some(CONTEXT_WEIGHTING)) {
+                Some(Value::Object(map)) => set.extend(map.keys().cloned()),
+                Some(_) => return vec![format!("{CONTEXT_WEIGHTING} must be an object")],
+                None => {}
+            }
+        }
+    }
+    set.sort_unstable();
+    set.dedup();
+    let known = &engine_schema()["properties"]["recall"]["properties"]["contextWeighting"];
+    let known = known["properties"].as_object().into_iter().flatten();
+    let known: Vec<_> = known.map(|(name, _)| name.as_str()).collect();
+    let mut faults = Vec::new();
+    for name in set {
+        let key = format!("{below}{name}");
+        let Some(setting) = engine_setting(&key) else {
+            let known = known.join(", ");
+            faults.push(format!(
+                "{key} is no setting of the engine; there are {known}"
+            ));
+            continue;
+        };
+        let value = &after["engine"]["recall"]["contextWeighting"][&name];
+        let text = value.as_str().unwrap_or_default();
+        if !setting.values.iter().any(|allowed| allowed == text) {
+            let allowed = setting.values.join(", ");
+            faults.push(format!("{key} must be one of {allowed}, not {value}"));
+        } else if text == "imported" && after["engine"]["implementation"] != "rust" {
+            faults.push(format!(
+                "{key}: only the Rust engine has \"imported\", and the Node engine does not start with it. Choose the Rust engine first: plur1bus config set engine.implementation rust --yes"
+            ));
+        }
+    }
+    faults
 }

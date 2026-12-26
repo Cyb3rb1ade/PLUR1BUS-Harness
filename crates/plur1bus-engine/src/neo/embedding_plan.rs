@@ -15,7 +15,8 @@ use super::{
     journal_io, journal_memo,
     merged::RecordKind,
     merged_order::{field as optional, string, truthy},
-    sources::statement,
+    ownership::Ownership,
+    sources::{statement, Forgotten},
 };
 use crate::{
     context::RequestContext,
@@ -121,9 +122,15 @@ fn forgotten(
     kind: usize,
     target: &Json,
 ) -> Result<bool, EngineError> {
-    let record = journal.forgotten(ctx)?;
-    Ok(record.hides(KINDS[kind], target)
-        || record.refuses(ctx.agent_id.as_str(), KINDS[kind], target))
+    Ok(is_forgotten(&journal.forgotten(ctx)?, ctx, kind, target))
+}
+pub(super) fn is_forgotten(
+    record: &Forgotten,
+    ctx: &RequestContext,
+    kind: usize,
+    target: &Json,
+) -> bool {
+    record.hides(KINDS[kind], target) || record.refuses(ctx.agent_id.as_str(), KINDS[kind], target)
 }
 /// One queue entry of a drain, as it was when it was chosen under the workspace lease.
 pub(super) struct Chosen {
@@ -149,7 +156,7 @@ pub(super) struct Attempt {
 pub(super) struct Beside<'a> {
     pub dir: &'a TrustedDirectory,
     pub ctx: &'a RequestContext,
-    pub proof: &'a Json,
+    pub proof: &'a Ownership,
     /// This drain is the only one here, and the binding and the policy still hold.
     pub check: &'a dyn Fn() -> Result<(), EngineError>,
     /// Knows the deletions on record.

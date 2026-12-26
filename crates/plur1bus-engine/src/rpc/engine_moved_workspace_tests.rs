@@ -340,6 +340,54 @@ fn with_the_old_key_a_move_takes_nothing_away() {
     }
 }
 
+/// RS2-11a, with the lock in place and over the tables as 7.29.3 writes them: recall in the direct chat
+/// the cards came from reads these and no others, and another direct chat reads none.
+#[test]
+fn recall_opens_the_installation_to_the_chat_the_cards_came_from() {
+    for person in [Person::Harness, Person::Linked] {
+        let installation = installation(Move::None);
+        let mut config = serde_json::to_value(installation.host.config()).unwrap();
+        config["recall"] = json!({"contextWeighting":{"recall":"imported"}});
+        let config = serde_json::from_value(config).unwrap();
+        installation.host.set_config(config);
+        let recall = |peer: &str| {
+            let mut principal = installation.principal(person);
+            principal["chat"]["id"] = json!(peer);
+            let call = json!({"query":{"query":"What about the fixture garden?",
+                "principal":principal, "agent":{"origin":"user","background":false}},
+                "options":{"reranker":"off"}});
+            methods::dispatch(
+                &installation.engine,
+                "engine.recall",
+                &call,
+                &Cancel::never(),
+            )
+            .map(|answer| answer.to_string())
+            .map_err(|error| error.reason)
+        };
+        assert_eq!(
+            recall("peer-1").unwrap_err(),
+            "native-recall-deletions-unverified"
+        );
+        let partitions = installation.fixture.partitions.iter();
+        let tables = partitions
+            .map(|partition| partition.relative.to_str().unwrap().replace('\\', "/"))
+            .collect::<Vec<_>>();
+        imported_tests::record(&installation.fixture.base, &tables);
+        let (own, other) = (recall("peer-1").unwrap(), recall("peer-2").unwrap());
+        for number in [1, plugin_7293::AUTO_CAPTURED, plugin_7293::TOOL_SAVED] {
+            assert!(own.contains(&card_id(number)), "{number}: {own}");
+            assert!(!other.contains(&card_id(number)), "{number}: {other}");
+        }
+        // Two parts of a group message, a card without a chat, a dream and a forgotten card.
+        for number in [3, 4, 7, 8, plugin_7293::DREAM_PRIVATE] {
+            for text in [&own, &other] {
+                assert!(!text.contains(&card_id(number)), "{number}: {text}");
+            }
+        }
+    }
+}
+
 /// Without the entry the move takes the workspace share away.
 #[test]
 fn what_is_readable_after_a_move_nobody_recorded() {

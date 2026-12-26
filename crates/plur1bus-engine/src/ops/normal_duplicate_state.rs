@@ -50,6 +50,9 @@ pub(crate) fn receipts(
         if total > 64 * 1024 * 1024 {
             return Err(StoreError::Unavailable.into());
         }
+        if crate::neo::ownership::receipt_from_before(&bytes) {
+            continue;
+        }
         let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)?;
         let digest = format!(
             "sha256:{}",

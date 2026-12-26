@@ -117,6 +117,9 @@ Kopie ist konsistent, enthält auch, was noch im Write-Ahead-Log steht, besteht 
 Integritätsprüfung und ist eine einzelne, in sich geschlossene Datei. `-wal`-, `-shm`- und `-journal`-Dateien gehören nie
 zu einem Archiv. Ein frisches Home funktioniert wie ein altes; vorher muss nichts gestoppt oder gecheckpointet werden.
 
+Bilder, Videos und Anhänge sind dabei; `--no-media` lässt sie weg. Der Core löscht sie 30 Tage nach ihrer Entstehung, auch
+nach einem Einspielen. Die Ausgabe nennt, was in keinem Archiv ist, etwa die eigenen Daten deiner Erweiterungen.
+
 Zum Wiederherstellen: Daemon stoppen, dann `plur1bus backup restore <Archiv>` ausführen (`--dry-run` zeigt den Plan;
 ein Skript braucht `--yes`). Der Befehl prüft zuerst, tauscht jede Einheit per Umbenennen ein und behält Ersetztes in
 `<home>/backups/pre-restore-<id>/`; bei einem Fehler wird der alte Stand zurückgelegt. Ein übrig gebliebenes

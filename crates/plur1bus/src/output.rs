@@ -488,6 +488,7 @@ mod tests {
             "restore-failed",
             "source-busy",
             "snapshot-mismatch",
+            "insufficient-disk",
             "exists",
             "whatever-else",
         ] {

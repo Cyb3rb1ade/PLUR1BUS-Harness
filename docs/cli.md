@@ -76,6 +76,10 @@ This document contains the help content for the `plur1bus` command-line program.
 * [`plur1bus memory workspace-key set`↴](#plur1bus-memory-workspace-key-set)
 * [`plur1bus memory workspace-key clear`↴](#plur1bus-memory-workspace-key-clear)
 * [`plur1bus memory workspace-key repair`↴](#plur1bus-memory-workspace-key-repair)
+* [`plur1bus memory chat-account`↴](#plur1bus-memory-chat-account)
+* [`plur1bus memory chat-account show`↴](#plur1bus-memory-chat-account-show)
+* [`plur1bus memory chat-account set`↴](#plur1bus-memory-chat-account-set)
+* [`plur1bus memory chat-account clear`↴](#plur1bus-memory-chat-account-clear)
 * [`plur1bus session`↴](#plur1bus-session)
 * [`plur1bus session list`↴](#plur1bus-session-list)
 * [`plur1bus session show`↴](#plur1bus-session-show)
@@ -937,6 +941,7 @@ Memory: add and recall through the core
 * `export-text` — [experimental] Export memories formatted for portable text import
 * `reembed` — [experimental] Re-embed the store into a new embedding model: plan, run, status, abort (M2)
 * `workspace-key` — [experimental] The workspace key an agent keeps when its directory changes: show, set, clear, repair (offline)
+* `chat-account` — [experimental] Which Telegram bot an account name from an imported store stands for: show, set, clear (offline)
 
 
 
@@ -1395,6 +1400,61 @@ The engine writes each key down twice: in the key file and in a note per agent. 
 
 * `--dry-run` — only show what would change
 * `--yes` — skip the confirmation prompt (required outside a terminal)
+
+
+
+## `plur1bus memory chat-account`
+
+[experimental] Which Telegram bot an account name from an imported store stands for: show, set, clear (offline)
+
+**Usage:** `plur1bus memory chat-account <COMMAND>`
+
+###### **Subcommands:**
+
+* `show` — [experimental] Show the account names in the direct chats of the store and what each stands for; changes nothing
+* `set` — [experimental] Say that a name stands for a bot, so that the cards of its direct chats can come up there
+* `clear` — [experimental] Take an assignment back; without `--name` all of them, also from a damaged file
+
+
+
+## `plur1bus memory chat-account show`
+
+[experimental] Show the account names in the direct chats of the store and what each stands for; changes nothing
+
+Prints names, bot ids and numbers, no person and no card. A bot it suggests is a hint: only you know whether the old installation used that one.
+
+**Usage:** `plur1bus memory chat-account show`
+
+
+
+## `plur1bus memory chat-account set`
+
+[experimental] Say that a name stands for a bot, so that the cards of its direct chats can come up there
+
+Shows what would change; `--apply` does it and needs a stopped core. Each person still sees only what came from their own direct chat. It counts where `recall.contextWeighting.recall` is `imported`.
+
+**Usage:** `plur1bus memory chat-account set [OPTIONS] --name <NAME> --bot <BOT_ID>`
+
+###### **Options:**
+
+* `--name <NAME>` — the account name, as `show` lists it
+* `--bot <BOT_ID>` — the id of the bot: the number before the colon of its token, never the token itself
+* `--apply` — write it; without this only the preview
+
+
+
+## `plur1bus memory chat-account clear`
+
+[experimental] Take an assignment back; without `--name` all of them, also from a damaged file
+
+Shows what would change; `--apply` does it and needs a stopped core.
+
+**Usage:** `plur1bus memory chat-account clear [OPTIONS]`
+
+###### **Options:**
+
+* `--name <NAME>` — only this account name
+* `--apply` — write it; without this only the preview
 
 
 
@@ -2278,7 +2338,7 @@ Serving lasts only as long as this core process: it ends when the core stops or 
 
 [experimental] Create a consistent, checksummed archive of this installation (needs a running core)
 
-The core stages the memory store through the engine's snapshot and every SQLite database through the SQLite backup API; config, agents, skills, modules, extensions, catalog, the capture journal, the system-job ledger, the private dream diaries and the record of what was forgotten are copied. The archive is private to the user. The secret store is never read: API keys stay in the OS keyring and `run/` (tokens) is never archived, and a webhook secret kept in `config.json` is replaced by a placeholder. The API account database (`state/api/accounts.db`) is excluded unless `--include-api-accounts` is supplied; including it archives password hashes, TOTP seeds and token hashes. Checksums detect corruption; the archive is not signed or encrypted.
+The core stages the memory store through the engine's snapshot and every SQLite database through the SQLite backup API; config, agents, skills, modules, extensions, catalog, the capture journal, the system-job ledger, the private dream diaries, the record of what was forgotten and `media` (images, videos and attachments from channels, without the generation jobs) are copied. The output says how much of `media` is in the archive and which places with data of yours are not: `data/ext` (the own data of extensions) and `mcp` (installed MCP packages), among others. Media that the core removes meanwhile are no error. The core removes every medium 30 days after it was made, a restored one as well. With media the archive has format 3, which an earlier version refuses to read. The archive is private to the user. The secret store is never read: API keys stay in the OS keyring and `run/` (tokens) is never archived, and a webhook secret kept in `config.json` is replaced by a placeholder. The API account database (`state/api/accounts.db`) is excluded unless `--include-api-accounts` is supplied; including it archives password hashes, TOTP seeds and token hashes. Checksums detect corruption; the archive is not signed or encrypted.
 
 **Usage:** `plur1bus backup create [OPTIONS]`
 
@@ -2287,6 +2347,7 @@ The core stages the memory store through the engine's snapshot and every SQLite 
 * `--out <OUT>` — where to write the archive (default: `<home>/backups/plur1bus-backup-<UTC>.tar.gz`); an existing file is never overwritten
 * `--dry-run` — list what would be archived and where, without touching the core or writing anything
 * `--include-api-accounts` — include the API account database with password hashes, TOTP seeds and token hashes in the unencrypted archive
+* `--no-media` — leave images, videos and attachments (`media`, at most 1 GiB) out of the archive
 
 
 
@@ -2308,7 +2369,7 @@ Exits 2 (`E_INVALID_PARAMS`) with a `reason` (archive-corrupt, truncated, manife
 
 [experimental] Restore an archive into this home (stop the daemon or `core run` first)
 
-Verifies first, extracts into a staging directory, then swaps each unit in by rename. Whatever is replaced is kept in `<home>/backups/pre-restore-<id>/`; a failure puts the old state back. The record of what was forgotten is never replaced: what the archive has on record is added to it, so nothing forgotten comes back. An archive of an earlier version has no such record, and the command warns if this home has none either. Defaults to a read-only plan. Applying requires `--confirm` (`--yes` is an alias). `--force` never confirms a restore or breaks writer locks. Stop the daemon (`plur1bus daemon stop`) or the `core run` process first and start no core until the restore has finished: it refuses while a supervisor or a core answers or a legacy core still holds `run/core-legacy.lock`, and it holds the writer locks until it returns.
+Verifies first, extracts into a staging directory, then swaps each unit in by rename. Whatever is replaced is kept in `<home>/backups/pre-restore-<id>/`; a failure puts the old state back. The record of what was forgotten is never replaced: what the archive has on record is added to it, so nothing forgotten comes back. An archive without `media` leaves the media of this home as they are, and stderr says so. If the archive has memories of another directory and does not say that their agent keeps them (Rust engine, older archives), stderr names the `memory workspace-key set` command to run before the first start of the core; nothing is set by itself. An archive of an earlier version has no such record, and the command warns if this home has none either. Defaults to a read-only plan. Applying requires `--confirm` (`--yes` is an alias). `--force` never confirms a restore or breaks writer locks. Stop the daemon (`plur1bus daemon stop`) or the `core run` process first and start no core until the restore has finished: it refuses while a supervisor or a core answers or a legacy core still holds `run/core-legacy.lock`, and it holds the writer locks until it returns.
 
 The pre-restore copies stay for good unless `--keep N` is given: after a restore that went through completely, only the N newest `pre-restore-<UTC>-<id>` directories stay (the one just made counts and is never removed); symlinks, files, archives and other names in `backups/` are never touched. If `backups/` is missing or is a symlink, the command warns and skips retention. A restore that replaces nothing makes no copy; then the N newest existing ones stay. Nothing is deleted while an earlier restore's `state/.restore-reapply-tombstones` marker is still there (a warning on stderr says so), after a failed or rolled-back restore, or on `--dry-run`. A copy that cannot be removed is a warning on stderr; the restore still succeeded.
 
@@ -4728,6 +4789,8 @@ Examples:
 
 `import verify` checks the memory stores without changing them: rows by status, embedding identity, columns, deletion records and the companion data an import leaves behind. `--report` and `--against` compare the counts; a difference or an unusable store ends with exit code 1.
 
+`import deletions` comes after an import that took over a store, with the core stopped: what was forgotten there stays forgotten here, and what was judged private stays private. It shows what it would do; `--apply` does it. The old store is only read.
+
 **Usage:** `plur1bus import [OPTIONS] <SOURCE_TYPE>`
 
 Examples:
@@ -4748,6 +4811,8 @@ Examples:
     SSH identity, connection, host-key trust and supervised-run operations
   - `verify`:
     Read-only check of the memory stores, with a count comparison after an import
+  - `deletions`:
+    Take over what the old store knows of forgotten and of private cards, after an import of its tables
 
 
 ###### **Options:**
@@ -4794,10 +4859,11 @@ Examples:
 * `--abort-run <RUN_ID>` — Abort an SSH maintenance run through the supervisor
 * `--runs` — List supervised import runs
 * `--rollback-run <RUN_ID>` — Preflight a supervised rollback; --apply dispatches it after a fresh ticket
-* `--store <DIR>` — `verify`: the store tree to check (default: <home>/state/lancedb)
+* `--store <DIR>` — `verify`, `deletions`: the store tree to check or to complete (default: <home>/state/lancedb)
 * `--report <FILE>` — `verify`: report.json of an applied import run, to compare the row counts with
-* `--against <DIR>` — `verify`: the store the import read from (the plugin's baseDbPath), to compare the active rows
+* `--against <DIR>` — The store the import read from (the plugin's baseDbPath). `verify` compares the active rows; `deletions` reads from it (default: the one of the last import)
 * `--workspace <DIR>` — `verify`: an agent workspace whose episode and learning files to list (repeatable)
+* `--skip-unreadable` — `deletions`: go on although lines of the old store cannot be read; they are left out and counted
 
 
 
@@ -4815,6 +4881,7 @@ Shows the plan first and asks (`--yes` skips the question); `--dry-run` shows th
 * `--dry-run` — Print the plan and change nothing
 * `--purge` — Also remove the data: the whole home (config, agents, stores, logs, ...). Writes a backup first unless --no-backup
 * `--no-backup` — With --purge: do not write a backup first
+* `--no-media` — With --purge: leave images, videos and attachments out of the backup; they are deleted for good
 * `--backup-out <FILE>` — With --purge: where the backup goes (default: next to the home, never inside it)
 
 

@@ -45,6 +45,8 @@ fn redacted(layout: &Layout, text: &[u8]) -> Result<(Option<String>, Vec<String>
     let mut config = installed.harness_config(&original);
     let (mut keys, _) = super::config_policy::redact(&mut config, &schema)?;
     keep_engine_texts(&original, &mut config, &mut keys)?;
+    plur1bus_config::keep_known_texts(&original, &mut config, &mut keys);
+    plur1bus_config::drop_refused_placeholders(&mut config);
     let mut changed = config != installed.harness_config(&original);
     for (name, schema) in installed.module_schemas() {
         let Some(original_module) = original
@@ -169,20 +171,39 @@ fn fresh_secret() -> io::Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// `restore`: replaces a [`PLACEHOLDER`] in the staged `<staging>/config.json` by a fresh random value. Nothing happens when
-/// there is no such file, no placeholder in it, or it is not JSON (the swap then puts it in place unchanged, as before).
-pub fn refill_staged_config(staging: &Path) -> io::Result<bool> {
-    let path = staging.join("config.json");
-    let bytes = match fs::read(&path) {
+/// The staged configuration, if a [`PLACEHOLDER`] is in it and it is JSON.
+fn staged_with_placeholder(path: &Path) -> io::Result<Option<Value>> {
+    let bytes = match fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
     let marker = PLACEHOLDER.as_bytes();
     if !bytes.windows(marker.len()).any(|w| w == marker) {
-        return Ok(false);
+        return Ok(None);
     }
-    let Ok(mut config) = serde_json::from_slice::<Value>(&bytes) else {
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+
+/// `restore`: takes the placeholders out with which nothing would start. An earlier version put them where the ids of
+/// chats were. Returns the names of the settings that are to be set again.
+pub fn open_staged_config(staging: &Path) -> io::Result<Vec<String>> {
+    let path = staging.join("config.json");
+    let Some(mut config) = staged_with_placeholder(&path)? else {
+        return Ok(Vec::new());
+    };
+    let dropped = plur1bus_config::drop_refused_placeholders(&mut config);
+    if !dropped.is_empty() {
+        rewrite(&path, &plur1bus_config::serialize(&config))?;
+    }
+    Ok(dropped)
+}
+
+/// `restore`: replaces a [`PLACEHOLDER`] in the staged `<staging>/config.json` by a fresh random value. Nothing happens when
+/// there is no such file, no placeholder in it, or it is not JSON (the swap then puts it in place unchanged, as before).
+pub fn refill_staged_config(staging: &Path) -> io::Result<bool> {
+    let path = staging.join("config.json");
+    let Some(mut config) = staged_with_placeholder(&path)? else {
         return Ok(false);
     };
     let mut changed = false;
@@ -357,6 +378,42 @@ mod tests {
         }
     }
 
+    /// The lists of who may write stay in the archive: no id of a chat is a secret, and nothing starts without them.
+    #[test]
+    fn the_ids_of_chats_and_people_stay() {
+        let config = json!({"schemaVersion": 1,
+            "channels": {"telegram": {"enabled": true, "tokenSecret": "telegram.bot",
+                "allowlist": ["7001", 7002, "-1001234567890"], "userAllowlist": ["7001"]}},
+            "engine": {"security": {"allowedChatIds": ["7001"], "allowedUserIds": ["7001"]}}
+        });
+        assert_eq!(redact(config.to_string().as_bytes()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_restore_takes_old_placeholders_out_with_which_nothing_starts() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("config.json");
+        let mut old: Value = serde_json::from_str(&webhook_config(PLACEHOLDER)).unwrap();
+        old["channels"]["telegram"]["allowlist"] = json!([PLACEHOLDER, 7002, PLACEHOLDER]);
+        old["engine"] = json!({"timezone": PLACEHOLDER});
+        assert!(plur1bus_config::parse(&old.to_string()).is_err());
+        fs::write(&p, old.to_string()).unwrap();
+        assert_eq!(
+            open_staged_config(d.path()).unwrap(),
+            [
+                "channels.telegram.allowlist.0",
+                "channels.telegram.allowlist.2"
+            ]
+        );
+        let text = fs::read_to_string(&p).unwrap();
+        let now = plur1bus_config::parse(&text).expect("it starts");
+        assert_eq!(now["channels"]["telegram"]["allowlist"], json!([7002]));
+        // The rest is not in the way, and the Rust engine names its own.
+        assert_eq!(secret_of(&text), PLACEHOLDER);
+        assert_eq!(now["engine"]["timezone"], PLACEHOLDER);
+        assert!(open_staged_config(d.path()).unwrap().is_empty());
+    }
+
     #[test]
     fn a_restore_leaves_every_other_config_alone() {
         let d = tempfile::tempdir().unwrap();
@@ -375,6 +432,7 @@ mod tests {
         ] {
             fs::write(&p, &original).unwrap();
             assert!(!refill_staged_config(d.path()).unwrap(), "{original}");
+            assert!(open_staged_config(d.path()).unwrap().is_empty());
             assert_eq!(fs::read_to_string(&p).unwrap(), original);
         }
     }

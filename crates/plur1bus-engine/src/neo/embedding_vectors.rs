@@ -1,7 +1,9 @@
 //! Exact binary append and vector-space binding for the Node sidecar layout.
 use super::{
-    derived_fields::{field, object, set, str_field, text},
+    derived_fields::{field, object, str_field, text},
     journal_io,
+    merged::Layout,
+    ownership::Ownership,
 };
 use crate::{
     contract::{Cancel, EngineError, StoreError},
@@ -17,8 +19,8 @@ use crate::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
-const MANIFEST: &str = "vector-index.json";
-const SPACE: &str = "native-vector-space.json";
+pub(super) const MANIFEST: &str = "vector-index.json";
+pub(super) const SPACE: &str = "native-vector-space.json";
 
 pub(super) fn load(
     dir: &TrustedDirectory,
@@ -32,22 +34,53 @@ pub(super) fn load(
         })
         .unwrap_or(Ok(Json::Null))
 }
-fn marker(proof: &Json, space: &str, dimensions: usize) -> Result<Json, StoreError> {
-    let mut out = object(vec![
-        ("version", Json::Number("1".into())),
-        ("spaceId", text(space)),
-        ("dimensions", number(dimensions)),
-    ]);
-    for key in [
+/// Which workspace the vectors belong to, and their space.
+fn marker(proof: &Ownership, space: &str, dimensions: usize) -> Result<Json, StoreError> {
+    let kept = proof.kept();
+    Ok(mark(
+        text(space),
+        number(dimensions),
+        field(kept, "workspaceIdentity")?.clone(),
+        field(kept, "neoRootId")?.clone(),
+    ))
+}
+fn mark(space: Json, dimensions: Json, workspace: Json, root_id: Json) -> Json {
+    object(vec![
+        ("version", Json::Number("2".into())),
+        ("spaceId", space),
+        ("dimensions", dimensions),
+        ("workspaceIdentity", workspace),
+        ("neoRootId", root_id),
+    ])
+}
+/// A mark from before the root had an ID, with the ID. `None` unless it is whole and belongs
+/// into the directory `canonical` of its workspace key.
+pub(super) fn adopted_space(value: &Json, canonical: &str, root_id: &str) -> Option<Json> {
+    const TEXTS: [&str; 6] = [
+        "spaceId",
         "workspaceIdentity",
         "workspaceDirectory",
         "neoRoot",
         "workspaceFileIdentity",
         "neoRootFileIdentity",
-    ] {
-        set(&mut out, key, field(proof, key)?.clone())?;
-    }
-    Ok(out)
+    ];
+    super::derived_fields::validate_object(value).ok()?;
+    let workspace = str_field(value, "workspaceIdentity").ok()?;
+    let dimensions = field(value, "dimensions").ok()?;
+    let whole = matches!(value, Json::Object(fields) if fields.len() == TEXTS.len() + 2)
+        && field(value, "version") == Ok(&number(1))
+        && TEXTS.iter().all(|key| str_field(value, key).is_ok())
+        && unsigned(dimensions).is_ok()
+        && Layout::for_key(&workspace.to_utf8_lossy()).canonical == canonical;
+    let space = str_field(value, "spaceId").ok()?;
+    whole.then(|| {
+        mark(
+            Json::String(space.clone()),
+            dimensions.clone(),
+            Json::String(workspace.clone()),
+            text(root_id),
+        )
+    })
 }
 pub(super) fn number(n: usize) -> Json {
     Json::Number(n.to_string())
@@ -70,7 +103,7 @@ pub(super) struct Snapshot {
 impl Snapshot {
     pub(super) fn open(
         dir: &TrustedDirectory,
-        proof: &Json,
+        proof: &Ownership,
         space: &str,
         dimensions: usize,
         cancel: &Cancel,
@@ -215,7 +248,7 @@ fn decode(plan: &Json) -> Result<(Generation, usize, [u8; 32], Vec<u8>), StoreEr
 }
 pub(super) fn verify(
     dir: &TrustedDirectory,
-    proof: &Json,
+    proof: &Ownership,
     plan: &Json,
     cancel: &Cancel,
 ) -> Result<(), EngineError> {
@@ -310,6 +343,21 @@ pub(super) fn publish(
     for (name, key) in [(SPACE, "space"), (MANIFEST, "manifest")] {
         check()?;
         StateFile::store(&dir.path().join(name), field(plan, key)?)?;
+        dir.assert_unchanged()?;
+    }
+    Ok(())
+}
+
+/// Give up a prepared append. Bytes of it that are already written stay without an entry; the
+/// file is then no longer empty, so it has to say whose space it is.
+pub(super) fn withdraw(
+    dir: &TrustedDirectory,
+    plan: &Json,
+    check: &dyn Fn() -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    if plan != &Json::Null && field(plan, "oldSpace")? == &Json::Null {
+        check()?;
+        StateFile::store(&dir.path().join(SPACE), field(plan, "space")?)?;
         dir.assert_unchanged()?;
     }
     Ok(())

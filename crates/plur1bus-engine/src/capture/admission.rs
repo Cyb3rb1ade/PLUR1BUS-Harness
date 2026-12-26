@@ -7,10 +7,18 @@ use super::{
     wal::kernel_lock,
 };
 use crate::{
-    context::RequestContext,
+    context::{
+        workspace_keys::{undecided, unrecorded},
+        RequestContext,
+    },
     contract::{Cancel, CaptureOptions, EngineError, HostServices, StoreError, TurnRecord},
     neo::turn_batch::{valid_metadata, MessageMetadata},
-    store::{directory::TrustedDirectory, origin_stamp::OriginStamp, paths::secure_dir},
+    store::{
+        directory::TrustedDirectory,
+        origin_stamp::OriginStamp,
+        paths::secure_dir,
+        root_id::{self, Holds, RootId},
+    },
 };
 use serde::{Deserialize, Serialize};
 #[path = "admission_io.rs"]
@@ -21,7 +29,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Open records per owner scope (agent and owner); other owners never count (RE-D159).
@@ -67,6 +75,8 @@ pub(super) enum TopLevel {
     Leases,
     /// An owner scope's directory.
     Scope,
+    /// The ID of the root, or the lease of whoever gives it one.
+    Id,
     /// A file of an earlier branch format: removed without migration.
     Earlier,
     /// Anything else: kept, counted and reported.
@@ -77,6 +87,8 @@ pub(super) fn classify(name: &str, directory: bool) -> TopLevel {
         TopLevel::Leases
     } else if directory && hex(name, 16) {
         TopLevel::Scope
+    } else if !directory && [root_id::FILE, root_id::LEASE_FILE].contains(&name) {
+        TopLevel::Id
     } else if !directory && earlier_format(name) {
         TopLevel::Earlier
     } else {
@@ -117,10 +129,25 @@ struct Proof {
     owner: String,
     caller: String,
     workspace: String,
+    /// The ID of the admission root ([`crate::store::root_id`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_id: Option<String>,
+    /// What a record from before the root had an ID says instead; only read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_identity: Option<String>,
-    root_path: PathBuf,
-    root_identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_identity: Option<String>,
+}
+/// The directories an admission holds on to while its process lives. They are not part of
+/// what a restart, or a copy of the store, has to find again.
+#[derive(Clone, PartialEq, Eq)]
+struct Place {
+    workspace: Option<(PathBuf, (u64, u64))>,
+    root: (u64, u64),
 }
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -203,10 +230,13 @@ pub(super) enum Assessment {
     Maintenance,
     /// Recorded under another effective configuration or vector space.
     ConfigChanged,
-    /// The workspace or root directory is not the recorded one.
+    /// The record is one of another admission root.
     WorkspaceChanged,
     /// The caller now resolves to another agent, owner or principal.
     CallerChanged,
+    /// Begun under a workspace key that the agent does not have now, and nothing says yet which
+    /// one it keeps: the record waits.
+    KeyUndecided,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,15 +246,20 @@ struct Envelope {
 
 pub(super) struct Admissions {
     base: PathBuf,
+    root_id: RootId,
     host: Arc<dyn HostServices>,
     policy: Arc<dyn CapturePolicy>,
     config: String,
     space: String,
+    /// Where the records of this process were begun, by scope and name: within the process a
+    /// directory that was replaced is another one.
+    places: Mutex<BTreeMap<(String, String), Place>>,
 }
 pub(super) struct Admission<'a> {
     owner: &'a Admissions,
     /// The admission root; the recorded proof names it.
     root: TrustedDirectory,
+    place: Place,
     /// The owner scope's own directory under the root.
     directory: TrustedDirectory,
     locks: TrustedDirectory,
@@ -232,10 +267,6 @@ pub(super) struct Admission<'a> {
     name: String,
     pub record: Record,
     closed: std::cell::Cell<bool>,
-}
-fn identity(dir: &TrustedDirectory) -> String {
-    let (device, inode) = dir.identity_parts();
-    format!("{device:x}:{inode:x}")
 }
 fn digest(value: &impl Serialize) -> Result<String, StoreError> {
     Ok(format!(
@@ -290,12 +321,14 @@ impl Admissions {
     ) -> Result<Self, StoreError> {
         Ok(Self {
             base: base.to_owned(),
+            root_id: RootId::default(),
             host,
             policy,
             // Only capture semantics decide `config-changed` (RE-D162); a record written
             // under the earlier whole-configuration digest is closed once.
             config: semantic_digest(config)?,
             space,
+            places: Mutex::default(),
         })
     }
     /// The caller's identity, without the workspace policy.
@@ -345,7 +378,7 @@ impl Admissions {
         turn: &TurnRecord,
         dir: &TrustedDirectory,
         cancel: &Cancel,
-    ) -> Result<(Proof, RequestContext), EngineError> {
+    ) -> Result<(Proof, Place, RequestContext), EngineError> {
         let (ctx, path) = self.identity_workspace(turn, cancel)?;
         let workspace = path
             .as_ref()
@@ -360,22 +393,47 @@ impl Admissions {
             owner: ctx.owner_user_id.clone(),
             caller: digest(&(&turn.principal, &turn.agent))?,
             workspace: ctx.workspace_key.clone(),
-            workspace_path: workspace.as_ref().map(|d| d.path().to_owned()),
-            workspace_identity: workspace.as_ref().map(identity),
-            root_path: dir.path().to_owned(),
-            root_identity: identity(dir),
+            root_id: Some(self.root_id.settle(dir, &RecordFiles)?),
+            workspace_path: None,
+            workspace_identity: None,
+            root_path: None,
+            root_identity: None,
         };
-        Ok((proof, ctx))
+        let place = Place {
+            workspace: workspace
+                .as_ref()
+                .map(|dir| (dir.path().to_owned(), dir.identity_parts())),
+            root: dir.identity_parts(),
+        };
+        Ok((proof, place, ctx))
     }
     /// Where a record lives: its owner scope's directory and its file name in it. Caller,
-    /// workspace and physical IDs are checked in the record, not included in the name:
-    /// another chat of the owner, or a restored pathname, finds the old record and refuses
-    /// it rather than silently starting fresh.
-    fn place(&self, record: &Record) -> Result<(String, String), StoreError> {
+    /// workspace and the ID of the root are checked in the record, not included in the name:
+    /// another chat of the owner, or a record of another root, is found and refused rather
+    /// than silently starting fresh.
+    fn place(record: &Record) -> Result<(String, String), StoreError> {
         Ok((
             scope_of(&record.proof.agent, &record.proof.owner)?,
             record_file(&record.proof.agent, &record.key)?,
         ))
+    }
+    /// Note where a record is begun. One that is retained has to be begun where this process
+    /// began it.
+    fn begun(&self, scope: &str, name: &str, place: &Place, fresh: bool) -> Result<(), StoreError> {
+        let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (scope.to_owned(), name.to_owned());
+        if !fresh && places.get(&key).is_some_and(|before| before != place) {
+            return Err(StoreError::Corrupt);
+        }
+        places.insert(key, place.clone());
+        Ok(())
+    }
+    /// The record is gone.
+    fn ended(&self, record: &Record) {
+        if let Ok(key) = Self::place(record) {
+            let mut places = self.places.lock().unwrap_or_else(PoisonError::into_inner);
+            places.remove(&key);
+        }
     }
     /// The admission root, if it exists.
     fn root(&self) -> Result<Option<TrustedDirectory>, EngineError> {
@@ -467,7 +525,7 @@ impl Admissions {
         secure_dir(&self.base)?;
         let base = TrustedDirectory::open(&self.base)?;
         let root = base.create_child(ROOT)?;
-        let (proof, pinned) = self.proof(turn, &root, cancel)?;
+        let (proof, place, pinned) = self.proof(turn, &root, cancel)?;
         if &pinned != ctx {
             return Err(StoreError::InvalidInput.into());
         }
@@ -496,7 +554,7 @@ impl Admissions {
             recovery_attempts: 0,
             whole: false,
         };
-        let (scope, name) = self.place(&expected)?;
+        let (scope, name) = Self::place(&expected)?;
         let locks = root.create_child(LEASES)?;
         // One lease per owner scope: lease files stay bounded by the number of owners. A
         // recovery step never waits for it; the record is deferred instead (RE-D162).
@@ -508,6 +566,7 @@ impl Admissions {
         let directory = root.create_child(&scope)?;
         let previous = read(&directory, &name, cancel)?;
         let fresh = previous.is_none();
+        self.begun(&scope, &name, &place, fresh)?;
         let record = previous.unwrap_or(expected.clone());
         if record.proof != expected.proof
             || record.config != expected.config
@@ -523,6 +582,7 @@ impl Admissions {
         let guard = Admission {
             owner: self,
             root,
+            place,
             directory,
             locks,
             lease,
@@ -563,7 +623,7 @@ impl Admissions {
             };
             let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
             match classify(&name, directory) {
-                TopLevel::Leases => {}
+                TopLevel::Leases | TopLevel::Id => {}
                 TopLevel::Scope => match retains(&root, &name) {
                     Ok(true) => {
                         inventory.scopes.insert(name);
@@ -612,9 +672,12 @@ impl Admissions {
     /// Read one owner scope's record files with that scope's own budget and count. The
     /// flag reports files beyond the per-scope bound, left for a later attempt.
     pub fn entries(&self, scope: &str, cancel: &Cancel) -> Result<(Vec<Entry>, bool), EngineError> {
-        let Some((_root, dir)) = self.scope_dir(scope)? else {
+        let Some((root, dir)) = self.scope_dir(scope)? else {
             return Ok((Vec::new(), false));
         };
+        // Records from before the root had an ID get it before anyone reads them, once. A
+        // refusal is reported and leaves the records waiting.
+        let _ = self.root_id.peek(&root, &RecordFiles);
         let mut names = Vec::new();
         for entry in std::fs::read_dir(dir.path()).map_err(StoreError::from)? {
             cancel.check()?;
@@ -631,7 +694,7 @@ impl Admissions {
         let mut entries = Vec::new();
         for name in names {
             cancel.check()?;
-            match self.structural(&dir, scope, &name, cancel, &mut budget) {
+            match structural(&dir, scope, &name, cancel, &mut budget) {
                 Ok(record) => entries.push(Entry::Record(Box::new(record))),
                 Err(EngineError::Cancelled(cancelled)) => {
                     return Err(EngineError::Cancelled(cancelled))
@@ -656,7 +719,7 @@ impl Admissions {
             return Ok(None);
         };
         let name = record_file(turn.agent_id.as_str(), &turn_key_of(turn)?)?;
-        match self.structural(&dir, scope, &name, cancel, &mut MAX_BYTES.clone()) {
+        match structural(&dir, scope, &name, cancel, &mut MAX_BYTES.clone()) {
             Ok(record) => Ok(Some(record)),
             Err(EngineError::Store(StoreError::Io {
                 kind: std::io::ErrorKind::NotFound,
@@ -670,28 +733,6 @@ impl Admissions {
             Some(root) => !retains(&root, scope)?,
             None => true,
         })
-    }
-    /// A well-formed record of this scope under this name; anything else is an error.
-    fn structural(
-        &self,
-        dir: &TrustedDirectory,
-        scope: &str,
-        name: &str,
-        cancel: &Cancel,
-        budget: &mut usize,
-    ) -> Result<Record, EngineError> {
-        // A closed envelope is never written into a scope directory: not a record.
-        let record = read_with_budget(dir, name, cancel, budget)?.ok_or(StoreError::Corrupt)?;
-        validate(&record)?;
-        let (owner, file) = self.place(&record)?;
-        if record.version != 1
-            || owner != scope
-            || file != name
-            || record.key != turn_key_of(&record.turn)?
-        {
-            return Err(StoreError::Corrupt.into());
-        }
-        Ok(record)
     }
     /// Remove a file of this scope that is not a well-formed record, once it is past the
     /// age bound. Under the scope lease: a file that is a record by now is left alone.
@@ -710,10 +751,7 @@ impl Admissions {
         let locks = root.create_child(LEASES)?;
         let _lease = kernel_lock::acquire(&locks, scope, cancel, &mut || {})?;
         let mut budget = MAX_BYTES;
-        if self
-            .structural(&dir, scope, name, cancel, &mut budget)
-            .is_ok()
-        {
+        if structural(&dir, scope, name, cancel, &mut budget).is_ok() {
             return Ok(());
         }
         cancel.check()?;
@@ -728,6 +766,13 @@ impl Admissions {
     /// Check one retained record against the current configuration, caller identity,
     /// workspace and policy. Errors are the host's or store's; refusals are assessments.
     pub fn assess(&self, record: &Record, cancel: &Cancel) -> Result<Assessment, EngineError> {
+        if undecided(
+            self.host.as_ref(),
+            &record.turn.agent_id,
+            &record.proof.workspace,
+        )? {
+            return Ok(Assessment::KeyUndecided);
+        }
         if record.config != self.config || record.space != self.space {
             return Ok(Assessment::ConfigChanged);
         }
@@ -739,7 +784,7 @@ impl Admissions {
         }
         let base = TrustedDirectory::open(&self.base)?;
         let root = base.open_child(ROOT)?;
-        let (current, _) = self.proof(&record.turn, &root, cancel)?;
+        let (current, _, _) = self.proof(&record.turn, &root, cancel)?;
         let recorded = &record.proof;
         Ok(
             if current.agent != recorded.agent
@@ -755,6 +800,14 @@ impl Admissions {
             },
         )
     }
+    /// Whether nobody has said yet which key the agent of `record` keeps.
+    pub fn is_unrecorded(&self, record: &Record) -> bool {
+        unrecorded(
+            self.host.as_ref(),
+            &record.turn.agent_id,
+            &record.proof.workspace,
+        )
+    }
     /// Lease a retained record's scope and apply `change` to the record's current version.
     fn with_record<T>(
         &self,
@@ -762,7 +815,7 @@ impl Admissions {
         cancel: &Cancel,
         change: impl FnOnce(&TrustedDirectory, &str, Option<Record>) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        let (scope, name) = self.place(record)?;
+        let (scope, name) = Self::place(record)?;
         let (root, dir) = self.scope_dir(&scope)?.ok_or(StoreError::Io {
             kind: std::io::ErrorKind::NotFound,
         })?;
@@ -782,7 +835,9 @@ impl Admissions {
         self.with_record(record, cancel, |dir, name, current| match current {
             Some(_) => Ok(dir.remove_file(name)?),
             None => Ok(()),
-        })
+        })?;
+        self.ended(record);
+        Ok(())
     }
     /// Take back an attempt counted for an attempt that maintenance prevented.
     pub fn revert_attempt(&self, record: &Record, cancel: &Cancel) -> Result<(), EngineError> {
@@ -834,11 +889,97 @@ impl Admissions {
     }
     /// A retained record as it is on disk now.
     pub fn current(&self, record: &Record, cancel: &Cancel) -> Result<Option<Record>, EngineError> {
-        let (scope, name) = self.place(record)?;
+        let (scope, name) = Self::place(record)?;
         let Some((_root, dir)) = self.scope_dir(&scope)? else {
             return Ok(None);
         };
         read(&dir, &name, cancel)
+    }
+}
+/// A well-formed record of this scope under this name; anything else is an error.
+fn structural(
+    dir: &TrustedDirectory,
+    scope: &str,
+    name: &str,
+    cancel: &Cancel,
+    budget: &mut usize,
+) -> Result<Record, EngineError> {
+    // A closed envelope is never written into a scope directory: not a record.
+    let record = read_with_budget(dir, name, cancel, budget)?.ok_or(StoreError::Corrupt)?;
+    validate(&record)?;
+    let (owner, file) = Admissions::place(&record)?;
+    if record.version != 1
+        || owner != scope
+        || file != name
+        || record.key != turn_key_of(&record.turn)?
+    {
+        return Err(StoreError::Corrupt.into());
+    }
+    Ok(record)
+}
+/// The records under the admission root.
+struct RecordFiles;
+impl RecordFiles {
+    /// Every record of every scope, with its directory and its name. What is none stays as it
+    /// is: its scope reports it.
+    fn each(
+        root: &TrustedDirectory,
+        action: &mut dyn FnMut(&TrustedDirectory, &str, Record) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        for scope in std::fs::read_dir(root.path()).map_err(StoreError::from)? {
+            let scope = scope.map_err(StoreError::from)?;
+            let directory = scope.file_type().is_ok_and(|kind| kind.is_dir());
+            let Ok(scope) = scope.file_name().into_string() else {
+                continue;
+            };
+            if classify(&scope, directory) != TopLevel::Scope {
+                continue;
+            }
+            let Ok(dir) = root.open_child(&scope) else {
+                continue;
+            };
+            for entry in std::fs::read_dir(dir.path()).map_err(StoreError::from)? {
+                let entry = entry.map_err(StoreError::from)?.file_name();
+                let Some(name) = entry.to_str().filter(|name| record_name(name)) else {
+                    continue;
+                };
+                let mut budget = MAX_BYTES;
+                if let Ok(record) = structural(&dir, &scope, name, &Cancel::never(), &mut budget) {
+                    action(&dir, name, record)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+impl root_id::Files for RecordFiles {
+    fn holds(&self, root: &TrustedDirectory) -> Result<Holds, EngineError> {
+        let mut holds = Holds::Nothing;
+        Self::each(root, &mut |_, _, record| {
+            holds = holds.max(match record.proof.root_id {
+                Some(_) => Holds::Marked,
+                None => Holds::Unmarked,
+            });
+            Ok(())
+        })?;
+        Ok(holds)
+    }
+    fn adopt(&self, root: &TrustedDirectory, id: &str) -> Result<(), EngineError> {
+        Self::each(root, &mut |dir, name, mut record| {
+            if record.proof.root_id.is_some() {
+                return Ok(());
+            }
+            record.proof = Proof {
+                root_id: Some(id.to_owned()),
+                workspace_path: None,
+                workspace_identity: None,
+                root_path: None,
+                root_identity: None,
+                ..record.proof
+            };
+            let record = Some(record);
+            write(dir, name, &Envelope { record })
+        })
     }
 }
 fn optional(
@@ -861,10 +1002,15 @@ fn retains(root: &TrustedDirectory, scope: &str) -> Result<bool, StoreError> {
     }
     Ok(false)
 }
-/// How many unfinished captures of each agent the store at `base` retains, and how many files nobody
-/// can read. Looks only: unlike [`Admissions::inventory`] it removes nothing.
-pub(crate) fn retained_by_agent(base: &Path) -> Result<(BTreeMap<String, u64>, u64), EngineError> {
-    let (mut retained, mut unreadable) = (BTreeMap::new(), 0);
+/// Why the open captures below the store base are refused, if they are ([`root_id::fault`]).
+pub(crate) fn admission_fault(base: &TrustedDirectory) -> Option<&'static str> {
+    let root = optional(base.open_child(ROOT)).ok()??;
+    root_id::fault(&root, &RecordFiles)
+}
+/// The agent and the workspace key of each unfinished capture that the store at `base` retains, and
+/// how many files nobody can read. Looks only: unlike [`Admissions::inventory`] it removes nothing.
+pub(crate) fn retained_work(base: &Path) -> Result<(Vec<(String, String)>, u64), EngineError> {
+    let (mut retained, mut unreadable) = (Vec::new(), 0);
     let Some(base) = optional(TrustedDirectory::open(base))? else {
         return Ok((retained, 0));
     };
@@ -880,14 +1026,22 @@ pub(crate) fn retained_by_agent(base: &Path) -> Result<(BTreeMap<String, u64>, u
         if classify(&name, directory) != TopLevel::Scope {
             continue;
         }
-        let scope = root.open_child(&name)?;
-        for entry in std::fs::read_dir(scope.path()).map_err(StoreError::from)? {
+        // A scope goes with its last record, also while this looks.
+        let scope = match root.open_child(&name) {
+            Err(_) if !root.path().join(&name).exists() => continue,
+            scope => scope?,
+        };
+        let entries = match std::fs::read_dir(scope.path()) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            entries => entries.map_err(StoreError::from)?,
+        };
+        for entry in entries {
             let entry = entry.map_err(StoreError::from)?.file_name();
             let Some(name) = entry.to_str().filter(|name| record_name(name)) else {
                 continue;
             };
             match read(&scope, name, &Cancel::never()) {
-                Ok(Some(record)) => *retained.entry(record.proof.agent).or_default() += 1,
+                Ok(Some(record)) => retained.push((record.proof.agent, record.proof.workspace)),
                 Ok(None) => {}
                 Err(_) => unreadable += 1,
             }
@@ -911,8 +1065,8 @@ impl Admission<'_> {
         self.directory.assert_unchanged()?;
         self.locks.assert_unchanged()?;
         self.lease.check(&self.locks)?;
-        let (proof, ctx) = self.owner.proof(&self.record.turn, &self.root, cancel)?;
-        if proof != self.record.proof {
+        let (proof, place, ctx) = self.owner.proof(&self.record.turn, &self.root, cancel)?;
+        if proof != self.record.proof || place != self.place {
             return Err(StoreError::InvalidInput.into());
         }
         // Revocation and maintenance are typed, so the caller can close or keep the record.
@@ -959,6 +1113,7 @@ impl Admission<'_> {
             }) => {}
             Err(error) => return Err(error.into()),
         }
+        self.owner.ended(&self.record);
         self.closed.set(true);
         Ok(())
     }

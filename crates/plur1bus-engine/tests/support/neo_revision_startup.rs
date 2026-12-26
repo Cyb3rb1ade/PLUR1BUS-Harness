@@ -228,3 +228,51 @@ fn inventory_budget_counts_actual_file_bytes_including_whitespace() {
     assert!(!f.directory.join("embedding-queue.jsonl").exists());
     assert!(rows(f.workspace.join(".adaptive-learning/destructive-ops.jsonl")).is_empty());
 }
+/// The whole Neo root in new directories under the same path, as after a restore.
+fn restored(f: &Fixture) {
+    fn all_of(from: &std::path::Path, to: &std::path::Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap().flatten() {
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                all_of(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let neo = f._root.path().join("neo");
+    let aside = f._root.path().join("aside");
+    fs::rename(&neo, &aside).unwrap();
+    all_of(&aside, &neo);
+    fs::remove_dir_all(&aside).unwrap();
+}
+/// A revision that was cut off belongs to the root by its ID, and one from before there was an
+/// ID is taken over with the root. The copy finishes it once.
+#[test]
+fn a_restored_root_finishes_the_revision_that_was_cut_off() {
+    for before in [false, true] {
+        let f = prepared();
+        let state = f.directory.join("native-revision-state.json");
+        if before {
+            let (workspace, neo) = (&f.workspace, f._root.path().join("neo"));
+            let (file, _) = former::former_file(
+                &fs::read_to_string(&state).unwrap(),
+                workspace.to_str().unwrap(),
+                neo.to_str().unwrap(),
+            );
+            fs::write(&state, file).unwrap();
+            fs::remove_file(f._root.path().join("neo/root-id.json")).unwrap();
+        }
+        restored(&f);
+        let store = open(&f).unwrap();
+        assert_eq!(store.recover_pending(&Cancel::never()).unwrap(), 0);
+        assert_eq!(rows(f.directory.join("behavior-cards.jsonl")).len(), 2);
+        let audit = rows(f.workspace.join(".adaptive-learning/destructive-ops.jsonl"));
+        assert_eq!(audit.len(), 1, "before the ID: {before}");
+        let id = f._root.path().join("neo/root-id.json");
+        assert!(fs::read_to_string(id)
+            .unwrap()
+            .contains("\"adopting\":false"));
+    }
+}

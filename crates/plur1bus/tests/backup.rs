@@ -355,7 +355,7 @@ fn refused() -> Vec<Refusal> {
             "a newer archive format",
             Box::new(|a: &Path| {
                 let mut f = fixture();
-                f.manifest["schema"] = json!("plur1bus.backup/3");
+                f.manifest["schema"] = json!("plur1bus.backup/4");
                 build(a, &f);
             }),
         ),
@@ -845,6 +845,249 @@ fn a_record_of_what_was_forgotten_is_added_and_never_replaced() {
     );
 }
 
+/// [`with_record`] with a picture and its owner.
+fn with_media() -> Fixture {
+    let mut f = with_record("state/_tombstones", "bernd.jsonl", TOMBSTONE_LINE);
+    let unit = json!({ "archive": "media", "target": "media", "kind": "dir" });
+    f.manifest["schema"] = json!("plur1bus.backup/3");
+    f.manifest["units"].as_array_mut().unwrap().push(unit);
+    for (path, text) in [
+        ("media/outputs/pic-7/0.png", "picture"),
+        ("media/owners/pic-7.json", "{}"),
+    ] {
+        let file = json!({ "path": path, "bytes": text.len(), "sha256": sha(text.as_bytes()) });
+        f.manifest["files"].as_array_mut().unwrap().push(file);
+        f.files.push((path.into(), text.as_bytes().to_vec()));
+    }
+    f
+}
+
+/// `verify` and `restore` say what an archive does not have, on stderr and without the names of files. The result of
+/// `restore` keeps its shape. An archive that has media and claims format 2 is refused.
+#[test]
+fn verify_and_restore_say_what_is_missing_from_the_archive() {
+    let (_d, home, a) = setup();
+    fs::create_dir_all(home.join("media/outputs")).unwrap();
+    fs::write(home.join("media/outputs/here"), "here").unwrap();
+    let mut left_out = with_record("state/_tombstones", "bernd.jsonl", TOMBSTONE_LINE);
+    left_out.manifest["skipped"] = json!(["media", "data/ext", "mcp", "agents/a/link"]);
+    let mut late = with_media();
+    late.manifest["createdAtMs"] = json!(4_102_444_800_000_u64);
+    for (f, media, missing, said, unsaid) in [
+        (
+            fixture(),
+            "none-recorded",
+            json!([]),
+            "there are no media",
+            "without the media",
+        ),
+        (
+            left_out,
+            "left-out",
+            json!(["data/ext", "mcp"]),
+            "without the media",
+            "there are no media",
+        ),
+        (
+            with_media(),
+            "included",
+            json!([]),
+            "30 days",
+            "not in the archive",
+        ),
+        (late, "included", json!([]), "", "plur1bus: "),
+    ] {
+        build(&a, &f);
+        let verified = cli(&home)
+            .args(["backup", "verify"])
+            .arg(&a)
+            .output()
+            .unwrap();
+        let v = doc(&verified);
+        assert_eq!(
+            (v["ok"].clone(), v["media"].clone()),
+            (json!(true), json!(media))
+        );
+        assert_eq!(v["notArchived"], missing);
+        let planned = cli(&home)
+            .args(["backup", "restore", "--dry-run"])
+            .arg(&a)
+            .output()
+            .unwrap();
+        let plan = doc(&planned);
+        assert!(plan.get("media").is_none() && plan.get("notices").is_none());
+        for out in [&verified, &planned] {
+            let text = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                text.contains(said) && !text.contains(unsaid),
+                "{media}: {text}"
+            );
+            assert!(
+                !text.contains("pic-7") && !text.contains("agents/a/link"),
+                "{text}"
+            );
+            assert_eq!(
+                text.contains("data/ext, mcp"),
+                missing != json!([]),
+                "{text}"
+            );
+        }
+    }
+    build(&a, &fixture());
+    assert!(restore_with(&home, &a, &[]).status.success());
+    assert_eq!(fs::read(home.join("media/outputs/here")).unwrap(), b"here");
+    build(&a, &with_media());
+    assert!(restore_with(&home, &a, &[]).status.success());
+    assert_eq!(
+        fs::read(home.join("media/outputs/pic-7/0.png")).unwrap(),
+        b"picture"
+    );
+    assert!(!home.join("media/outputs/here").exists());
+
+    let mut in_2 = with_media();
+    in_2.manifest["schema"] = json!("plur1bus.backup/2");
+    build(&a, &in_2);
+    let out = cli(&home)
+        .args(["backup", "verify"])
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert_eq!(doc(&out)["reason"], "manifest-invalid");
+}
+
+/// After a restore the Rust engine is asked which agent has data under a key nobody wrote down. It is only a hint: the
+/// restore succeeds whatever the engine does, and the Node engine is not asked.
+#[cfg(unix)]
+#[test]
+fn a_restore_names_the_command_for_a_workspace_key_that_is_not_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, home, a) = setup();
+    let answer = json!({"ok": true, "value": {"file": "none", "agents": [{"agentId": "bernd", "fixed": null,
+        "contradicted": false, "keys": [{"key": "wk-0123456789ab", "directory": false, "captureOff": false,
+            "cards": {"shared": 2}}]}]}, "human": "x".repeat(300_000)});
+    let says = |script: &str| {
+        let engine = d.path().join("fake-engine");
+        let text = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n{script}\n",
+            d.path().join("calls").display()
+        );
+        fs::write(&engine, text).unwrap();
+        fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+        engine
+    };
+    fs::write(d.path().join("answer"), answer.to_string()).unwrap();
+    let good = format!("cat '{}'", d.path().join("answer").display());
+    let restored = |engine: &str, script: &str, mode: &str| {
+        let mut f = fixture();
+        let config = json!({"schemaVersion": 1, "engine": {"implementation": engine}}).to_string();
+        let at = f
+            .files
+            .iter()
+            .position(|(p, _)| p == "config.json")
+            .unwrap();
+        f.manifest["files"][at]["bytes"] = json!(config.len());
+        f.manifest["files"][at]["sha256"] = json!(sha(config.as_bytes()));
+        f.files[at].1 = config.into_bytes();
+        build(&a, &f);
+        let _ = fs::remove_file(d.path().join("calls"));
+        let binary = if script.is_empty() {
+            d.path().join("missing")
+        } else {
+            says(script)
+        };
+        let out = cli(&home)
+            .env("PLUR1BUS_ENGINE_BIN", binary)
+            .args(["backup", "restore", mode])
+            .arg(&a)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(doc(&out).get("workspaceKeys").is_none());
+        let calls = fs::read_to_string(d.path().join("calls")).unwrap_or_default();
+        (String::from_utf8(out.stderr).unwrap(), calls)
+    };
+    let (said, calls) = restored("rust", &good, "--yes");
+    let flag = format!("--home '{}'", home.display());
+    let command =
+        format!("plur1bus {flag} memory workspace-key set --agent bernd --key wk-0123456789ab");
+    assert!(said.contains(&command), "{said}");
+    assert!(
+        said.contains("BEFORE the first start of the core"),
+        "{said}"
+    );
+    assert_eq!(
+        calls,
+        format!("workspace-key show --home {}\n", home.display())
+    );
+
+    for script in ["exit 1", "echo '{\"ok\":false}'", ""] {
+        let (said, _) = restored("rust", script, "--yes");
+        assert!(
+            said.contains("could not be checked") && said.contains("1staid check"),
+            "{said}"
+        );
+    }
+    // The home has the Rust engine from before, so only the dry run keeps it from being asked.
+    for (engine, mode) in [("rust", "--dry-run"), ("node", "--yes")] {
+        let (said, calls) = restored(engine, &good, mode);
+        assert!(
+            !said.contains("workspace-key") && calls.is_empty(),
+            "{said}{calls}"
+        );
+    }
+}
+
+/// The plan of `create` counts the media and names what no archive has, with and without `--json`.
+#[test]
+fn a_dry_run_counts_the_media_and_names_what_no_archive_has() {
+    let (_d, home, archive) = setup();
+    let dir = home.join("media/outputs/pic-7");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("0.png"), "picture").unwrap();
+    let manifest = r#"{"files":[{"path":"0.png","bytes":7}]}"#;
+    fs::write(dir.join("manifest.json"), manifest).unwrap();
+    fs::create_dir_all(home.join("media/outputs/broken-8")).unwrap();
+    fs::create_dir_all(home.join("mcp/crm")).unwrap();
+    fs::write(home.join("mcp/crm/x"), "x").unwrap();
+    let before = tree(&home);
+    for (flag, state, words) in [
+        (None, "included", "media: 1 image"),
+        (
+            Some("--no-media"),
+            "left-out",
+            "media: NOT in the archive (--no-media): 1 image",
+        ),
+    ] {
+        let run = |json: bool| {
+            let mut c = Command::cargo_bin("plur1bus").unwrap();
+            c.arg("--home").arg(&home);
+            if json {
+                c.arg("--json");
+            }
+            c.args(["backup", "create", "--dry-run", "--out"])
+                .arg(&archive)
+                .args(flag);
+            c.output().unwrap()
+        };
+        let v = doc(&run(true));
+        assert_eq!(
+            v["media"],
+            json!({ "state": state, "items": 1, "bytes": 7 + manifest.len(), "gone": 0, "unreadable": 1 })
+        );
+        assert_eq!(v["notArchived"], json!(["mcp"]));
+        let human = run(false);
+        let text = String::from_utf8_lossy(&human.stdout);
+        assert!(
+            text.contains(words) && text.contains("not in the archive: mcp"),
+            "{text}"
+        );
+        let warned = String::from_utf8_lossy(&human.stderr);
+        assert!(warned.contains("1 media or records"), "{warned}");
+        assert!(!text.contains("pic-7") && !warned.contains("broken-8"));
+    }
+    assert_eq!(tree(&home), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn restored_files_and_directories_are_private() {
@@ -1141,7 +1384,16 @@ fn account_policy_is_disclosed_in_existing_dry_run_fields_without_core_or_writes
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["dryRun", "path", "plain", "schema", "secrets", "staged"]
+            [
+                "dryRun",
+                "media",
+                "notArchived",
+                "path",
+                "plain",
+                "schema",
+                "secrets",
+                "staged"
+            ]
         );
         assert_eq!(value["schema"], "backup.create/1");
         assert_eq!(value["dryRun"], true);
@@ -2119,4 +2371,154 @@ fn restore_says_how_to_set_replaced_engine_settings_again() {
         value["engine"]["criticalPush"]["hideTypes"],
         json!(["person"])
     );
+}
+
+fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+/// `f` with this configuration in place of its own.
+fn with_config(mut f: Fixture, config: &Value) -> Fixture {
+    let bytes = config.to_string().into_bytes();
+    let entry = f.files.iter_mut().find(|(path, _)| path == "config.json");
+    entry.unwrap().1 = bytes.clone();
+    let files = f.manifest["files"].as_array_mut().unwrap();
+    let entry = files.iter_mut().find(|file| file["path"] == "config.json");
+    *entry.unwrap() = json!({"path": "config.json", "bytes": bytes.len(), "sha256": sha(&bytes)});
+    f
+}
+
+const OLD_ALLOWLIST: &str =
+    "plur1bus config set channels.telegram.allowlist '<the whole list as JSON>' --yes";
+
+fn with_old_placeholders() -> Value {
+    let placeholder = "backup-redacted-replaced-on-restore";
+    json!({"schemaVersion": 1, "agents": {"alpha": {}}, "channels": {"telegram": {
+        "enabled": true, "tokenSecret": "bots.first",
+        "allowlist": [placeholder, placeholder], "userAllowlist": [placeholder]
+    }}})
+}
+
+/// An earlier version replaced the ids of chats, and nothing started with the placeholders. Restored now, the home has
+/// a valid configuration in which nobody may write, and the command that changes it is on stderr.
+#[test]
+fn an_old_archive_without_the_ids_of_chats_gives_a_home_that_starts() {
+    let (_d, home, archive) = setup();
+    let mut f = with_config(fixture(), &with_old_placeholders());
+    f.manifest["secrets"]["note"] = json!("no secret-store values\nplur1bus.backup.config-redactions/1: [\"channels.telegram.allowlist.0\",\"channels.telegram.allowlist.1\",\"channels.telegram.userAllowlist.0\"]");
+    build(&archive, &f);
+    for mode in ["--dry-run", "--yes"] {
+        let args = ["backup", "restore", mode];
+        let out = cli(&home).args(args).arg(&archive).output().unwrap();
+        let said = stderr(&out);
+        assert!(out.status.success(), "{said}");
+        assert_eq!(said.matches(OLD_ALLOWLIST).count(), 1, "{mode}: {said}");
+        assert!(said.contains("whoever is missing gets no answer"), "{said}");
+        assert!(!said.contains("Re-enter secret"), "{said}");
+        // What a new computer does not have, by the name the configuration uses.
+        assert!(said.contains("| plur1bus secret set bots.first "), "{said}");
+        assert!(said.contains("plur1bus login <provider>"), "{said}");
+        assert!(!said.contains("approvals.chain-key.v1"), "{said}");
+    }
+    let config = plur1bus_config::read(&home.join("config.json")).expect("it is valid");
+    let telegram = &config["channels"]["telegram"];
+    assert_eq!(telegram["allowlist"], json!([]));
+    assert_eq!(
+        telegram["userAllowlist"],
+        json!([]),
+        "nobody, not everybody"
+    );
+    cli(&home)
+        .args([
+            "config",
+            "set",
+            "channels.telegram.allowlist",
+            "[\"7001\"]",
+            "--yes",
+        ])
+        .assert()
+        .success();
+}
+
+/// A home restored by an earlier version still has the placeholders. `config get` says what to do, and `config set`
+/// repairs the file, one setting at a time.
+#[test]
+fn config_set_replaces_the_placeholders_with_which_nothing_started() {
+    let (_d, home, _) = setup();
+    fs::create_dir_all(&home).unwrap();
+    let file = home.join("config.json");
+    fs::write(&file, with_old_placeholders().to_string()).unwrap();
+    let get = cli(&home).args(["config", "get"]).output().unwrap();
+    assert!(!get.status.success());
+    let said = format!("{}{}", String::from_utf8_lossy(&get.stdout), stderr(&get));
+    assert!(said.contains(OLD_ALLOWLIST), "{said}");
+
+    let set = |key: &str, value: &str, more: &str| {
+        let args = ["config", "set", key, value, more];
+        cli(&home).args(args).output().unwrap()
+    };
+    let allowlist = "channels.telegram.allowlist";
+    let before = fs::read(&file).unwrap();
+    assert!(set(allowlist, "[\"7001\"]", "--dry-run").status.success());
+    assert!(!set(allowlist, "[\"Ann\"]", "--yes").status.success());
+    assert_eq!(fs::read(&file).unwrap(), before, "nothing was written");
+    let out = set(allowlist, "[\"7001\"]", "--yes");
+    assert!(out.status.success(), "{}", stderr(&out));
+    // The other one goes with it, and that is said.
+    let said = stderr(&out);
+    assert!(
+        said.contains("config set channels.telegram.userAllowlist"),
+        "{said}"
+    );
+    assert!(!said.contains(OLD_ALLOWLIST), "{said}");
+    let config = plur1bus_config::read(&file).expect("it is valid");
+    let telegram = &config["channels"]["telegram"];
+    assert_eq!(telegram["allowlist"], json!(["7001"]));
+    assert_eq!(telegram["userAllowlist"], json!([]));
+
+    // Any other fault stays one for the person.
+    fs::write(&file, "{\"schemaVersion\":1,\"nothing\":1}").unwrap();
+    assert!(!set(allowlist, "[]", "--yes").status.success());
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"{\"schemaVersion\":1,\"nothing\":1}"
+    );
+}
+
+/// The keys that prove approvals are in the secret store of the old computer. It is said only if there are approvals.
+#[test]
+fn a_restore_says_what_approvals_need_on_another_computer() {
+    for (rows, told) in [(1, true), (0, false)] {
+        let (dir, home, archive) = setup();
+        let database = dir.path().join("approvals.sqlite");
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch("CREATE TABLE approval_chain (seq INTEGER)")
+            .unwrap();
+        for row in 0..rows {
+            db.execute("INSERT INTO approval_chain VALUES (?1)", [row])
+                .unwrap();
+        }
+        drop(db);
+        let bytes = fs::read(&database).unwrap();
+        let mut f = fixture();
+        let path = "sqlite/approvals.sqlite";
+        let units = f.manifest["units"].as_array_mut().unwrap();
+        units.push(json!({"archive": path, "target": "state/approvals.sqlite", "kind": "file"}));
+        let files = f.manifest["files"].as_array_mut().unwrap();
+        files.push(json!({"path": path, "bytes": bytes.len(), "sha256": sha(&bytes)}));
+        f.files.push((path.into(), bytes));
+        build(&archive, &f);
+        let args = ["backup", "restore", "--yes"];
+        let out = cli(&home).args(args).arg(&archive).output().unwrap();
+        let said = stderr(&out);
+        assert!(out.status.success(), "{said}");
+        for words in [
+            "plur1bus secret get approvals.chain-key.v1 --reveal",
+            "plur1bus secret set approvals.chain-key.v1",
+            "approvals.sqlite away",
+        ] {
+            assert_eq!(said.contains(words), told, "{rows}: {said}");
+        }
+        assert!(!home.join("state/approvals.sqlite-shm").exists());
+    }
 }

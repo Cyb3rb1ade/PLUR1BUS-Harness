@@ -470,14 +470,11 @@ fn compose(
         // Neo is switched off: nothing of Neo is written or resumed, and no Neo state is
         // created. A plan that an earlier run with Neo left prepared still holds turn
         // text, so the age bound applies to it all the same (RE-D163). A root that cannot
-        // be opened is left alone.
-        if neo_root.is_dir() {
-            if let Ok(hook) =
-                NativeNeoCaptureHook::open_deferred(&neo_root, host.clone(), policy, mood)
-            {
-                pipeline = pipeline.with_neo(Arc::new(ExpiringNeo(hook, missing)));
-            }
-        }
+        // be opened is left alone. What was promoted from a card has to go with it either way.
+        let hook = neo_root.is_dir().then(|| {
+            NativeNeoCaptureHook::open_deferred(&neo_root, host.clone(), policy, mood).ok()
+        });
+        pipeline = pipeline.with_neo(Arc::new(ExpiringNeo(hook.flatten(), missing)));
     } else {
         crate::store::paths::secure_dir(&neo_root)?;
         let hook = Arc::new(
@@ -511,6 +508,9 @@ fn compose(
         false,
         shutdown.clone(),
     )?;
+    if let Some(keys) = &engine.keys {
+        runtime.set_key_gate(keys.gate());
+    }
     Ok(Composed {
         runtime: Arc::new(runtime),
         pipeline,
@@ -527,8 +527,9 @@ fn turns_root(base: &Path) -> PathBuf {
 /// Neo switched off: no Neo step runs and no plan is resumed. Only the age bound is applied
 /// to what an earlier run with Neo left prepared (RE-D163): plans older than seven days and
 /// temporary files older than an hour are discarded, by the first pass and by every sweep.
-/// Tombstones still get the message that they do not name.
-struct ExpiringNeo(NativeNeoCaptureHook, MissingRefs);
+/// Tombstones still get the message that they do not name, and what was made of a forgotten card is still
+/// taken out. There is no hook without an earlier run with Neo.
+struct ExpiringNeo(Option<NativeNeoCaptureHook>, MissingRefs);
 impl NeoCaptureHook for ExpiringNeo {
     fn record_turn(
         &self,
@@ -558,20 +559,26 @@ impl NeoCaptureHook for ExpiringNeo {
         Ok(())
     }
     fn sync_sources(&self, workspace: &str) -> Result<(), EngineError> {
-        self.0.sync_sources(workspace)
+        self.0
+            .as_ref()
+            .map_or(Ok(()), |hook| hook.sync_sources(workspace))
     }
     fn has_retained(&self) -> bool {
-        self.0.has_retained()
+        self.0.as_ref().is_some_and(|hook| hook.has_retained())
     }
     fn recover_retained(&self, bounds: &Bounds) {
         self.expire_retained(bounds);
     }
     fn expire_retained(&self, bounds: &Bounds) {
-        self.0.expire_retained(bounds);
+        if let Some(hook) = &self.0 {
+            hook.expire_retained(bounds);
+        }
         self.1.run(&bounds.shutdown);
     }
     fn close_retained(&self, budget: Duration) -> bool {
-        self.0.close_retained(budget)
+        self.0
+            .as_ref()
+            .is_none_or(|hook| hook.close_retained(budget))
     }
 }
 
@@ -673,6 +680,21 @@ impl NeoCaptureHook for UserScopedNeo {
         }
         self.hook
             .post_store_host_turn(turn, context, options, resuming, metadata, cancel)
+    }
+    fn post_store_waited_turn(
+        &self,
+        turn: &TurnRecord,
+        context: &RequestContext,
+        options: &CaptureOptions,
+        resuming: bool,
+        metadata: Option<&[MessageMetadata]>,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        if !self.applies(turn, context)? {
+            return Err(Self::not_applicable());
+        }
+        self.hook
+            .post_store_waited_turn(turn, context, options, resuming, metadata, cancel)
     }
     fn after_capture(
         &self,

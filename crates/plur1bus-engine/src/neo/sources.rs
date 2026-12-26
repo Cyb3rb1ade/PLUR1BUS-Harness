@@ -116,7 +116,11 @@ impl Gone {
     }
 
     fn add(&mut self, row: &Json, fingerprint: String) {
-        let owner = name(row, "ownerUserId");
+        // Whom the plugin names nobody can say here, and what is not known excludes nobody.
+        let owner = match tombstone::adopted(row) {
+            true => String::new(),
+            false => name(row, "ownerUserId"),
+        };
         let refs = field(row, "refs").and_then(|refs| field(refs, "neo"));
         let refs = refs.unwrap_or(&Json::Null);
         let found = matches!(name(refs, "match").as_str(), "run" | "text" | "none");

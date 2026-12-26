@@ -1,5 +1,9 @@
 //! Prepared publications preserve original caller grants and exact old/new file states.
 use super::*;
+use plur1bus_engine::text::{
+    js::JsString,
+    json::{parse_json, write_json, TolerantJsonValue as Json},
+};
 pub(super) struct Interrupt {
     pub directory: PathBuf,
     pub stop: AtomicBool,
@@ -236,4 +240,94 @@ fn another_principal_cannot_append_behind_an_unfinished_shared_vector_prefix() {
         .is_err());
     assert!(provider.calls.lock().unwrap().is_empty());
     assert_eq!(fs::read(f.directory.join("vectors.0.f32")).unwrap(), vector);
+}
+
+/// The value at `path`.
+fn at<'a>(value: &'a mut Json, path: &[&str]) -> &'a mut Json {
+    path.iter().fold(value, |value, key| match value {
+        Json::Object(fields) => {
+            let key = JsString::from(*key);
+            &mut fields.iter_mut().find(|(name, _)| *name == key).unwrap().1
+        }
+        _ => panic!("{key}"),
+    })
+}
+/// `plan` from before the root had an ID, for the directories `/a` or `/b`.
+fn earlier_plan(plan: &str, dir: &str, stale: bool) -> (String, String) {
+    let (file, digest) = former::former_file(plan, dir, dir);
+    let mut file = parse_json(&file).unwrap();
+    let ownership = at(&mut file, &["ownership"]).clone();
+    let Json::Object(space) = at(&mut file, &["plan", "vectors", "space"]) else {
+        panic!("a plan without a vector space");
+    };
+    let before = space.len();
+    space.retain(|(name, _)| *name != JsString::from("neoRootId"));
+    assert_eq!(space.len(), before - 1);
+    let Json::Object(own) = ownership else {
+        panic!("a plan without an owner");
+    };
+    let paths = [
+        "workspaceDirectory",
+        "neoRoot",
+        "workspaceFileIdentity",
+        "neoRootFileIdentity",
+    ]
+    .map(JsString::from);
+    space.extend(own.into_iter().filter(|(name, _)| paths.contains(name)));
+    *at(&mut file, &["plan", "vectors", "space", "version"]) = Json::Number("1".into());
+    if stale {
+        // Made for a vector file that went on since.
+        let after = at(&mut file, &["plan", "vectors", "manifest"]).clone();
+        *at(&mut file, &["plan", "vectors", "oldManifest"]) = after;
+        *at(&mut file, &["plan", "vectors", "manifest", "entries"]) = Json::Object(Vec::new());
+    }
+    (write_json(&file), digest)
+}
+
+/// Two plans from before the root had an ID, of one owner at two paths. One that fits the vector
+/// file goes on without asking the provider again. What no plan covers is still in the queue.
+#[test]
+fn nothing_is_left_unembedded_when_several_open_plans_meet() {
+    for fits in [true, false] {
+        let (f, policy, _) = prepare("prepared");
+        policy.stop.store(false, Ordering::SeqCst);
+        let path = native_file(&f.directory, "native-embedding-pending-");
+        let plan = fs::read_to_string(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        for (dir, stale) in [("/a", !fits), ("/b", true)] {
+            let (plan, digest) = earlier_plan(&plan, dir, stale);
+            let file = format!("native-embedding-pending-{digest}.json");
+            fs::write(f.directory.join(file), plan).unwrap();
+        }
+        let checkpoint = native_file(&f.directory, "native-hook-state-");
+        let state = fs::read_to_string(&checkpoint).unwrap();
+        let (state, digest) = former::former_file(&state, "/a", "/a");
+        fs::remove_file(checkpoint).unwrap();
+        let file = format!("native-hook-state-{digest}.json");
+        fs::write(f.directory.join(file), state).unwrap();
+        fs::remove_file(native_file(&f.directory, "native-capture-pending-")).unwrap();
+        fs::remove_file(native_file(&f.directory, "native-episode-pending-")).unwrap();
+        fs::remove_file(f.root.path().join("root-id.json")).unwrap();
+
+        let provider = Arc::new(Embedder::new());
+        drain(&f, provider.clone())
+            .drain(
+                &f.turn.principal,
+                &f.turn.agent,
+                &DrainOptions {
+                    impact: Impact::All,
+                    ..Default::default()
+                },
+                &Cancel::never(),
+            )
+            .unwrap();
+        let asked = provider.calls.lock().unwrap().len();
+        assert_eq!(asked, if fits { 0 } else { 12 });
+        let mut status = std::collections::BTreeMap::new();
+        for row in rows(&f.directory, "embedding-queue.jsonl") {
+            status.insert(row["id"].to_string(), row["status"].clone());
+        }
+        assert_eq!(status.len(), 12);
+        assert!(status.values().all(|status| status == "done"), "{status:?}");
+    }
 }

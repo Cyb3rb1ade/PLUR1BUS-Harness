@@ -23,8 +23,8 @@ use super::{is_safe_agent_id, node_realpath, normalize_workspace_target, WORKSPA
 pub(crate) mod edit;
 
 use crate::{
-    contract::{AgentId, EngineError, HostServices, StoreError},
-    store::{paths::assert_trusted_path, state_file::StateFile},
+    contract::{AgentId, Cancel, EngineError, HostServices, StoreError},
+    store::{atomic_write::open_replaced, paths::assert_trusted_path, state_file::StateFile},
 };
 
 const FILE: &str = "control/workspace-keys.json";
@@ -102,6 +102,17 @@ impl<T: HostServices + ?Sized> Directories for T {
     }
 }
 
+/// Has the key of an agent written down before the first thing that carries it.
+pub(crate) trait KeyGate: Send + Sync {
+    /// Wait until the key of `agent` is written down or will not be, two seconds at most and never
+    /// longer than half of what `cancel` leaves. Only the first write of an agent in this process
+    /// waits; every later one looks into memory and reads no file.
+    fn before_write(&self, agent: &AgentId, cancel: &Cancel);
+    /// [`Self::before_write`] for a change of what the store holds. Without a store there is nothing
+    /// to change, and none is made for the key alone.
+    fn before_change(&self, agent: &AgentId, cancel: &Cancel);
+}
+
 /// Where a fixed key comes from.
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -143,9 +154,10 @@ pub(crate) struct WorkspaceKeys {
     agents: Vec<Entry>,
 }
 
-/// How often a request asked for the file, for the cost measurement.
+/// How often the file of each store was asked for.
 #[cfg(test)]
-pub(crate) static LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub(crate) static LOADS: Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 /// The stores in which this process has met the file, usable or not.
 fn met() -> MutexGuard<'static, HashSet<PathBuf>> {
@@ -153,6 +165,13 @@ fn met() -> MutexGuard<'static, HashSet<PathBuf>> {
     MET.get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Treat the store at `base` as one that this process has never seen, as a restart does.
+#[cfg(test)]
+pub(crate) fn forget_store(base: &Path) {
+    met().remove(base);
+    unmarked().remove(base);
 }
 
 /// The stores this process has found without a file and without a note.
@@ -166,8 +185,6 @@ fn unmarked() -> MutexGuard<'static, HashSet<PathBuf>> {
 
 /// Read the file of this host's store. `None` when there is no file and never was one.
 pub(super) fn load(host: &dyn HostServices) -> Result<Option<WorkspaceKeys>, EngineError> {
-    #[cfg(test)]
-    LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     match host.store_base() {
         Some(base) => load_at(base),
         None => Ok(None),
@@ -175,29 +192,40 @@ pub(super) fn load(host: &dyn HostServices) -> Result<Option<WorkspaceKeys>, Eng
 }
 
 fn load_at(base: PathBuf) -> Result<Option<WorkspaceKeys>, EngineError> {
+    #[cfg(test)]
+    {
+        let mut loads = LOADS.lock().unwrap_or_else(PoisonError::into_inner);
+        *loads.entry(base.clone()).or_default() += 1;
+    }
     let path = base.join(FILE);
-    match fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            if met().contains(&base) {
-                return Err(unusable("file-gone"));
+    let mut found = fs::symlink_metadata(&path);
+    if is_missing(&found) {
+        #[cfg(test)]
+        if let Some(meanwhile) = AFTER_MISSING.take() {
+            meanwhile();
+        }
+        if !met().contains(&base) {
+            if unmarked().contains(&base) {
+                return Ok(None);
             }
-            // Only this process writes notes while it runs, and it writes the file first.
-            if !unmarked().contains(&base) {
-                if any_note(&base).map_err(unusable)? {
-                    return Err(unusable("file-gone"));
-                }
+            if !any_note(&base).map_err(unusable)? {
                 unmarked().insert(base);
-            }
-            return Ok(None);
-        }
-        Ok(_) => {
-            let mut met = met();
-            if !met.contains(&base) {
-                met.insert(base.clone());
+                return Ok(None);
             }
         }
-        // Reading it says what is wrong.
-        Err(_) => {}
+        // There was a file. Only this process writes while it runs, and it writes the file before
+        // anything that says so. So if it was written since the look above, it is there now.
+        found = fs::symlink_metadata(&path);
+        if is_missing(&found) {
+            return Err(unusable("file-gone"));
+        }
+    }
+    // Where it cannot be looked at, reading it says what is wrong.
+    if found.is_ok() {
+        let mut met = met();
+        if !met.contains(&base) {
+            met.insert(base.clone());
+        }
     }
     let bytes = read(&path).map_err(unusable)?;
     let agents = parse(&bytes).map_err(unusable)?;
@@ -206,6 +234,10 @@ fn load_at(base: PathBuf) -> Result<Option<WorkspaceKeys>, EngineError> {
         digest: Sha256::digest(&bytes).into(),
         agents,
     }))
+}
+
+fn is_missing(found: &std::io::Result<fs::Metadata>) -> bool {
+    matches!(found, Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
 fn any_note(base: &Path) -> Result<bool, &'static str> {
@@ -253,7 +285,7 @@ fn read(path: &Path) -> Result<Vec<u8>, &'static str> {
         // No link, and no waiting for the writer of a pipe put in the file's place.
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path).map_err(|_| "unreadable")?;
+    let file = open_replaced(|| options.open(path)).map_err(|_| "unreadable")?;
     let metadata = file.metadata().map_err(|_| "unreadable")?;
     if !metadata.is_file() {
         return Err("untrusted-file");
@@ -454,7 +486,18 @@ impl WorkspaceKeys {
         if self.is_settled(agent, key) {
             return Ok(());
         }
-        self.require_note(agent, None)?;
+        if let Some(noted) = noted(&self.base, agent).map_err(unusable)? {
+            // The entry is gone, or the engine wrote entry and note after this file was read.
+            let now = load_at(self.base.clone())?;
+            let written = match &now {
+                Some(now) if noted == key => now.fixed(host, agent)?,
+                _ => None,
+            };
+            return match written {
+                Some(_) => Ok(()),
+                None => Err(unusable("entry-gone")),
+            };
+        }
         let directory = key.strip_prefix(WORKSPACE_DIR_PREFIX);
         if self.is_claimed(key) {
             match directory.filter(|_| at_home) {
@@ -535,6 +578,8 @@ pub(crate) enum Standing {
         key: String,
         /// The key its directory would give it.
         directory: String,
+        /// The agents that have an entry.
+        recorded: Vec<String>,
     },
     /// Nobody has a claim to its directory but the agents that work in it.
     Open {
@@ -542,6 +587,8 @@ pub(crate) enum Standing {
         key: String,
         /// The agent and the known ones without an entry that work there with it, sorted.
         members: Vec<String>,
+        /// The agents that have an entry.
+        recorded: Vec<String>,
     },
     /// Nothing can be written: it has no directory, or its requests are refused.
     Closed,
@@ -559,6 +606,7 @@ pub(crate) fn standing(
     let directory = format!("{WORKSPACE_DIR_PREFIX}{real}");
     let keys = load_at(base.to_owned())?;
     let entries = keys.as_ref().map_or(&[][..], |keys| &keys.agents);
+    let recorded: Vec<_> = entries.iter().map(|entry| entry.agent_id.clone()).collect();
     if let Some(entry) = entries
         .iter()
         .find(|entry| entry.agent_id == agent.as_str())
@@ -566,6 +614,7 @@ pub(crate) fn standing(
         return Ok(Standing::Recorded {
             key: entry.workspace_key.clone(),
             directory,
+            recorded,
         });
     }
     if let Some(keys) = &keys {
@@ -589,7 +638,31 @@ pub(crate) fn standing(
     Ok(Standing::Open {
         key: directory,
         members: members.into_iter().collect(),
+        recorded,
     })
+}
+
+/// Whether work that was begun under `key` has to wait until somebody says which key `agent` keeps:
+/// it works in another directory now, and nothing is written down for it.
+pub(crate) fn undecided(
+    host: &dyn HostServices,
+    agent: &AgentId,
+    key: &str,
+) -> Result<bool, EngineError> {
+    if !key.starts_with(WORKSPACE_DIR_PREFIX) {
+        return Ok(false);
+    }
+    if load(host)?.is_some_and(|keys| keys.entry(agent.as_str()).is_some()) {
+        return Ok(false);
+    }
+    Ok(directory_of(host, agent)?.is_some_and(|real| !names_directory(key, &real)))
+}
+
+/// Whether [`undecided`] could be true of such work, without a question to the host: nothing is
+/// written down for `agent`. A file that cannot be used is no answer.
+pub(crate) fn unrecorded(host: &dyn HostServices, agent: &AgentId, key: &str) -> bool {
+    key.starts_with(WORKSPACE_DIR_PREFIX)
+        && load(host).is_ok_and(|keys| keys.is_none_or(|keys| keys.entry(agent.as_str()).is_none()))
 }
 
 /// Write `key` down for `members`, in one replacement of the file: with those who hold the key
@@ -657,6 +730,9 @@ fn write_note(base: &Path, agent: &str, key: &str) -> Result<(), StoreError> {
 
 #[cfg(test)]
 thread_local! {
+    /// Runs once in [`load_at`] on this thread, after it has found no file.
+    pub(crate) static AFTER_MISSING: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
     /// End [`record`] and an operator's command on this thread between the file and the notes.
     pub(crate) static STOP_BEFORE_NOTES: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };

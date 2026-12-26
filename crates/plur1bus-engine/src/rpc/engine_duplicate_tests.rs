@@ -258,6 +258,87 @@ fn in_active_an_old_card_beside_a_plugin_table_is_no_duplicate() {
     assert!(without_read_lock(|| lists(&engine, &turn)));
 }
 
+/// RS2-11a: a direct chat that reads a plugin's table finds only what was said in it, so a card nobody
+/// knows the chat of is no reason there to drop what is said now. Elsewhere the card counts as before.
+#[test]
+fn what_is_said_beside_an_imported_card_can_be_recalled() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let vector = plugin_table(root, &PLUGIN);
+    let path = root.join("db/current/agent");
+    let host = core(root, "shadow");
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["recall"]["contextWeighting"] = json!({"recall":"imported"});
+    host.set_config(serde_json::from_value(config).unwrap());
+    let engine = telling(&host);
+    let identity = engine.embedding().identities().remove(0);
+    let said = [SAID.to_owned()];
+    let kind = EmbedKind::Passage;
+    let embedded = engine
+        .embedding()
+        .embed(&said, kind, &identity, &Cancel::never());
+    let mut row = crate::capture::row_defaults::schema_defaults(embedded.unwrap().remove(0));
+    assert_eq!(row.vector.len(), vector.len());
+    row.id = uuid::Uuid::new_v4().to_string();
+    row.text = SAID.into();
+    row.stored_by = "agent".into();
+    row.agent_id = "agent".into();
+    let store = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+    store.upsert(std::slice::from_ref(&row)).unwrap();
+    drop(store);
+
+    // A group cannot read the table yet, so nothing changes for it.
+    assert_eq!(say(root, &engine, GROUP, "group"), skipped());
+    assert_eq!(say(root, &engine, DIRECT, "direct"), stored_once());
+    assert_eq!(say(root, &engine, DIRECT, "again"), skipped());
+    imported_tests::record(&root.join("db"), &["current/agent".to_owned()]);
+    let turn = DIRECT.turn(root, "ask", &Value::Null);
+    let request = json!({"query":{"query":SAID,"principal":turn["principal"],"agent":turn["agent"]},
+        "options":{"reranker":"off"}});
+    let recalled = call(&engine, "engine.recall", &request)
+        .unwrap()
+        .to_string();
+    assert_eq!(recalled.matches(SAID).count(), 1, "{recalled}");
+    assert!(!recalled.contains(&row.id), "{recalled}");
+}
+
+/// RS2-12c: a card under a name for this bot is of this chat once a person has said so. Before that,
+/// what is said again is stored, because recall would not find the card.
+#[test]
+fn what_an_assigned_name_said_is_not_stored_twice() {
+    const BOT: Chat = Chat {
+        account: "100001",
+        id: "7001",
+        key: "agent:agent:telegram:100001:direct:7001",
+        ..DIRECT
+    };
+    for assigned in [false, true] {
+        let scratch = scratch();
+        let root = scratch.path();
+        plugin_table(root, &PLUGIN);
+        let host = core(root, "shadow");
+        let mut config = serde_json::to_value(host.config()).unwrap();
+        config["recall"]["contextWeighting"] = json!({"recall":"imported"});
+        host.set_config(serde_json::from_value(config).unwrap());
+        let engine = telling(&host);
+        assert_eq!(say(root, &engine, BOT, "first"), stored_once());
+        let card = rows(root, "agent").into_iter().find(|row| row.text == SAID);
+        let key = "'agent:agent:telegram:old-name:direct:7001'";
+        let table = root.join("db/current/agent");
+        forecasts::sql(&table, &card.unwrap().id, &[("sessionKey", key)]);
+        drop(engine);
+        let engine = telling(&host);
+        if assigned {
+            let accounts = json!({"schemaVersion":1,"accounts":[{"channel":"telegram",
+                "name":"old-name","botId":"100001","recordedAt":1}]});
+            let path = root.join("db/control/chat-accounts.json");
+            crate::store::state_file::StateFile::store(&path, &accounts).unwrap();
+        }
+        let expected = if assigned { skipped() } else { stored_once() };
+        assert_eq!(say(root, &engine, BOT, "again"), expected, "{assigned}");
+    }
+}
+
 /// The check cannot answer: the text is stored rather than lost.
 #[test]
 fn in_active_a_check_that_fails_loses_nothing() {

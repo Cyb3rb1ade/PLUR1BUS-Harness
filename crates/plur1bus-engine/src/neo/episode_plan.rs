@@ -41,6 +41,10 @@ pub(super) fn strings(value: &[Json]) -> Result<Vec<JsString>, StoreError> {
         })
         .collect()
 }
+/// The IDs of these rows.
+fn ids_of(rows: &[Json]) -> Result<Vec<JsString>, StoreError> {
+    rows.iter().map(journal_io::id).collect()
+}
 pub(super) fn fingerprint(value: &Json) -> Json {
     text(&format!(
         "{:x}",
@@ -89,6 +93,21 @@ pub(super) fn verify_sources(
     }
     Ok(())
 }
+/// Whether a prepared plan tells of a message that was forgotten since.
+pub(super) fn tells_forgotten(
+    plan: &Json,
+    dir: &TrustedDirectory,
+    forgotten: &Forgotten,
+    cancel: &Cancel,
+) -> Result<bool, EngineError> {
+    let rows = sources(dir, cancel)?;
+    for source in array(plan, "sources")? {
+        if is_forgotten(forgotten, rows.get(&journal_io::id(source)?)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 fn entry(state: &Json, key: &JsString) -> Result<Json, StoreError> {
     let Some(map) = field(state, "episodeSessions") else {
         return Ok(object(vec![]));
@@ -105,9 +124,15 @@ fn entry(state: &Json, key: &JsString) -> Result<Json, StoreError> {
     validate_object(&value)?;
     Ok(value)
 }
+/// The messages to tell.
+pub(super) enum Messages<'a> {
+    /// Those that this turn brought.
+    Turn(&'a TurnRecord, Option<&'a [turn_batch::MessageMetadata]>),
+    /// Those of a plan that waited, which also says how far its session is with them.
+    Plan(&'a Json),
+}
 pub(super) struct Build<'a> {
-    pub turn: &'a TurnRecord,
-    pub metadata: Option<&'a [turn_batch::MessageMetadata]>,
+    pub messages: Messages<'a>,
     pub ctx: &'a RequestContext,
     pub dir: &'a TrustedDirectory,
     pub session: &'a JsString,
@@ -134,7 +159,11 @@ fn is_of_run(row: Option<&Json>, turn: &TurnRecord) -> bool {
 /// Those of `ids` that an episode of this person tells. The session state says so, too, but it
 /// begins anew when its file is lost or the agent works in another directory. The ID of a message
 /// is made with its session, so such an episode is one of the same session.
-fn in_episodes(episodes: &[Json], ids: &[JsString], ctx: &RequestContext) -> Vec<JsString> {
+pub(super) fn in_episodes(
+    episodes: &[Json],
+    ids: &[JsString],
+    ctx: &RequestContext,
+) -> Vec<JsString> {
     let mut found = HashSet::new();
     if !ids.is_empty() {
         for episode in episodes.iter().filter(|row| journal_io::owned(row, ctx)) {
@@ -191,9 +220,88 @@ fn drop_forgotten(
     }
     Ok(())
 }
+/// Whether the episode of this state is stored whole and only went on without it: every line is
+/// this person's and names its messages, the revisions follow each other, and the line that the
+/// state was written with (`revision`) is there and tells the messages that the state has `open`.
+fn went_on(
+    existing: &[Json],
+    id: &JsString,
+    revision: u64,
+    open: &[JsString],
+    ctx: &RequestContext,
+) -> bool {
+    let mut last = None;
+    let mut found = false;
+    for row in existing {
+        if journal_io::id(row).ok().as_ref() != Some(id) {
+            continue;
+        }
+        let (Ok(at), Ok(told)) = (
+            super::episode_io::revision(row),
+            array(row, "memoryIds").and_then(strings),
+        ) else {
+            return false;
+        };
+        if !is_private(row, ctx) || last.is_some_and(|last: u64| last.checked_add(1) != Some(at)) {
+            return false;
+        }
+        last = Some(at);
+        found |= at == revision && open.iter().all(|id| told.contains(id));
+    }
+    found && last.is_some_and(|last| last > revision)
+}
+fn is_private(row: &Json, ctx: &RequestContext) -> bool {
+    journal_io::owned(row, ctx) && field(row, "scope") == Some(&text("agent_private"))
+}
+/// The messages of `turn` that this run brought, by the IDs that the capture gave them.
+fn of_turn(
+    input: &Build<'_>,
+    turn: &TurnRecord,
+    metadata: Option<&[turn_batch::MessageMetadata]>,
+    rows: &HashMap<JsString, Json>,
+    cancel: &Cancel,
+) -> Result<Vec<JsString>, EngineError> {
+    let ctx = input.ctx;
+    // The capture chose the IDs with the rows in mind that a cap has taken since.
+    let (history, owned) = super::append_history::read_owned(input.dir, ctx, cancel)?;
+    let taken = capture_plan::Known::of([(&history[0], &owned[0]), (&[], &[])], false);
+    let holder = |id: &JsString| {
+        let live = |row| (turn_batch::Holder::of(journal_io::owned(row, ctx)), row);
+        rows.get(id).map(live).or_else(|| taken.holder(id))
+    };
+    let selected = turn_batch::for_person(
+        &TurnBuilder::new()?,
+        &turn.messages,
+        metadata,
+        &BatchOptions {
+            workspace_key: &JsString::from(ctx.workspace_key.as_str()),
+            agent_id: &JsString::from(ctx.agent_id.as_str()),
+            session_key: &JsString::from(turn.session_key.as_deref().unwrap_or("")),
+            session_id: input.session,
+            start_turn_index: 0.,
+            created_at: input.now,
+        },
+        0,
+        Some(&turn_batch::PersonIds {
+            owner: &ctx.owner_user_id,
+            run: turn.run_id.as_deref(),
+            holder: &holder,
+            separate: false,
+        }),
+        cancel,
+    )?;
+    let mut ids = Vec::new();
+    for selected in selected {
+        let id = journal_io::id(&selected)?;
+        if is_of_run(rows.get(&id), turn) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
 fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, EngineError> {
     let Build {
-        turn,
+        ref messages,
         ctx,
         dir,
         session,
@@ -215,6 +323,7 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
         .cloned();
     let existing = journal_io::rows(dir, "episodes.jsonl", cancel)?;
     let mut withdrawn = false;
+    let mut behind = false;
     if let Some(state) = open.as_mut() {
         drop_forgotten(state, &rows, &forgotten)?;
         let id = journal_io::id(state)?;
@@ -223,60 +332,44 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
             .rev()
             .find(|row| journal_io::id(row).ok().as_ref() == Some(&id))
         {
-            // Maintenance changes the persisted revision independently of the turn watermark.
-            if field(latest, "nativeRebuildSourceHash").is_some()
-                && journal_io::owned(latest, ctx)
-                && field(latest, "scope") == Some(&text("agent_private"))
-            {
+            if is_private(latest, ctx) {
+                let rebuilt = field(latest, "nativeRebuildSourceHash").is_some();
                 let revision = super::episode_io::revision(latest)?;
-                if revision > super::episode_io::revision(state)? {
-                    set(state, "revision", Json::Number(revision.to_string()))?;
+                let before = super::episode_io::revision(state)?;
+                if revision > before {
+                    // Maintenance changes the persisted revision independently of the turn
+                    // watermark. Any other later one was told without this state, and so was one
+                    // with messages that the state does not have: going on would lose them.
+                    let kept = ids_of(array(state, "turns")?)?;
+                    let strange = strings(array(latest, "memoryIds")?)?
+                        .iter()
+                        .any(|id| !kept.contains(id) && !is_forgotten(&forgotten, rows.get(id)));
+                    if rebuilt && !strange {
+                        set(state, "revision", Json::Number(revision.to_string()))?;
+                    } else {
+                        behind = went_on(&existing, &id, before, &kept, ctx);
+                    }
                 }
-                withdrawn = field(latest, "deleted") == Some(&Json::Bool(true));
+                withdrawn = rebuilt && field(latest, "deleted") == Some(&Json::Bool(true));
             }
         }
     }
-    // Nothing goes on from an episode that has no message left.
-    let open = open.as_ref().filter(|_| !withdrawn);
+    // Nothing goes on from an episode that has no message left, or that went on elsewhere.
+    let open = open.as_ref().filter(|_| !withdrawn && !behind);
     let workspace = JsString::from(ctx.workspace_key.as_str());
     let agent = JsString::from(ctx.agent_id.as_str());
-    let raw_session = JsString::from(turn.session_key.as_deref().unwrap_or(""));
-    // The capture chose the IDs with the rows in mind that a cap has taken since.
-    let (history, owned) = super::append_history::read_owned(dir, ctx, cancel)?;
-    let taken = capture_plan::Known::of([(&history[0], &owned[0]), (&[], &[])], false);
-    let holder = |id: &JsString| {
-        let live = |row| (turn_batch::Holder::of(journal_io::owned(row, ctx)), row);
-        rows.get(id).map(live).or_else(|| taken.holder(id))
+    let (mut new, count) = match *messages {
+        Messages::Turn(turn, metadata) => (
+            of_turn(input, turn, metadata, &rows, cancel)?,
+            turn.messages.len() as f64,
+        ),
+        Messages::Plan(plan) => (
+            ids_of(array(plan, "sources")?)?,
+            watermark::read_session(field(plan, "next").ok_or(StoreError::Corrupt)?, session).count,
+        ),
     };
-    let selected = turn_batch::for_person(
-        &TurnBuilder::new()?,
-        &turn.messages,
-        input.metadata,
-        &BatchOptions {
-            workspace_key: &workspace,
-            agent_id: &agent,
-            session_key: &raw_session,
-            session_id: session,
-            start_turn_index: 0.,
-            created_at: now,
-        },
-        0,
-        Some(&turn_batch::PersonIds {
-            owner: &ctx.owner_user_id,
-            run: turn.run_id.as_deref(),
-            holder: &holder,
-            separate: false,
-        }),
-        cancel,
-    )?;
-    let mut new = Vec::new();
     let told: HashSet<_> = known.iter().collect();
-    for selected in selected {
-        let id = journal_io::id(&selected)?;
-        if !told.contains(&id) && is_of_run(rows.get(&id), turn) {
-            new.push(id);
-        }
-    }
+    new.retain(|id| !told.contains(id));
     let recorded = in_episodes(&existing, &new, ctx);
     // In front, where the cap cuts: they are older than what the state still knows.
     let known = postprocessing::merge_episoded_ids(&recorded, std::slice::from_ref(&known), 2000.);
@@ -285,10 +378,10 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
     let mut required = Vec::new();
     let mut actual = Vec::new();
     for id in new {
-        let row = source(&rows, &id, ctx)?;
-        if is_forgotten(&forgotten, Some(row)) {
+        if is_forgotten(&forgotten, rows.get(&id)) {
             continue;
         }
+        let row = source(&rows, &id, ctx)?;
         required.push(id);
         actual.push(row.clone());
     }
@@ -380,7 +473,7 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
         state,
         session,
         &Json::Number(watermark.count.to_string()),
-        &Json::Number(turn.messages.len().to_string()),
+        &Json::Number(count.to_string()),
         now,
     )?
     .ok_or(StoreError::Corrupt)?;
@@ -426,6 +519,9 @@ fn attempt(input: &Build<'_>, state: &Json, cancel: &Cancel) -> Result<Attempt, 
             ]))
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
+    if behind {
+        crate::rpc::diagnostics::degraded("neo", "episode-state-behind");
+    }
     Ok(Attempt::Done(Some(object(vec![
         ("session", Json::String(session.clone())),
         ("previous", state.clone()),

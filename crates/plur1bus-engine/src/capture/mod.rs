@@ -6,7 +6,7 @@
 /// Non-blocking receipt and capture-pipeline composition.
 pub mod accept;
 mod admission;
-pub(crate) use admission::retained_by_agent;
+pub(crate) use admission::{admission_fault, retained_work};
 /// Batch-embedding failure boundary with content-free diagnostics.
 pub mod batch;
 mod cancel_link;

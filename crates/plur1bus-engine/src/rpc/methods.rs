@@ -130,7 +130,17 @@ impl From<EngineError> for WireError {
                 Self::application(
                     "E_NOT_AVAILABLE",
                     super::engine::ORIGIN_UNVERIFIED,
-                    super::engine::ORIGIN_UNVERIFIED,
+                    "a plugin wrote a memory table of this agent; only recall in a person's own direct chat reads it, and only where `imported` is set",
+                )
+            }
+            // What was forgotten in the plugin is not known here (RS2-11a).
+            EngineError::NotAvailable { reason }
+                if reason == crate::store::imported_deletions::UNVERIFIED =>
+            {
+                Self::application(
+                    "E_NOT_AVAILABLE",
+                    crate::store::imported_deletions::UNVERIFIED,
+                    "the deletion records of an imported table were not taken over; stop the Core and run `plur1bus import deletions --apply`",
                 )
             }
             // Cards that are not certainly from one chat are not merged (R-Ü9-6, R-RS27-2).

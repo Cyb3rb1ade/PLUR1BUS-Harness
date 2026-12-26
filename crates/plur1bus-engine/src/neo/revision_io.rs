@@ -1,8 +1,9 @@
 //! Bounded C4 publication: exact pre-append fingerprints, durable appends and index refresh.
 use super::{
-    derived_fields::{field, object, str_field, text, validate_object},
+    derived_fields::{field, object, text, validate_object},
     journal_io,
     merged::{optional, Layout},
+    ownership::Ownership,
     revision_plan,
 };
 use crate::{
@@ -15,11 +16,14 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
-const STATE: &str = "native-revision-state.json";
+pub(super) const STATE: &str = "native-revision-state.json";
 pub(super) const MAX_RECORD: usize = 1024 * 1024;
 pub(super) const TARGETS: [&str; 2] = ["behavior-cards.jsonl", "memory-candidates.jsonl"];
 const AUDIT: &str = "destructive-ops.jsonl";
 const QUEUE: &str = "embedding-queue.jsonl";
+/// Beside the journals: the decisions that were given up. Their audit lies in the workspace of
+/// the caller, which cannot always be reached.
+const WITHDRAWN: &str = "withdrawn-revisions.jsonl";
 fn hash(bytes: &[u8]) -> Json {
     text(&format!("{:x}", Sha256::digest(bytes)))
 }
@@ -36,14 +40,12 @@ pub(super) fn strict(
 }
 pub(super) fn current(
     dir: &TrustedDirectory,
-    proof: &Json,
+    proof: &Ownership,
     ctx: &RequestContext,
     id: &JsString,
     cancel: &Cancel,
 ) -> Result<(String, Json), EngineError> {
-    let root = TrustedDirectory::open(std::path::Path::new(
-        &str_field(proof, "neoRoot")?.to_utf8_lossy(),
-    ))?;
+    let root = TrustedDirectory::open(std::path::Path::new(proof.neo_root()))?;
     let parent = root.open_child("workspaces")?;
     let legacy = Layout::for_key(&ctx.workspace_key)
         .legacy
@@ -102,6 +104,16 @@ pub(super) fn state_with_size(
     validate_object(&value)?;
     Ok(Some((value, bytes.len())))
 }
+/// The prepared revision that is not finished, if there is one.
+pub(super) fn unfinished(
+    dir: &TrustedDirectory,
+    cancel: &Cancel,
+) -> Result<Option<Json>, EngineError> {
+    match state(dir, cancel)? {
+        Some(value) if !super::derived_fields::bool_field(&value, "complete")? => Ok(Some(value)),
+        _ => Ok(None),
+    }
+}
 /// Follow-up work must not observe a prepared but unaudited human revision as ready.
 pub(super) fn guard_pending(dir: &TrustedDirectory, cancel: &Cancel) -> Result<(), EngineError> {
     crate::ops::durable_merge_state::guard_pending(dir, cancel)?;
@@ -109,10 +121,8 @@ pub(super) fn guard_pending(dir: &TrustedDirectory, cancel: &Cancel) -> Result<(
     crate::ops::normal_duplicate_state::guard_pending(dir, cancel)?;
     crate::ops::interference_state::guard_pending(dir, cancel)?;
     crate::ops::conflict_application_state::guard_pending(dir, cancel)?;
-    if let Some(value) = state(dir, cancel)? {
-        if !super::derived_fields::bool_field(&value, "complete")? {
-            return Err(StoreError::Busy.into());
-        }
+    if unfinished(dir, cancel)?.is_some() {
+        return Err(StoreError::Busy.into());
     }
     Ok(())
 }
@@ -314,4 +324,79 @@ pub(super) fn indices(
     StateFile::store(&dir.path().join("record-index.json"), &records)?;
     dir.assert_unchanged()?;
     Ok(())
+}
+
+/// Give up a prepared revision. Whatever it already wrote stays, and the audit says what is
+/// true: a decision that was entered and never carried out gets a second entry that withdraws
+/// it, one that was carried out keeps its entry or gets it now. A note beside the journals says
+/// it, too: without `audit`, which lies in the workspace of the caller, nothing else does. Can
+/// be done again.
+pub(super) fn withdraw(
+    dir: &TrustedDirectory,
+    audit: Option<&TrustedDirectory>,
+    state: &Json,
+    now: &str,
+    cancel: &Cancel,
+) -> Result<(), EngineError> {
+    let plan = || -> Result<_, StoreError> {
+        let appends = appends(state)?;
+        let target = revision_plan::target(state)?;
+        Ok((
+            target,
+            field(&appends[0], "row")?,
+            field(&appends[1], "row")?,
+        ))
+    };
+    let operation = field(state, "operation").unwrap_or(&Json::Null);
+    let withdrawn = |entry: &Json| -> Result<Json, StoreError> {
+        let mut entry = entry.clone();
+        super::derived_fields::set(&mut entry, "timestamp", text(now))?;
+        super::derived_fields::set(&mut entry, "outcome", text("withdrawn"))?;
+        Ok(entry)
+    };
+    let missing = |dir: &TrustedDirectory, file: &str| -> Result<bool, EngineError> {
+        let is = |row: &Json, key: &str, value: &Json| field(row, key) == Ok(value);
+        Ok(!whole_rows(dir, file, cancel)?
+            .iter()
+            .any(|row| is(row, "operationId", operation) && is(row, "outcome", &text("withdrawn"))))
+    };
+    let (revised, entry) = match plan() {
+        Ok((target, revision, entry)) => (
+            whole_rows(dir, target, cancel)?.contains(revision),
+            Some(entry),
+        ),
+        // Nothing is ever written from a plan that is none.
+        Err(_) => (false, None),
+    };
+    if let (Some(audit), Some(entry)) = (audit, entry) {
+        let entered = whole_rows(audit, AUDIT, cancel)?.contains(entry);
+        if revised && !entered {
+            audit.append_jsonl_durable(AUDIT, entry, MAX_RECORD)?;
+        } else if !revised && entered && missing(audit, AUDIT)? {
+            audit.append_jsonl_durable(AUDIT, &withdrawn(entry)?, MAX_RECORD)?;
+        }
+    }
+    if !revised && missing(dir, WITHDRAWN)? {
+        let note = withdrawn(&object(vec![("operationId", operation.clone())]))?;
+        dir.append_jsonl_durable(WITHDRAWN, &note, MAX_RECORD)?;
+    }
+    dir.remove_file(STATE)?;
+    Ok(())
+}
+/// The notes about decisions that were given up. Only looks.
+pub(super) fn withdrawn(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Vec<Json>, EngineError> {
+    journal_io::rows(dir, WITHDRAWN, cancel)
+}
+/// The complete rows of a journal. A torn last line, which its writer never finished, goes.
+fn whole_rows(
+    dir: &TrustedDirectory,
+    file: &str,
+    cancel: &Cancel,
+) -> Result<Vec<Json>, EngineError> {
+    let bytes = journal_io::bytes(dir, file, cancel)?.unwrap_or_default();
+    let whole = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    if whole < bytes.len() {
+        dir.truncate_jsonl_tail(file, bytes.len() as u64, whole as u64)?;
+    }
+    journal_io::parse_rows(&bytes[..whole], cancel)
 }

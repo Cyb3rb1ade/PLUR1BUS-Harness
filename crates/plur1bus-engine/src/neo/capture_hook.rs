@@ -1,5 +1,6 @@
 //! Actual Neo stages at the existing CapturePipeline hook boundaries.
 use super::{
+    capture_journal::REVISION,
     embedding_drain::{DrainOptions, EmbeddingDrain, Impact},
     episode_store::EpisodeStore,
     turn_batch::MessageMetadata,
@@ -176,12 +177,50 @@ impl NativeNeoCaptureHook {
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         if self.enabled {
-            self.episodes
-                .record_with_metadata(turn, context, at_ms, metadata, cancel)?;
+            let record = || {
+                self.episodes
+                    .record_with_metadata(turn, context, at_ms, metadata, cancel)
+            };
+            match record() {
+                // A decision that was cut off may be what is in the way. Only then is there
+                // more than one look, and only then is it tried again.
+                Err(EngineError::Store(StoreError::Busy))
+                    if self
+                        .episodes
+                        .finish_revision_of(&context.workspace_key, cancel)? =>
+                {
+                    record()?;
+                }
+                recorded => {
+                    recorded?;
+                }
+            }
             if !turn.incognito {
                 self.settle(turn, cancel);
             }
         }
+        Ok(())
+    }
+    /// The post-store step; `waited` as in [`EpisodeStore::finish_inner`].
+    fn finish(
+        &self,
+        turn: &TurnRecord,
+        context: &RequestContext,
+        waited: bool,
+        metadata: Option<&[MessageMetadata]>,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        // CaptureRuntime reports the inline fallback when deferred scheduling is unavailable.
+        // Optional narrative enrichment uses that same inline path; no job is scheduled here.
+        self.episodes.finish_inner(
+            turn,
+            context,
+            cancel,
+            self.enabled && !context.background(),
+            metadata,
+            waited,
+        )?;
+        self.settle(turn, cancel);
         Ok(())
     }
     /// Remove whole plans that interrupted writes left under a temporary name more than an
@@ -234,6 +273,11 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         self.record(turn, context, at_ms, metadata, cancel)
     }
     fn inventory(&self, cancel: &Cancel) -> Result<(), EngineError> {
+        if self.enabled {
+            // Plans from before the root had an ID get their new names first. A refusal is
+            // reported and leaves all plans waiting.
+            let _ = self.episodes.settle_root();
+        }
         let (keys, unreadable, settled) = self.episodes.plan_keys(cancel)?;
         self.unreadable
             .store(unreadable, std::sync::atomic::Ordering::Release);
@@ -320,10 +364,15 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         let Some(Ok(Some(key))) = key else {
             return;
         };
-        if self.retained.concerns(&key) {
-            self.start(&key, bounds);
-            let wait = cancel.limited_to(Instant::now() + budget);
-            self.retained.join(&key, &wait, &bounds.shutdown);
+        let revision = key
+            .split_once('/')
+            .map(|(canonical, _)| format!("{canonical}/{REVISION}"));
+        for key in revision.into_iter().chain([key]) {
+            if self.retained.concerns(&key) {
+                self.start(&key, bounds);
+                let wait = cancel.limited_to(Instant::now() + budget);
+                self.retained.join(&key, &wait, &bounds.shutdown);
+            }
         }
     }
     fn close_retained(&self, budget: Duration) -> bool {
@@ -335,10 +384,10 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         turn: &TurnRecord,
         context: &RequestContext,
         options: &CaptureOptions,
-        _resuming: bool,
+        resuming: bool,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
-        self.post_store(turn, context, options, cancel)
+        self.post_store_host_turn(turn, context, options, resuming, None, cancel)
     }
 
     fn post_store(
@@ -356,21 +405,22 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         turn: &TurnRecord,
         context: &RequestContext,
         _options: &CaptureOptions,
+        resuming: bool,
+        metadata: Option<&[MessageMetadata]>,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        self.finish(turn, context, resuming, metadata, cancel)
+    }
+    fn post_store_waited_turn(
+        &self,
+        turn: &TurnRecord,
+        context: &RequestContext,
+        _options: &CaptureOptions,
         _resuming: bool,
         metadata: Option<&[MessageMetadata]>,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
-        // CaptureRuntime reports the inline fallback when deferred scheduling is unavailable.
-        // Optional narrative enrichment uses that same inline path; no job is scheduled here.
-        self.episodes.finish_inner(
-            turn,
-            context,
-            cancel,
-            self.enabled && !context.background(),
-            metadata,
-        )?;
-        self.settle(turn, cancel);
-        Ok(())
+        self.finish(turn, context, true, metadata, cancel)
     }
     fn after_capture(
         &self,

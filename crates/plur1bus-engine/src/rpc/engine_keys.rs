@@ -1,10 +1,12 @@
 //! Writes each agent's workspace key down once, so that a later move of its directory does not
 //! change it (`context_workspace_keys.rs`).
 //!
-//! A thread of its own does it behind the opening of an agent. No turn and no recall waits for
-//! it; until the entry is there the agent works under the same key, that of its directory. If
-//! the store holds something of the agent under another key, the directory has already changed.
-//! Then nothing is written, because the new directory is not known to be right.
+//! A thread of its own does it behind the opening of an agent. The first thing that is stored for
+//! the agent waits for it, for a short time and once ([`KeyGate`]), so that no backup holds
+//! something whose key it does not name. If it takes longer, the agent goes on under the same key,
+//! that of its directory. If the store holds something of the agent under another key, the
+//! directory has already changed. Then nothing is written, because the new directory is not known
+//! to be right.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
@@ -16,12 +18,16 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::{
+    capture::retained_work,
     context::{
-        workspace_keys::{self, Standing},
-        workspace_pool_key,
+        workspace_keys::{self, KeyGate, Standing},
+        workspace_pool_key, WORKSPACE_DIR_PREFIX,
     },
     contract::{AgentId, Cancel, EngineError, HostServices, StoreError},
-    neo::merged::Layout,
+    neo::{
+        capture_journal::{pending_work, session_owners},
+        merged::Layout,
+    },
     ops::workspace_policy::PolicyStore,
     rpc::diagnostics::degraded,
     store::{filter::sql_string, lock::JobLock, OpenMode, Store},
@@ -33,6 +39,12 @@ const COMPONENT: &str = "workspace-keys";
 /// How long the search for earlier keys of one agent may take. Without an answer in this time
 /// nothing is written, and the next start searches again.
 const SEARCH: Duration = Duration::from_secs(10);
+/// How long the first write of an agent waits for its key.
+const FIRST_WRITE: Duration = Duration::from_secs(2);
+/// A table that cannot be opened and files that cannot be read are tried this often, with a pause.
+const TABLE_TRIES: usize = 10;
+const FILE_TRIES: usize = 4;
+const PAUSE: Duration = Duration::from_millis(50);
 /// The directory may change while the search runs; then it starts over, this often.
 const ROUNDS: usize = 3;
 const LOCK_STALE: Duration = Duration::from_secs(30);
@@ -54,6 +66,8 @@ struct State {
     waiting: VecDeque<AgentId>,
     /// Agents that are waiting, being looked at, or finished with for this process.
     known: HashSet<String>,
+    /// Agents whose writes wait no more: the key is there, will not come, or was waited for.
+    decided: HashSet<String>,
     running: bool,
 }
 
@@ -65,6 +79,8 @@ struct Inner {
     neo: PathBuf,
     state: Mutex<State>,
     idle: Condvar,
+    /// Something was decided.
+    changed: Condvar,
     stop: Cancel,
     /// Held while something is written; `true` once the engine closes.
     closed: Mutex<bool>,
@@ -92,6 +108,7 @@ impl KeyRecorder {
             neo,
             state: Mutex::default(),
             idle: Condvar::new(),
+            changed: Condvar::new(),
             stop: Cancel::never(),
             closed: Mutex::new(false),
             #[cfg(test)]
@@ -101,23 +118,12 @@ impl KeyRecorder {
 
     /// Have the key of `agent` written down in the background, once in this process.
     pub(super) fn remember(&self, agent: &AgentId) {
-        let mut state = lock(&self.0.state);
-        if self.0.stop.is_cancelled() || !state.known.insert(agent.to_string()) {
-            return;
-        }
-        state.waiting.push_back(agent.clone());
-        if state.running {
-            return;
-        }
-        let inner = self.0.clone();
-        let started = std::thread::Builder::new()
-            .name("workspace-keys".into())
-            .spawn(move || inner.work());
-        state.running = started.is_ok();
-        if !state.running {
-            state.waiting.clear();
-            state.known.remove(agent.as_str());
-        }
+        self.0.remember(agent);
+    }
+
+    /// For whoever stores something.
+    pub(super) fn gate(&self) -> Arc<dyn KeyGate> {
+        Arc::new(Gate(self.0.clone()))
     }
 
     /// Nothing is written after this returns. A search or a host call that is still running
@@ -134,7 +140,62 @@ impl Drop for KeyRecorder {
     }
 }
 
+struct Gate(Arc<Inner>);
+
+impl KeyGate for Gate {
+    fn before_change(&self, agent: &AgentId, cancel: &Cancel) {
+        let decided = lock(&self.0.state).decided.contains(agent.as_str());
+        if !decided && self.0.base.exists() {
+            self.before_write(agent, cancel);
+        }
+    }
+
+    fn before_write(&self, agent: &AgentId, cancel: &Cancel) {
+        let inner = &self.0;
+        if lock(&inner.state).decided.contains(agent.as_str()) {
+            return;
+        }
+        inner.remember(agent);
+        let patience = cancel.remaining().map_or(FIRST_WRITE, |own| own / 2);
+        let end = Instant::now() + patience.min(FIRST_WRITE);
+        let mut state = lock(&inner.state);
+        // An agent that is not known any more is looked at again by its next write.
+        while state.known.contains(agent.as_str()) && !state.decided.contains(agent.as_str()) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || cancel.is_cancelled() || inner.stop.is_cancelled() {
+                state.decided.insert(agent.to_string());
+                return;
+            }
+            state = inner
+                .changed
+                .wait_timeout(state, left.min(Duration::from_millis(20)))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
 impl Inner {
+    fn remember(self: &Arc<Self>, agent: &AgentId) {
+        let mut state = lock(&self.state);
+        if self.stop.is_cancelled() || !state.known.insert(agent.to_string()) {
+            return;
+        }
+        state.waiting.push_back(agent.clone());
+        if state.running {
+            return;
+        }
+        let inner = self.clone();
+        let started = std::thread::Builder::new()
+            .name("workspace-keys".into())
+            .spawn(move || inner.work());
+        state.running = started.is_ok();
+        if !state.running {
+            state.waiting.clear();
+            state.known.remove(agent.as_str());
+        }
+    }
+
     fn work(&self) {
         loop {
             let agent = {
@@ -154,13 +215,25 @@ impl Inner {
             let outcome =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.settle(&agent)))
                     .unwrap_or(Outcome::Reported(findings::NOT_RECORDED));
+            {
+                let mut state = lock(&self.state);
+                if outcome == Outcome::Later {
+                    state.known.remove(agent.as_str());
+                } else {
+                    state.decided.insert(agent.to_string());
+                }
+            }
+            self.changed.notify_all();
             self.note(&agent, outcome);
             #[cfg(test)]
             self.hooks.note_reports();
-            if outcome == Outcome::Later {
-                lock(&self.state).known.remove(agent.as_str());
-            }
         }
+    }
+
+    /// Nothing of these agents waits any more.
+    fn decide(&self, agents: Vec<String>) {
+        lock(&self.state).decided.extend(agents);
+        self.changed.notify_all();
     }
 
     fn settle(&self, agent: &AgentId) -> Outcome {
@@ -201,16 +274,29 @@ impl Inner {
             let (key, members) =
                 match workspace_keys::standing(self.host.as_ref(), &self.base, agent)? {
                     Standing::Closed => return Ok(Outcome::Done),
-                    Standing::Recorded { key, directory } => {
+                    Standing::Recorded {
+                        key,
+                        directory,
+                        recorded,
+                    } => {
                         if !workspace_keys::has_note(&self.base, agent) {
                             self.write(
                                 || Ok(true),
                                 || workspace_keys::complete_note(&self.base, agent),
                             )?;
                         }
+                        // Their keys are safe, whatever the search below finds and how long it takes.
+                        self.decide(recorded);
                         return Ok(self.look_under_directory(agent, &key, &directory));
                     }
-                    Standing::Open { key, members } => (key, members),
+                    Standing::Open {
+                        key,
+                        members,
+                        recorded,
+                    } => {
+                        self.decide(recorded);
+                        (key, members)
+                    }
                 };
             for member in &members {
                 let place = (member.clone(), key.clone());
@@ -231,12 +317,13 @@ impl Inner {
                 || {
                     // The host may have moved the agent since, and others may have come.
                     let now = workspace_keys::standing(self.host.as_ref(), &self.base, agent)?;
-                    Ok(matches!(&now, Standing::Open { key: at, members: who }
+                    Ok(matches!(&now, Standing::Open { key: at, members: who, .. }
                         if *at == key && *who == members))
                 },
                 || workspace_keys::record(&self.base, &key, &members, self.host.now_ms()),
             )?;
             if written {
+                self.decide(members);
                 return Ok(Outcome::Done);
             }
         }
@@ -315,6 +402,10 @@ fn report(category: &'static str) -> Outcome {
     Outcome::Reported(category)
 }
 
+/// Agents with the workspace key that something of them is bound to, and how many files nobody can
+/// read.
+type Found = (Vec<(String, String)>, u64);
+
 /// Which keys a search asks for.
 #[derive(Clone, Copy)]
 enum Wanted<'a> {
@@ -338,7 +429,7 @@ struct Search<'a> {
 
 impl Search<'_> {
     fn run(&self) -> Option<bool> {
-        for part in [Self::policy, Self::journals, Self::tables] {
+        for part in [Self::policy, Self::open_work, Self::journals, Self::tables] {
             if part(self)? {
                 return Some(true);
             }
@@ -375,6 +466,33 @@ impl Search<'_> {
                     .as_str()
                     .is_some_and(|key| self.wants(key))
         }))
+    }
+
+    /// Open captures, plans and decisions, and the state of sessions, that are bound to such a key.
+    fn open_work(&self) -> Option<bool> {
+        Some(
+            self.bound(|| retained_work(self.base))?
+                || self.bound(|| pending_work(self.neo))?
+                || self.bound(|| session_owners(self.neo))?,
+        )
+    }
+
+    /// Whether `look` finds something of the agent under such a key. A file that is being replaced
+    /// cannot be read for a moment, so it is looked at again; one that stays unreadable is nobody's.
+    fn bound(&self, look: impl Fn() -> Result<Found, EngineError>) -> Option<bool> {
+        for _ in 0..FILE_TRIES {
+            self.left()?;
+            let (found, unreadable) = look().ok()?;
+            let mut mine = found.iter().filter(|(agent, _)| agent == self.agent);
+            if mine.any(|(_, key)| key.starts_with(WORKSPACE_DIR_PREFIX) && self.wants(key)) {
+                return Some(true);
+            }
+            if unreadable == 0 {
+                break;
+            }
+            std::thread::sleep(PAUSE);
+        }
+        Some(false)
     }
 
     /// Neo journals in the folder of such a key.
@@ -434,12 +552,50 @@ impl Search<'_> {
                 continue;
             }
             self.left()?;
-            let store = Store::open(&table, OpenMode::ReadOnly, None).ok()?;
+            let Some(store) = self.table(&table)? else {
+                continue;
+            };
             if store.any_row(predicate.clone(), self.left()?).ok()?? {
                 return Some(true);
             }
         }
         Some(false)
+    }
+
+    /// The table in `directory`, `Some(None)` if it holds nothing yet. The agent may be opened
+    /// while this looks: a table that is just being made has no version, and cannot be read for a
+    /// moment after its first one.
+    fn table(&self, directory: &Path) -> Option<Option<Store>> {
+        for _ in 0..TABLE_TRIES {
+            if let Ok(store) = Store::open(directory, OpenMode::ReadOnly, None) {
+                return Some(Some(store));
+            }
+            if versions(directory) == Some(0) {
+                return Some(None);
+            }
+            self.left()?;
+            std::thread::sleep(PAUSE);
+        }
+        None
+    }
+}
+
+/// How many versions the table in `directory` has, `None` if nobody can tell.
+fn versions(directory: &Path) -> Option<usize> {
+    match fs::read_dir(directory.join("memories.lance/_versions")) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Some(0),
+        entries => Some(
+            entries
+                .ok()?
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext == "manifest")
+                })
+                .count(),
+        ),
     }
 }
 

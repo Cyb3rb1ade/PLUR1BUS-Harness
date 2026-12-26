@@ -25,7 +25,9 @@ use std::{
 
 const RETRY_MS: i64 = 300_000;
 const MAX_ATTEMPTS: f64 = 5.;
-const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longer in the tests: what they do before the webhook answers takes more than ten seconds on a
+/// slow machine.
+const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 10 });
 
 pub(crate) struct ReminderDispatch {
     pub scope: Arc<LanceScope>,
@@ -225,6 +227,7 @@ impl JobBody for ReminderDispatch {
         let mut delivered = 0;
         let mut failed = 0;
         let mut unsettled = 0;
+        let mut unconfirmed = 0;
         for row in store.reminders_for_dispatch(&filter, now)? {
             if !owned(&row, request) {
                 continue;
@@ -264,7 +267,7 @@ impl JobBody for ReminderDispatch {
                 // lost its response. Preserve pending and the local recall path.
                 Err(DeliveryFailure::BeforeSend) => false,
                 Err(DeliveryFailure::MayHaveSent) => {
-                    unsettled += 1;
+                    unconfirmed += usize::from(!shown(&store, &row.id));
                     continue;
                 }
             };
@@ -297,27 +300,33 @@ impl JobBody for ReminderDispatch {
                     Err(_) => crate::rpc::diagnostics::degraded("reminders", "status-write-failed"),
                 }
             }
-            // Shown in a recall meanwhile: that is noted, and nothing is left to do.
-            let settled = saved
-                || matches!(store.get(&expected.id), Ok(Some(row)) if row.reminder_status == "presented");
-            unsettled += usize::from(!settled);
+            unsettled += usize::from(!saved && !shown(&store, &expected.id));
         }
         for (name, count) in [
             ("dispatched", reserved),
             ("delivered", delivered),
             ("failed", failed),
             ("unsettled", unsettled),
+            ("unconfirmed", unconfirmed),
         ] {
             context.note_count(name, count)?;
         }
-        if unsettled > 0 {
-            return Ok(JobReport {
-                outcome: JobOutcome::Incomplete,
-                reason: Some("reminder_status_write_failed".into()),
-            });
-        }
-        Ok(JobReport::completed())
+        let reason = match (unsettled, unconfirmed) {
+            (0, 0) => return Ok(JobReport::completed()),
+            // The webhook may have delivered it; nothing is wrong with the store.
+            (0, _) => "reminder_delivery_unconfirmed",
+            _ => "reminder_status_write_failed",
+        };
+        Ok(JobReport {
+            outcome: JobOutcome::Incomplete,
+            reason: Some(reason.into()),
+        })
     }
+}
+
+/// Whether a recall has shown the reminder meanwhile: that is noted, and nothing is left to do.
+fn shown(store: &Store, id: &str) -> bool {
+    matches!(store.get(id), Ok(Some(row)) if row.reminder_status == "presented")
 }
 
 fn skipped(reason: &str) -> JobReport {

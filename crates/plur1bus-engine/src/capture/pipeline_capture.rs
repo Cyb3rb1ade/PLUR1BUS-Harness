@@ -21,10 +21,12 @@ fn maintenance() -> EngineError {
         reason: "workspace-maintenance".into(),
     }
 }
-/// The operator has to act before the work can go on: maintenance, or a key file to repair.
+/// The operator has to act before the work can go on: maintenance, or a key file or the ID
+/// of a root to repair.
 fn waits_for_operator(error: &EngineError) -> bool {
     matches!(error, EngineError::NotAvailable { reason } if reason == "workspace-maintenance")
         || crate::context::workspace_keys::refusal(error).is_some()
+        || crate::store::root_id::refusal(error).is_some()
 }
 impl CaptureWorker for CapturePipeline {
     fn inventory(&self, cancel: &Cancel) -> Result<(), EngineError> {
@@ -384,6 +386,8 @@ impl CapturePipeline {
                 return Ok(false);
             }
         };
+        #[cfg(test)]
+        crate::capture::retained::counted::point(self.host.state_dir(), &steps.shutdown);
         let outcome = (|| -> Result<Option<&'static str>, EngineError> {
             if made >= MAX_RECOVERY_ATTEMPTS {
                 return Ok(Some("recovery-exhausted"));
@@ -393,7 +397,7 @@ impl CapturePipeline {
             })?;
             match assessment {
                 Assessment::Ready => {}
-                Assessment::Maintenance => return Err(maintenance()),
+                Assessment::Maintenance | Assessment::KeyUndecided => return Err(maintenance()),
                 Assessment::Revoked => return Ok(Some("workspace-policy-disabled")),
                 Assessment::ConfigChanged => return Ok(Some("config-changed")),
                 Assessment::WorkspaceChanged => return Ok(Some("workspace-identity-changed")),
@@ -407,7 +411,10 @@ impl CapturePipeline {
             Ok(Some(reason)) => reason,
             Err(error) => match failure::classify(&error) {
                 FailureClass::Transient => {
-                    if !own || waits_for_operator(&error) {
+                    // The engine closes before it was clear whether the record waits for its key.
+                    let cut_off =
+                        || steps.shutdown.is_cancelled() && self.admissions.is_unrecorded(record);
+                    if !own || waits_for_operator(&error) || cut_off() {
                         // No attempt of the owner's: give the counted one back, also when
                         // this delivery's budget has just run out.
                         let _ = self.admissions.revert_attempt(record, &acknowledge());
@@ -1258,15 +1265,14 @@ impl CapturePipeline {
             let resuming = admission.record.neo_started;
             admission.record.neo_started = true;
             admission.save(cancel)?;
+            let waited = admission.record.recovery_attempts > 0;
+            let metadata = admission.record.message_metadata.as_deref();
             match self.neo.as_ref().map_or(Ok(()), |neo| {
-                neo.post_store_host_turn(
-                    turn,
-                    context,
-                    options,
-                    resuming,
-                    admission.record.message_metadata.as_deref(),
-                    cancel,
-                )
+                if waited {
+                    neo.post_store_waited_turn(turn, context, options, resuming, metadata, cancel)
+                } else {
+                    neo.post_store_host_turn(turn, context, options, resuming, metadata, cancel)
+                }
             }) {
                 Ok(()) => {
                     admission.record.neo_done = true;

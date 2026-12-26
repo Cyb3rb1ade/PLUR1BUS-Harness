@@ -87,6 +87,8 @@ enum RecallAccess<'a> {
         pools: Result<Arc<NamespaceStores>, EngineError>,
         reminders: CheckedPrivate,
         sources: RequestTables,
+        /// The very check the read lock asked (RS2-11a).
+        origin: Box<OriginFilter>,
     },
     Diagnostic {
         routes: &'a dyn StoreRoutes,
@@ -153,7 +155,7 @@ pub(super) fn compare(
 ) -> Result<RecallComparison, EngineError> {
     const POOLS: [usize; 3] = [40, 50, 100];
     caller.check()?;
-    let admitted = engine.operations.enter(&query.principal, &query.agent)?;
+    let admitted = engine.operations.look(&query.principal, &query.agent)?;
     let context = &admitted.context;
     if query.warm_only == Some(true)
         || context.origin_wire() != "user"
@@ -394,7 +396,7 @@ pub(super) fn run(
         return Ok(result);
     }
     // An admission failure is the pin's `Engine.recall` catch: invalid-query, no events.
-    let admitted = match engine.operations.enter(&query.principal, &query.agent) {
+    let admitted = match engine.operations.look(&query.principal, &query.agent) {
         Ok(admitted) => admitted,
         // An operator has to act; an empty answer would hide that (Z1).
         Err(error) if crate::context::workspace_keys::refusal(&error).is_some() => {
@@ -487,22 +489,33 @@ fn serve(
     // turn state is written, at the pools retrieval then reads. Pools that do
     // not open fail inside retrieval as before, which then reads nothing. A
     // stopped call does no store work; retrieval returns before the pools.
+    let mut origin = Box::new(OriginFilter::new(
+        context,
+        Surface::Recall,
+        &request.raw,
+        base,
+    ));
     let access = if control.checkpoint(false) {
         let pools = engine.live_stores.recall_pools();
         let (reminders, sources) = match &pools {
-            Ok(pools) => engine.live_stores.admit_recall(pools, context)?,
+            Ok(pools) => {
+                let stores = &engine.live_stores;
+                stores.admit_recall(pools, context, &mut origin)?
+            }
             Err(_) => (CheckedPrivate::none(), None),
         };
         RecallAccess::Foreground {
             pools,
             reminders,
             sources,
+            origin,
         }
     } else {
         RecallAccess::Foreground {
             pools: Err(StoreError::Unavailable.into()),
             reminders: CheckedPrivate::none(),
             sources: None,
+            origin,
         }
     };
     let now = host.now_ms();
@@ -535,8 +548,15 @@ fn serve(
     // waits for it, so a served recall still means a settled mood write.
     let cancel = control.cancel.clone();
     let pending = Mutex::new(Some(pending));
+    let keys = engine.keys.as_ref().map(|keys| keys.gate());
     let commit = || match pending.lock().ok().and_then(|mut slot| slot.take()) {
-        Some(pending) => pending.commit(&cancel).map(|_| ()),
+        Some(pending) => {
+            // The file of the mood carries the workspace key.
+            if let Some(keys) = &keys {
+                keys.before_write(&query.principal.agent_id, &cancel);
+            }
+            pending.commit(&cancel).map(|_| ())
+        }
         None => Ok(()),
     };
     std::thread::scope(|scope| {
@@ -604,16 +624,16 @@ fn retrieve(
     let pools;
     // RS2-3: one check for the block, the private knowledge and the comparison. A person's own reminders
     // are not asked about.
-    let origin = OriginFilter::new(context, Surface::Recall, raw, base);
-    let (routes, reminders, diagnostic): (&dyn StoreRoutes, _, _) = match access {
+    let (origin, routes, reminders, diagnostic): (_, &dyn StoreRoutes, _, _) = match access {
         RecallAccess::Foreground {
             pools: checked,
             reminders,
             sources,
+            origin,
         } => {
             pools = checked?;
             origin.attach(sources);
-            (pools.as_ref(), Some(reminders), None)
+            (origin, pools.as_ref(), Some(reminders), None)
         }
         RecallAccess::Diagnostic {
             routes,
@@ -621,8 +641,9 @@ fn retrieve(
             candidate_pool,
             selection,
         } => {
+            let origin = Box::new(OriginFilter::new(context, Surface::Recall, raw, base));
             origin.attach(sources.clone());
-            (routes, None, Some((candidate_pool, selection)))
+            (origin, routes, None, Some((candidate_pool, selection)))
         }
     };
     let neo = engine_warm::neo_root(&raw["neo"], base);
@@ -710,8 +731,15 @@ fn retrieve(
     );
     render.timezone = host_timezone();
     render.has_workspace = workspace.is_some();
-    render.additions.persona =
-        crate::jobs::persona_evolve::persona(base, workspace, context, raw, &control.cancel);
+    let checked = origin.is_active();
+    render.additions.persona = crate::jobs::persona_evolve::persona(
+        base,
+        workspace,
+        context,
+        raw,
+        checked,
+        &control.cancel,
+    );
     let mut reminded = reminder_dispatch::Reminders::default();
     if let Some(reminders) = &reminders {
         let cancel = &control.cancel;

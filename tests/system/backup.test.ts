@@ -10,6 +10,8 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { BIN, CI_RECALL_HARD_MS, ENGINE_IMPL, REAL, cli, coreEnv, engineBin, home, logWarnings, selectEngineIn, startCore, stopCore, waitFor, type RunningCore } from "./helpers.ts";
 import { defaults, validate } from "../../packages/config-schema/src/index.ts";
 import { AccountStore } from "../../packages/api/src/account-store.ts";
+import { createMediaOutputStore, MEDIA_OUTPUT_RETENTION_MS } from "../../packages/core/src/media-output-store.ts";
+import type { ImageRequest } from "../../packages/media/src/index.ts";
 
 const QUERIES = ["when is the roadmap review", "quarterly budget draft", "harbour tour"];
 const FACTS = [
@@ -94,6 +96,50 @@ describe("M8 — backup and restore against a real core", () => {
     } finally {
       if (core) await stopCore(core);
       rmSync(h, { recursive: true, force: true });
+    }
+  });
+  // The media are written by the store the core uses, so a change of its files that the backup does not know shows here.
+  it("images and attachments move to another home, where the core reads them and removes the old ones", { timeout: 180_000 }, async () => {
+    const h = home(), other = home(), archive = join(h, "media.tar.gz");
+    let core: RunningCore | undefined;
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(64)]);
+    const wav = Buffer.alloc(64); wav.write("RIFF", 0); wav.writeUInt32LE(56, 4); wav.write("WAVE", 8);
+    const outputs = (at: string): string[] => cli(at, ["media", "outputs"]).outputs.map((o: { id: string }) => o.id).sort();
+    try {
+      cli(h, ["agent", "create", "bernd"]);
+      core = await startCore(h);
+      const store = createMediaOutputStore(h);
+      const owner = (id: string) => {
+        mkdirSync(join(h, "media", "owners"), { recursive: true });
+        writeFileSync(join(h, "media", "owners", `${id}.json`), JSON.stringify({ agentId: "bernd", userId: "local", connectionId: "" }));
+      };
+      for (const id of ["fresh", "old"]) {
+        await store.put(id, { prompt: "a forest", n: 1 } as ImageRequest, { files: [{ bytes: png, format: "png" }], metadata: { adapter: "test", model: "test", durationMs: 1 } });
+        owner(id);
+      }
+      const sent = (await store.putUploaded({ kind: "audio", mimeType: "audio/wav", data: wav })).manifest.id;
+      owner(sent);
+      const manifest = join(h, "media", "outputs", "old", "manifest.json");
+      writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf8")), createdAt: Date.now() - MEDIA_OUTPUT_RETENTION_MS - 1000 }));
+
+      const without = cli(h, ["backup", "create", "--no-media", "--out", join(h, "without.tar.gz")]);
+      assert.deepEqual([without.media.state, without.media.items, without.units.includes("media")], ["left-out", 3, false]);
+      const created = cli(h, ["backup", "create", "--out", archive]);
+      assert.deepEqual([created.media.state, created.media.items, created.media.gone, created.media.unreadable], ["included", 3, 0, 0]);
+      assert.equal(cli(h, ["backup", "verify", archive]).media, "included");
+      assert.deepEqual(outputs(h), ["fresh", "old"], "a backup changes nothing in the home");
+      await stopCore(core); core = undefined;
+
+      assert.equal(cli(other, ["backup", "restore", "--yes", archive]).applied, true);
+      assert.ok(existsSync(join(other, "media", "outputs", "old", "0.png")));
+      core = await startCore(other);
+      assert.deepEqual(outputs(other), ["fresh"], "the core removes what is older than 30 days");
+      assert.deepEqual(readFileSync(join(other, "media", "outputs", "fresh", "0.png")), png);
+      const upload = await createMediaOutputStore(other).getUploaded(sent);
+      assert.deepEqual(readFileSync(upload!.file), wav);
+    } finally {
+      if (core) await stopCore(core);
+      for (const dir of [h, other]) rmSync(dir, { recursive: true, force: true });
     }
   });
   it("create → restore round trip gives identical recall; corrupt archives and failed restores change nothing", { skip: REAL && "flat embedder only", timeout: 300_000 }, async (t) => {
@@ -200,7 +246,7 @@ describe("M8 — backup and restore against a real core", () => {
   for (const mode of [null, "active"]) it(`a restore into an empty home elsewhere keeps the workspace key, its note and a person's knowledge file${mode ? `, with the origin check ${mode}` : ""}`, {
     skip: ENGINE_IMPL !== "rust" || REAL, timeout: 300_000,
   }, async () => {
-    const h = home(), other = home(), archive = join(other, "snap.tar.gz");
+    const h = home(), other = home(), third = home(), archive = join(other, "snap.tar.gz");
     const store = (root: string, ...path: string[]) => join(root, "state", "lancedb", ...path);
     const keyFile = ["control", "workspace-keys.json"], note = ["_workspace-keys", "bernd.json"];
     const persons = (root: string) => Object.fromEntries(readdirOrEmpty(store(root, "_knowledge")).sort()
@@ -233,7 +279,7 @@ describe("M8 — backup and restore against a real core", () => {
       const memory = join(h, "agents", "bernd", "workspace", "memory");
       mkdirSync(memory, { recursive: true });
       writeFileSync(join(memory, "KNOWLEDGE.md"), `# Knowledge\n\n<!-- plur1bus-promotion:${digest} -->\n## 2026-01-13 · ${card.id}\n\n> ${text}\n`);
-      const moved = JSON.parse(execFileSync(engineBin(), ["knowledge-to-person", "--root", store(h), "--apply"], { encoding: "utf8" }));
+      const moved = JSON.parse(execFileSync(engineBin(), ["knowledge-to-person", "--home", h, "--apply"], { encoding: "utf8" }));
       assert.equal(moved.moved, 1, JSON.stringify(moved));
       const person = persons(h);
       assert.equal(Object.keys(person).length, 1);
@@ -259,9 +305,28 @@ describe("M8 — backup and restore against a real core", () => {
       assert.equal(cli(other, ["memory", "add", "--agent", "bernd", "--session", "s2", "Please remember that the offsite is in June."]).stored, 1);
       assert.deepEqual([keyFile, note].map((path) => readFileSync(store(other, ...path), "utf8")), files, "the agent keeps its key");
       assert.ok(!logWarnings(other).some((line) => line.includes("workspace-keys")), logWarnings(other).join("\n"));
+
+      // An archive of a version that did not write the key down: the restore names the command, and that is all it takes.
+      const lost = ids(other), found = QUERIES.map((q) => cards(recalled(other, q)));
+      await stopCore(core); core = undefined;
+      rmSync(store(other, "control"), { recursive: true, force: true });
+      rmSync(store(other, "_workspace-keys"), { recursive: true, force: true });
+      core = await startCore(other);
+      const keyless = join(third, "keyless.tar.gz");
+      cli(other, ["backup", "create", "--out", keyless]);
+      await stopCore(core); core = undefined;
+      const said = spawnSync(BIN, ["--home", third, "--json", "backup", "restore", "--yes", keyless], { encoding: "utf8", env: coreEnv() });
+      assert.equal(said.status, 0, said.stdout + said.stderr);
+      const command = /plur1bus --home '([^']+)' memory workspace-key (set --agent bernd --key wk-[0-9a-f]{12})$/m.exec(said.stderr);
+      assert.ok(command, said.stderr);
+      assert.equal(command[1], third);
+      assert.equal(cli(third, ["memory", "workspace-key", ...command[2]!.split(" "), "--yes"]).applied, true);
+      core = await startCore(third);
+      assert.deepEqual(ids(third), lost);
+      assert.deepEqual(QUERIES.map((q) => cards(recalled(third, q))), found, "what was filed elsewhere is found");
     } finally {
       if (core) await stopCore(core);
-      for (const root of [h, other]) rmSync(root, { recursive: true, force: true });
+      for (const root of [h, other, third]) rmSync(root, { recursive: true, force: true });
     }
   });
   // The harness schema knows none of these settings. The backup once took each for a secret and replaced it, and the engine
@@ -271,16 +336,15 @@ describe("M8 — backup and restore against a real core", () => {
   }, async () => {
     const h = home(), other = home(), later = home(), archive = join(h, "snap.tar.gz"), old = join(h, "old.tar.gz");
     const model = "provider/org/name:free", timezone = "Europe/Berlin", cron = "0 3 * * *";
-    // Whole: with a part of it the engine takes no card, because its defaults then differ between the two places of a review.
-    const review = { enabled: false, cron, timezone, delivery: "announce", session: "isolated", applyMode: "manual", status: "pending_setup" };
+    const review = { cron, timezone };
     const settings = {
       language: "de", timezone, captureChunkingMode: "geteilt", chatModels: { bernd: model },
       namespaces: { activeWriteNamespace: "garden", activeRecallNamespaces: ["garden"], legacyReadOnlyNamespaces: ["shed"] },
       recall: { scoreScale: "legacy", contextWeighting: { mode: "active" } }, neo: { mode: "augment" },
       emotion: { tier: "t1", t3: { model } }, llmRouter: { defaultModel: model, agentModels: { bernd: { merging: model } } },
       afterthought: { timezone }, styleDirective: { timezone }, dreaming: { frequency: cron, timezone },
-      morningReview: { ...review, writeReviewBundle: true }, eveningReview: review, personaVoice: { cron, timezone },
-      obsidianBridge: { morningReview: { ...review, writeReviewBundle: true }, eveningReview: review },
+      morningReview: review, eveningReview: review, personaVoice: { cron, timezone },
+      obsidianBridge: { morningReview: review, eveningReview: review },
       skillMiner: { cron, timezone, model }, criticalPush: { model }, captureChunkingJev: { model }, schicht15: { model },
       reranker: { model, fallbackModel: model, local: { model } },
     };
@@ -298,7 +362,9 @@ describe("M8 — backup and restore against a real core", () => {
       selectEngineIn(h);
       allowSlowRecall(h);
       const before = config(h);
-      before.engine = { ...before.engine, ...settings, duplicateThreshold: 1.01 };
+      const space = { revision: "v2", dtype: "float32", normalization: "l2", prefixScheme: '["query: ","passage: ","mean",512]' };
+      const local = { ...before.engine.embedding?.local, revision: "614241f622f53c4eeff9890bdc4f31cfecc418b3", queryPrefix: "query: ", passagePrefix: "passage: " };
+      before.engine = { ...before.engine, ...settings, duplicateThreshold: 1.01, embedding: { ...before.engine.embedding, ...space, local } };
       writeFileSync(join(h, "config.json"), JSON.stringify(before));
       core = await startCore(h);
       for (const f of FACTS) assert.equal(cli(h, ["memory", "add", "--agent", "bernd", "--session", "s1", f]).stored, 1);

@@ -30,6 +30,15 @@ const NEAREST: usize = 640;
 /// How many whole cards are read at once where the check needs them.
 const CARDS: usize = 40;
 
+/// Whether a plugin wrote one of these tables, or it cannot be told.
+fn from_plugin(tables: Option<&[Arc<Store>]>) -> bool {
+    tables.is_none_or(|tables| {
+        tables
+            .iter()
+            .any(|table| !matches!(table.origin_unverified_now(), Ok(false)))
+    })
+}
+
 /// The cards one request may be told it has already.
 pub(crate) struct KnownText<'a> {
     request: &'a RequestContext,
@@ -64,17 +73,30 @@ impl<'a> KnownText<'a> {
         self.check
             .get_or_init(|| {
                 let config = serde_json::to_value(self.host.config()).ok()?;
-                let filter = OriginFilter::new(self.request, Surface::Recall, &config, self.base);
-                if !filter.is_active() {
+                let mut filter =
+                    OriginFilter::new(self.request, Surface::Recall, &config, self.base);
+                let tables = || {
+                    let tables = self.sources?.sources(self.request).ok()?;
+                    let store = |table: crate::ops::memory::ReadSource| table.store;
+                    Some(tables.into_iter().map(store).collect::<Vec<Arc<Store>>>())
+                };
+                if filter.is_active() {
+                    if self.sources.is_some() {
+                        filter.attach(tables());
+                    }
+                    return Some(filter);
+                }
+                // A chat that reads a plugin's table finds only what it said itself (RS2-11a), so only
+                // that makes a text superfluous. The deletion records are not asked about: a text that
+                // is stored twice does no harm.
+                if self.sources.is_none() || !filter.may_open_imported() {
                     return None;
                 }
-                if let Some(sources) = self.sources {
-                    let tables = sources.sources(self.request).ok();
-                    filter.attach(tables.map(|tables| {
-                        let store = |table: crate::ops::memory::ReadSource| table.store;
-                        tables.into_iter().map(store).collect::<Vec<Arc<Store>>>()
-                    }));
+                let tables = tables();
+                if !from_plugin(tables.as_deref()) || !filter.open_imported() {
+                    return None;
                 }
+                filter.attach(tables);
                 Some(filter)
             })
             .as_ref()
@@ -82,8 +104,12 @@ impl<'a> KnownText<'a> {
 
     /// Whether `card`, which says the same, counts for this request.
     pub(crate) fn counts(&self, store: &Store, card: &MemoryRow, session_key: &str) -> bool {
-        !elsewhere(&RowOrigin::new(session_key, &card.origin), &self.chat)
-            && self.readable(store, card)
+        !self.elsewhere(&RowOrigin::new(session_key, &card.origin)) && self.readable(store, card)
+    }
+
+    /// Whether a card was certainly made in another chat. The check may know this one by more names.
+    fn elsewhere(&self, card: &RowOrigin) -> bool {
+        elsewhere(card, &self.chat) && self.check().is_none_or(|filter| !filter.same_chat(card))
     }
 
     /// Whether this request could read `card`; always where the check is not applied.
@@ -109,7 +135,7 @@ impl<'a> KnownText<'a> {
         let same = near.iter().filter(|card| {
             let score = dedupe::distance_to_score(card["_distance"].as_f64());
             dedupe::score_is_duplicate(score, threshold)
-                && !elsewhere(&RowOrigin::from_json_row(card), &self.chat)
+                && !self.elsewhere(&RowOrigin::from_json_row(card))
         });
         let ids = same
             .filter_map(|card| card["id"].as_str())

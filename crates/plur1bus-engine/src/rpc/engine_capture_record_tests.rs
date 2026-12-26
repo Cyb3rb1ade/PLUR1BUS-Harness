@@ -1,5 +1,6 @@
 //! The engine writes each agent's workspace key down behind its opening (Z2): what it writes,
-//! when it does not, and that nobody is refused or kept waiting meanwhile.
+//! when it does not, that nobody is refused meanwhile, and that only the first write of an agent
+//! waits for it, for a short time.
 #![allow(clippy::panic, reason = "isolated fixture errors are fatal")]
 
 use super::*;
@@ -201,33 +202,88 @@ fn both_files_are_private_and_nothing_temporary_stays() {
     assert_eq!(names(NOTES), ["agent.json"]);
 }
 
-/// Neither a turn nor a recall waits for the recorder, and until it has written they work under
-/// the same key as after.
+/// The first turn of an agent waits for the recorder, two seconds at most and never as long as it
+/// has itself. Then it goes on under the same key as after, and no later turn waits.
 #[test]
 fn nobody_waits_for_the_recorder() {
+    use std::time::Instant;
     let scratch = scratch();
     let root = scratch.path();
     let at = root.join("workspace-agent");
     let engine = engine(neo_host(root));
     recorder(&engine).hold(true);
-    assert_eq!(
-        capture(&engine, turn_in("agent", &at, "run-1"))["stored"],
-        2
+    let gate = recorder(&engine).gate();
+    let took = |agent: &str, cancel: &Cancel| {
+        let started = Instant::now();
+        gate.before_write(&agent.parse().unwrap(), cancel);
+        started.elapsed()
+    };
+    let instantly = Duration::from_millis(500);
+    // Somebody with little time left gives half of it away.
+    let hurried = took(
+        "hurried",
+        &Cancel::with_deadline(Instant::now() + Duration::from_millis(400)),
     );
+    assert!(hurried < Duration::from_millis(400), "{hurried:?}");
+    let first = took("patient", &Cancel::never());
+    assert!(first >= Duration::from_millis(1_900), "{first:?}");
+    assert!(first < Duration::from_secs(4), "{first:?}");
+    assert!(took("patient", &Cancel::never()) < instantly);
+
+    // The recall that comes first is served while the recorder is held.
     assert_eq!(recall(&engine, "agent", &at), Ok(()));
+    let turn = |run: &str| capture(&engine, turn_in("agent", &at, run))["stored"].clone();
+    assert_eq!(turn("run-1"), 2);
+    assert!(took("agent", &Cancel::never()) < instantly);
     assert!(entries(root).is_empty());
     recorder(&engine).hold(false);
     keys_settled(&engine);
-    assert_eq!(entries(root), [recorded("agent", &at, &[])]);
-    assert_eq!(
-        capture(&engine, turn_in("agent", &at, "run-2"))["stored"],
-        2
-    );
+    assert!(entries(root).contains(&recorded("agent", &at, &[])));
+    assert_eq!(turn("run-2"), 2);
     assert_eq!(recall(&engine, "agent", &at), Ok(()));
     assert!(rows(root, "agent")
         .iter()
         .all(|row| row.workspace_key == key_of(&at)));
     assert_eq!(neo_folders(root), 1);
+}
+
+/// Who has a key already waits for no search, neither its own nor that of another agent, and
+/// waiting looks at no file.
+#[test]
+fn an_agent_with_a_key_does_not_wait_and_nothing_more_is_read() {
+    use crate::context::workspace_keys::LOADS;
+    use std::time::Instant;
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = neo_host(root);
+    let first = engine(host.clone());
+    first.open(&"agent".parse().unwrap()).unwrap();
+    keys_settled(&first);
+    drop(first);
+    let second = engine(host);
+    let (go_on, held) = mpsc::channel::<()>();
+    let (reached, at_write) = mpsc::channel();
+    let hook = Mutex::new((reached, held));
+    recorder(&second).set_before_write(Box::new(move || {
+        let hook = hook.lock().unwrap();
+        let _ = hook.0.send(());
+        let _ = hook.1.recv();
+    }));
+    // The recorder is busy with somebody new.
+    second.open(&"other".parse().unwrap()).unwrap();
+    at_write.recv_timeout(Duration::from_secs(60)).unwrap();
+    let loads = || LOADS.lock().unwrap().get(&root.join("db")).copied();
+    let (before, started) = (loads(), Instant::now());
+    let gate = recorder(&second).gate();
+    for _ in 0..1_000 {
+        gate.before_write(&"agent".parse().unwrap(), &Cancel::never());
+    }
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert_eq!(loads(), before);
+    drop(go_on);
+    keys_settled(&second);
+    assert_eq!(entries(root).len(), 2);
 }
 
 #[test]
@@ -490,6 +546,208 @@ fn a_store_that_moved_before_is_not_written_down() {
     }
 }
 
+/// What `plur1bus memory workspace-key set` does, with the question answered.
+fn set_key(root: &Path, key: &str) -> Result<(), crate::workspace_key::Failure> {
+    use crate::workspace_key::{id_of, run, Action, Apply, Request};
+    let config = json!({"schemaVersion":1, "engine":{"baseDbPathOverride":root.join("db")},
+        "agents":{"agent":{}}});
+    fs::write(root.join("config.json"), config.to_string()).unwrap();
+    let call = |apply| {
+        run(&Request {
+            home: root.to_owned(),
+            action: Action::Set {
+                agent: "agent".into(),
+                key: id_of(key),
+                share_with: Vec::new(),
+            },
+            apply,
+            paths: false,
+        })
+    };
+    let plan = call(None)?;
+    call(Some(Apply {
+        revision: plan.value["revision"].as_str().unwrap().into(),
+        backup: root.join("backups/copy"),
+    }))
+    .map(drop)
+}
+
+/// Open captures and plans and the state of a session name the key they were begun under, also
+/// when there is nothing else of the agent. None is dropped while nobody has said which key the
+/// agent keeps, new turns go on, and after `workspace-key set` each is finished once.
+#[test]
+fn unfinished_work_from_another_directory_waits_for_the_key() {
+    for trace in ["capture", "plan", "waiting plan", "session"] {
+        let scratch = match trace {
+            "capture" => killed("admitted-user"),
+            "session" => scratch(),
+            _ => killed("neo-plan"),
+        };
+        let root = scratch.path();
+        let (old, new) = (root.join("workspace-agent"), root.join("new"));
+        let host = neo_host(root);
+        if trace == "session" {
+            let first = engine(host.clone());
+            capture(&first, turn_in("agent", &old, "run-0"));
+            drop(first);
+            for (name, folder) in subfolders(&root.join("db/_neo/workspaces")) {
+                for file in fs::read_dir(&folder).unwrap().flatten() {
+                    let file_name = file.file_name().into_string().unwrap();
+                    if !file_name.starts_with("native-hook-state-") && file.path().is_file() {
+                        fs::remove_file(file.path()).unwrap();
+                    }
+                }
+                assert!(fs::read_dir(&folder).unwrap().count() > 0, "{name}");
+            }
+        }
+        if trace != "capture" {
+            let _ = fs::remove_dir_all(root.join("db/_capture-admissions"));
+        }
+        if trace == "waiting plan" {
+            let plan = neo_plan_files(root)
+                .into_iter()
+                .find(|path| path.to_str().unwrap().contains("native-capture-pending-"))
+                .unwrap();
+            let queue = plan.with_file_name(".native-waiting-plans");
+            fs::create_dir(&queue).unwrap();
+            let digest = plan.file_stem().unwrap().to_str().unwrap();
+            let digest = digest.strip_prefix("native-capture-pending-").unwrap();
+            let name = format!("{digest}.{}.json", "b".repeat(64));
+            fs::rename(plan, queue.join(name)).unwrap();
+        }
+        // As if it had never been written down, and without a card.
+        for gone in ["db/control", NOTES, "db/current/agent"] {
+            let _ = fs::remove_dir_all(root.join(gone));
+        }
+        crate::context::workspace_keys::forget_store(&root.join("db"));
+        let kept = open_work(root);
+        assert_eq!(kept, usize::from(trace != "session"), "{trace}");
+        place(&host, "agent", &new);
+        for round in 0..7 {
+            let engine = engine(host.clone());
+            engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
+            engine.open(&"agent".parse().unwrap()).unwrap();
+            keys_settled(&engine);
+            assert_eq!(
+                recorder(&engine).reports(),
+                ["earlier-key-found"],
+                "{trace}"
+            );
+            assert!(entries(root).is_empty(), "{trace}");
+            if round == 3 {
+                let next = capture(&engine, turn_in("agent", &new, "run-new"));
+                assert_eq!(next["stored"], 2, "{trace}: {next}");
+            }
+            assert_eq!(open_work(root), kept, "{trace} {round}");
+            engine.close(None).unwrap();
+        }
+        let of_old = || {
+            let rows = rows(root, "agent");
+            rows.iter()
+                .filter(|row| row.workspace_key == key_of(&old))
+                .count()
+        };
+        assert_eq!(of_old(), 0, "{trace}");
+        if trace != "session" {
+            // The other way round it would be dropped, and the refusal says what to do.
+            let refused = set_key(root, &key_of(&new)).unwrap_err();
+            assert_eq!(refused.reason, "captures-pending", "{trace}");
+            let first = crate::workspace_key::id_of(&key_of(&old));
+            assert!(refused.message.contains(&first), "{}", refused.message);
+        }
+        set_key(root, &key_of(&old)).unwrap_or_else(|failure| panic!("{}", failure.message));
+        for _ in 0..2 {
+            let engine = engine(host.clone());
+            engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
+            recovery_settled(&engine);
+            if trace == "waiting plan" {
+                // Nothing is in its place: the person's next turn takes it from the queue.
+                capture(&engine, turn_in("agent", &new, "run-after"));
+            }
+            assert_eq!(open_work(root), 0, "{trace}");
+            engine.close(None).unwrap();
+        }
+        if trace == "capture" {
+            assert_eq!(of_old(), 2);
+        }
+    }
+}
+
+/// The engine closes each time an attempt has just been counted, before it is clear that the work
+/// waits for its key. That is no attempt either: five such starts do not use the work up.
+#[test]
+fn closing_in_the_middle_does_not_use_up_work_that_waits_for_its_key() {
+    for trace in ["capture", "plan"] {
+        let scratch = killed(if trace == "plan" {
+            "neo-plan"
+        } else {
+            "admitted-user"
+        });
+        let root = scratch.path();
+        let (old, new) = (root.join("workspace-agent"), root.join("new"));
+        let host = neo_host(root);
+        if trace == "plan" {
+            fs::remove_dir_all(root.join("db/_capture-admissions")).unwrap();
+        }
+        for gone in ["db/control", NOTES, "db/current/agent"] {
+            let _ = fs::remove_dir_all(root.join(gone));
+        }
+        crate::context::workspace_keys::forget_store(&root.join("db"));
+        place(&host, "agent", &new);
+        let (reached, counted) = mpsc::channel();
+        let reached = Mutex::new(reached);
+        let cutting = Arc::new(AtomicBool::new(true));
+        let still = cutting.clone();
+        crate::capture::retained::counted::at(root.join("state"), move |shutdown| {
+            if still.load(Ordering::SeqCst) {
+                let _ = reached.lock().unwrap().send(());
+                while !shutdown.is_cancelled() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        });
+        for round in 0..5 {
+            let engine = engine(host.clone());
+            engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
+            counted
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("{trace} {round}: no attempt"));
+            engine.close(None).unwrap();
+            assert_eq!(open_work(root), 1, "{trace} {round}");
+        }
+        cutting.store(false, Ordering::SeqCst);
+        set_key(root, &key_of(&old)).unwrap_or_else(|failure| panic!("{}", failure.message));
+        let engine = engine(host);
+        engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
+        recovery_settled(&engine);
+        assert_eq!(open_work(root), 0, "{trace}");
+        assert_eq!(
+            keys::turn_ids(root).len(),
+            2,
+            "{trace}: not finished but dropped"
+        );
+        if trace == "capture" {
+            assert_eq!(rows(root, "agent").len(), 2);
+        }
+    }
+}
+
+fn subfolders(at: &Path) -> Vec<(String, PathBuf)> {
+    fs::read_dir(at)
+        .unwrap()
+        .flatten()
+        .map(|entry| (entry.file_name().into_string().unwrap(), entry.path()))
+        .collect()
+}
+
+/// Unfinished captures and plans, wherever they wait.
+fn open_work(root: &Path) -> usize {
+    let base = root.join("db");
+    let (captures, _) = crate::capture::retained_work(&base).unwrap();
+    let (plans, _) = crate::neo::capture_journal::pending_work(&base.join("_neo")).unwrap();
+    captures.len() + plans.len()
+}
+
 /// One of two has worked elsewhere: neither is written down, because the first alone would later
 /// lock the second out of its own directory.
 #[test]
@@ -590,6 +848,55 @@ fn a_search_that_runs_out_of_time_writes_nothing_and_the_next_start_searches_aga
     assert!(!root.join(FINDINGS).exists());
 }
 
+/// What makes the store writes the key down as well, also when nobody has opened the agent. What only
+/// asks makes no store.
+#[test]
+fn an_import_into_a_new_store_has_its_key() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let at = root.join("workspace-agent");
+    let engine = engine(neo_host(root));
+    let import = |dry: bool| {
+        let principal = principal_in("agent", &at);
+        let call = json!({"p":principal, "a":{"origin":"system","background":false},
+            "req":{"agentId":"agent", "principal":principal, "dryRun":dry, "importRunId":"run",
+                "cards":[{"idempotencyKey":"note-1", "text":USER, "kind":"decision",
+                    "provenance":"imported", "sourceRef":"fixture:note", "createdAt":5_000}]}});
+        methods::dispatch(&engine, "engine.memory.import", &call, &Cancel::never())
+            .unwrap_or_else(|error| panic!("{}", error.reason))
+    };
+    assert_eq!(import(true)["created"], 1.0);
+    assert!(!root.join("db").exists());
+    assert_eq!(import(false)["created"], 1.0);
+    assert_eq!(entries(root), [recorded("agent", &at, &[])]);
+    assert_eq!(note(root, "agent"), Some(key_of(&at)));
+}
+
+/// The agent is opened while the search runs, and its table is being made: that is no table with
+/// something in it, and nothing that keeps the key from being written down.
+#[test]
+fn a_table_that_is_just_being_made_holds_nothing() {
+    let scratch = scratch();
+    let root = scratch.path();
+    for (agent, inside) in [
+        ("agent", "memories.lance/data"),
+        ("other", "memories.lance/_versions"),
+    ] {
+        fs::create_dir_all(root.join("db/current").join(agent).join(inside)).unwrap();
+    }
+    let engine = engine(neo_host(root));
+    for agent in ["agent", "other"] {
+        recorder(&engine).remember(&agent.parse().unwrap());
+        keys_settled(&engine);
+        let at = root.join(format!("workspace-{agent}"));
+        assert!(
+            entries(root).contains(&recorded(agent, &at, &[])),
+            "{agent}"
+        );
+    }
+    assert!(recorder(&engine).reports().is_empty());
+}
+
 /// No request looks at the findings: whatever is in their place, everything goes on, and the next
 /// time there is something to say it is replaced.
 #[test]
@@ -665,6 +972,14 @@ fn copy_store(from: &Path, to: &Path) {
 /// never seen: as after a restart, and with the agent in another directory, as after a restore
 /// elsewhere.
 fn restored(root: &Path, change: impl Fn(&Path)) -> (tempfile::TempDir, ProcessEngine) {
+    restored_while(root, None, change)
+}
+/// [`restored`], with something that happens while the files are copied.
+fn restored_while(
+    root: &Path,
+    progress: Option<crate::ops::snapshot::snapshot_create::Progress<'_>>,
+    change: impl Fn(&Path),
+) -> (tempfile::TempDir, ProcessEngine) {
     let home = scratch();
     fs::create_dir(home.path().join("db")).unwrap();
     let state = root.join("state");
@@ -678,7 +993,7 @@ fn restored(root: &Path, change: impl Fn(&Path)) -> (tempfile::TempDir, ProcessE
             label: None,
             now_ms: 1_767_268_800_123,
             free_bytes: None,
-            progress: None,
+            progress,
             stopped: None,
         },
     )
@@ -697,6 +1012,89 @@ fn restored(root: &Path, change: impl Fn(&Path)) -> (tempfile::TempDir, ProcessE
     change(home.path());
     let engine = engine(neo_host(home.path()));
     (home, engine)
+}
+
+/// The first thing that carries the key of an agent is stored after the key: a backup of any
+/// moment later names it, and the copy elsewhere goes on under it.
+#[test]
+fn a_backup_right_after_the_first_turn_names_its_key() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let at = root.join("workspace-agent");
+    let first = engine(neo_host(root));
+    recorder(&first).set_before_write(Box::new(|| {
+        std::thread::sleep(Duration::from_millis(1200));
+    }));
+    assert_eq!(capture(&first, turn_in("agent", &at, "run-1"))["stored"], 2);
+    let (home, copy) = restored(root, |_| {});
+    let home = home.path();
+    assert_eq!(entries(home), [recorded("agent", &at, &[])]);
+    assert_eq!(note(home, "agent"), Some(key_of(&at)));
+    let there = home.join("workspace-agent");
+    assert_eq!(
+        capture(&copy, turn_in("agent", &there, "run-2"))["stored"],
+        2
+    );
+    keys_settled(&copy);
+    assert_eq!(neo_folders(home), 1);
+    assert!(findings(home).is_empty());
+    keys_settled(&first);
+}
+
+/// An agent speaks for the first time while a backup is made. Its key goes with its cards: notes and
+/// key file are copied after everything else, and the switch for capture keeps its place before the
+/// data, so that the copy never captures more than the store did when the backup began.
+#[test]
+fn a_backup_during_the_first_turn_names_its_key() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let at = root.join("workspace-agent");
+    let first = engine(neo_host(root));
+    first.open(&"other".parse().unwrap()).unwrap();
+    keys_settled(&first);
+    // By its name this file is copied after `control` and before the tables in `current`.
+    let between = "cq";
+    fs::write(root.join("db").join(between), "").unwrap();
+    crate::ops::workspace_policy::PolicyStore::new(&root.join("db"))
+        .unwrap()
+        .set(
+            &json!({"agentId":"third", "workspaceIdentity":key_of(&at),
+                "expectedRevision":0, "enabled":false, "actorId":"system"}),
+            10_000,
+        )
+        .unwrap();
+    let spoken = std::cell::Cell::new(false);
+    let copied = std::cell::RefCell::new(Vec::new());
+    let progress = |path: &str| {
+        copied.borrow_mut().push(path.to_owned());
+        if path == format!("store/{between}") {
+            let stored = capture(&first, turn_in("agent", &at, "run-1"));
+            assert_eq!(stored["stored"], 2);
+            keys_settled(&first);
+            spoken.set(true);
+        }
+        Ok(())
+    };
+    let (home, _copy) = restored_while(root, Some(&progress), |_| {});
+    assert!(spoken.get());
+    let copied = copied.into_inner();
+    let at_place = |path: &str| copied.iter().position(|copied| copied == path).unwrap();
+    let last = at_place("store/control/workspace-keys.json");
+    for agent in ["agent", "other"] {
+        let note = at_place(&format!("store/_workspace-keys/{agent}.json"));
+        assert!(note < last, "{copied:?}");
+        let data = |path: &String| !path.starts_with("store/_workspace-keys");
+        assert!(
+            copied[note..last].iter().all(|path| !data(path)),
+            "{copied:?}"
+        );
+    }
+    assert_eq!(last, copied.len() - 1, "{copied:?}");
+    assert!(at_place("store/control/workspace-policy.json") < at_place("store/cq"));
+    let home = home.path();
+    assert_eq!(rows(home, "agent").len(), 2);
+    assert!(entries(home).contains(&recorded("agent", &at, &[])));
+    assert_eq!(note(home, "agent"), Some(key_of(&at)));
 }
 
 /// File and note agree, or one of them is missing. A missing note is written again, because the

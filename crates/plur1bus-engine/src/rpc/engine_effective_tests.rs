@@ -179,6 +179,40 @@ fn alpha() -> AgentId {
     serde_json::from_value(json!("alpha")).unwrap()
 }
 
+/// A review with only a time of its own. The defaults stand beside it at one of its two places, and every reader that
+/// materialized them again refused the configuration: no card was taken in any more.
+#[test]
+fn a_review_named_in_part_does_not_keep_cards_out() {
+    let review = json!({"cron":"0 3 * * *","timezone":"Europe/Berlin"});
+    for section in [
+        json!({"morningReview":review}),
+        json!({"eveningReview":review}),
+        json!({"morningReview":review,"obsidianBridge":{"morningReview":review}}),
+        json!({"obsidianBridge":{"eveningReview":review}}),
+    ] {
+        let fixture = Fixture::new(Some(section.clone()));
+        let turn = json!({"agentId":"alpha","principal":fixture.principal(),
+            "agent":{"origin":"user","background":false},"sessionKey":"agent:alpha:main",
+            "runId":"run-1","incognito":false,"messages":[
+                {"role":"user","content":"Please remember that the synthetic garden is watered on Thursday."},
+                {"role":"assistant","content":"I recorded when the garden is watered."}]});
+        let handle = fixture
+            .engine
+            .capture(
+                serde_json::from_value(turn).unwrap(),
+                serde_json::from_value(json!({})).unwrap(),
+            )
+            .unwrap();
+        let result = handle.done.recv_timeout(Duration::from_secs(180)).unwrap();
+        let result = serde_json::to_value(result).unwrap();
+        assert!(result["stored"].as_u64() > Some(0), "{section}: {result}");
+        assert!(
+            fixture.recall().contains("watered on Thursday"),
+            "{section}"
+        );
+    }
+}
+
 /// Every leaf of `value` as a JSON pointer.
 fn leaves(value: &Value, path: String, out: &mut Vec<(String, Value)>) {
     match value.as_object() {

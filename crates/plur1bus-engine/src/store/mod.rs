@@ -1,6 +1,7 @@
 //! Node-compatible persisted memory stores.
 pub mod atomic_write;
 pub mod checkpoint;
+pub(crate) mod control_file;
 pub mod directory;
 pub(crate) mod dream_ledger;
 /// RS1b: one full sync per capture instead of one per step (R-CAP-1).
@@ -12,6 +13,7 @@ pub mod filter;
 pub mod fragment_compactor;
 pub(crate) mod grown_columns;
 pub mod identity;
+pub(crate) mod imported_deletions;
 pub(crate) mod kernel_lease;
 pub mod lance;
 pub mod ledger;
@@ -26,6 +28,7 @@ pub(crate) mod plugin_columns;
 pub mod pool;
 /// Private A1 recall counters and query digests; callers own ACL and render admission.
 pub mod recall_stats;
+pub(crate) mod root_id;
 pub mod routes;
 pub mod row;
 pub mod schema_version;

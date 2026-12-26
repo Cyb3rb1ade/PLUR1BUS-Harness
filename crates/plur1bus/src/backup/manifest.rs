@@ -7,9 +7,12 @@ use super::BackupError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+/// What `create` writes, unless the archive has media.
 pub const SCHEMA: &str = "plur1bus.backup/2";
-/// The newest format. Format 1 is still read; it has neither of the units that [`is_new_in_2`] names.
-pub const FORMAT_MAJOR: u64 = 2;
+/// With the unit [`MEDIA`], which format 2 does not know: a binary that reads only 2 says that it is too old.
+pub const SCHEMA_WITH_MEDIA: &str = "plur1bus.backup/3";
+/// The newest format. The older ones are still read; [`since`] says which units they do not have.
+pub const FORMAT_MAJOR: u64 = 3;
 pub const MANIFEST_NAME: &str = "manifest.json";
 pub const DATA_PREFIX: &str = "data/";
 /// A manifest larger than this is refused unread: it is never legitimately big.
@@ -34,6 +37,19 @@ pub const FIXED_FILES: &[&str] = &[
 /// The private dream diaries (`state/dream-diaries/<agent>/<person>/DREAMS.md`). An archive without them says nothing
 /// about them, so they are never `absent`: what a home has stays there.
 pub const DIARIES: &str = "state/dream-diaries";
+/// Images, videos and attachments (`media.rs`). As with the diaries, an archive without them says nothing about them.
+pub const MEDIA: &str = "media";
+/// Places that no archive has, though somebody could miss them: `create`, `verify`, `restore` and `uninstall --purge`
+/// name those that hold something. `Manifest::skipped` is where an archive says so, and that [`MEDIA`] were left out.
+pub const NOT_ARCHIVED: &[&str] = &[
+    "data/ext",
+    "mcp",
+    "state/_proposals",
+    "state/tool-results",
+    "state/subagent-results",
+    "state/worktrees",
+    "capability-calibration.json",
+];
 /// The engine's tombstone registry directory (`<dirname of the store>/_tombstones`, i.e. `state/_tombstones`): the record
 /// of what was forgotten. Every archive of format 2 has the one of its store ([`registry_target`]), and a restore only
 /// adds to the one that is there (`tombstones.rs`). No other unit may be, or lie in, a directory of this name: neither an
@@ -60,6 +76,19 @@ pub fn is_derived_cache(p: &str) -> bool {
         && parts
             .next()
             .is_some_and(|name| name.eq_ignore_ascii_case("llm-result-cache-v1"))
+}
+
+/// The write lock of a Neo workspace is a directory that exists for the length of a write, under a second name while it
+/// goes. Whoever held it when an older backup was made does not hold it in the restored store, and a process ID or a
+/// host name that happens to fit would keep every writer waiting.
+fn is_neo_write_lock(p: &str) -> bool {
+    let mut parts = p.split('/');
+    parts.next() == Some("store") && parts.any(|name| name.starts_with(".neo-write.lock"))
+}
+
+/// What a backup leaves out of the store, and a restore out of an older backup.
+pub fn is_left_out(p: &str) -> bool {
+    is_derived_cache(p) || is_neo_write_lock(p)
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -285,9 +314,15 @@ pub fn registry_target(store_target: &str) -> String {
     }
 }
 
-/// A unit that no archive of format 1 has.
-fn is_new_in_2(target: &str, store_target: &str) -> bool {
-    target == DIARIES || target == registry_target(store_target)
+/// The first format that has this unit.
+fn since(target: &str, store_target: &str) -> u64 {
+    if target == MEDIA {
+        3
+    } else if target == DIARIES || target == registry_target(store_target) {
+        2
+    } else {
+        1
+    }
 }
 
 /// The agent whose tombstone registry this archive path is: that of the store, or one that an earlier configuration of
@@ -334,7 +369,7 @@ pub fn target_kind(target: &str, store_target: &str) -> Option<Kind> {
     if target == store_target {
         return Some(Kind::Dir);
     }
-    if FIXED_DIRS.contains(&target) || target == DIARIES {
+    if FIXED_DIRS.contains(&target) || target == DIARIES || target == MEDIA {
         return Some(Kind::Dir);
     }
     if FIXED_FILES.contains(&target) {
@@ -366,6 +401,15 @@ impl Manifest {
     /// Whether the archive says what was forgotten. One of format 1 does not.
     pub fn has_registry(&self) -> bool {
         self.units.iter().any(|u| u.archive == REGISTRY)
+    }
+
+    /// The [`NOT_ARCHIVED`] places that held something when the archive was made.
+    pub fn not_archived(&self) -> Vec<&'static str> {
+        NOT_ARCHIVED
+            .iter()
+            .copied()
+            .filter(|place| self.skipped.iter().any(|s| s == place))
+            .collect()
     }
 
     /// Structural validation; every restore and verify runs it before touching a byte of data.
@@ -411,8 +455,16 @@ impl Manifest {
             if target_kind(&u.target, &self.store_target) != Some(u.kind) {
                 return bad(format!("unit target {:?} is not allowed", u.target));
             }
-            if major < 2 && is_new_in_2(&u.target, &self.store_target) {
-                return bad(format!("unit target {:?} is not in format 1", u.target));
+            if major < since(&u.target, &self.store_target) {
+                return bad(format!(
+                    "unit target {:?} is not in format {major}",
+                    u.target
+                ));
+            }
+            if u.target == MEDIA
+                && (within(&self.store_target, MEDIA) || within(MEDIA, &self.store_target))
+            {
+                return bad("the store and the media lie in one another".into());
             }
             if u.archive != archive_prefix(&u.target, &self.store_target) {
                 return bad(format!(
@@ -755,6 +807,31 @@ mod tests {
         assert_eq!(archive_prefix("agents", s), "agents");
         assert_eq!(archive_prefix("state/_tombstones", s), "tombstones");
         assert_eq!(archive_prefix("state/dream-diaries", s), "dream-diaries");
+        assert_eq!(archive_prefix("media", s), "media");
+    }
+
+    #[test]
+    fn media_need_format_3_and_a_store_that_is_elsewhere() {
+        let mut m = base();
+        m.units.push(Unit {
+            archive: MEDIA.into(),
+            target: MEDIA.into(),
+            kind: Kind::Dir,
+        });
+        let refused = m.validate().unwrap_err();
+        assert_eq!(refused.reason, "manifest-invalid");
+        assert!(refused.detail.contains("not in format 2"));
+        m.schema = SCHEMA_WITH_MEDIA.into();
+        m.validate().unwrap();
+        m.store_target = "media/store".into();
+        m.units[0].target = "media/store".into();
+        m.units[2].target = "media/_tombstones".into();
+        let refused = m.validate().unwrap_err();
+        assert!(refused.detail.contains("lie in one another"), "{refused}");
+        // Never `absent`: a restore would move the media of the home aside.
+        let mut m = base();
+        m.absent.push(MEDIA.into());
+        assert_eq!(m.validate().unwrap_err().reason, "manifest-invalid");
     }
 
     #[test]
@@ -763,7 +840,7 @@ mod tests {
         m.secrets.included = true;
         assert_eq!(m.validate().unwrap_err().reason, "manifest-invalid");
         let mut m = base();
-        m.schema = "plur1bus.backup/3".into();
+        m.schema = "plur1bus.backup/4".into();
         let refused = m.validate().unwrap_err();
         assert_eq!(refused.reason, "unsupported-format");
         assert!(refused.detail.contains("update this one first"));

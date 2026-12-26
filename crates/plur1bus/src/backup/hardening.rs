@@ -688,6 +688,9 @@ fn settings_of_the_engine_stay_in_the_archive() {
         "chatModels":{"alpha":"provider/org/name:free"},
         "namespaces":{"activeWriteNamespace":"garden","activeRecallNamespaces":["garden","old"]},
         "emotion":{"tier":"t1"}, "neo":{"mode":"augment"},
+        "embedding":{"provider":"openai-compatible","model":"org/name","revision":"0123456789abcdef0123".repeat(2),
+            "dtype":"float32","normalization":"l2","prefixScheme":r#"["query: ","passage: ","mean",512]"#,
+            "local":{"revision":"v2","queryPrefix":"query: ","passagePrefix":"passage: "}},
         "reembedding":{"activeGeneration":"second","dimensions":384,
             "fingerprintId":format!("embedding:v1:sha256:{}", "0123456789abcdef".repeat(4))},
         "morningReview":{"cron":"0 7 * * *","timezone":"Europe/Berlin"},
@@ -709,26 +712,33 @@ fn settings_of_the_engine_stay_in_the_archive() {
 #[test]
 fn other_settings_of_the_engine_are_replaced_and_named() {
     let engine = serde_json::json!({
+        "embedding":{"instruction":"find what somebody said","revision":"refs/heads/somebody",
+            "local":{"queryPrefix":"somebody asks: "}},
         "timezone":"Europe/Berlin", "healthWatch":{"gatewayLogDir":"/home/somebody/logs"},
         "reranker":{"model":"https://somebody.example.test/model"},
         "recall":{"contextWeighting":{"mode":"what somebody typed"}},
+        "obsidianBridge":{"agents":{"include":["somebody"]}},
         "security":{"allowedUserIds":["4711"]}
     });
     let d = tempfile::tempdir().unwrap();
     let archive = archive_with(d.path(), &engine).unwrap();
     let text = archived_config(&archive);
-    for hidden in ["somebody", "4711"] {
-        assert!(!text.contains(hidden), "{text}");
+    assert!(!text.contains("somebody"), "{text}");
+    // Without the ids of those who may write nothing starts, or everybody may.
+    for kept in ["Europe/Berlin", "4711"] {
+        assert!(text.contains(kept), "{text}");
     }
-    assert!(text.contains("Europe/Berlin"), "{text}");
     let note = verify(&archive).unwrap().secrets.note;
     assert_eq!(
         super::manifest::redacted_config_keys(&note).unwrap(),
         [
+            "engine.embedding.instruction",
+            "engine.embedding.local.queryPrefix",
+            "engine.embedding.revision",
             "engine.healthWatch.gatewayLogDir",
+            "engine.obsidianBridge.agents.include.0",
             "engine.recall.contextWeighting.mode",
-            "engine.reranker.model",
-            "engine.security.allowedUserIds.0"
+            "engine.reranker.model"
         ]
     );
 }
@@ -882,6 +892,7 @@ fn the_account_database_is_archived_when_requested_and_the_manifest_says_what_is
         &snap,
         super::create::CreateOpts {
             include_api_accounts: true,
+            ..super::create::CreateOpts::default()
         },
     )
     .expect("create");

@@ -231,6 +231,22 @@ fn an_exact_copy_matches_and_no_byte_changes_anywhere() {
         compared(&envelope, ALPHA)["physical"],
         json!({"expected":13,"found":13})
     );
+    // Only the tree that was imported into is asked whether it has the deletions of the other one.
+    let value = &envelope["value"];
+    assert_eq!(value["checked"]["deletionsTakenOver"]["state"], "no");
+    assert!(value["source"].is_object());
+    assert_eq!(value["source"].get("deletionsTakenOver"), None);
+    let human = envelope["human"].as_str().unwrap();
+    assert_eq!(human.matches("NOT taken over").count(), 1, "{human}");
+    // The way to recall, for that tree alone and with the step that is still to do.
+    for step in [
+        "plur1bus import deletions --apply",
+        "plur1bus memory chat-account show",
+        "contextWeighting.recall imported",
+    ] {
+        assert_eq!(human.matches(step).count(), 1, "{human}");
+    }
+    assert_eq!(human.matches("    tombstones: ").count(), 2, "{human}");
     for content in CONTENT {
         assert!(!stdout.contains(content), "content in output: {content}");
     }

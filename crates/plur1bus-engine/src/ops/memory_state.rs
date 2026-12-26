@@ -30,7 +30,7 @@ impl MemoryReader {
         agent: &AgentContext,
         now: i64,
     ) -> Result<MemoryState, EngineError> {
-        let operation = self.context.enter(principal, agent)?;
+        let operation = self.context.look(principal, agent)?;
         let ctx = &operation.context;
         let mut counts = [None, None, None];
         if let Ok(mut sources) = self.stores.sources(ctx) {

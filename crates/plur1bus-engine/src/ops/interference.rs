@@ -11,9 +11,9 @@ use crate::{
     neo::capture_journal::CaptureJournal,
     recall::score::distance_to_score,
     store::{directory::TrustedDirectory, shared_row::MemoryRecord, RowFilter, RowPatch, Store},
-    text::json::{parse_json, write_json},
+    text::json::parse_json,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 #[cfg(feature = "testkit")]
 type Observer = Arc<dyn Fn(&str) -> Result<(), EngineError> + Send + Sync>;
@@ -41,6 +41,9 @@ pub struct NativeInterference {
     #[cfg(feature = "testkit")]
     observer: Option<Observer>,
 }
+/// Not connected to the running engine yet. **Before it is:** an open receipt keeps every Neo
+/// writer of the workspace waiting, and nothing finishes one after a restart. Something has to
+/// call [`Self::recover_pending`] at the start, also in a restored or moved store.
 impl NativeInterference {
     /// Bind existing services without opening stores or changing configuration.
     pub fn new(reader: Arc<MemoryReader>, journal: Arc<CaptureJournal>) -> Self {
@@ -231,8 +234,7 @@ impl NativeInterference {
                     return Err(StoreError::Unavailable.into());
                 }
 
-                let proof: Value =
-                    serde_json::from_str(&write_json(proof)).map_err(|_| StoreError::Corrupt)?;
+                let proof = proof.receipt()?;
 
                 let principal = serde_json::to_value(principal).map_err(|_| StoreError::Corrupt)?;
 

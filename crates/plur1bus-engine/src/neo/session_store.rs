@@ -2,20 +2,21 @@
 //! Ownerless Node hook state is not adopted; an explicit proven migration remains required.
 use super::{
     merged::{optional, Layout},
+    ownership::Ownership,
+    root_adoption::{NeoFiles, SESSIONS},
     watermark::{self, Watermark},
 };
 use crate::{
     capture::wal::kernel_lock,
     context::RequestContext,
     contract::{AgentContext, Cancel, EngineError, HostServices, Principal, StoreError},
-    store::{directory::TrustedDirectory, state_file::StateFile},
+    store::{directory::TrustedDirectory, root_id::RootId, state_file::StateFile},
     text::{
         js::JsString,
         json::{parse_json, write_json, TolerantJsonValue as Json},
     },
 };
 use chrono::{SecondsFormat, TimeZone, Utc};
-use sha2::{Digest, Sha256};
 use std::{io::Read, path::Path, sync::Arc};
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SESSION_UNITS: usize = 4096;
@@ -47,13 +48,14 @@ pub struct Applied {
 }
 struct Binding {
     workspace: TrustedDirectory,
-    proof: Json,
+    proof: Ownership,
     layout: Layout,
     file: String,
 }
 /// Composition-owned Neo root and host. Every call rebuilds actual request authority.
 pub struct SessionStore {
     root: TrustedDirectory,
+    root_id: RootId,
     host: Arc<dyn HostServices>,
 }
 impl SessionStore {
@@ -61,15 +63,20 @@ impl SessionStore {
     pub fn open(root: &Path, host: Arc<dyn HostServices>) -> Result<Self, StoreError> {
         Ok(Self {
             root: TrustedDirectory::open(root)?,
+            root_id: RootId::default(),
             host,
         })
     }
     /// The same store over another view of the host (RE-D163).
     pub(in crate::neo) fn over(&self, host: Arc<dyn HostServices>) -> Result<Self, StoreError> {
         self.root.assert_unchanged()?;
-        Self::open(self.root.path(), host)
+        Ok(Self {
+            root_id: self.root_id.clone(),
+            ..Self::open(self.root.path(), host)?
+        })
     }
-    fn bind(&self, p: &Principal, a: &AgentContext) -> Result<Binding, EngineError> {
+    /// Only a caller that `creates` files gives the root its ID.
+    fn bind(&self, p: &Principal, a: &AgentContext, creates: bool) -> Result<Binding, EngineError> {
         self.root.assert_unchanged()?;
         let first = self
             .host
@@ -82,32 +89,21 @@ impl SessionStore {
             return Err(StoreError::InvalidInput.into());
         }
         let workspace = TrustedDirectory::open(&first)?;
-        let physical = workspace.path().to_str().ok_or(StoreError::InvalidInput)?;
-        let root = self.root.path().to_str().ok_or(StoreError::InvalidInput)?;
-        let mut proof = object(vec![
-            ("version", num(1)),
-            ("agentId", text(&ctx.agent_id.to_string())),
-            ("ownerUserId", text(&ctx.owner_user_id)),
-            ("workspaceIdentity", text(&ctx.workspace_key)),
-            ("workspaceDirectory", text(physical)),
-            ("neoRoot", text(root)),
-        ]);
-        let digest = format!("{:x}", Sha256::digest(write_json(&proof).as_bytes()));
-        // Address by logical ownership, but validate physical identities inside the file.
-        // A replaced/restored directory must fail closed rather than silently start at zero.
-        if let Json::Object(fields) = &mut proof {
-            fields.push((
-                JsString::from("workspaceFileIdentity"),
-                identity(&workspace),
-            ));
-            fields.push((JsString::from("neoRootFileIdentity"), identity(&self.root)));
-        }
         workspace.assert_unchanged()?;
+        let root_id = if creates {
+            Some(self.root_id.settle(&self.root, &NeoFiles)?)
+        } else {
+            self.root_id.peek(&self.root, &NeoFiles)?
+        };
+        if root_id.is_some() {
+            self.root_id.stays(&workspace)?;
+        }
+        let proof = Ownership::of(&ctx, &workspace, &self.root, root_id.as_deref())?;
         Ok(Binding {
             workspace,
+            file: proof.file(SESSIONS),
             proof,
             layout: Layout::for_key(&ctx.workspace_key),
-            file: format!("native-hook-state-{digest}.json"),
         })
     }
     fn directory(&self, b: &Binding, create: bool) -> Result<Option<TrustedDirectory>, StoreError> {
@@ -133,7 +129,7 @@ impl SessionStore {
     ) -> Result<Watermark, EngineError> {
         check_session(session)?;
         cancel.check()?;
-        let binding = self.bind(p, a)?;
+        let binding = self.bind(p, a, false)?;
         let state = load(self.directory(&binding, false)?.as_ref(), &binding, cancel)?;
         binding.workspace.assert_unchanged()?;
         self.root.assert_unchanged()?;
@@ -148,7 +144,7 @@ impl SessionStore {
         a: &AgentContext,
         cancel: &Cancel,
     ) -> Result<std::collections::HashSet<JsString>, EngineError> {
-        let binding = self.bind(p, a)?;
+        let binding = self.bind(p, a, false)?;
         let directory = self.directory(&binding, false)?;
         let state = load(directory.as_ref(), &binding, cancel)?;
         let mut ids = std::collections::HashSet::new();
@@ -259,7 +255,7 @@ impl SessionStore {
         check_session(session)?;
         cancel.check()?;
         external()?;
-        let binding = self.bind(p, a)?;
+        let binding = self.bind(p, a, true)?;
         load(self.directory(&binding, false)?.as_ref(), &binding, cancel)?;
         let directory = self
             .directory(&binding, true)?
@@ -269,7 +265,7 @@ impl SessionStore {
         let check = || -> Result<(), EngineError> {
             cancel.check()?;
             external()?;
-            if self.bind(p, a)?.proof != binding.proof {
+            if self.bind(p, a, true)?.proof != binding.proof {
                 return Err(StoreError::InvalidInput.into());
             }
             lease.check(&locks)?;
@@ -282,7 +278,7 @@ impl SessionStore {
         let validate = |state: &Json| -> Result<(), EngineError> {
             watermark::validate_state(state)?;
             let record = object(vec![
-                ("ownership", binding.proof.clone()),
+                ("ownership", binding.proof.kept().clone()),
                 ("agentEnd", state.clone()),
             ]);
             if write_json(&record).len() as u64 + 1 > MAX_BYTES {
@@ -294,7 +290,7 @@ impl SessionStore {
             validate(state)?;
             check()?;
             let record = object(vec![
-                ("ownership", binding.proof.clone()),
+                ("ownership", binding.proof.kept().clone()),
                 ("agentEnd", state.clone()),
             ]);
             StateFile::<Json>::store(&directory.path().join(&binding.file), &record)?;
@@ -350,6 +346,12 @@ fn load(
         if optional(directory.open_file("hook-state.json"))?.is_some() {
             return Err(StoreError::Unavailable.into());
         }
+        // This caller's own checkpoint from before the root had an ID, which could not be
+        // taken over: starting at zero beside it would not be noticed.
+        let former = binding.proof.former_file(SESSIONS)?;
+        if optional(directory.open_file(&former))?.is_some() {
+            return Err(StoreError::Corrupt.into());
+        }
         return Ok(Json::Object(vec![]));
     };
     super::vectors::ordinary(&file)?;
@@ -371,7 +373,7 @@ fn load(
     }
     let value = parse_json(std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?)
         .map_err(|_| StoreError::Corrupt)?;
-    if exact(&value, "ownership")? != &binding.proof {
+    if exact(&value, "ownership")? != binding.proof.kept() {
         return Err(StoreError::Corrupt.into());
     }
     let state = exact(&value, "agentEnd")?;
@@ -399,14 +401,6 @@ fn object(fields: Vec<(&str, Json)>) -> Json {
             .collect(),
     )
 }
-fn text(v: &str) -> Json {
-    Json::String(JsString::from(v))
-}
 fn num(v: u64) -> Json {
     Json::Number(v.to_string())
-}
-
-fn identity(directory: &TrustedDirectory) -> Json {
-    let (volume, file) = directory.identity_parts();
-    text(&format!("{volume:x}:{file:x}"))
 }
