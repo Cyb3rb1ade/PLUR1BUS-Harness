@@ -103,6 +103,7 @@ fn help_documents_every_flag_and_the_default_that_keeps_the_data() {
         "--purge",
         "--no-backup",
         "--no-media",
+        "--no-extension-data",
         "--backup-out",
     ] {
         assert!(help.contains(flag), "{flag} missing from help");
@@ -126,6 +127,8 @@ fn the_purge_companion_flags_need_purge_and_do_not_mix() {
         ],
         vec!["--no-media", "--dry-run"],
         vec!["--purge", "--no-backup", "--no-media", "--dry-run"],
+        vec!["--no-extension-data", "--dry-run"],
+        vec!["--purge", "--no-backup", "--no-extension-data", "--dry-run"],
         vec!["--dry-run", "--bogus-flag"],
     ] {
         let o = cli(&e, &e.home, &args).output().unwrap();
@@ -153,8 +156,9 @@ fn a_purge_says_what_goes_without_a_copy() {
     }
     let (code, v) = json_run(&e, &["--purge", "--dry-run"]);
     assert_eq!(code, 0, "{v}");
-    assert_eq!(v["plan"]["noCopy"], serde_json::json!(["data/ext", "mcp"]));
+    assert_eq!(v["plan"]["noCopy"], serde_json::json!(["mcp"]));
     assert_eq!(v["plan"]["backup"]["withoutMedia"], false);
+    assert_eq!(v["plan"]["backup"]["withoutExtensionData"], false);
 
     let o = cli(&e, &e.home, &["--purge", "--no-media", "--dry-run"])
         .output()
@@ -165,9 +169,13 @@ fn a_purge_says_what_goes_without_a_copy() {
         text(&o)
     );
     // Not a terminal: refused, and the question names it.
-    let o = cli(&e, &e.home, &["--purge", "--no-media"])
-        .output()
-        .unwrap();
+    let o = cli(
+        &e,
+        &e.home,
+        &["--purge", "--no-media", "--no-extension-data"],
+    )
+    .output()
+    .unwrap();
     assert_eq!(o.status.code(), Some(2));
     let asked = String::from_utf8_lossy(&o.stderr);
     assert!(

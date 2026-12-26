@@ -22,7 +22,8 @@ Das Archiv enthält den Memory-Store und SQLite-Datenbanken (durch den Core kons
 Agents, Skills, Module, Extensions, Katalog, Capture-Journal, Systemjob-Ledger, die privaten Traumtagebücher
 (`state/dream-diaries`, nur die `DREAMS.md`) und das Verzeichnis dessen, was vergessen wurde (`state/_tombstones`, siehe
 [unten](#vergessene-erinnerungen-nach-einem-restore)) und Bilder, Videos und Anhänge (`media`, siehe
-[unten](#bilder-videos-und-anhänge)). Der Secret-Store wird nie gelesen:
+[unten](#bilder-videos-und-anhänge)) und die eigenen Daten der Erweiterungen (`data/ext`, siehe
+[unten](#eigene-daten-der-erweiterungen)). Der Secret-Store wird nie gelesen:
 Laufzeittokens (`run/`), API-Schlüssel im Schlüsselbund und die verschlüsselte Fallback-Datei sind nicht enthalten.
 Secret-Referenzen in `config.json` bleiben unverändert: Namen im Secret-Store, Umgebungs- oder Dateireferenzen und die
 vom gepinnten Engine-Vertrag unterstützten strukturierten Referenzen sind keine Secret-Werte. Sie werden beim Restore
@@ -113,6 +114,26 @@ kommen nie mit.
   er ist, und `restore` sagt es auf stderr.
 * **Vergessen:** `memory forget` löscht kein Bild. Im Home ist es nach 30 Tagen weg, in einem Archiv bleibt es.
 
+### Eigene Daten der Erweiterungen
+
+`create` nimmt `<home>/data/ext` standardmäßig mit: was Module, Kanäle, Skills und MCP-Server für sich selbst ablegen. Ohne
+diese Daten gehen sie bei einem Umzug verloren, denn niemand kann sie neu beziehen.
+
+* **Das Archiv ist nicht verschlüsselt.** Eine Erweiterung kann dort Tokens und andere Zugangsdaten ablegen, die der Harness
+  nicht erkennt und deshalb auch nicht ersetzt. Bewahre das Archiv entsprechend auf, nimm das
+  [portable verschlüsselte Backup](../portable-backup.md) oder lass die Daten mit `--no-extension-data` weg.
+* **Während der Sicherung geschrieben:** Erweiterungen arbeiten weiter. Eine SQLite-Datenbank kommt vollständig mit, auch was
+  noch in ihrer `-wal`-Datei steht. Von einer Datei, die nur wächst, kommt der Stand vom Beginn. Was sich ständig anders
+  ändert oder nicht lesen lässt, bleibt draußen und bricht die Sicherung nicht ab. Eine Warnung auf stderr und
+  `extensionData` in der JSON-Ausgabe nennen die Anzahl und die Erweiterungen, `verify` und `restore` ebenfalls. Halte die
+  Erweiterung an (`plur1bus module stop <name>`) und wiederhole die Sicherung, wenn du die Dateien brauchst.
+* **Links und Sonderdateien** kommen nicht mit. Keine Datei ist nach dem Einspielen ausführbar.
+* **Platz:** Die Daten werden erst ins Home kopiert. Reicht der Platz dafür nicht, bricht `create` mit `insufficient-disk`
+  ab, bevor es etwas schreibt.
+* **Einspielen:** Der vorhandene Ordner wandert als Ganzes nach `pre-restore-<id>/data/ext`, auch die Daten von
+  Erweiterungen, die das Archiv nicht kennt. Von dort kannst du sie zurückkopieren. Ein Archiv ohne diese Daten lässt den
+  Ordner, wie er ist.
+
 ### Was in keinem Archiv ist
 
 `create` (auch mit `--dry-run`), `verify` und `restore` nennen diese Orte, wenn dort etwas liegt, und
@@ -120,7 +141,7 @@ kommen nie mit.
 
 | Ort | Inhalt | Was tun |
 |---|---|---|
-| `data/ext/<name>` | eigene Daten der Erweiterungen | selbst kopieren |
+| `data/ext/<name>`, nur mit `--no-extension-data` oder in Archiven früherer Versionen | eigene Daten der Erweiterungen | selbst kopieren |
 | `mcp/<name>` | installierte MCP-Pakete | auf dem neuen Rechner neu installieren |
 | `state/_proposals` | offene Änderungsvorschläge zu geteilten Karten | vorher entscheiden |
 | `state/tool-results`, `state/subagent-results` | volle Ergebnisse, von denen der Chatverlauf nur einen Auszug hat | bei Bedarf kopieren |
@@ -130,7 +151,7 @@ kommen nie mit.
 ### Archivformat
 
 Seit den Traumtagebüchern und dem Verzeichnis des Vergessenen ist das Format `plur1bus.backup/2`, mit Medien
-`plur1bus.backup/3`. Ohne Medien bleibt es bei 2, damit die vorige Version das Archiv lesen kann. Archive im Format 1
+`plur1bus.backup/3` und mit eigenen Daten der Erweiterungen `plur1bus.backup/4`. Ohne beides bleibt es bei 2, damit die vorige Version das Archiv lesen kann. Archive im Format 1
 lassen sich weiter prüfen und einspielen. Eine ältere CLI lehnt ein neueres Format mit `unsupported-format` ab
 („archive format 3 is not supported (this binary reads 1 to 2); a newer plur1bus wrote it: update this one first“), bevor
 sie etwas ändert: Aktualisiere sie zuerst.
@@ -168,6 +189,12 @@ Systemdienst-Registrierung steuert `daemon` den Supervisor.
 
    ```sh
    plur1bus backup create --no-media
+   ```
+
+   Ohne die eigenen Daten der Erweiterungen:
+
+   ```sh
+   plur1bus backup create --no-extension-data
    ```
 
    Unter PowerShell beispielsweise:
@@ -461,7 +488,7 @@ Nach einer Wiederherstellung sind Dienstbereitschaft, Archivprüfung und Audit-I
 | `create`, `verify` oder `restore` meldet `tombstones-damaged` | Das Verzeichnis dessen, was vergessen wurde, ist an der genannten Stelle nicht lesbar. Ohne sie käme Vergessenes zurück, deshalb wurde nichts geändert. Die genannte Zeile in der Datei reparieren und wiederholen; bei einem Archiv eine intakte Kopie verwenden. |
 | `verify` oder `restore` meldet `unsupported-format` mit einer höheren Formatnummer | Das Archiv stammt von einer neueren Version. Zuerst `plur1bus` aktualisieren. |
 | Snapshot meldet `source-busy` | Der Store änderte sich während der Snapshot-Erstellung. Erneut versuchen, wenn weniger Schreibaktivität stattfindet. |
-| Snapshot, `create` oder `restore` meldet `insufficient-disk` | Der Speicherplatz reicht nicht; `create` und `restore` nennen das Laufwerk. Platz schaffen und erneut versuchen. Bei `create` hilft auch ein anderes Ziel mit `--out` oder `--no-media`. |
+| Snapshot, `create` oder `restore` meldet `insufficient-disk` | Der Speicherplatz reicht nicht; `create` und `restore` nennen das Laufwerk. Platz schaffen und erneut versuchen. Bei `create` hilft auch ein anderes Ziel mit `--out`, `--no-media` oder `--no-extension-data`. |
 | `create` warnt, dass Medien nicht gelesen werden konnten | Sie sind beschädigt, gehören jemand anderem oder sind Links, und stehen nicht im Archiv. Rechte unter `<home>/media` prüfen. |
 | Der Core warnt beim Start vor einem Restore, der noch Tombstones einzuspielen hat | Der Marker `state/.restore-reapply-tombstones` liegt noch, weil die Engine das Einspielen nicht (vollständig) ausführen konnte. Die Warnung nennt den Grund. Siehe „Vergessene Erinnerungen nach einem Restore“. |
 | Snapshot meldet `store-outside-home` | Der konfigurierte Store liegt außerhalb des Home-Verzeichnisses; dieser Backup-Befehl verweigert ihn, statt den Pfad zu erraten. |

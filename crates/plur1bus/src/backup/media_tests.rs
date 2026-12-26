@@ -239,7 +239,7 @@ fn what_no_archive_has_is_named() {
     write(&src.home, "data/ext/quiet/notes.db", "x");
     fs::remove_file(&out).unwrap();
     archive(&src, &out, false).unwrap();
-    assert_eq!(verify(&out).unwrap().not_archived(), ["data/ext", "mcp"]);
+    assert_eq!(verify(&out).unwrap().not_archived(), ["mcp"]);
 }
 
 #[test]

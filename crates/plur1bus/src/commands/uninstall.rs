@@ -13,7 +13,9 @@
 //! Windows cannot delete a running executable. There the binary is removed by a one-shot `.cmd` script that waits for
 //! this process to exit ([`windows_cleanup_script`]); the platform is injected ([`Os`]) so the plan and the script are
 //! testable everywhere.
-use crate::backup::media;
+use crate::backup::ext_data;
+use crate::backup::manifest::EXT_DATA;
+use crate::backup::media::{self, State};
 use crate::output::Out;
 use crate::paths::Layout;
 use crate::service::{self, Manager, Runner};
@@ -41,6 +43,9 @@ pub struct UninstallArgs {
     /// With --purge: leave images, videos and attachments out of the backup; they are deleted for good
     #[arg(long, requires = "purge", conflicts_with = "no_backup")]
     pub no_media: bool,
+    /// With --purge: leave what extensions keep for themselves out of the backup; it is deleted for good
+    #[arg(long, requires = "purge", conflicts_with = "no_backup")]
+    pub no_extension_data: bool,
     /// With --purge: where the backup goes (default: next to the home, never inside it)
     #[arg(long, value_name = "FILE", requires = "purge")]
     pub backup_out: Option<PathBuf>,
@@ -94,6 +99,8 @@ pub struct BackupPlan {
     pub file: Option<PathBuf>,
     /// `--no-media`.
     pub without_media: bool,
+    /// `--no-extension-data`.
+    pub without_extension_data: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -125,6 +132,7 @@ pub struct Inputs<'a> {
     pub purge: bool,
     pub no_backup: bool,
     pub no_media: bool,
+    pub no_extension_data: bool,
     pub backup_out: Option<PathBuf>,
     pub os: Os,
     pub supervisor_running: bool,
@@ -233,7 +241,7 @@ fn leftovers(binary: &Path) -> Vec<PathBuf> {
 }
 
 /// What a purge of `home` deletes without a copy of it anywhere.
-fn no_copy(home: &Path, media_saved: bool) -> Vec<String> {
+fn no_copy(home: &Path, media_saved: bool, data_saved: bool) -> Vec<String> {
     let mut lost = Vec::new();
     let media = media::survey(&home.join("media"));
     if !media_saved && media.items > 0 {
@@ -242,7 +250,10 @@ fn no_copy(home: &Path, media_saved: bool) -> Vec<String> {
     if media.unreadable > 0 {
         lost.push(format!("{} media that cannot be read", media.unreadable));
     }
-    lost.extend(media::not_archived(home).into_iter().map(String::from));
+    let data = data_saved && ext_data::survey(home).state == State::Included;
+    let places = media::not_archived(home).into_iter();
+    let places = places.filter(|place| !data || *place != EXT_DATA);
+    lost.extend(places.map(String::from));
     lost
 }
 
@@ -309,9 +320,14 @@ pub fn plan(inp: &Inputs) -> Result<Plan, PlanError> {
     let mut keep: Vec<String> = Vec::new();
     let mut backup = None;
     let mut lost = Vec::new();
+    let without_extension_data = inp.no_extension_data || !ext_data::BY_DEFAULT;
     if inp.purge {
         if exists_nofollow(&home) {
-            lost = no_copy(&home, !inp.no_backup && !inp.no_media);
+            lost = no_copy(
+                &home,
+                !inp.no_backup && !inp.no_media,
+                !inp.no_backup && !without_extension_data,
+            );
             // The home takes everything in it along; only what lies outside stays an item of its own.
             remove.retain(|i| !i.path.starts_with(&home));
             // A running executable inside the home (Windows) is removed with the home, after this process exits.
@@ -357,6 +373,7 @@ pub fn plan(inp: &Inputs) -> Result<Plan, PlanError> {
                     dir,
                     file: inp.backup_out.clone(),
                     without_media: inp.no_media,
+                    without_extension_data,
                 });
             }
         }
@@ -526,6 +543,8 @@ pub struct BackupDone {
     pub files: usize,
     /// Media that should be in it, could not be read and are still in the home.
     pub media_unreadable: usize,
+    /// The same of files of extensions, those included that kept changing.
+    pub extension_files_lost: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -566,8 +585,8 @@ pub trait Host {
     fn stop_daemon(&mut self) -> Result<bool, String>;
     fn remove_service(&mut self) -> Result<bool, String>;
     fn backup(&mut self, plan: &BackupPlan) -> Result<BackupDone, String>;
-    /// Asks whether `unreadable` media that are not in the backup may be deleted all the same. A script cannot say yes.
-    fn accept_loss(&mut self, unreadable: usize) -> bool;
+    /// Asks whether `what`, which is not in the backup, may be deleted all the same. A script cannot say yes.
+    fn accept_loss(&mut self, what: &str) -> bool;
     fn remove_path(&mut self, path: &Path) -> std::io::Result<()>;
     fn spawn_cleanup(&mut self, script: &str) -> std::io::Result<PathBuf>;
     fn pid(&self) -> u32;
@@ -583,17 +602,26 @@ pub fn execute(p: &Plan, want_backup: bool, host: &mut dyn Host) -> Result<Outco
             reason: "backup-failed",
             message: format!("{m}; nothing was changed (use --no-backup to purge without one)"),
         })?;
-        let lost = if b.without_media {
-            0
-        } else {
-            done.media_unreadable
-        };
-        if lost > 0 && !host.accept_loss(lost) {
+        let media = done.media_unreadable;
+        let what = format!("{media} media or records about them could not be read");
+        if media > 0 && !b.without_media && !host.accept_loss(&what) {
             return Err(Abort {
                 code: "E_STORAGE",
                 reason: "media-not-saved",
                 message: format!(
-                    "{lost} media or records about them in <home>/media could not be read and are not in the backup {}; nothing was removed. Make them readable and repeat, or delete them for good with --no-media",
+                    "{media} media or records about them in <home>/media could not be read and are not in the backup {}; nothing was removed. Make them readable and repeat, or delete them for good with --no-media",
+                    done.path.display()
+                ),
+            });
+        }
+        let files = done.extension_files_lost;
+        let what = format!("{files} files of extensions kept changing or could not be read");
+        if files > 0 && !b.without_extension_data && !host.accept_loss(&what) {
+            return Err(Abort {
+                code: "E_STORAGE",
+                reason: "extension-data-not-saved",
+                message: format!(
+                    "{files} files of extensions in <home>/data/ext kept changing or could not be read and are not in the backup {}; nothing was removed. Stop the extensions and repeat, or delete their data for good with --no-extension-data",
                     done.path.display()
                 ),
             });
@@ -724,6 +752,7 @@ impl Host for RealHost<'_> {
         let snap = Snapshot::from_rpc(&snap).map_err(|e| e.to_string())?;
         let opts = CreateOpts {
             no_media: plan.without_media,
+            ext_data: !plan.without_extension_data,
             ..CreateOpts::default()
         };
         let r =
@@ -733,15 +762,14 @@ impl Host for RealHost<'_> {
             bytes: r.bytes,
             files: r.files,
             media_unreadable: r.media.unreadable,
+            extension_files_lost: r.ext_data.lost(),
         })
     }
-    fn accept_loss(&mut self, unreadable: usize) -> bool {
+    fn accept_loss(&mut self, what: &str) -> bool {
         !self.yes
             && ask(
                 self.out,
-                &format!(
-                    "{unreadable} media or records about them could not be read and are NOT in the backup. Delete them for good all the same?"
-                ),
+                &format!("{what}. They are NOT in the backup. Delete them for good all the same?"),
                 false,
             )
     }
@@ -802,6 +830,7 @@ pub fn run(out: &Out, layout: &Layout, args: UninstallArgs) {
         purge: args.purge,
         no_backup: args.no_backup,
         no_media: args.no_media,
+        no_extension_data: args.no_extension_data,
         backup_out: args.backup_out.clone(),
         os: Os::current(),
         supervisor_running: super::daemon::supervisor_present(layout),
@@ -971,6 +1000,7 @@ mod tests {
             purge,
             no_backup: false,
             no_media: false,
+            no_extension_data: false,
             backup_out: None,
             os,
             supervisor_running: true,
@@ -1168,6 +1198,7 @@ mod tests {
         daemon: Option<Result<bool, String>>,
         backup_err: Option<String>,
         media_unreadable: usize,
+        extension_files_lost: usize,
         accept_loss: bool,
         fail_path: Option<PathBuf>,
     }
@@ -1189,11 +1220,13 @@ mod tests {
                     bytes: 1,
                     files: 1,
                     media_unreadable: self.media_unreadable,
+                    extension_files_lost: self.extension_files_lost,
                 }),
             }
         }
-        fn accept_loss(&mut self, unreadable: usize) -> bool {
-            self.calls.push(format!("accept {unreadable}"));
+        fn accept_loss(&mut self, what: &str) -> bool {
+            let what: Vec<_> = what.split(' ').take(2).collect();
+            self.calls.push(format!("accept {}", what.join(" ")));
             self.accept_loss
         }
         fn remove_path(&mut self, path: &Path) -> std::io::Result<()> {
@@ -1261,8 +1294,14 @@ mod tests {
         let p = of(&|_| {});
         assert_eq!(p.no_copy, ["mcp"], "media are in the backup");
         std::fs::write(f.home.join("data/ext/empty/notes"), "x").unwrap();
+        assert_eq!(of(&|_| {}).no_copy, ["mcp"], "and data of extensions");
+        assert_eq!(
+            of(&|i| i.no_extension_data = true).no_copy,
+            ["data/ext", "mcp"]
+        );
         for change in [
-            &(|i: &mut Inputs| i.no_media = true) as &dyn Fn(&mut Inputs),
+            &(|i: &mut Inputs| (i.no_media, i.no_extension_data) = (true, true))
+                as &dyn Fn(&mut Inputs),
             &|i| i.no_backup = true,
         ] {
             let p = of(change);
@@ -1294,14 +1333,39 @@ mod tests {
         };
         let (refused, calls) = run(&p, false);
         assert_eq!(refused.err().unwrap().reason, "media-not-saved");
-        assert_eq!(calls, ["backup", "accept 2"]);
+        assert_eq!(calls, ["backup", "accept 2 media"]);
         let (done, calls) = run(&p, true);
         assert!(done.is_ok() && calls.contains(&"rm .plur1bus".to_string()));
         // Said yes to before.
         let mut i = inputs(&f, true, Os::Unix);
         i.no_media = true;
         let (done, calls) = run(&plan(&i).ok().unwrap(), false);
-        assert!(done.is_ok() && !calls.contains(&"accept 2".to_string()));
+        assert!(done.is_ok() && !calls.contains(&"accept 2 media".to_string()));
+    }
+
+    /// The same for the data of extensions.
+    #[test]
+    fn unsaved_data_of_extensions_keep_the_home() {
+        let f = fx();
+        let run = |without: bool, accept_loss| {
+            let mut i = inputs(&f, true, Os::Unix);
+            i.no_extension_data = without;
+            let mut m = Mock {
+                extension_files_lost: 3,
+                accept_loss,
+                ..Mock::default()
+            };
+            (execute(&plan(&i).ok().unwrap(), true, &mut m), m.calls)
+        };
+        let (refused, calls) = run(false, false);
+        let refused = refused.err().unwrap();
+        assert_eq!(refused.reason, "extension-data-not-saved");
+        assert!(refused.message.contains("--no-extension-data"));
+        assert_eq!(calls, ["backup", "accept 3 files"]);
+        for (without, accept_loss) in [(false, true), (true, false)] {
+            let (done, calls) = run(without, accept_loss);
+            assert!(done.is_ok() && calls.contains(&"rm .plur1bus".to_string()));
+        }
     }
 
     #[test]

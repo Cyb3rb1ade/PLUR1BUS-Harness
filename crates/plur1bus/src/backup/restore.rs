@@ -17,7 +17,8 @@ use super::approved::{self, Incoming};
 use super::archive::{verify_and_read, visit, Contents};
 use super::create::{ensure_backups_dir, Cleanup};
 use super::manifest::{
-    is_left_out, is_sqlite_name, redacted_config_keys, Kind, Manifest, REGISTRY, SQLITE_SIDECARS,
+    is_left_out, is_sqlite_name, redacted_config_keys, Kind, Manifest, EXT_DATA, REGISTRY,
+    SQLITE_SIDECARS,
 };
 use super::tombstones::Merge;
 use super::{now_ms, short_id, utc_stamp, BackupError};
@@ -257,7 +258,9 @@ fn extract(archive: &Path, staging: &Path, opts: &RestoreOpts) -> Result<Manifes
         io::copy(r, &mut w)?;
         w.sync_all()?;
         drop(w);
-        set_mode(&dest, f.mode)?;
+        // Data are no programs, whatever an archive says.
+        let data = Path::new(&f.path).starts_with(EXT_DATA);
+        set_mode(&dest, f.mode.filter(|_| !data))?;
         written += 1;
         if written == 1 {
             fail_point(opts, "extract")?;
@@ -475,7 +478,11 @@ pub fn restore(
         redacted_config_keys: redacted_config_keys(&manifest.secrets.note)?,
         nothing_on_record: !on_record && !manifest.has_registry(),
         retention_warnings: Vec::new(),
-        notices: super::media::notices(&manifest, now_ms()),
+        notices: [
+            super::media::notices(&manifest, now_ms()),
+            super::ext_data::notices(&manifest),
+        ]
+        .concat(),
         agents: config.as_ref().is_some_and(|config| {
             let agents = config["agents"].as_object();
             agents.is_some_and(|agents| !agents.is_empty())
