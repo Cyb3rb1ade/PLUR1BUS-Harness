@@ -46,13 +46,49 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p plur1bus-engine --all-targets -- -D warnings
       - run: cargo clippy --locked -p plur1bus-engine --all-targets --features testkit -- -D warnings
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      PLUR1BUS_TOKENIZER_FILES_REQUIRED: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "1"
+      GH_ENGINE_READ_TOKEN: ${{ secrets.GH_ENGINE_READ_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { version: 10.28.0 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24.21.0, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable (toolchain fixed by with)
+        with: { toolchain: "1.96.1" }
+      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        with:
+          save-if: false
+      - name: engine git access over https
+        shell: bash
+        run: |
+          if [ -n "${GH_ENGINE_READ_TOKEN}" ]; then
+            base="https://x-access-token:${GH_ENGINE_READ_TOKEN}@github.com/"
+            git config --global --add "url.${base}.insteadOf" "https://github.com/"
+          else
+            base="https://github.com/"
+          fi
+          git config --global --add "url.${base}.insteadOf" "git@github.com:"
+          git config --global --add "url.${base}.insteadOf" "ssh://git@github.com/"
+      - run: pnpm test:prep
+      - name: install pinned tokenizer files
+        run: node scripts/tokens/setup-tokenizers.mjs
+        timeout-minutes: 10
+        env:
+          PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
       - name: tests of this change
         run: |
           cargo test --locked -p plur1bus-engine --lib -- stuck_plan:: set_aside:: abort:: recovery append_history
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
   suite:
-    needs: pruefen
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -131,7 +167,6 @@ jobs:
           if-no-files-found: error
           retention-days: 5
   build-macos:
-    needs: pruefen
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -172,7 +207,7 @@ jobs:
           retention-days: 5
   soak:
     name: soak ${{ matrix.variant }} ${{ matrix.run }} seed ${{ matrix.seed }}
-    needs: [build-linux, pruefen]
+    needs: build-linux
     strategy:
       fail-fast: false
       max-parallel: 10
@@ -233,7 +268,6 @@ jobs:
           retention-days: 14
   gegenproben:
     name: gegenproben ${{ matrix.list }} ${{ matrix.shard }}
-    needs: pruefen
     strategy:
       fail-fast: false
       matrix:
