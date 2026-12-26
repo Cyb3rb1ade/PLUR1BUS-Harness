@@ -1,6 +1,6 @@
 //! Cross-runtime store compatibility and persistence invariants.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use plur1bus_engine::contract::VectorSpaceIdentity;
+use plur1bus_engine::contract::{StoreError, VectorSpaceIdentity};
 use plur1bus_engine::store::{
     IdentityStatus, OpenMode, RowFilter, Store, StorePool, StoreSchemaVersion,
 };
@@ -171,11 +171,11 @@ fn read_only_refuses_writes() {
     let store = Store::open(temporary.path(), OpenMode::ReadOnly, None).unwrap();
     assert!(matches!(
         store.upsert(&appended_rows(&store)),
-        Err(plur1bus_engine::contract::StoreError::ReadOnly)
+        Err(StoreError::ReadOnly)
     ));
     assert!(matches!(
         store.delete(&["10000000-0000-4000-8000-000000000001"]),
-        Err(plur1bus_engine::contract::StoreError::ReadOnly)
+        Err(StoreError::ReadOnly)
     ));
 }
 #[test]
@@ -185,7 +185,7 @@ fn an_identity_mismatch_refuses_read_write_and_allows_read_only() {
     wrong.model.push_str("-wrong");
     assert!(matches!(
         Store::open(temporary.path(), OpenMode::ReadWrite, Some(&wrong)),
-        Err(plur1bus_engine::contract::StoreError::IdentityMismatch)
+        Err(StoreError::IdentityMismatch)
     ));
     assert!(matches!(
         Store::open(temporary.path(), OpenMode::ReadOnly, Some(&wrong))
@@ -342,9 +342,31 @@ fn filters_quote_node_literals_and_parse_the_same_suffix_grammar() {
             ids: Some(vec!["bad' OR true".into()]),
             ..Default::default()
         }
-        .to_sql(),
+        .to_sql()
+        .unwrap(),
         "false"
     );
+}
+
+/// More ids than a filter takes are refused by every read. Leaving some out would look like rows that are
+/// not there.
+#[test]
+fn a_filter_with_too_many_ids_is_an_error() {
+    let (_temporary, store) = writable();
+    let filter = |count: u128| RowFilter {
+        ids: Some(
+            (1..=count)
+                .map(|n| uuid::Uuid::from_u128(n).to_string())
+                .collect(),
+        ),
+        ..RowFilter::default()
+    };
+    assert_eq!(filter(100).to_sql().unwrap().matches('-').count(), 400);
+    assert_eq!(store.count(&filter(100)), Ok(0));
+    assert_eq!(filter(101).to_sql(), Err(StoreError::InvalidInput));
+    assert_eq!(store.count(&filter(101)), Err(StoreError::InvalidInput));
+    assert!(store.scan(&filter(101), 1).is_err());
+    assert!(store.search(&vec![0.; 384], 1, &filter(101)).is_err());
 }
 
 #[test]
@@ -447,7 +469,7 @@ fn a_symlinked_store_directory_is_refused() {
     std::os::unix::fs::symlink(fixture.path(), &alias).unwrap();
     assert!(matches!(
         Store::open(&alias, OpenMode::ReadOnly, None),
-        Err(plur1bus_engine::contract::StoreError::UntrustedPath)
+        Err(StoreError::UntrustedPath)
     ));
 }
 
@@ -576,7 +598,7 @@ fn delete_refuses_a_non_uuid_and_deletes_more_than_one_hundred_ids() {
     let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
     assert_eq!(
         store.delete(&[ids[0], "not-a-uuid"]),
-        Err(plur1bus_engine::contract::StoreError::InvalidInput)
+        Err(StoreError::InvalidInput)
     );
     assert_eq!(store.count(&RowFilter::default()).unwrap(), 162);
     assert_eq!(store.delete(&ids).unwrap(), 150);
