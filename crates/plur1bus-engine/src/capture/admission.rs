@@ -290,6 +290,10 @@ fn digest(value: &impl Serialize) -> Result<String, StoreError> {
         Sha256::digest(serde_json::to_vec(value).map_err(|_| StoreError::InvalidInput)?)
     ))
 }
+/// Whether a record can be set aside with this reason.
+fn aside_reason(reason: &str) -> bool {
+    ASIDE_REASONS.contains(&reason) || super::failure::is_step_reason(reason)
+}
 /// The effective-configuration keys (JSON pointers) whose value changes what a resumed turn
 /// stores or which of its steps run (RE-D162). Everything else is operational and never
 /// closes a retained record: all of `runtime`, time budgets, queue and batch sizes,
@@ -956,7 +960,13 @@ fn put_aside(
     mut record: Record,
     reason: &str,
 ) -> Result<(), EngineError> {
-    record.set_aside = Some(reason.to_owned());
+    // A reason without a name of its own must not keep the record from its place.
+    let named = if aside_reason(reason) {
+        reason
+    } else {
+        "store-refused"
+    };
+    record.set_aside = Some(named.to_owned());
     validate(&record)?;
     let bytes = serde_json::to_vec(&Envelope {
         record: Some(record),
