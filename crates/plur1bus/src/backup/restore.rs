@@ -16,13 +16,16 @@
 use super::approved::{self, Incoming};
 use super::archive::{verify_and_read, visit, Contents};
 use super::create::{ensure_backups_dir, Cleanup};
+use super::ext_data;
 use super::manifest::{
-    is_left_out, is_sqlite_name, redacted_config_keys, Kind, Manifest, REGISTRY, SQLITE_SIDECARS,
+    is_left_out, is_sqlite_name, redacted_config_keys, Kind, Manifest, EXT_DATA, REGISTRY,
+    SQLITE_SIDECARS,
 };
 use super::tombstones::Merge;
 use super::{now_ms, short_id, utc_stamp, BackupError};
 use crate::paths::Layout;
 use serde::Serialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -241,7 +244,13 @@ fn set_mode(_: &Path, _: Option<u32>) -> io::Result<()> {
     Ok(())
 }
 
-fn extract(archive: &Path, staging: &Path, opts: &RestoreOpts) -> Result<Manifest, BackupError> {
+/// `left_out` are the paths this file system cannot have. More of them can show up on the way.
+fn extract(
+    archive: &Path,
+    staging: &Path,
+    opts: &RestoreOpts,
+    left_out: &mut BTreeSet<String>,
+) -> Result<Manifest, BackupError> {
     let mut written = 0usize;
     let manifest = visit(archive, &mut |f, r| {
         if is_left_out(&f.path) {
@@ -249,15 +258,36 @@ fn extract(archive: &Path, staging: &Path, opts: &RestoreOpts) -> Result<Manifes
             // still fail verification, but its database and sidecars never become live state.
             return Ok(());
         }
+        if left_out.contains(&f.path) {
+            return Ok(());
+        }
+        let data = Path::new(&f.path).starts_with(EXT_DATA);
         let dest = live(staging, &f.path);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut w = crate::audit::create_private(&dest, true)?;
+        // Everything here is new. What is there already has another spelling of the same name, and stays.
+        let mut w = match plur1bus_audit::create_new_private(&dest) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && data => {
+                left_out.insert(f.path.clone());
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(BackupError::new(
+                    "restore-failed",
+                    format!(
+                        "{:?} and another file of the archive have the same name on this computer; nothing was changed",
+                        f.path
+                    ),
+                ));
+            }
+            other => other?,
+        };
         io::copy(r, &mut w)?;
         w.sync_all()?;
         drop(w);
-        set_mode(&dest, f.mode)?;
+        // Data are no programs, whatever an archive says.
+        set_mode(&dest, f.mode.filter(|_| !data))?;
         written += 1;
         if written == 1 {
             fail_point(opts, "extract")?;
@@ -268,7 +298,7 @@ fn extract(archive: &Path, staging: &Path, opts: &RestoreOpts) -> Result<Manifes
         fs::create_dir_all(live(staging, &u.archive))?;
     }
     for d in &manifest.dirs {
-        if !is_left_out(d) {
+        if !is_left_out(d) && !left_out.contains(d) {
             fs::create_dir_all(live(staging, d))?;
         }
     }
@@ -475,7 +505,11 @@ pub fn restore(
         redacted_config_keys: redacted_config_keys(&manifest.secrets.note)?,
         nothing_on_record: !on_record && !manifest.has_registry(),
         retention_warnings: Vec::new(),
-        notices: super::media::notices(&manifest, now_ms()),
+        notices: [
+            super::media::notices(&manifest, now_ms()),
+            ext_data::notices(&manifest),
+        ]
+        .concat(),
         agents: config.as_ref().is_some_and(|config| {
             let agents = config["agents"].as_object();
             agents.is_some_and(|agents| !agents.is_empty())
@@ -487,7 +521,17 @@ pub fn restore(
         allowed: approved::Report::default(),
         keep: opts.keep,
     };
+    let paths = manifest.files.iter().map(|file| &file.path);
+    let paths = paths.chain(&manifest.dirs).map(String::as_str);
+    let mut left_out = ext_data::impossible(paths, ext_data::Names::at(home));
+    let files_of = |left_out: &BTreeSet<String>| -> BTreeSet<String> {
+        let files = manifest.files.iter().map(|file| file.path.clone());
+        files.filter(|path| left_out.contains(path)).collect()
+    };
     if opts.dry_run {
+        report
+            .notices
+            .extend(ext_data::left_behind(&files_of(&left_out)));
         let incoming = Incoming::listed(&manifest, extensions.as_deref(), archived);
         let decision = approved::decide(layout, incoming);
         if let Some(config) = &decision.config {
@@ -528,7 +572,10 @@ pub fn restore(
     let pre = ensure_backups_dir(layout)?.join(format!("pre-restore-{id}"));
     create_private_dirs(&staging)?;
     let mut cleanup = Cleanup(staging.clone());
-    extract(archive, &staging, opts)?;
+    extract(archive, &staging, opts, &mut left_out)?;
+    report
+        .notices
+        .extend(ext_data::left_behind(&files_of(&left_out)));
     let opened = super::redact::open_staged_config(&staging)?;
     // A webhook secret `create` redacted gets a fresh value here, never the placeholder the archive carries.
     super::redact::refill_staged_config(&staging)?;

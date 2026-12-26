@@ -355,7 +355,7 @@ fn refused() -> Vec<Refusal> {
             "a newer archive format",
             Box::new(|a: &Path| {
                 let mut f = fixture();
-                f.manifest["schema"] = json!("plur1bus.backup/4");
+                f.manifest["schema"] = json!("plur1bus.backup/5");
                 build(a, &f);
             }),
         ),
@@ -1049,13 +1049,30 @@ fn a_dry_run_counts_the_media_and_names_what_no_archive_has() {
     fs::create_dir_all(home.join("media/outputs/broken-8")).unwrap();
     fs::create_dir_all(home.join("mcp/crm")).unwrap();
     fs::write(home.join("mcp/crm/x"), "x").unwrap();
+    fs::create_dir_all(home.join("data/ext/notes")).unwrap();
+    fs::write(home.join("data/ext/notes/own-9"), "x").unwrap();
     let before = tree(&home);
-    for (flag, state, words) in [
-        (None, "included", "media: 1 image"),
+    for (flag, state, words, data, missing) in [
+        (
+            None,
+            "included",
+            "media: 1 image",
+            "not encrypted",
+            json!(["mcp"]),
+        ),
         (
             Some("--no-media"),
             "left-out",
             "media: NOT in the archive (--no-media): 1 image",
+            "1 extension, 1 file, 1 bytes. The",
+            json!(["mcp"]),
+        ),
+        (
+            Some("--no-extension-data"),
+            "included",
+            "media: 1 image",
+            "extensions: NOT in the archive: 1 extension, 1 file, 1 bytes",
+            json!(["data/ext", "mcp"]),
         ),
     ] {
         let run = |json: bool| {
@@ -1074,16 +1091,23 @@ fn a_dry_run_counts_the_media_and_names_what_no_archive_has() {
             v["media"],
             json!({ "state": state, "items": 1, "bytes": 7 + manifest.len(), "gone": 0, "unreadable": 1 })
         );
-        assert_eq!(v["notArchived"], json!(["mcp"]));
+        assert_eq!(v["notArchived"], missing);
+        let left_out = flag == Some("--no-extension-data");
+        assert_eq!(
+            v["extensionData"],
+            json!({ "state": if left_out { "left-out" } else { "included" }, "extensions": 1, "files": 1, "bytes": 1,
+                "changing": 0, "unreadable": 0, "links": 0, "incomplete": [] })
+        );
         let human = run(false);
         let text = String::from_utf8_lossy(&human.stdout);
         assert!(
-            text.contains(words) && text.contains("not in the archive: mcp"),
+            text.contains(words) && text.contains(data) && text.contains("not in the archive: "),
             "{text}"
         );
         let warned = String::from_utf8_lossy(&human.stderr);
         assert!(warned.contains("1 media or records"), "{warned}");
         assert!(!text.contains("pic-7") && !warned.contains("broken-8"));
+        assert!(!text.contains("own-9"));
     }
     assert_eq!(tree(&home), before);
 }
@@ -1386,6 +1410,7 @@ fn account_policy_is_disclosed_in_existing_dry_run_fields_without_core_or_writes
             keys,
             [
                 "dryRun",
+                "extensionData",
                 "media",
                 "notArchived",
                 "path",

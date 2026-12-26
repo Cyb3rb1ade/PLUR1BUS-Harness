@@ -834,7 +834,7 @@ fn keep_packages(layout: &Layout, staged: &ExtPaths, state: &ExtState) -> io::Re
 }
 
 /// A name or a version of an archive, as it can be shown and put into a command.
-fn shown(text: &str) -> String {
+pub(super) fn shown(text: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "._:/@+-".contains(c);
     if !text.is_empty() && text.len() <= 200 && text.chars().all(plain) {
         text.to_owned()

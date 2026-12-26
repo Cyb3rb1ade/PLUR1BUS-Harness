@@ -6,7 +6,8 @@ use crate::audit;
 use crate::backup::after;
 use crate::backup::archive::verify;
 use crate::backup::create::{self, CreateOpts, Snapshot};
-use crate::backup::manifest::{redacted_config_keys, secrets_policy_note, Manifest};
+use crate::backup::ext_data::{self, ExtData};
+use crate::backup::manifest::{redacted_config_keys, secrets_policy_note, Manifest, EXT_DATA};
 use crate::backup::media::{self, Media, State};
 use crate::backup::restore::{self, RestoreOpts, RestoreReport};
 use crate::backup::{now_ms, BackupError};
@@ -52,6 +53,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: BackupCmd) {
             dry_run,
             include_api_accounts,
             no_media,
+            no_extension_data,
         } => create_cmd(
             out,
             layout,
@@ -60,6 +62,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: BackupCmd) {
             CreateOpts {
                 include_api_accounts,
                 no_media,
+                ext_data: ext_data::BY_DEFAULT && !no_extension_data,
             },
         ),
         BackupCmd::Verify { file } => {
@@ -68,9 +71,10 @@ pub fn run(out: &Out, layout: &Layout, cmd: BackupCmd) {
                 "ok": true, "archive": file.display().to_string(), "createdAtMs": m.created_at_ms,
                 "files": m.files.len(), "units": m.units.iter().map(|u| &u.target).collect::<Vec<_>>(),
                 "harnessVersion": m.harness.version, "engine": m.engine, "secrets": m.secrets,
-                "media": media::said(&m), "notArchived": m.not_archived(),
+                "media": media::said(&m), "extensionData": ext_data::said(&m), "notArchived": m.not_archived(),
             });
             say_notices(&media::notices(&m, now_ms()));
+            say_notices(&ext_data::notices(&m));
             out.ok("backup.verify/1", &doc, || {
                 format!(
                     "ok: {} files in {} units ({}), written by harness {}",
@@ -104,8 +108,8 @@ fn say_notices(notices: &[String]) {
     }
 }
 
-/// The lines of `create` about media and about what is in no archive.
-fn media_lines(media: &Media, not_archived: &[&str]) -> String {
+/// The lines of `create` about media, the data of extensions and what is in no archive.
+fn media_lines(media: &Media, data: &ExtData, not_archived: &[&str]) -> String {
     let mut text = match media.state {
         State::Included => format!(
             "\n  media: {}; the core removes them 30 days after they were made, restored ones as well",
@@ -124,13 +128,31 @@ fn media_lines(media: &Media, not_archived: &[&str]) -> String {
             media.gone
         ));
     }
+    let amount = data.amount();
+    text.push_str(&match data.state {
+        State::Included => format!(
+            "\n  data of extensions: {amount}. The archive is not encrypted, and an extension can keep tokens there; --no-extension-data leaves them out"
+        ),
+        State::LeftOut => format!("\n  data of extensions: NOT in the archive: {amount}"),
+        State::Link => {
+            "\n  data of extensions: NOT in the archive: <home>/data/ext is a link".to_owned()
+        }
+        State::None => "\n  data of extensions: there are none".to_owned(),
+    });
     if !not_archived.is_empty() {
         text.push_str(&format!("\n  {}", media::not_archived_notice(not_archived)));
     }
     text
 }
 
-fn warn_unreadable(media: &Media) {
+fn warn_unreadable(media: &Media, data: &ExtData) {
+    if !data.incomplete.is_empty() && data.state != State::LeftOut {
+        let names: Vec<_> = data.incomplete.iter().map(String::as_str).collect();
+        crate::output::say_err(&format!(
+            "plur1bus: WARNING: files of extensions are NOT in the archive: {} kept changing, {} could not be read, {} are links or special files. Stop these extensions and repeat if you need them: {}",
+            data.changing, data.unreadable, data.links, json!(names)
+        ));
+    }
     if media.unreadable > 0 {
         crate::output::say_err(&format!(
             "plur1bus: WARNING: {} media or records about them could not be read and are NOT in the archive (<home>/media)",
@@ -165,18 +187,24 @@ fn create_cmd(out: &Out, layout: &Layout, dest: Option<PathBuf>, dry_run: bool, 
         if opts.no_media && found.state == State::Included {
             found.state = State::LeftOut;
         }
-        let missing = media::not_archived(&layout.home);
-        warn_unreadable(&found);
+        let data = if opts.ext_data {
+            ext_data::survey(&layout.home)
+        } else {
+            ext_data::left_out(&layout.home)
+        };
+        let mut missing = media::not_archived(&layout.home);
+        missing.retain(|place| *place != EXT_DATA || data.state != State::Included);
+        warn_unreadable(&found, &data);
         let doc = json!({
             "dryRun": true, "path": path.display().to_string(), "plain": plain,
             "staged": ["store (engine snapshot)", "memory state (engine snapshot)", "SQLite databases under state/ (backup API)"],
             "secrets": { "included": false, "note": note },
-            "media": found, "notArchived": missing,
+            "media": found, "extensionData": data, "notArchived": missing,
         });
         out.ok("backup.create/1", &doc, || {
             format!(
                 "would write {}\n  copied: {}\n  staged by the core: the memory store, the memory state, SQLite databases under state/{}\n  {note}",
-                path.display(), plain.join(", "), media_lines(&found, &missing)
+                path.display(), plain.join(", "), media_lines(&found, &data, &missing)
             )
         });
         return;
@@ -198,18 +226,18 @@ fn create_cmd(out: &Out, layout: &Layout, dest: Option<PathBuf>, dry_run: bool, 
     );
     let keys = redacted_config_keys(&r.secrets_note).unwrap_or_else(|e| fail(out, e));
     say_notices(&after::settings(&keys));
-    warn_unreadable(&r.media);
+    warn_unreadable(&r.media, &r.ext_data);
     let doc = json!({
         "path": r.path.display().to_string(), "bytes": r.bytes, "files": r.files, "units": r.units, "absent": r.absent,
         "skipped": r.skipped, "createdAtMs": r.created_at_ms, "engine": r.engine,
         "secrets": { "included": false, "note": r.secrets_note },
-        "media": r.media, "notArchived": r.not_archived,
+        "media": r.media, "extensionData": r.ext_data, "notArchived": r.not_archived,
     });
     out.ok("backup.create/1", &doc, || {
         let skipped = if r.skipped.is_empty() { String::new() } else { format!("\n  not archived (symlinks or special files): {}", r.skipped.join(", ")) };
         format!(
             "wrote {} ({} files, {} bytes)\n  units: {}{skipped}{}\n  {}\n  verify it with: plur1bus backup verify {}",
-            r.path.display(), r.files, r.bytes, r.units.join(", "), media_lines(&r.media, &r.not_archived),
+            r.path.display(), r.files, r.bytes, r.units.join(", "), media_lines(&r.media, &r.ext_data, &r.not_archived),
             r.secrets_note, r.path.display()
         )
     });
