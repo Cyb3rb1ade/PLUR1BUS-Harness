@@ -2535,15 +2535,32 @@ and the Neo episode) for all rows of the turn. A reminder refused for its
 content (an out-of-range time, empty text, an invalidated or foreign key match,
 a tombstone) drops only that reminder; the turn stays. Each recovery attempt is
 counted durably in the record before anything else runs (`recoveryAttempts`,
-RE-D159); after five unsuccessful attempts the record is closed
-(`recovery-exhausted`). What fails for something else than the record is no
+RE-D159); after five unsuccessful attempts the record is set aside
+(`recovery-exhausted`, "Records that are set aside" below). What fails for something else than the record is no
 attempt and is given back (`capture::failure::held_up`): a busy lease or another
 plan, a host that is gone (`HostError::Unavailable`), maintenance, a stop. A
 deadline that ran out and a host that answers with an error are counted. The replay WAL is described in RE-D159.
 
-`postSkipped` and `recoveryAttempts` are new record fields. An older binary reads
+`postSkipped` and `recoveryAttempts`, and later `neoJournaled` and `setAside`, are new record fields. An older binary reads
 such a record as malformed; rolling back across this change is not supported
 while such records are pending.
+
+**Records that are set aside.** No record is discarded before Neo has its turn. A record says so itself
+(`neoJournaled`, written with the next save after the journal step). Where a record is closed for good and
+that is missing, or its attempts are used up, it moves to `<scope>/set-aside/<hash>.json` with the reason
+(`setAside`: `recovery-exhausted`, `config-changed`, `workspace-identity-changed`, `caller-changed` or the
+fixed reason of the step that refused). It keeps its format, its permissions and its place in a backup.
+Nothing goes on with it by itself, and a turn reads nothing there, so later turns of the owner cost no more
+and are not held up. Its rows are treated as at any close. It ends in one of four ways: the same turn is
+delivered again and finished; one of its messages is forgotten (`memory forget`, or the hourly look at the
+deletions); it is seven days old; or a scope holds more than 512 records or 64 MiB of them, then the oldest
+goes and the log says so (`set-aside-full`). `1staid check` (`memory.neo`) names the agent, the number and
+the reason. A revocation still discards the record at once. So does the age bound of a record that waits.
+Prepared Neo plans that are given up are removed as before: the record of their turn is still there, an
+episode is told again from the journal, and a queue entry stays pending.
+
+A turn that makes no card and one whose caller gives up after the last row have the same claim: while Neo
+does not have them, their record stays for recovery.
 
 ### Engine status in the process (RE-D157)
 
@@ -2658,7 +2675,7 @@ Recovery per owner:
   also when it starts between the check and the attempt. So does whatever held the
   attempt up from outside (RE-D156), and a transient failure
   of an attempt that another person's delivery started. After five attempts the
-  record or plan is closed (`recovery-exhausted`). A crash between counting and
+  record is set aside and the plan is closed (`recovery-exhausted`). A crash between counting and
   giving back costs one attempt.
 - Failure classes are refined: an embedding provider's client error (4xx other
   than 408 and 429) is terminal; a workspace policy that needs a workspace
@@ -2977,7 +2994,8 @@ first compares the turn's rows with the digests in the record:
 - The turn is stored whole: the replay entry is settled, bounded like every
   acknowledgement and without a host call. Every redelivery hears
   `duplicate-turn`. The post-store steps (reminders, Neo episode) are dropped, as
-  for any abort after the settlement.
+  for any abort after the settlement, unless Neo does not have the turn yet: then the
+  record stays and recovery finishes them.
 - Otherwise the turn is incomplete: the engine takes back the rows that are still
   exactly as it wrote them. The delete compares every column again at its commit.
   A row that differs in any column was forgotten, archived, superseded, edited or

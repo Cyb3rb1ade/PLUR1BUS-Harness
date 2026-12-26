@@ -53,8 +53,8 @@ mod normal_insert_recovery;
 #[path = "capture_recovery.rs"]
 mod recovery;
 pub(in crate::neo) use recovery::{attempts_file, ATTEMPTS};
+pub(crate) use recovery::{open_plans, pending_work, session_owners};
 pub(in crate::neo) use recovery::{past_age_bound, PendingPlans, PlanAssessment};
-pub(crate) use recovery::{pending_work, session_owners};
 #[cfg(test)]
 #[path = "capture_offset_tests.rs"]
 mod offset_tests;

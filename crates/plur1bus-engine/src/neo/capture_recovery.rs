@@ -219,6 +219,56 @@ pub(crate) fn pending_work(neo: &Path) -> Result<(Bound, u64), EngineError> {
     }
     Ok((pending, unreadable))
 }
+/// One prepared plan that is not finished, for `1staid check`.
+pub(crate) struct OpenPlan {
+    pub agent: String,
+    /// `capture`, `episode` or `embedding`.
+    pub kind: &'static str,
+    pub written_ms: i64,
+}
+/// The prepared plans below the Neo root. Looks only; a file nobody can read is left out.
+pub(crate) fn open_plans(neo: &Path) -> Result<Vec<OpenPlan>, EngineError> {
+    let cancel = Cancel::never();
+    let mut open = Vec::new();
+    let root = optional(TrustedDirectory::open(neo))?;
+    let workspaces = root.map(|root| optional(root.open_child("workspaces")));
+    let Some(workspaces) = workspaces.transpose()?.flatten() else {
+        return Ok(open);
+    };
+    for workspace in fs::read_dir(workspaces.path()).map_err(StoreError::from)? {
+        let Ok(name) = workspace
+            .map_err(StoreError::from)?
+            .file_name()
+            .into_string()
+        else {
+            continue;
+        };
+        let Ok(directory) = workspaces.open_child(&name) else {
+            continue;
+        };
+        for file in fs::read_dir(directory.path()).map_err(StoreError::from)? {
+            let Ok(file) = file.map_err(StoreError::from)?.file_name().into_string() else {
+                continue;
+            };
+            let Ok(Some(prefix)) = pending_kind(&file) else {
+                continue;
+            };
+            let plan = CaptureJournal::plan_caller(&directory, &file, prefix, &cancel);
+            if let (Ok(Some(((caller, _), _))), Some(written_ms)) =
+                (plan, modified_ms(&directory, &file))
+            {
+                open.push(OpenPlan {
+                    agent: caller.principal.agent_id.to_string(),
+                    kind: prefix
+                        .trim_start_matches("native-")
+                        .trim_end_matches("-pending-"),
+                    written_ms,
+                });
+            }
+        }
+    }
+    Ok(open)
+}
 /// The agent and the workspace key of each session state, and how many files nobody can read.
 pub(crate) fn session_owners(neo: &Path) -> Result<(Bound, u64), EngineError> {
     let (mut owners, mut unreadable) = (Vec::new(), 0);

@@ -173,6 +173,9 @@ mod drain;
 #[path = "engine_stuck_plan_tests.rs"]
 mod stuck_plan;
 
+#[path = "engine_set_aside_tests.rs"]
+mod set_aside;
+
 #[path = "engine_forget_neo_tests.rs"]
 mod forget_neo;
 

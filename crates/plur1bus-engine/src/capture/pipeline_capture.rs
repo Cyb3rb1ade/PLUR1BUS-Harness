@@ -62,6 +62,7 @@ impl CaptureWorker for CapturePipeline {
             neo.recover_retained(&steps.bounds());
         }
         self.pass(steps, Reach::All);
+        self.sweep_set_aside(&steps.shutdown);
     }
 
     fn retry_held_up(self: Arc<Self>, steps: &RecoverySteps) -> bool {
@@ -87,6 +88,7 @@ impl CaptureWorker for CapturePipeline {
     fn expire_retained(self: Arc<Self>, steps: &RecoverySteps) {
         self.pass(steps, Reach::Expired);
         self.remove_stale(&steps.shutdown);
+        self.sweep_set_aside(&steps.shutdown);
         if let Some(neo) = &self.neo {
             neo.expire_retained(&steps.bounds());
         }
@@ -231,6 +233,8 @@ impl CaptureWorker for CapturePipeline {
 /// that is still not back (a host call that ignores cancellation) keeps its own key busy;
 /// the pass goes on to the next owner.
 const ATTEMPT_GRACE: Duration = Duration::from_secs(1);
+/// Terminal reasons that say that this turn does not belong into Neo.
+const NOT_FOR_NEO: [&str; 2] = ["neo-owner-not-applicable", "workspace-policy-disabled"];
 
 /// Which of a scope's records an attempt is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -556,7 +560,21 @@ impl CapturePipeline {
                 }
             }
         }
-        match self.admissions.abandon_record(record, cancel) {
+        // What Neo does not have, and what used up its attempts, is not discarded: it is set aside
+        // and told. Past the age bound and after a revocation the text goes.
+        let discarded = matches!(reason, "workspace-policy-disabled" | "recovery-expired");
+        let kept = !discarded
+            && (reason == "recovery-exhausted"
+                || self
+                    .admissions
+                    .current(record, cancel)?
+                    .is_some_and(|current| !self.neo_has(&current)));
+        let closed = if kept {
+            self.admissions.set_aside_record(record, reason, cancel)
+        } else {
+            self.admissions.abandon_record(record, cancel)
+        };
+        match closed {
             Ok(()) => Ok(true),
             Err(error @ EngineError::Cancelled(_)) => Err(error),
             Err(error) => {
@@ -564,6 +582,25 @@ impl CapturePipeline {
                 self.warn(&error, CaptureLogStage::CapturePipeline, 1);
                 Ok(false)
             }
+        }
+    }
+
+    /// Whether Neo has what of this record's turn goes there.
+    fn neo_has(&self, record: &Record) -> bool {
+        record.neo_journaled
+            || record.turn.incognito
+            || record.turn.messages.is_empty()
+            || self.config["neo"]["enabled"] == false
+    }
+
+    /// Apply the age bound and the deletions to what was set aside.
+    fn sweep_set_aside(&self, cancel: &Cancel) {
+        match self.admissions.sweep_set_aside(cancel) {
+            Ok((0, 0)) | Err(EngineError::Cancelled(_)) => {}
+            Ok((old, gone)) => {
+                log::info!("capture: {old} expired and {gone} forgotten records that were set aside removed");
+            }
+            Err(error) => self.warn(&error, CaptureLogStage::CapturePipeline, 1),
         }
     }
 
@@ -743,7 +780,16 @@ impl CapturePipeline {
         // A recovery attempt's own bounded deadline instead leaves the work for a retry.
         // Either way its rows are released while the record still accounts for them; if that
         // fails the record stays, its scope is marked below, and recovery finishes the turn.
+        // A turn that is stored for its caller, but not in Neo yet, stays for recovery.
+        let owes = |record: &Record| {
+            let stored = record
+                .result
+                .as_ref()
+                .is_some_and(|known| known.reason.is_none());
+            stored && !self.neo_has(record)
+        };
         let close = |admission: &Admission<'_>| match self.release_rows(&admission.record, replay) {
+            Ok(()) if owes(&admission.record) => {}
             Ok(()) => abandon(admission),
             Err(error) => self.warn(&error, CaptureLogStage::CapturePipeline, 1),
         };
@@ -992,6 +1038,7 @@ impl CapturePipeline {
                 format_args!("{:?}", result.as_ref().err()),
             );
             *neo_started = result.is_ok();
+            admission.record.neo_journaled |= result.is_ok();
             if let Err(error) = result {
                 self.warn(&error, CaptureLogStage::NeoCapture, 1);
             }
@@ -1051,7 +1098,9 @@ impl CapturePipeline {
             early_store = Some(store);
         }
         let items = prepare::select_items(turn)?;
-        if items.is_empty() {
+        // A turn that makes no card is done here, unless Neo still has to get it.
+        let bare = items.is_empty();
+        if bare && self.neo_has(&admission.record) {
             replay.on_rows_settled()?;
             admission.complete(cancel)?;
             return Ok(counts(0, 0, None));
@@ -1217,6 +1266,9 @@ impl CapturePipeline {
             .collect::<Result<_, StoreError>>()?;
         let Record { rows, stamps, .. } = &mut admission.record;
         stamps.retain(|id, _| rows.contains_key(id));
+        // Without a card there is nothing to classify; only Neo is left to do.
+        admission.record.classifier_started = bare;
+        admission.record.classifier_done = bare;
         admission.save(cancel)?;
         // RE-D161: every stored row is a new fragment of the agent table. As at the pin
         // (`capture-turn.js:768-772`, after the store loop and its abort check, before the
@@ -1314,12 +1366,19 @@ impl CapturePipeline {
             }) {
                 Ok(()) => {
                     admission.record.neo_done = true;
+                    admission.record.neo_journaled = true;
                     admission.save(cancel)?;
                 }
                 Err(error) => {
                     admission.held_up |= failure::held_up(&error);
                     self.warn(&error, CaptureLogStage::NeoCapture, 1);
                     if let FailureClass::Terminal(reason) = failure::classify(&error) {
+                        if !self.neo_has(&admission.record) && !NOT_FOR_NEO.contains(&reason) {
+                            // Neo cannot take the turn now and does not have it: that is told,
+                            // and later turns go on.
+                            admission.set_aside(reason)?;
+                            return Ok(result);
+                        }
                         admission.record.neo_done = true;
                         admission.record.post_skipped.push(reason.to_owned());
                         admission.save(cancel)?;
