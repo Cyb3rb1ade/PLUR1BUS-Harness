@@ -6,9 +6,14 @@
 use super::*;
 
 const MEASURED_SESSION: &str = "agent:agent:measured";
+const REMINDER: &str = "Please remind me in 20 minutes to water the tomatoes in the garden.";
 
-fn measured(root: &Path) -> TurnRecord {
+/// The turn that is cut off. With a reminder the step after its cards writes something as well.
+fn measured(root: &Path, reminder: bool) -> TurnRecord {
     let mut value = user_turn_value(root, "owner-a", "durability-measured");
+    if reminder {
+        value["messages"][0]["content"] = json!(REMINDER);
+    }
     value["sessionKey"] = json!(MEASURED_SESSION);
     serde_json::from_value(value).unwrap()
 }
@@ -29,15 +34,20 @@ fn durability_abort_child() {
     assert!(warm["stored"].as_u64().unwrap() > 0, "{warm}");
     recovery_settled(&engine);
     crate::store::durability::abort_after(at);
-    let result = capture(&engine, measured(&root));
+    let reminder = std::env::var_os("PLUR1BUS_RX_DURABILITY_ABORT_REMINDER").is_some();
+    let result = capture(&engine, measured(&root, reminder));
     crate::store::durability::abort_after(0);
     assert!(result["stored"].as_u64().unwrap() > 0, "{result}");
     fs::write(root.join("completed"), b"").unwrap();
 }
 
-fn run_child(at: usize) -> (tempfile::TempDir, bool) {
+fn run_child(at: usize, reminder: bool) -> (tempfile::TempDir, bool) {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    if reminder {
+        child.env("PLUR1BUS_RX_DURABILITY_ABORT_REMINDER", "1");
+    }
+    let status = child
         .args([
             "--exact",
             "rpc::engine::capture_tests::durability::durability_abort_child",
@@ -54,7 +64,7 @@ fn run_child(at: usize) -> (tempfile::TempDir, bool) {
     (scratch, completed)
 }
 
-fn find(root: &Path, name: &str) -> Option<PathBuf> {
+pub(super) fn find(root: &Path, name: &str) -> Option<PathBuf> {
     for entry in fs::read_dir(root).ok()?.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -68,7 +78,7 @@ fn find(root: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-fn jsonl(path: &Path) -> Vec<Value> {
+pub(super) fn jsonl(path: &Path) -> Vec<Value> {
     fs::read_to_string(path)
         .unwrap_or_default()
         .lines()
@@ -123,15 +133,34 @@ fn derived_consistent(root: &Path, at: usize) {
 
 #[test]
 fn a_capture_aborted_after_any_step_is_whole_or_absent_and_replays_exactly_once() {
+    aborted_after_any_step(false);
+}
+
+/// "Cards done" and "classifier starts" are one write (RS1d). Wherever the turn is cut off around it,
+/// its reminder is there once, never twice and never missing.
+#[test]
+fn a_reminder_of_a_capture_aborted_after_any_step_is_made_exactly_once() {
+    aborted_after_any_step(true);
+}
+
+fn aborted_after_any_step(reminder: bool) {
+    let reminders = |root: &Path| {
+        let rows = rows(root, "agent").into_iter();
+        rows.filter(|row| row.memory_kind == "reminder").count()
+    };
     // The reference: the same capture without an abort.
-    let (reference, completed) = run_child(usize::MAX);
+    let (reference, completed) = run_child(usize::MAX, reminder);
     assert!(completed);
     let (whole, unique) = measured_turns(reference.path());
     assert!(whole > 0 && unique);
     let lance = rows(reference.path(), "agent").len();
+    assert_eq!(reminders(reference.path()), usize::from(reminder));
+    // The two cards of the turn before it.
+    let before = 2;
+    assert_eq!(lance, before + 2 + usize::from(reminder));
     let mut steps = 0;
     for at in 1.. {
-        let (scratch, completed) = run_child(at);
+        let (scratch, completed) = run_child(at, reminder);
         if completed {
             break;
         }
@@ -145,12 +174,9 @@ fn a_capture_aborted_after_any_step_is_whole_or_absent_and_replays_exactly_once(
         assert!(unique, "step {at}");
         assert!(seen == 0 || seen == whole, "step {at}: {seen} of {whole}");
         let stored = rows(root, "agent").len();
-        assert!(
-            stored == lance || stored + 2 == lance,
-            "step {at}: {stored}"
-        );
+        assert!(stored == lance || stored == before, "step {at}: {stored}");
         // The caller replays the unanswered capture: exactly one capture results.
-        let replayed = capture(&engine, measured(root));
+        let replayed = capture(&engine, measured(root, reminder));
         assert!(
             replayed["stored"].as_u64().is_some_and(|n| n > 0)
                 || replayed["reason"] == "duplicate-turn",
@@ -158,6 +184,7 @@ fn a_capture_aborted_after_any_step_is_whole_or_absent_and_replays_exactly_once(
         );
         assert_eq!(measured_turns(root), (whole, true), "step {at}");
         assert_eq!(rows(root, "agent").len(), lance, "step {at}");
+        assert_eq!(reminders(root), usize::from(reminder), "step {at}");
         derived_consistent(root, at);
         engine.close(None).unwrap();
     }

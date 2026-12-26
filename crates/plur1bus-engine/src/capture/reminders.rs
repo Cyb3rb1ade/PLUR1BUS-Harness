@@ -7,6 +7,10 @@ use crate::{
         json::TolerantJsonValue as Json,
     },
 };
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 fn invalid() -> EngineError {
     EngineError::Invalid {
@@ -14,8 +18,18 @@ fn invalid() -> EngineError {
         message: "invalid reminder projection".into(),
     }
 }
-fn regex(pattern: &str, flags: &str) -> Result<regex::Regex, EngineError> {
-    js::js_ascii_regex(pattern, flags).map_err(|_| invalid())
+/// Compile a pattern once in a process. Each is a constant of this file, which no setting and no language
+/// changes, so there are as many as the file has.
+fn regex(pattern: &'static str, flags: &'static str) -> Result<Arc<regex::Regex>, EngineError> {
+    type Compiled = BTreeMap<(&'static str, &'static str), Arc<regex::Regex>>;
+    static COMPILED: Mutex<Compiled> = Mutex::new(BTreeMap::new());
+    let mut compiled = COMPILED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(known) = compiled.get(&(pattern, flags)) {
+        return Ok(known.clone());
+    }
+    let new = Arc::new(js::js_ascii_regex(pattern, flags).map_err(|_| invalid())?);
+    compiled.insert((pattern, flags), new.clone());
+    Ok(new)
 }
 /// Parsed relative intent. A nonfinite timestamp is retained only as a pure Node reference;
 /// storage must validate its timestamp before constructing a row.
@@ -100,8 +114,8 @@ pub fn parse_intent(input: &JsString, now: i64) -> Result<ReminderIntent, Engine
 }
 fn replace(
     input: &JsString,
-    pattern: &str,
-    flags: &str,
+    pattern: &'static str,
+    flags: &'static str,
     replacement: &str,
 ) -> Result<JsString, EngineError> {
     let value = input.to_utf8_lossy();

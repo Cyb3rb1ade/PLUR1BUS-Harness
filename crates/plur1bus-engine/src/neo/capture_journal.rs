@@ -130,18 +130,27 @@ pub struct CaptureJournal {
 /// `engine/capture/capture-turn.js:359` applies to a turn's Neo step through
 /// `deriveBudgetedSignal`, never more than the turn's capture budget.
 pub(crate) fn neo_budget(host: &dyn HostServices) -> Duration {
-    let config = serde_json::to_value(host.config())
+    static KEPT: crate::config::Kept<Duration> = crate::config::Kept::new();
+    let budget = |config: &serde_json::Value| {
+        let capture =
+            crate::capture::queue::RuntimeConfig::from_value(&config["runtime"]).capture_timeout_ms;
+        let neo = config["neo"]["agentEndBudgetMs"]
+            .as_u64()
+            .filter(|value| *value > 0)
+            .unwrap_or(20_000)
+            .max(1000);
+        Duration::from_millis(capture.min(neo))
+    };
+    // A configuration that cannot be used counts as one without settings.
+    serde_json::to_value(host.config())
         .ok()
-        .and_then(|raw| crate::config::effective_config(&raw).ok())
-        .unwrap_or_default();
-    let capture =
-        crate::capture::queue::RuntimeConfig::from_value(&config["runtime"]).capture_timeout_ms;
-    let neo = config["neo"]["agentEndBudgetMs"]
-        .as_u64()
-        .filter(|value| *value > 0)
-        .unwrap_or(20_000)
-        .max(1000);
-    Duration::from_millis(capture.min(neo))
+        .and_then(|raw| {
+            KEPT.of(raw, |raw| {
+                crate::config::effective_config(raw).map(|config| budget(&config))
+            })
+            .ok()
+        })
+        .unwrap_or_else(|| budget(&serde_json::Value::Null))
 }
 /// The limits of a step that needs the workspace: its own, and how long it waits for the
 /// workspace lease and the Neo write lock.

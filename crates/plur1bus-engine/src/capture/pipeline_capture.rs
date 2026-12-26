@@ -690,7 +690,7 @@ impl CapturePipeline {
             .admissions
             .begin(turn, context, options, cancel, mode)?;
         let result = if admission.record.phase == Phase::PostStore {
-            self.finish_post(turn, context, options, replay, &mut admission, cancel)
+            self.finish_post(turn, context, options, replay, &mut admission, true, cancel)
         } else if replay.primary_settled()? {
             Err(StoreError::Corrupt.into())
         } else {
@@ -1180,6 +1180,9 @@ impl CapturePipeline {
             .collect::<Result<_, StoreError>>()?;
         let Record { rows, stamps, .. } = &mut admission.record;
         stamps.retain(|id, _| rows.contains_key(id));
+        // The classifier is the next step. Said here, its start needs no write of its own. After a crash
+        // before it began it is resumed instead of started, which a classifier has to stand anyway.
+        admission.record.classifier_started = true;
         admission.save(cancel)?;
         // RE-D161: every stored row is a new fragment of the agent table. As at the pin
         // (`capture-turn.js:768-772`, after the store loop and its abort check, before the
@@ -1191,7 +1194,7 @@ impl CapturePipeline {
             }
         }
         let options = admission.record.options.clone();
-        self.finish_post(turn, context, &options, replay, admission, cancel)
+        self.finish_post(turn, context, &options, replay, admission, false, cancel)
     }
 
     fn finish_post(
@@ -1201,6 +1204,7 @@ impl CapturePipeline {
         options: &CaptureOptions,
         replay: &ReplayRows,
         admission: &mut Admission<'_>,
+        retained: bool,
         cancel: &Cancel,
     ) -> Result<CaptureResult, EngineError> {
         #[cfg(test)]
@@ -1234,9 +1238,12 @@ impl CapturePipeline {
         #[cfg(test)]
         post_point(self.host.state_dir(), PostPoint::Acknowledged, cancel);
         if !admission.record.classifier_done {
-            let resuming = admission.record.classifier_started;
-            admission.record.classifier_started = true;
-            admission.save(cancel)?;
+            let resuming = retained && admission.record.classifier_started;
+            // Only a record from before the two were one write does not say so yet.
+            if !admission.record.classifier_started {
+                admission.record.classifier_started = true;
+                admission.save(cancel)?;
+            }
             match self
                 .classifier
                 .post_store_recoverable(turn, context, &rows, admission, resuming, cancel)

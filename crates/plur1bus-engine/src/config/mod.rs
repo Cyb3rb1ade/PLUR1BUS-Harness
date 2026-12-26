@@ -14,7 +14,7 @@ pub use tier::{tier_of, Tier};
 pub use validate::{normalize, validate};
 
 use serde_json::{json, Value};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 // These assertions only concern embedded metadata or shapes already checked above.
 // Their provenance is kept at each call; no raw configuration access uses this helper.
@@ -39,6 +39,33 @@ impl<T, E: std::fmt::Debug> Embedded<T> for Result<T, E> {
     )]
     fn embedded(self, provenance: &str) -> T {
         self.expect(provenance)
+    }
+}
+
+/// What was made of a configuration, until a host hands out another one. The whole configuration is
+/// compared each time, so nobody has to say that it changed. An error is never kept: a configuration that
+/// was refused is looked at again, and refused again.
+pub(crate) struct Kept<T>(Mutex<Option<(Value, T)>>);
+
+impl<T: Clone> Kept<T> {
+    pub(crate) const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    pub(crate) fn of<E>(
+        &self,
+        config: Value,
+        make: impl FnOnce(&Value) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let kept = || self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((known, made)) = &*kept() {
+            if *known == config {
+                return Ok(made.clone());
+            }
+        }
+        let made = make(&config)?;
+        *kept() = Some((config, made.clone()));
+        Ok(made)
     }
 }
 

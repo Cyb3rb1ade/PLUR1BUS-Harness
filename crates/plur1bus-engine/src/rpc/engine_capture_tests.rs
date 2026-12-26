@@ -1033,6 +1033,40 @@ fn user_turn_value(root: &Path, owner: &str, run: &str) -> Value {
     value
 }
 
+/// The limits of Neo are kept between the steps of a turn, and a change counts from the next turn on: a
+/// value that is not allowed refuses the journal, the next allowed one opens it again.
+#[test]
+fn changed_neo_limits_count_from_the_next_turn() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let host = neo_host(root);
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    let limit = |records: Option<u64>| {
+        let mut config = serde_json::to_value(neo_host(root).config()).unwrap();
+        if let Some(records) = records {
+            config["neo"]["maxRecords"] = json!(records);
+        }
+        host.set_config(serde_json::from_value(config).unwrap());
+    };
+    let journal = || {
+        let path = durability::find(root, "turn-journal.jsonl");
+        path.map_or(0, |path| durability::jsonl(&path).len())
+    };
+    let mut before = 0;
+    let turns = [None, Some(1), Some(1), Some(600), Some(50_001), None];
+    for (n, records) in turns.into_iter().enumerate() {
+        limit(records);
+        let mut turn = user_turn_value(root, "fixture-user", &format!("run-limit-{n}"));
+        // The journal holds the same words of one chat once.
+        turn["messages"] = json!([{"role":"user","content":format!("{USER} Shelf {n}.")}]);
+        capture(&engine, serde_json::from_value(turn).unwrap());
+        let now = journal();
+        let allowed = records.is_none_or(|records| records == 600);
+        assert_eq!(now > before, allowed, "{n} {records:?}: {before} {now}");
+        before = now;
+    }
+}
+
 #[test]
 fn a_user_principal_writes_neo_through_the_process() {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
