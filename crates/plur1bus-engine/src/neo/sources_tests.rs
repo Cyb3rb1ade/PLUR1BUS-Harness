@@ -306,7 +306,7 @@ fn every_raw_read_of_the_journals_has_a_reason() {
     // written a second time, or lost.
     const WRITER: &str = "a writer needs every row";
     const EPISODES: &str = "asks the deletions before a turn is told, and again after that";
-    let expected: [(&str, Option<usize>, &str); 33] = [
+    let expected: [(&str, Option<usize>, &str); 34] = [
         (
             "capture/shared_scope.rs",
             Some(2),
