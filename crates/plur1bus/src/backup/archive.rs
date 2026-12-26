@@ -282,17 +282,34 @@ pub fn visit(
 /// `backup verify`: [`visit`], and every record of what was forgotten can be read (`tombstones-damaged`). Without that a
 /// restore would bring back what the unreadable part names.
 pub fn verify(path: &Path) -> Result<Manifest, BackupError> {
-    verify_and_read(path).map(|(manifest, _)| manifest)
+    verify_and_read(path).map(|contents| contents.manifest)
 }
 
-/// [`verify`], and the configuration in the archive if it has a readable one.
-pub fn verify_and_read(path: &Path) -> Result<(Manifest, Option<serde_json::Value>), BackupError> {
-    const LARGEST_CONFIG: u64 = 16 * 1024 * 1024;
+/// What a restore has to know of an archive before it unpacks it.
+pub struct Contents {
+    pub manifest: Manifest,
+    /// The configuration, if there is a readable one.
+    pub config: Option<serde_json::Value>,
+    /// `extensions/state.json`.
+    pub extensions: Option<Vec<u8>>,
+}
+
+/// [`verify`], and what is read of the archive.
+pub fn verify_and_read(path: &Path) -> Result<Contents, BackupError> {
+    const LARGEST: u64 = 16 * 1024 * 1024;
     let mut records = Vec::new();
     let mut config = Vec::new();
+    let mut extensions = None;
     let manifest = visit(path, &mut |f, r| {
-        if f.path == "config.json" && f.bytes <= LARGEST_CONFIG {
+        if f.path == "config.json" && f.bytes <= LARGEST {
             r.read_to_end(&mut config).map_err(classify)?;
+        }
+        if f.path == "extensions/state.json" {
+            let mut bytes = Vec::new();
+            if f.bytes <= LARGEST {
+                r.read_to_end(&mut bytes).map_err(classify)?;
+            }
+            extensions = Some(bytes);
         }
         if let Some(agent) = registry_of(&f.path) {
             let mut bytes = Vec::new();
@@ -305,7 +322,11 @@ pub fn verify_and_read(path: &Path) -> Result<(Manifest, Option<serde_json::Valu
     for (path, agent, bytes) in &records {
         super::tombstones::read(bytes, agent, &format!("{path} in the archive"))?;
     }
-    Ok((manifest, serde_json::from_slice(&config).ok()))
+    Ok(Contents {
+        manifest,
+        config: serde_json::from_slice(&config).ok(),
+        extensions,
+    })
 }
 
 #[cfg(test)]

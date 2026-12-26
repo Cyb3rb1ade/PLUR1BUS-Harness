@@ -33,6 +33,9 @@ node scripts/release/portable-backup.mjs restore --dry-run \
   --file /absolute/backup.p1backup --passphrase-file /absolute/private-passphrase
 ```
 
+The restore goes through `plur1bus backup restore`, so the same rule holds: extensions that the target has not allowed come
+back switched off, and `plur1bus plugin list` shows them. A rollback brings back what the target had allowed.
+
 Remove `--dry-run` to restore. **The target must already be installed and running**, including a usable
 secret backend. Stores/config/users/API accounts/sessions/dream ledger come from the account-inclusive archive;
 vault values are reinserted through owner-only `secret set` using stdin. Target-only secrets are removed,

@@ -76,10 +76,12 @@ pub enum Shape {
     Id,
     /// The name of a secret in the secret store, never its value
     SecretName,
+    /// The name or the path of a program, without arguments
+    Program,
 }
 use Shape::{
-    Id, Label, Language, Model, Place, Prefix, PrefixScheme, Revision, Schedule, SecretName,
-    TimeZone,
+    Id, Label, Language, Model, Place, Prefix, PrefixScheme, Program, Revision, Schedule,
+    SecretName, TimeZone,
 };
 
 /// The prefixes of the models the engine knows. Another one is a text somebody wrote, and is replaced.
@@ -402,6 +404,10 @@ impl Shape {
             Place => size(64) && all("._-") && word && text != BACKUP_PLACEHOLDER,
             Id => size(128) && all("._:@#+!-") && text != BACKUP_PLACEHOLDER,
             SecretName => size(128) && all("._:/@-") && word && text != BACKUP_PLACEHOLDER,
+            Program => {
+                let plain = !text.chars().any(char::is_control);
+                size(1024) && plain && text != BACKUP_PLACEHOLDER
+            }
         };
         formed && !looks_like_pasted_key(&Value::String(text.to_owned()))
     }

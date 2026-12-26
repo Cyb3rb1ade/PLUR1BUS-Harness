@@ -293,6 +293,10 @@ fn at<'a>(config: &'a Value, steps: &[String]) -> Option<&'a Value> {
         })
 }
 
+fn is_program(path: &str) -> bool {
+    cfg::PROGRAMS.iter().any(|(program, _)| *program == path)
+}
+
 /// What becomes of a text at this place.
 fn decision(text: &Text) -> &'static str {
     let left = |value: &str| {
@@ -310,6 +314,9 @@ fn decision(text: &Text) -> &'static str {
     }
     let key = key();
     if left(&key).as_deref() == Some(&key) {
+        if is_program(&text.path) {
+            return "program";
+        }
         "stays"
     } else {
         "name"
@@ -323,6 +330,8 @@ fn decision(text: &Text) -> &'static str {
 /// - `name`: the name of a secret, or an id. It stays unless it looks like a pasted key.
 /// - `address`: a URL. It stays without what logs in.
 /// - `secret`: a placeholder stands there. The schema has to say so with `x-sensitive`.
+/// - `program`: the harness starts what it names: a program, a script, a library, an image. It stays in the archive, but
+///   a restore does not take it over from there. `PROGRAMS` has to name it.
 #[test]
 fn somebody_has_decided_about_every_text() {
     let decided: BTreeMap<_, _> = include_str!("archive-texts.txt")
@@ -350,6 +359,145 @@ fn somebody_has_decided_about_every_text() {
             found.contains_key(*path),
             "{path} is no text of the configuration"
         );
+    }
+}
+
+/// Where the schema leaves room for members it does not describe, and what is known to be there: `=` stays, `-` is
+/// replaced. A text in an undescribed member is replaced unless `KEPT_BESIDE` names it, and no test can find such a
+/// member by itself. So each open place is on this list, and a new one turns the test red: look then what the code
+/// reads there.
+const OPEN: &[(&str, &[&str])] = &[
+    ("logs.otlp", &[]),
+    ("modules.*", &["- anything"]),
+    ("oauth", &["- anything"]),
+    (
+        "providers.*",
+        &[
+            "= billingPath",
+            "= defaultModel",
+            "- federated.command",
+            "= models.*",
+            "= strategy",
+            "- anything",
+        ],
+    ),
+    ("providers.*.entries.*", &[]),
+    ("providers.*.profile", &["= billing_path"]),
+    ("providers.*.profile.redirect", &[]),
+    ("providers.*.profile.refresh", &[]),
+    (
+        "providers.mcp",
+        &["= allowedCommands.*", "= inlineCodeCommands.*"],
+    ),
+    (
+        "providers.mcp.servers.*",
+        &["= scope.agentId", "= scope.kind", "= trust"],
+    ),
+    (
+        "providers.mcp.servers.*.transport",
+        &["= cwd", "= fromHost.*"],
+    ),
+    ("providers.media", &[]),
+    ("providers.media.adapters.*", &[]),
+    ("voice.local.catalogOverride", &["= vad", "- anything"]),
+];
+
+/// A program is marked in the list of texts, or it is one of the members above.
+#[test]
+fn every_program_is_on_one_of_the_lists() {
+    let texts = include_str!("archive-texts.txt");
+    let same = |place: String, program: &str| {
+        let (place, program): (Vec<_>, Vec<_>) =
+            (place.split('.').collect(), program.split('.').collect());
+        let mut both = place.iter().zip(&program);
+        place.len() == program.len() && both.all(|(one, other)| *one == "*" || one == other)
+    };
+    for (program, setting) in cfg::PROGRAMS {
+        let marked = texts.lines().any(|it| it == format!("{program} program"));
+        let member = OPEN.iter().any(|(place, members)| {
+            let mut members = members.iter();
+            members.any(|member| same(format!("{place}.{}", &member[2..]), program))
+        });
+        assert!(marked || member, "{program}");
+        assert!(program.starts_with(setting), "{program}");
+    }
+}
+
+/// The objects that may have members the schema does not describe. Those it calls public stay as they are.
+fn open_places() -> Vec<String> {
+    fn walk(root: &Value, node: &Value, path: &[String], out: &mut Vec<String>) {
+        let node = resolved(root, node);
+        let object = node["type"] == "object" || node["properties"].is_object();
+        let more = node.get("additionalProperties");
+        if object
+            && more.is_none_or(|more| *more == json!(true))
+            && node["x-unknown-members"] != "public"
+        {
+            out.push(path.join("."));
+        }
+        let mut child = |name: &str, node: &Value| {
+            walk(root, node, &[path, &[name.to_owned()]].concat(), out);
+        };
+        for (name, node) in node["properties"].as_object().into_iter().flatten() {
+            if !(path.is_empty() && name == "engine") {
+                child(name, node);
+            }
+        }
+        for name in ["items", "additionalProperties"] {
+            if node[name].is_object() {
+                child("*", &node[name]);
+            }
+        }
+        for way in ["oneOf", "anyOf"] {
+            for branch in node[way].as_array().into_iter().flatten() {
+                walk(root, branch, path, out);
+            }
+        }
+    }
+    let root = schema();
+    let mut out = Vec::new();
+    walk(&root, &root, &[], &mut out);
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[test]
+fn every_open_place_is_known_with_what_is_in_it() {
+    let known: Vec<_> = OPEN.iter().map(|(place, _)| place.to_string()).collect();
+    assert_eq!(open_places(), known, "an open place nobody has looked at");
+    for (place, members) in OPEN {
+        for member in *members {
+            let (stays, name) = member.split_at(2);
+            let steps: Vec<_> = place.split('.').chain(name.split('.')).collect();
+            // `*` is a place in a list below these, and any name elsewhere.
+            let config =
+                steps
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .fold(json!("probe"), |below, (at, step)| {
+                        let list = at > 0
+                            && [
+                                "entries",
+                                "servers",
+                                "adapters",
+                                "models",
+                                "fromHost",
+                                "allowedCommands",
+                                "inlineCodeCommands",
+                            ]
+                            .contains(&steps[at - 1]);
+                        match *step {
+                            "*" if list => json!([below]),
+                            "*" => json!({ "probe": below }),
+                            name => json!({ name: below }),
+                        }
+                    });
+            let (after, keys) = archived(&config);
+            assert_eq!(after == config, stays == "= ", "{place} {member}: {after}");
+            assert_eq!(keys.is_empty(), stays == "= ", "{place} {member}: {keys:?}");
+        }
     }
 }
 

@@ -142,7 +142,7 @@ fn owner_writable(path: &Path) -> io::Result<()> {
 }
 
 /// Replaces the file's content, keeping the permission bits it had (`create_private` would reset them to 0600).
-fn rewrite(path: &Path, text: &str) -> io::Result<()> {
+pub(super) fn rewrite(path: &Path, text: &str) -> io::Result<()> {
     use std::io::Write;
     let permissions = fs::metadata(path)?.permissions();
     owner_writable(path)?;

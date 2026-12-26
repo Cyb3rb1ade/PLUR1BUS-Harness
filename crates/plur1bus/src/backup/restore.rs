@@ -13,7 +13,8 @@
 //! [`REAPPLY_MARKER`] behind (written before the first swap, removed again by a clean roll-back); the next core start
 //! re-applies the committed tombstones to the restored rows before it serves a recall and removes the marker once that
 //! succeeded (`packages/core/src/restore-reapply.ts`).
-use super::archive::{verify_and_read, visit};
+use super::approved::{self, Incoming};
+use super::archive::{verify_and_read, visit, Contents};
 use super::create::{ensure_backups_dir, Cleanup};
 use super::manifest::{
     is_left_out, is_sqlite_name, redacted_config_keys, Kind, Manifest, REGISTRY, SQLITE_SIDECARS,
@@ -99,6 +100,9 @@ pub struct RestoreReport {
     /// There are approvals or permissions, which only the old computer's keys prove. For CLI stderr only, as above.
     #[serde(skip)]
     pub approvals: bool,
+    /// What of the archive does not run here before somebody allows it. For CLI stderr only, as above.
+    #[serde(skip)]
+    pub allowed: approved::Report,
     /// The `--keep` of this run, for the human text only.
     #[serde(skip)]
     pub keep: Option<usize>,
@@ -441,9 +445,22 @@ pub fn restore(
     opts: &RestoreOpts,
 ) -> Result<RestoreReport, BackupError> {
     let home = &layout.home;
-    let (manifest, config) = verify_and_read(archive)?;
+    let Contents {
+        mut manifest,
+        config,
+        extensions,
+    } = verify_and_read(archive)?;
+    // `create` makes no archive with such a file. What could not be read here could not be switched off either.
+    let configured = manifest.files.iter().any(|f| f.path == "config.json");
+    if configured && !config.as_ref().is_some_and(serde_json::Value::is_object) {
+        return Err(BackupError::new(
+            "config-unreadable",
+            "config.json in the archive is not a readable configuration, so nothing was restored",
+        ));
+    }
     let on_record = super::tombstones::check(home, &manifest.store_target)?;
     let (units, removed) = plan(&manifest, home);
+    let archived = config.clone().filter(|_| opts.dry_run);
     let mut report = RestoreReport {
         archive: archive.display().to_string(),
         dry_run: opts.dry_run,
@@ -467,9 +484,21 @@ pub fn restore(
             super::after::secret_names(layout, &config)
         }),
         approvals: true,
+        allowed: approved::Report::default(),
         keep: opts.keep,
     };
     if opts.dry_run {
+        let incoming = Incoming::listed(&manifest, extensions.as_deref(), archived);
+        let decision = approved::decide(layout, incoming);
+        if let Some(config) = &decision.config {
+            report.secret_names = super::after::secret_names(layout, config);
+        }
+        report.allowed = decision.report;
+        approved::settle_keys(
+            layout,
+            &mut report.redacted_config_keys,
+            &mut report.allowed,
+        );
         return Ok(report);
     }
     if !opts.force {
@@ -503,6 +532,12 @@ pub fn restore(
     let opened = super::redact::open_staged_config(&staging)?;
     // A webhook secret `create` redacted gets a fresh value here, never the placeholder the archive carries.
     super::redact::refill_staged_config(&staging)?;
+    // The last word about the unpacked files: what may run is decided here, not in the archive.
+    let decision = approved::apply(layout, &staging, &mut manifest)?;
+    if let Some(config) = &decision.config {
+        report.secret_names = super::after::secret_names(layout, config);
+    }
+    let mut allowed = decision.report;
     // Under the fences: nobody adds to the live registries any more.
     let mut forgotten = super::tombstones::merge(home, &manifest.store_target, &staging)?;
 
@@ -549,6 +584,8 @@ pub fn restore(
     report.redacted_config_keys.extend(opened);
     report.redacted_config_keys.sort_unstable();
     report.redacted_config_keys.dedup();
+    approved::settle_keys(layout, &mut report.redacted_config_keys, &mut allowed);
+    report.allowed = allowed;
     report.approvals = super::after::has_approvals(home);
     report.pre_restore = pre.exists().then(|| pre.display().to_string());
     if let Some(keep) = opts.keep {

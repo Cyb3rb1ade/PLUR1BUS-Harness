@@ -257,6 +257,36 @@ den aktuellen Cache nicht; nach erfolgreichem Austausch liegt der bisherige Cach
    der Befehl benötigt die aktuelle und die Ziel-Schema-Version als `--from` und `--to`. Die ersetzten Dateien
    bleiben im genannten `pre-restore`-Verzeichnis.
 
+### Freigaben gelten nur hier
+
+**Spiel nur Archive ein, denen du vertraust.** Wer dem Bot schreiben darf und wohin Anfragen gehen, etwa die Adressen der
+Anbieter, steht in der Konfiguration des Archivs und gilt nach dem Einspielen. Die Regeln hier betreffen nur, was starten
+darf und welche MCP-Server ein Secret bekommen.
+
+Ein Archiv ist nicht signiert. Was es über Freigaben sagt, zählt deshalb nicht; entscheidend ist, was in dem Home, in das
+du einspielst, schon erlaubt war, jetzt oder vor einem früheren Restore (`pre-restore-<id>/`).
+
+| Im Archiv | Nach dem Einspielen |
+|---|---|
+| Modul oder Kanal, hier schon erlaubt und derselbe Code | unverändert |
+| Modul oder Kanal, das mit dieser Version ausgeliefert wird | an, in der Fassung dieser Version |
+| jedes andere Modul, jeder andere Kanal aus einer Erweiterung | da, aber aus |
+| MCP-Server | Es bleiben die, die hier installiert sind. Fehlende installierst du neu; die Pakete liegen im Archiv |
+| Befehle und Vertrauen für selbst eingetragene MCP-Server (`providers.mcp.allowedCommands`, `trust`) | wie hier, nicht wie im Archiv |
+| Selbst eingetragener MCP-Server mit einem Programm (`stdio`), hier unter demselben Namen mit demselben Programm bekannt | Er startet, was er hier startet: Argumente, Umgebung und Ordner sind die von hier |
+| dasselbe, hier nicht bekannt | Ist das Programm hier nicht erlaubt, bleibt der Eintrag stehen und startet nicht. Ist es erlaubt oder ein Pfad, kommt der Eintrag nicht mit |
+| Selbst eingetragener MCP-Server mit einer Adresse (`http`) und `authSecret` | Der Eintrag kommt mit. `authSecret` nur, wenn dieses Home den Server unter demselben Namen und derselben Adresse kennt, und dann das von hier: Der Core schickt dieses Secret an die Adresse |
+| Andere Einstellungen, die ein Programm nennen: `auth.openai.federated`, `providers.openaiVoice.federated`, `media.adapters.coreml.binary`, `containers.image` | wie hier, als Ganzes; hier nicht gesetzt: nicht übernommen |
+| Skills | unverändert; ihre Skripte brauchen weiterhin eine Freigabe |
+
+Eingebaute Kanäle wie Telegram gehören zum Harness und laufen weiter. Im selben Home mit demselben Stand ändert sich
+nichts. Sonst nennt `restore`, auch beim Probelauf, was aus ist, mit den Befehlen: `plur1bus plugin enable <name>`, für
+MCP-Server vorher `plur1bus plugin install '<home>/extensions/cache/<sha256>.p1x'`. Sieh dir jede Erweiterung an, bevor
+du sie einschaltest. Was aus der Konfiguration nicht mitkommt, steht ebenfalls da, mit Namen und Grund.
+
+Kann `extensions/state.json` hier nicht gelesen werden, gilt nichts als erlaubt; `restore` nennt den Grund und läuft
+durch. Angefangene Installationen aus einem Archiv werden nicht fortgesetzt.
+
 ### Auf einem anderen Rechner
 
 Der Secret-Store ist in keinem gewöhnlichen Archiv. `restore` nennt am Ende, was fehlt, mit dem Befehl dazu, auch beim

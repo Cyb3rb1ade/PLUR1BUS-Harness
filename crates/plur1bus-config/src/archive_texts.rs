@@ -13,7 +13,7 @@ use super::{
 };
 use serde_json::Value;
 use std::path::Path;
-use Shape::{Id, Label, Model, SecretName};
+use Shape::{Id, Label, Model, Program, SecretName};
 
 /// The fields whose text stays, one by one. `*` is a name or a place in a list.
 pub const KEPT_BESIDE: &[(&str, Shape)] = &[
@@ -27,10 +27,48 @@ pub const KEPT_BESIDE: &[(&str, Shape)] = &[
     ("providers.*.models.*", Model),
     ("providers.*.profile.billing_path", Label),
     ("providers.*.strategy", Label),
+    // The same with MCP servers somebody entered by hand. What they may start is no secret, and a restore does not take
+    // it over from another computer.
+    ("providers.mcp.allowedCommands.*", Program),
+    ("providers.mcp.inlineCodeCommands.*", Program),
+    ("providers.mcp.servers.*.scope.agentId", Id),
+    ("providers.mcp.servers.*.scope.kind", Label),
+    ("providers.mcp.servers.*.transport.cwd", Program),
+    ("providers.mcp.servers.*.transport.fromHost.*", Id),
+    ("providers.mcp.servers.*.trust", Label),
     ("providers.openaiVoice.billing_path", Label),
     ("providers.openaiVoice.kind", Label),
     ("providers.openaiVoice.region", Label),
     ("providers.openaiVoice.secretRef", SecretName),
+];
+
+/// The settings that name a program, a script or an image to start, and the setting each of them belongs to. A restore
+/// takes none of them from an archive: that setting counts as it is in the home, as a whole, because the arguments and
+/// the environment decide as much as the program. Marked `program` in `tests/archive-texts.txt`.
+pub const PROGRAMS: &[(&str, &str)] = &[
+    ("auth.openai.federated.command", "auth.openai.federated"),
+    ("containers.image", "containers.image"),
+    (
+        "media.adapters.coreml.binary",
+        "media.adapters.coreml.binary",
+    ),
+    (
+        "providers.mcp.allowedCommands.*",
+        "providers.mcp.allowedCommands",
+    ),
+    (
+        "providers.mcp.inlineCodeCommands.*",
+        "providers.mcp.inlineCodeCommands",
+    ),
+    (
+        "providers.mcp.servers.*.transport.command",
+        "providers.mcp.servers",
+    ),
+    // The schema does not describe this member.
+    (
+        "providers.openaiVoice.federated.command",
+        "providers.openaiVoice.federated",
+    ),
 ];
 
 /// The voice catalog of a person. It stays whole, or goes whole if one of its texts looks like a secret: the core does
