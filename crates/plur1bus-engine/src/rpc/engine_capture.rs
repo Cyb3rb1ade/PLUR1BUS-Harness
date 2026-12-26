@@ -22,8 +22,8 @@ use crate::{
     },
     context::{is_user_principal, RequestContext},
     contract::{
-        Cancel, CaptureHandle, CaptureOptions, Degraded, EngineError, HostError, HostServices,
-        LlmParams, LlmPort, LlmResult, TurnRecord,
+        AgentContext, Cancel, CaptureHandle, CaptureOptions, Degraded, EngineError, HostError,
+        HostServices, LlmParams, LlmPort, LlmResult, Principal, TurnRecord,
     },
     neo::{
         capture_hook::{entries_wait, NativeNeoCaptureHook},
@@ -757,6 +757,12 @@ impl NeoCaptureHook for UserScopedNeo {
     }
     fn retry_retained(&self, bounds: &Bounds) {
         self.hook.retry_retained(bounds);
+    }
+    fn waiting_callers(
+        &self,
+        cancel: &Cancel,
+    ) -> Result<Vec<(Principal, AgentContext)>, EngineError> {
+        self.hook.waiting_callers(cancel)
     }
     fn on_left_behind(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.hook.on_left_behind(wake);

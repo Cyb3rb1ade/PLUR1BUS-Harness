@@ -534,9 +534,12 @@ fn a_turn_finished_after_its_card_gets_its_vectors() {
             .unwrap()
             .starts_with("native-capture-pending-")
         {
-            let mut plan: Value = serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
-            plan["caller"] = Value::Null;
-            fs::write(entry.path(), plan.to_string()).unwrap();
+            // As text: the order of the fields counts.
+            let plan = fs::read_to_string(entry.path()).unwrap();
+            let from = plan.find("\"caller\":").unwrap();
+            let to = plan.find(",\"records\":").unwrap();
+            let plan = format!("{}\"caller\":null{}", &plan[..from], &plan[to..]);
+            fs::write(entry.path(), plan).unwrap();
         }
     }
     host.set_away(false);

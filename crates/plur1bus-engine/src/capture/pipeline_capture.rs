@@ -798,9 +798,10 @@ impl CapturePipeline {
             .admissions
             .begin(turn, context, options, cancel, mode)?;
         let result = if admission.record.phase == Phase::PostStore {
+            let finished = self.finish_post(turn, context, options, replay, &mut admission, cancel);
             // The attempt that wrote the queue entries may have ended before their drain.
-            neo_started = true;
-            self.finish_post(turn, context, options, replay, &mut admission, cancel)
+            neo_started = admission.record.neo_done;
+            finished
         } else if replay.primary_settled()? {
             Err(StoreError::Corrupt.into())
         } else {
