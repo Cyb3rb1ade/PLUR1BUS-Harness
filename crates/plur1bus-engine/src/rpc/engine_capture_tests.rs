@@ -125,6 +125,41 @@ fn capture_reports_its_explicit_durability_barriers() {
     );
 }
 
+/// The record of a turn is written once when it is admitted, once for each of its two cards, once when they
+/// are stored and the classifier begins, once when Neo begins and once when Neo is done. That the
+/// classifier begins stands there before it does.
+#[test]
+fn a_turn_with_two_cards_writes_its_record_six_times() {
+    let scratch = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = ProcessEngine::new(neo_host(root), Some(Seam::FlatEmbedder)).unwrap();
+    capture(&engine, user_turn(root, "owner-a", "record-writes-warm"));
+    recovery_settled(&engine);
+    let records = root.join("db").join(crate::capture::ADMISSIONS);
+    let (said, says) = std::sync::mpsc::channel();
+    let (said, below) = (Mutex::new(said), records.clone());
+    crate::capture::pipeline::at_post_points(root.join("state"), move |point, _| {
+        if point == crate::capture::pipeline::PostPoint::Acknowledged {
+            let scopes = fs::read_dir(&below).unwrap().flatten();
+            let files = scopes
+                .filter(|scope| scope.path().is_dir())
+                .flat_map(|scope| fs::read_dir(scope.path()).unwrap().flatten());
+            let record = files
+                .map(|file| fs::read_to_string(file.path()).unwrap())
+                .find(|text| text.starts_with('{'))
+                .unwrap();
+            let record: Value = serde_json::from_str(&record).unwrap();
+            let started = record["record"]["classifierStarted"].clone();
+            said.lock().unwrap().send(started).unwrap();
+        }
+    });
+    let probe = crate::store::durability_probe::Probe::start(&records);
+    let result = capture(&engine, user_turn(root, "owner-a", "record-writes"));
+    assert_eq!(says.try_recv().unwrap(), true);
+    assert_eq!(result["stored"], 2, "{result}");
+    assert_eq!(probe.counts().get("ordered-file"), Some(&6));
+}
+
 /// RS1b (R-CAP-1): the first capture of a new owner creates its source journals; their
 /// directory is synced once more, and the total stays at three full syncs or fewer.
 #[test]
