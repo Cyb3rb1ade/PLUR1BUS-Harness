@@ -55,6 +55,8 @@ pub(super) fn read_with_budget(
         *budget = budget.checked_sub(n).ok_or(StoreError::Corrupt)?;
         bytes.extend_from_slice(&chunk[..n]);
     }
+    #[cfg(test)]
+    tests::between_the_looks();
     if crate::store::directory::regular_file_identity(&dir.open_file(name)?)? != identity {
         return Err(StoreError::UntrustedPath.into());
     }
@@ -179,6 +181,15 @@ mod tests {
         pub(super) static OPENED: Cell<usize> = const { Cell::new(0) };
         /// Directory entries this thread listed for a turn's capacity check (RE-D162).
         pub(super) static LISTED: Cell<usize> = const { Cell::new(0) };
+        /// What happens once while a record of this thread is being read.
+        static MEANWHILE: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    /// Between reading a record and the second look whether its name still means the same file.
+    pub(super) fn between_the_looks() {
+        if let Some(meanwhile) = MEANWHILE.take() {
+            meanwhile();
+        }
     }
 
     struct Allow;
@@ -266,6 +277,96 @@ mod tests {
             .flat_map(|entry| std::fs::read_dir(entry.path()).unwrap().flatten())
             .filter(|entry| entry.file_name().to_str().is_some_and(record_name))
             .count()
+    }
+
+    #[allow(clippy::unwrap_used, reason = "test fixture")]
+    fn waiting(admissions: &Admissions, host: &FakeHost) -> TurnRecord {
+        let turn: TurnRecord = serde_json::from_value(json!({
+            "agentId":"agent","sessionKey":"fixture","runId":"replaced","incognito":false,
+            "agent":{"origin":"user","background":false},
+            "principal":{"agentId":"agent","workspace":"workspace:v1:fixture","channel":"cli",
+                "accountId":"fixture","chat":{"id":"fixture","kind":"direct"},"trust":"inferred"},
+            "messages":[{"role":"user","content":"Remember the fixture convention."}]
+        }))
+        .unwrap();
+        drop(begun(admissions, host, &turn));
+        turn
+    }
+
+    #[allow(clippy::unwrap_used, reason = "test fixture")]
+    fn begun<'a>(admissions: &'a Admissions, host: &FakeHost, turn: &TurnRecord) -> Admission<'a> {
+        let ctx = RequestContext::build(&turn.principal, &turn.agent, host).unwrap();
+        let mode = Begin {
+            metadata: None,
+            inherits_rows: false,
+            recovery: false,
+        };
+        let options: CaptureOptions = serde_json::from_value(json!({})).unwrap();
+        admissions
+            .begin(turn, &ctx, &options, &Cancel::never(), mode)
+            .unwrap()
+    }
+
+    /// Who looks at a waiting record while it is replaced sees it or hears that a file could not be
+    /// read. It never looks as if there were none: whoever asks for open work would believe that. After a
+    /// writer that was cut off before its rename, the record is the one from before.
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "test assertions")]
+    fn a_record_that_is_being_replaced_is_never_absent() {
+        let (root, host, admissions, dir) = fixture();
+        let base = root.path().join("db");
+        let look = || {
+            let (found, unreadable) = retained_work(&base).unwrap();
+            (found.len() as u64, unreadable)
+        };
+        let turn = waiting(&admissions, &host);
+        assert_eq!(look(), (1, 0));
+
+        // Replaced after it was read and before the second look at its name.
+        let record = std::fs::read_dir(&dir).unwrap().flatten();
+        let record = record
+            .filter(|scope| scope.path().is_dir())
+            .flat_map(|scope| std::fs::read_dir(scope.path()).unwrap().flatten())
+            .map(|entry| entry.path())
+            .find(|path| record_name(path.file_name().unwrap().to_str().unwrap()))
+            .unwrap();
+        let bytes = std::fs::read(&record).unwrap();
+        let (target, same) = (record.clone(), bytes.clone());
+        MEANWHILE.set(Some(Box::new(move || {
+            atomic_write(&target, &same).unwrap()
+        })));
+        assert_eq!(look(), (0, 1));
+        assert_eq!(look(), (1, 0));
+
+        // A writer that was cut off leaves its whole text under another name.
+        let name = record.file_name().unwrap().to_str().unwrap();
+        let left = record.with_file_name(format!(".{name}.4242.0123456789ab.tmp"));
+        std::fs::write(&left, &bytes[..bytes.len() / 2]).unwrap();
+        assert_eq!(look(), (1, 0));
+
+        // The two at full speed.
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let seen = std::thread::scope(|threads| {
+            let looks = threads.spawn(|| {
+                let mut seen = BTreeMap::<(u64, u64), usize>::new();
+                while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                    *seen.entry(look()).or_default() += 1;
+                }
+                seen
+            });
+            let admission = begun(&admissions, &host, &turn);
+            for _ in 0..500 {
+                admission.save(&Cancel::never()).unwrap();
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            looks.join().unwrap()
+        });
+        assert!(
+            seen.keys()
+                .all(|(found, unreadable)| found + unreadable == 1),
+            "{seen:?}"
+        );
+        assert_eq!(look(), (1, 0));
     }
 
     /// RE-D159 / K2, RE-D162 / m3: completed turns leave no file and one lease. A turn opens

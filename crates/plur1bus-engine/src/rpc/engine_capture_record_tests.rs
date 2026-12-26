@@ -627,7 +627,9 @@ fn unfinished_work_from_another_directory_waits_for_the_key() {
             let engine = engine(host.clone());
             engine_capture::ProcessCapture::open(&engine, &root.join("db")).unwrap();
             engine.open(&"agent".parse().unwrap()).unwrap();
-            keys_settled(&engine);
+            // The attempt is counted and given back again, so the record is replaced twice. Whoever looks in
+            // between may be told that it cannot be read.
+            recovery_settled(&engine);
             assert_eq!(
                 recorder(&engine).reports(),
                 ["earlier-key-found"],
@@ -743,8 +745,11 @@ fn subfolders(at: &Path) -> Vec<(String, PathBuf)> {
 /// Unfinished captures and plans, wherever they wait.
 fn open_work(root: &Path) -> usize {
     let base = root.join("db");
-    let (captures, _) = crate::capture::retained_work(&base).unwrap();
-    let (plans, _) = crate::neo::capture_journal::pending_work(&base.join("_neo")).unwrap();
+    let (captures, unreadable) = crate::capture::retained_work(&base).unwrap();
+    assert_eq!(unreadable, 0, "captures: {}", captures.len());
+    let (plans, unreadable) =
+        crate::neo::capture_journal::pending_work(&base.join("_neo")).unwrap();
+    assert_eq!(unreadable, 0, "plans: {}", plans.len());
     captures.len() + plans.len()
 }
 
