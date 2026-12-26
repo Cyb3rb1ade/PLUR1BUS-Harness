@@ -107,9 +107,10 @@ pub(crate) fn install(
                     old.package_sha256 == member.inspection.sha256
                         && old.version == member.item.record.version
                         && old.kind == member.item.record.kind
+                        && commit::has_code(layout, old)
                 })
             });
-        if same {
+        if same && commit::has_code(layout, previous) {
             let enabled = super::bundle_lifecycle::summary(layout, &cfg, previous).0;
             return Ok(
                 json!({"name":staged.name,"version":previous.version,"kind":"bundle","replaced":false,"state":if enabled{"enabled"}else{"installed"}}),
@@ -318,8 +319,10 @@ pub(crate) fn install(
             let current = state::read(&paths).map_err(record::state_invalid)?;
             let config = host.config();
             let previous = current.items.get(&member.item.name);
-            let unchanged =
-                previous.is_some_and(|old| old.package_sha256 == member.item.record.package_sha256);
+            let unchanged = previous.is_some_and(|old| {
+                old.package_sha256 == member.item.record.package_sha256
+                    && commit::has_code(layout, old)
+            });
             if !unchanged {
                 let child_opts = InstallOpts::default();
                 let context = commit::Ctx {

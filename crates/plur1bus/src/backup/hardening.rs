@@ -129,8 +129,19 @@ fn a_backup_restores_to_identical_files_in_a_fresh_home() {
     let report = restore(&b, &archive, &opts()).expect("restore into a fresh home");
     assert!(report.applied);
     // Every file the manifest lists, at its live path, with the manifest's hash.
-    let restored = hashes(&b.home);
+    let mut restored = hashes(&b.home);
     let original = hashes(&a.home);
+    // One switch differs: nobody has allowed the module in this home yet.
+    let config = |home: &Path| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(home.join("config.json")).unwrap()).unwrap()
+    };
+    let mut expected = config(&a.home);
+    for module in fs::read_dir(a.home.join("modules")).unwrap() {
+        let name = module.unwrap().file_name().into_string().unwrap();
+        expected["modules"][name]["enabled"] = false.into();
+    }
+    assert_eq!(config(&b.home), expected);
+    restored.insert("config.json".into(), original["config.json"].clone());
     let mut checked = 0;
     for f in &manifest.files {
         // The unit this archive path belongs to says where it lives: its `archive` prefix becomes its `target`.

@@ -1357,10 +1357,12 @@ pub enum BackupCmd {
     /// The core stages the memory store through the engine's snapshot and every SQLite database through the SQLite
     /// backup API; config, agents, skills, modules, extensions, catalog, the capture journal, the system-job ledger, the
     /// private dream diaries, the record of what was forgotten and `media` (images, videos and attachments from
-    /// channels, without the generation jobs) are copied. The output says how much of `media` is in the archive and which
-    /// places with data of yours are not: `data/ext` (the own data of extensions) and `mcp` (installed MCP packages),
-    /// among others. Media that the core removes meanwhile are no error. The core removes every medium 30 days after it
-    /// was made, a restored one as well. With media the archive has format 3, which an earlier version refuses to read.
+    /// channels, without the generation jobs) are copied, and `data/ext`, what extensions keep for themselves. An
+    /// extension can keep tokens there that nobody recognizes, and the archive is not encrypted: `--no-extension-data`
+    /// leaves it out. The output says how much of both is in the archive and which places with data of yours are not:
+    /// `mcp` (installed MCP packages), among others. Extensions go on working; a file of theirs that keeps changing is
+    /// left out and named by its extension. Media that the core removes meanwhile are no error. The core removes every medium 30 days after it
+    /// was made, a restored one as well. With media the archive has format 3, with data of extensions format 4, which an earlier version refuses to read.
     /// The archive is private to the user. The secret store is never read: API keys stay in the OS keyring and
     /// `run/` (tokens) is never archived, and a webhook secret kept in `config.json` is replaced by a placeholder. The API
     /// account database (`state/api/accounts.db`) is excluded unless `--include-api-accounts` is supplied; including it
@@ -1380,6 +1382,9 @@ pub enum BackupCmd {
         /// leave images, videos and attachments (`media`, at most 1 GiB) out of the archive
         #[arg(long)]
         no_media: bool,
+        /// leave what extensions keep for themselves (`data/ext`) out of the archive
+        #[arg(long)]
+        no_extension_data: bool,
     },
     /// [experimental] Check an archive: manifest, every entry against its SHA-256, nothing extra, nothing missing
     ///
@@ -1394,7 +1399,7 @@ pub enum BackupCmd {
     /// Verifies first, extracts into a staging directory, then swaps each unit in by rename. Whatever is replaced is kept in
     /// `<home>/backups/pre-restore-<id>/`; a failure puts the old state back. The record of what was forgotten is never
     /// replaced: what the archive has on record is added to it, so nothing forgotten comes back. An archive without
-    /// `media` leaves the media of this home as they are, and stderr says so. If the archive has memories of another
+    /// `media` or `data/ext` leaves those of this home as they are, and stderr says so. If the archive has memories of another
     /// directory and does not say that their agent keeps them (Rust engine, older archives), stderr names the
     /// `memory workspace-key set` command to run before the first start of the core; nothing is set by itself. An archive of an earlier
     /// version has no such record, and the command warns if this home has none either. Defaults to a read-only plan.

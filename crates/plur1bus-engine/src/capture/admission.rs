@@ -40,7 +40,7 @@ pub(super) fn scope_of(agent: &str, owner: &str) -> Result<String, StoreError> {
     Ok(digest(&(agent, owner))?[..16].to_owned())
 }
 /// The admission root under the store base and its lease directory.
-const ROOT: &str = "_capture-admissions";
+const ROOT: &str = super::ADMISSIONS;
 const LEASES: &str = ".leases";
 fn hex(value: &str, len: usize) -> bool {
     value.len() == len

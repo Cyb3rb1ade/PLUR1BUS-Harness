@@ -286,5 +286,5 @@ fn capture_duplicate_predicate_is_exact_and_leaves_other_store_callers_unchanged
         status: Some("active".into()),
         ..Default::default()
     };
-    assert!(ordinary.to_sql().contains("status = ''"));
+    assert!(ordinary.to_sql().unwrap().contains("status = ''"));
 }

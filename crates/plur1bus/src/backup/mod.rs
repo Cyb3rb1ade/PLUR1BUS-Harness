@@ -1,14 +1,16 @@
 //! M8 backup and restore (`plur1bus backup create|verify|restore`, docs/superpowers/plans/2026-10-06-m8-backup-restore.md).
 //!
-//! The archive is a `tar.gz` whose first entry is `manifest.json` (schema `plur1bus.backup/2`, with media `/3`, a SHA-256 per file) and
+//! The archive is a `tar.gz` whose first entry is `manifest.json` (schema `plur1bus.backup/2`, with media `/3`, with data of extensions `/4`, a SHA-256 per file) and
 //! whose other entries are `data/<archive path>`. The engine- and SQLite-owned parts are staged by the core
 //! (`admin.backup.snapshot`, RULING R1/R6); everything else is a point-in-time copy of an allow-listed unit. Nothing
 //! here reads a secret store (R4). The module is reached only from `commands::backup`, never from `supervisor/`.
 pub mod after;
+pub mod approved;
 pub mod archive;
 mod config_json;
 mod config_policy;
 pub mod create;
+pub mod ext_data;
 mod forgotten;
 pub mod manifest;
 pub mod media;

@@ -438,7 +438,7 @@ impl Store {
     pub fn count(&self, filter: &RowFilter) -> Result<usize, StoreError> {
         self.trusted()?;
         let table = self.table.clone();
-        let filter = filter.to_sql();
+        let filter = filter.to_sql()?;
         self.executor
             .run(async move { table.count_rows(Some(filter)).await.map_err(backend_error) })
     }
@@ -504,7 +504,7 @@ impl Store {
 
     /// Read committed rows up to the requested limit.
     pub fn scan(&self, filter: &RowFilter, limit: usize) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_where(filter.to_sql(), limit)
+        self.scan_where(filter.to_sql()?, limit)
     }
 
     /// Pinned reminder-key lookup. Caller-bound capture code authenticates returned row ownership.
@@ -525,7 +525,7 @@ impl Store {
         scope: &RowFilter,
         now: i64,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_where(format!("{} AND {}", scope.to_sql(), reminder_due(now)), 50)
+        self.scan_where(format!("{} AND {}", scope.to_sql()?, reminder_due(now)), 50)
     }
 
     pub(crate) fn rem_candidates(
@@ -535,7 +535,7 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_page(rem_candidate_predicate(scope, week), offset, limit)
+        self.scan_page(rem_candidate_predicate(scope, week)?, offset, limit)
     }
 
     pub(crate) fn skill_evidence(
@@ -549,7 +549,7 @@ impl Store {
                  (memoryClass IS NULL OR memoryClass != 'dream') AND
                  epistemicStatus IN ('observed', 'corroborated', 'trusted') AND
                  category IN ('decision', 'fact', 'strategy', 'preference', 'workspace_rule', 'user_preference')",
-                scope.to_sql(),
+                scope.to_sql()?,
             ),
             limit,
         )
@@ -562,7 +562,7 @@ impl Store {
         vector: &[f32],
         limit: usize,
     ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
-        self.search_where(vector, limit, rem_candidate_predicate(scope, week))
+        self.search_where(vector, limit, rem_candidate_predicate(scope, week)?)
     }
 
     /// What is due of the reminders `scope` names and of those made before reminders named their person,
@@ -574,7 +574,7 @@ impl Store {
         chat: Option<&str>,
         now: i64,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        let mut whose = format!("({})", scope.to_sql());
+        let mut whose = format!("({})", scope.to_sql()?);
         if let Some(chat) = chat.filter(|_| self.schema.index_of("sessionKey").is_ok()) {
             let chat = super::filter::sql_string(chat);
             let within = format!("sessionKey = {chat} OR starts_with(sessionKey, {chat} || ':')");
@@ -623,7 +623,7 @@ impl Store {
         }
         let due = due_at.map_or_else(|| "true".into(), reminder_due);
         let unchanged = unchanged_reminder(row);
-        let predicate = format!("{} AND {due} AND {unchanged}", scope.to_sql());
+        let predicate = format!("{} AND {due} AND {unchanged}", scope.to_sql()?);
         self.patch_where(predicate, patch, Some(row))
     }
 
@@ -634,7 +634,7 @@ impl Store {
         cutoff: i64,
     ) -> Result<Vec<MemoryRow>, StoreError> {
         let open = super::grown_columns::confirmed_literal(&self.schema, false);
-        self.scan_where(stale_critical_predicate(scope, cutoff, open), 500)
+        self.scan_where(stale_critical_predicate(scope, cutoff, open)?, 500)
     }
 
     /// Expire the same row only if its live scope, type and unconfirmed status still match.
@@ -649,7 +649,7 @@ impl Store {
         let open = super::grown_columns::confirmed_literal(&self.schema, false);
         let predicate = format!(
             "{} AND id = {} AND type = {} AND agentId = {} AND storedBy = {} AND workspaceKey = {}",
-            stale_critical_predicate(scope, cutoff, open),
+            stale_critical_predicate(scope, cutoff, open)?,
             sql_string(&row.id),
             sql_string(&row.type_),
             sql_string(&row.agent_id),
@@ -675,7 +675,7 @@ impl Store {
         &self,
         scope: &RowFilter,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_where(unclassified_predicate(scope), 500)
+        self.scan_where(unclassified_predicate(scope)?, 500)
     }
 
     pub(crate) fn classify_critical_row(
@@ -706,7 +706,7 @@ impl Store {
         .join(" AND ");
         let predicate = format!(
             "{} AND {binding} AND versionNumber = {} AND updatedAt = {}",
-            unclassified_predicate(scope),
+            unclassified_predicate(scope)?,
             number(&row.version_number),
             number(&row.updated_at),
         );
@@ -731,7 +731,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<MemoryRow>, StoreError> {
         self.scan_page(
-            format!("{} AND {REFINE_PENDING}", scope.to_sql()),
+            format!("{} AND {REFINE_PENDING}", scope.to_sql()?),
             offset,
             limit,
         )
@@ -774,10 +774,10 @@ impl Store {
             }),
             ..RowFilter::default()
         }
-        .to_sql();
+        .to_sql()?;
         let predicate = format!(
             "{} AND {REFINE_PENDING} AND {binding} AND {status} AND versionNumber = {} AND updatedAt = {} AND importance = {}",
-            scope.to_sql(), number(&row.version_number), number(&row.updated_at), row.importance,
+            scope.to_sql()?, number(&row.version_number), number(&row.updated_at), row.importance,
         );
         self.patch_where(predicate, patch, Some(row))
     }
@@ -788,7 +788,7 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_page(gc_predicate(scope), offset, limit)
+        self.scan_page(gc_predicate(scope)?, offset, limit)
     }
 
     pub(crate) fn archive_gc_row(
@@ -811,7 +811,7 @@ impl Store {
         let predicate =
             format!(
             "{} AND {binding} AND versionNumber = {} AND memoryStrength = {} AND updatedAt = {}",
-            gc_predicate(scope), number(&row.version_number), row.memory_strength,
+            gc_predicate(scope)?, number(&row.version_number), row.memory_strength,
             number(&row.updated_at)
         );
         let table = self.table.clone();
@@ -1032,7 +1032,7 @@ impl Store {
             .map(|column| format!("{column} = {literal}"))
             .collect::<Vec<_>>()
             .join(" OR ");
-        self.scan_where(format!("({}) AND ({terms})", scope.to_sql()), limit)
+        self.scan_where(format!("({}) AND ({terms})", scope.to_sql()?), limit)
     }
 
     /// Search using Lance's default metric and safely rendered predicates.
@@ -1042,7 +1042,7 @@ impl Store {
         limit: usize,
         filter: &RowFilter,
     ) -> Result<Vec<Scored<MemoryRow>>, StoreError> {
-        self.search_where(vector, limit, filter.to_sql())
+        self.search_where(vector, limit, filter.to_sql()?)
     }
     fn search_where(
         &self,
@@ -1506,7 +1506,7 @@ impl Store {
             return Err(StoreError::InvalidInput);
         }
         let filters = ids
-            .chunks(100)
+            .chunks(super::filter::MAX_IDS)
             .map(|chunk| {
                 RowFilter {
                     ids: Some(chunk.iter().map(|id| (*id).to_owned()).collect()),
@@ -1514,7 +1514,7 @@ impl Store {
                 }
                 .to_sql()
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         let table = self.table.clone();
         self.maintain_lexical(self.executor.run(async move {
             let mut deleted = 0;
@@ -1621,13 +1621,13 @@ fn backend_error(_: lancedb::Error) -> StoreError {
     StoreError::Unavailable
 }
 
-fn gc_predicate(scope: &RowFilter) -> String {
-    format!(
+fn gc_predicate(scope: &RowFilter) -> Result<String, StoreError> {
+    Ok(format!(
         "{} AND (status IS NULL OR status IN ('', 'active', 'superseded')) \
          AND (neverForget IS NULL OR neverForget != 1) \
          AND (memoryClass IS NULL OR memoryClass != 'core')",
-        scope.to_sql()
-    )
+        scope.to_sql()?
+    ))
 }
 
 const REFINE_PENDING: &str = "(emotionStatus = 'pending_t3' OR importanceStatus = 'pending')";
@@ -1666,43 +1666,50 @@ fn reminder_due(now: i64) -> String {
     )
 }
 
-fn rem_candidate_predicate(scope: &RowFilter, week: std::ops::Range<i64>) -> String {
+fn rem_candidate_predicate(
+    scope: &RowFilter,
+    week: std::ops::Range<i64>,
+) -> Result<String, StoreError> {
     let std::ops::Range { start, end } = week;
-    format!(
+    Ok(format!(
         "{} AND id != '__schema__' AND
         ((sourceTimestamp > 0 AND sourceTimestamp >= {start} AND sourceTimestamp < {end}) OR
          ((sourceTimestamp = 0 OR sourceTimestamp IS NULL) AND createdAt >= {start} AND createdAt < {end})) AND
         (memoryClass IS NULL OR memoryClass != 'dream') AND
         (epistemicStatus IS NULL OR epistemicStatus != 'invalidated')",
-        scope.to_sql()
-    )
+        scope.to_sql()?
+    ))
 }
 
-fn unclassified_predicate(scope: &RowFilter) -> String {
-    format!(
+fn unclassified_predicate(scope: &RowFilter) -> Result<String, StoreError> {
+    Ok(format!(
         "{} AND (type IS NULL OR type = '' OR type = 'memory') \
          AND (origin IS NULL OR origin != 'dream') \
          AND (memoryClass IS NULL OR memoryClass != 'dream') \
          AND (epistemicStatus IS NULL OR lower(trim(epistemicStatus)) != 'invalidated')",
-        scope.to_sql(),
-    )
+        scope.to_sql()?,
+    ))
 }
 
-fn stale_critical_predicate(scope: &RowFilter, cutoff: i64, unconfirmed: &str) -> String {
+fn stale_critical_predicate(
+    scope: &RowFilter,
+    cutoff: i64,
+    unconfirmed: &str,
+) -> Result<String, StoreError> {
     let kinds = crate::capture::critical::TYPES
         .iter()
         .map(|kind| super::filter::sql_string(kind))
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
+    Ok(format!(
         "{} AND createdAt <= {} AND type IN ({}) \
          AND (confirmed IS NULL OR confirmed = {}) \
          AND (epistemicStatus IS NULL OR lower(trim(epistemicStatus)) != 'invalidated')",
-        scope.to_sql(),
+        scope.to_sql()?,
         cutoff,
         kinds,
         unconfirmed
-    )
+    ))
 }
 
 use super::grown_columns::sql_number as number;

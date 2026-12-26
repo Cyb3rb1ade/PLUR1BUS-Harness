@@ -129,7 +129,8 @@ impl CaptureWal {
         secure_dir(parent)?;
         let parent = TrustedDirectory::open(parent)?;
         let lock_dir = format!(
-            ".capture-leases-{:x}",
+            "{}{:x}",
+            super::LEASES,
             Sha256::digest(name.to_ascii_lowercase().as_bytes())
         );
         let locks = parent.create_child(&lock_dir)?;

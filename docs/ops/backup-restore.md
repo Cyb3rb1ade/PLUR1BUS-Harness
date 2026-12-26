@@ -22,7 +22,8 @@ Das Archiv enthält den Memory-Store und SQLite-Datenbanken (durch den Core kons
 Agents, Skills, Module, Extensions, Katalog, Capture-Journal, Systemjob-Ledger, die privaten Traumtagebücher
 (`state/dream-diaries`, nur die `DREAMS.md`) und das Verzeichnis dessen, was vergessen wurde (`state/_tombstones`, siehe
 [unten](#vergessene-erinnerungen-nach-einem-restore)) und Bilder, Videos und Anhänge (`media`, siehe
-[unten](#bilder-videos-und-anhänge)). Der Secret-Store wird nie gelesen:
+[unten](#bilder-videos-und-anhänge)) und die eigenen Daten der Erweiterungen (`data/ext`, siehe
+[unten](#eigene-daten-der-erweiterungen)). Der Secret-Store wird nie gelesen:
 Laufzeittokens (`run/`), API-Schlüssel im Schlüsselbund und die verschlüsselte Fallback-Datei sind nicht enthalten.
 Secret-Referenzen in `config.json` bleiben unverändert: Namen im Secret-Store, Umgebungs- oder Dateireferenzen und die
 vom gepinnten Engine-Vertrag unterstützten strukturierten Referenzen sind keine Secret-Werte. Sie werden beim Restore
@@ -113,6 +114,30 @@ kommen nie mit.
   er ist, und `restore` sagt es auf stderr.
 * **Vergessen:** `memory forget` löscht kein Bild. Im Home ist es nach 30 Tagen weg, in einem Archiv bleibt es.
 
+### Eigene Daten der Erweiterungen
+
+`create` nimmt `<home>/data/ext` standardmäßig mit: was Module, Kanäle, Skills und MCP-Server für sich selbst ablegen. Ohne
+diese Daten gehen sie bei einem Umzug verloren, denn niemand kann sie neu beziehen.
+
+* **Das Archiv ist nicht verschlüsselt.** Eine Erweiterung kann dort Tokens und andere Zugangsdaten ablegen, die der Harness
+  nicht erkennt und deshalb auch nicht ersetzt. Bewahre das Archiv entsprechend auf, nimm das
+  [portable verschlüsselte Backup](../portable-backup.md) oder lass die Daten mit `--no-extension-data` weg.
+* **Während der Sicherung geschrieben:** Erweiterungen arbeiten weiter. Eine SQLite-Datenbank kommt vollständig mit, auch was
+  noch in ihrer `-wal`-Datei steht. Von einer Datei, die nur wächst, kommt der Stand vom Beginn. Was sich ständig anders
+  ändert oder nicht lesen lässt, bleibt draußen und bricht die Sicherung nicht ab. Eine Warnung auf stderr und
+  `extensionData` in der JSON-Ausgabe nennen die Anzahl und die Erweiterungen, `verify` und `restore` ebenfalls. Halte die
+  Erweiterung an (`plur1bus module stop <name>`) und wiederhole die Sicherung, wenn du die Dateien brauchst.
+* **Links und Sonderdateien** kommen nicht mit. Keine Datei ist nach dem Einspielen ausführbar.
+* **Platz:** Die Daten werden erst ins Home kopiert. Reicht der Platz dafür nicht, bricht `create` mit `insufficient-disk`
+  ab, bevor es etwas schreibt.
+* **Namen eines anderen Systems:** Kann dieser Rechner einen Dateinamen nicht haben, etwa `a?b` unter Windows, oder nicht
+  neben einem anderen, der sich nur in Groß- und Kleinschreibung unterscheidet, bleibt die Datei im Archiv. `restore` nennt
+  die Anzahl und die Erweiterungen, auch beim Probelauf. Das gilt nur für `data/ext`; überall sonst bricht `restore` ab,
+  bevor es etwas ändert.
+* **Einspielen:** Der vorhandene Ordner wandert als Ganzes nach `pre-restore-<id>/data/ext`, auch die Daten von
+  Erweiterungen, die das Archiv nicht kennt. Von dort kannst du sie zurückkopieren. Ein Archiv ohne diese Daten lässt den
+  Ordner, wie er ist.
+
 ### Was in keinem Archiv ist
 
 `create` (auch mit `--dry-run`), `verify` und `restore` nennen diese Orte, wenn dort etwas liegt, und
@@ -120,7 +145,7 @@ kommen nie mit.
 
 | Ort | Inhalt | Was tun |
 |---|---|---|
-| `data/ext/<name>` | eigene Daten der Erweiterungen | selbst kopieren |
+| `data/ext/<name>`, nur mit `--no-extension-data` oder in Archiven früherer Versionen | eigene Daten der Erweiterungen | selbst kopieren |
 | `mcp/<name>` | installierte MCP-Pakete | auf dem neuen Rechner neu installieren |
 | `state/_proposals` | offene Änderungsvorschläge zu geteilten Karten | vorher entscheiden |
 | `state/tool-results`, `state/subagent-results` | volle Ergebnisse, von denen der Chatverlauf nur einen Auszug hat | bei Bedarf kopieren |
@@ -130,7 +155,7 @@ kommen nie mit.
 ### Archivformat
 
 Seit den Traumtagebüchern und dem Verzeichnis des Vergessenen ist das Format `plur1bus.backup/2`, mit Medien
-`plur1bus.backup/3`. Ohne Medien bleibt es bei 2, damit die vorige Version das Archiv lesen kann. Archive im Format 1
+`plur1bus.backup/3` und mit eigenen Daten der Erweiterungen `plur1bus.backup/4`. Ohne beides bleibt es bei 2, damit die vorige Version das Archiv lesen kann. Archive im Format 1
 lassen sich weiter prüfen und einspielen. Eine ältere CLI lehnt ein neueres Format mit `unsupported-format` ab
 („archive format 3 is not supported (this binary reads 1 to 2); a newer plur1bus wrote it: update this one first“), bevor
 sie etwas ändert: Aktualisiere sie zuerst.
@@ -168,6 +193,12 @@ Systemdienst-Registrierung steuert `daemon` den Supervisor.
 
    ```sh
    plur1bus backup create --no-media
+   ```
+
+   Ohne die eigenen Daten der Erweiterungen:
+
+   ```sh
+   plur1bus backup create --no-extension-data
    ```
 
    Unter PowerShell beispielsweise:
@@ -256,6 +287,36 @@ den aktuellen Cache nicht; nach erfolgreichem Austausch liegt der bisherige Cach
    Falls eine Store-Migration erforderlich ist, beachte die [CLI-Anleitung zu `admin migrate`](../cli.md#plur1bus-admin-migrate):
    der Befehl benötigt die aktuelle und die Ziel-Schema-Version als `--from` und `--to`. Die ersetzten Dateien
    bleiben im genannten `pre-restore`-Verzeichnis.
+
+### Freigaben gelten nur hier
+
+**Spiel nur Archive ein, denen du vertraust.** Wer dem Bot schreiben darf und wohin Anfragen gehen, etwa die Adressen der
+Anbieter, steht in der Konfiguration des Archivs und gilt nach dem Einspielen. Die Regeln hier betreffen nur, was starten
+darf und welche MCP-Server ein Secret bekommen.
+
+Ein Archiv ist nicht signiert. Was es über Freigaben sagt, zählt deshalb nicht; entscheidend ist, was in dem Home, in das
+du einspielst, schon erlaubt war, jetzt oder vor einem früheren Restore (`pre-restore-<id>/`).
+
+| Im Archiv | Nach dem Einspielen |
+|---|---|
+| Modul oder Kanal, hier schon erlaubt und derselbe Code | unverändert |
+| Modul oder Kanal, das mit dieser Version ausgeliefert wird | an, in der Fassung dieser Version |
+| jedes andere Modul, jeder andere Kanal aus einer Erweiterung | da, aber aus |
+| MCP-Server | Es bleiben die, die hier installiert sind. Fehlende installierst du neu; die Pakete liegen im Archiv |
+| Befehle und Vertrauen für selbst eingetragene MCP-Server (`providers.mcp.allowedCommands`, `trust`) | wie hier, nicht wie im Archiv |
+| Selbst eingetragener MCP-Server mit einem Programm (`stdio`), hier unter demselben Namen mit demselben Programm bekannt | Er startet, was er hier startet: Argumente, Umgebung und Ordner sind die von hier |
+| dasselbe, hier nicht bekannt | Ist das Programm hier nicht erlaubt, bleibt der Eintrag stehen und startet nicht. Ist es erlaubt oder ein Pfad, kommt der Eintrag nicht mit |
+| Selbst eingetragener MCP-Server mit einer Adresse (`http`) und `authSecret` | Der Eintrag kommt mit. `authSecret` nur, wenn dieses Home den Server unter demselben Namen und derselben Adresse kennt, und dann das von hier: Der Core schickt dieses Secret an die Adresse |
+| Andere Einstellungen, die ein Programm nennen: `auth.openai.federated`, `providers.openaiVoice.federated`, `media.adapters.coreml.binary`, `containers.image` | wie hier, als Ganzes; hier nicht gesetzt: nicht übernommen |
+| Skills | unverändert; ihre Skripte brauchen weiterhin eine Freigabe |
+
+Eingebaute Kanäle wie Telegram gehören zum Harness und laufen weiter. Im selben Home mit demselben Stand ändert sich
+nichts. Sonst nennt `restore`, auch beim Probelauf, was aus ist, mit den Befehlen: `plur1bus plugin enable <name>`, für
+MCP-Server vorher `plur1bus plugin install '<home>/extensions/cache/<sha256>.p1x'`. Sieh dir jede Erweiterung an, bevor
+du sie einschaltest. Was aus der Konfiguration nicht mitkommt, steht ebenfalls da, mit Namen und Grund.
+
+Kann `extensions/state.json` hier nicht gelesen werden, gilt nichts als erlaubt; `restore` nennt den Grund und läuft
+durch. Angefangene Installationen aus einem Archiv werden nicht fortgesetzt.
 
 ### Auf einem anderen Rechner
 
@@ -431,7 +492,7 @@ Nach einer Wiederherstellung sind Dienstbereitschaft, Archivprüfung und Audit-I
 | `create`, `verify` oder `restore` meldet `tombstones-damaged` | Das Verzeichnis dessen, was vergessen wurde, ist an der genannten Stelle nicht lesbar. Ohne sie käme Vergessenes zurück, deshalb wurde nichts geändert. Die genannte Zeile in der Datei reparieren und wiederholen; bei einem Archiv eine intakte Kopie verwenden. |
 | `verify` oder `restore` meldet `unsupported-format` mit einer höheren Formatnummer | Das Archiv stammt von einer neueren Version. Zuerst `plur1bus` aktualisieren. |
 | Snapshot meldet `source-busy` | Der Store änderte sich während der Snapshot-Erstellung. Erneut versuchen, wenn weniger Schreibaktivität stattfindet. |
-| Snapshot, `create` oder `restore` meldet `insufficient-disk` | Der Speicherplatz reicht nicht; `create` und `restore` nennen das Laufwerk. Platz schaffen und erneut versuchen. Bei `create` hilft auch ein anderes Ziel mit `--out` oder `--no-media`. |
+| Snapshot, `create` oder `restore` meldet `insufficient-disk` | Der Speicherplatz reicht nicht; `create` und `restore` nennen das Laufwerk. Platz schaffen und erneut versuchen. Bei `create` hilft auch ein anderes Ziel mit `--out`, `--no-media` oder `--no-extension-data`. |
 | `create` warnt, dass Medien nicht gelesen werden konnten | Sie sind beschädigt, gehören jemand anderem oder sind Links, und stehen nicht im Archiv. Rechte unter `<home>/media` prüfen. |
 | Der Core warnt beim Start vor einem Restore, der noch Tombstones einzuspielen hat | Der Marker `state/.restore-reapply-tombstones` liegt noch, weil die Engine das Einspielen nicht (vollständig) ausführen konnte. Die Warnung nennt den Grund. Siehe „Vergessene Erinnerungen nach einem Restore“. |
 | Snapshot meldet `store-outside-home` | Der konfigurierte Store liegt außerhalb des Home-Verzeichnisses; dieser Backup-Befehl verweigert ihn, statt den Pfad zu erraten. |

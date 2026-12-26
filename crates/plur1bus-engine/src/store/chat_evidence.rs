@@ -5,12 +5,13 @@
 use super::{backend_error, Store};
 use crate::{
     contract::{MemoryRow, StoreError},
-    store::{origin_stamp::OriginStamp, plugin_columns::OriginColumns, row},
+    store::{origin_stamp::OriginStamp, plugin_columns::OriginColumns, row, RowFilter},
 };
+use arrow_array::{cast::AsArray, RecordBatch};
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 /// What the origin filter reads. `sourceMemoryId` ties a shared copy to a verdict about its original.
 const COLUMNS: [&str; 5] = [
@@ -22,6 +23,21 @@ const COLUMNS: [&str; 5] = [
 ];
 /// Identifiers per `IN` list, as for [`Store::get_many`].
 const CHUNK: usize = 200;
+
+/// `sessionKey` and `origin` of a row, NULL as `None`.
+pub(crate) type ChatTexts = (Option<String>, Option<String>);
+
+fn texts<'a>(
+    batch: &'a RecordBatch,
+    name: &str,
+) -> Result<Box<dyn Iterator<Item = Option<&'a str>> + 'a>, StoreError> {
+    let column = batch.column_by_name(name).ok_or(StoreError::Corrupt)?;
+    if let Some(column) = column.as_string_opt::<i32>() {
+        return Ok(Box::new(column.iter()));
+    }
+    let column = column.as_string_opt::<i64>().ok_or(StoreError::Corrupt)?;
+    Ok(Box::new(column.iter()))
+}
 
 impl Store {
     /// The directory this table lives in; it tells the tables of one request apart.
@@ -43,6 +59,69 @@ impl Store {
     pub(crate) fn origin_columns_now(&self) -> Result<OriginColumns, StoreError> {
         let schema = self.schema_now()?;
         Ok(super::super::plugin_columns::origin_columns(&schema))
+    }
+
+    /// What the rows hold in `sessionKey` and `origin`, each pair once. `None` where the table does not
+    /// have both as text. The two columns alone are read, so a large table takes little.
+    pub(crate) fn chats_written(&self) -> Result<Option<HashSet<ChatTexts>>, StoreError> {
+        const NAMES: [&str; 2] = ["sessionKey", "origin"];
+        let schema = self.schema_now()?;
+        let is_text = |name: &&str| {
+            let field = schema.field_with_name(name);
+            field.is_ok_and(|field| super::super::plugin_columns::text(field.data_type()))
+        };
+        if !NAMES.iter().all(is_text) {
+            return Ok(None);
+        }
+        let mut pairs = HashSet::new();
+        self.each_batch(&NAMES, "true".into(), |batch| {
+            let [key, origin] = NAMES.map(|name| texts(batch, name));
+            // Most rows repeat a pair, and only a new one is copied.
+            let seen = key?.zip(origin?).collect::<HashSet<_>>();
+            let own = |text: Option<&str>| text.map(str::to_owned);
+            pairs.extend(
+                seen.into_iter()
+                    .map(|(key, origin)| (own(key), own(origin))),
+            );
+            Ok(())
+        })?;
+        Ok(Some(pairs))
+    }
+
+    /// The ids of the rows a filter lets through.
+    pub(crate) fn ids_of(&self, filter: &RowFilter) -> Result<HashSet<String>, StoreError> {
+        let mut ids = HashSet::new();
+        self.each_batch(&["id"], filter.to_sql()?, |batch| {
+            for id in texts(batch, "id")? {
+                ids.insert(id.ok_or(StoreError::Corrupt)?.to_owned());
+            }
+            Ok(())
+        })?;
+        Ok(ids)
+    }
+
+    /// A read of a few columns that goes over the arrays instead of over one JSON object for each row.
+    fn each_batch(
+        &self,
+        columns: &[&str],
+        filter: String,
+        mut read: impl FnMut(&RecordBatch) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        self.trusted()?;
+        let (table, columns) = (self.table.clone(), Select::columns(columns));
+        let batches = self.executor.run(async move {
+            table
+                .query()
+                .select(columns)
+                .only_if(filter)
+                .execute()
+                .await
+                .map_err(backend_error)?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(backend_error)
+        })?;
+        batches.iter().try_for_each(&mut read)
     }
 
     /// Every row with one of these ids, in whatever state it is, reduced to id, content, predecessor and

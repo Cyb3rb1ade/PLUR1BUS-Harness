@@ -11,7 +11,7 @@ use std::path::Path;
 const PREFIX: &str = "pre-restore-";
 
 /// `pre-restore-<yyyymmddTHHMMSSZ>-<8 lowercase hex>`, the exact shape `restore` creates.
-fn is_pre_restore_name(name: &str) -> bool {
+pub(super) fn is_pre_restore_name(name: &str) -> bool {
     let Some(rest) = name.strip_prefix(PREFIX) else {
         return false;
     };

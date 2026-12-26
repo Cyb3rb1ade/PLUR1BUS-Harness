@@ -240,7 +240,7 @@ pub fn survey(media: &Path) -> Media {
 }
 
 /// Opens a regular file to read it, never through a link.
-fn open(path: &Path) -> io::Result<fs::File> {
+pub(super) fn open(path: &Path) -> io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -488,7 +488,7 @@ pub fn notices(manifest: &Manifest, now_ms: u64) -> Vec<String> {
 pub fn not_archived_notice(places: &[&str]) -> String {
     let mut text = format!("not in the archive: {}", places.join(", "));
     if places.contains(&"data/ext") {
-        text.push_str(". Copy data/ext, the own data of your extensions, yourself");
+        text.push_str(". Copy data/ext, the own data of your extensions, yourself, or make a backup that has them");
     }
     if places.contains(&"mcp") {
         text.push_str(". Install MCP packages again on a new computer");

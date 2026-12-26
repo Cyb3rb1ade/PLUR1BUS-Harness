@@ -48,12 +48,15 @@ is done. Choose another place with `--backup-out <FILE>`; a path inside the home
 - On a terminal, after the confirmation, you are asked whether to write the backup (default yes).
 - With `--yes --purge` the backup is made. This is the default; `--no-backup` skips it explicitly.
 - **What no backup has** is named in the plan (`no copy`), in the question and, with `--yes`, as a warning on stderr
-  before anything is deleted: `data/ext` (the own data of your extensions), `mcp` (installed MCP packages) and the other
+  before anything is deleted: `mcp` (installed MCP packages) and the other
   places listed in [backup-restore.md](ops/backup-restore.md). Copy them first if you need them.
 - Images, videos and attachments (`media`) are in the backup. `--no-media` leaves them out, and then the plan and the
   question name them too. If some of them cannot be read, the uninstall asks about exactly those after the backup is
   written. With `--yes` nobody can answer, so it stops with `media-not-saved` and removes nothing; `--no-media` says that
   they may go.
+- The own data of your extensions (`data/ext`) are in the backup as well, which is not encrypted. `--no-extension-data`
+  leaves them out. If files of them kept changing or cannot be read, the uninstall asks about those too; with `--yes` it
+  stops with `extension-data-not-saved` and removes nothing.
 - A backup needs a running core (`backup create` asks the core for a consistent snapshot). If it cannot be written, the
   uninstall stops **before changing anything** and says so; start the daemon and run it again, or pass `--no-backup`.
 

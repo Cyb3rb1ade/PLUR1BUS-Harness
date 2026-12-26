@@ -521,7 +521,7 @@ fn compose(
 
 /// The pin's `<baseDbPath>/_capture-turns` replay root.
 fn turns_root(base: &Path) -> PathBuf {
-    base.join("_capture-turns")
+    base.join(crate::capture::TURNS)
 }
 
 /// Neo switched off: no Neo step runs and no plan is resumed. Only the age bound is applied

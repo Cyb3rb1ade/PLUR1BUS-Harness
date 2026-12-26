@@ -163,6 +163,8 @@ struct Setup {
     plugin: bool,
     /// `control/chat-accounts.json`; with it one card of each chat is under the name of its bot.
     accounts: Option<Value>,
+    /// How many more cards of other chats there are, all nearer to the question than any own one.
+    crowd: u32,
 }
 const SHARED: &str = "shared";
 fn imported() -> Setup {
@@ -172,6 +174,7 @@ fn imported() -> Setup {
         taken_over: Some(vec!["current/agent", SHARED]),
         plugin: true,
         accounts: None,
+        crowd: 0,
     }
 }
 /// The same, with one card of each chat under the name of its bot, and what stands in the file about them.
@@ -200,7 +203,10 @@ impl World {
                 "decisionTrace":{"enabled":true,"includeInPrompt":true}},
         });
         for (name, value) in setup.more.as_object().unwrap() {
-            config[name] = value.clone();
+            match name.strip_prefix("recall.") {
+                Some(name) => config["recall"][name] = value.clone(),
+                None => config[name] = value.clone(),
+            }
         }
         let host = Arc::new(FakeHost::new(
             root.join("state"),
@@ -235,7 +241,14 @@ impl World {
             workspace_identity: "",
             user_principal: "",
         };
-        let rows = rows(&root, width, only, setup.accounts.is_some());
+        let mut rows = rows(&root, width, only, setup.accounts.is_some());
+        if only.is_none() {
+            rows.extend((0..setup.crowd).map(|n| {
+                let (key, origin) = ELSEWHERE[n as usize % ELSEWHERE.len()];
+                let more = json!({"sessionKey":key,"origin":origin});
+                foreign(10_000 + n, f64::from(n) / 10_000., width, more)
+            }));
+        }
         if setup.plugin {
             plugin_7293::write_table(&base.join("current/agent"), &format, false, &rows);
             let copies = shared_rows(&root, width, only);
@@ -967,3 +980,6 @@ fn the_configuration_takes_the_word_for_recall_only() {
 
 #[path = "engine_chat_accounts_tests.rs"]
 mod chat_accounts;
+
+#[path = "engine_imported_table_tests.rs"]
+mod table;

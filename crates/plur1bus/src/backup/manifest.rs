@@ -11,8 +11,10 @@ use std::collections::{HashMap, HashSet};
 pub const SCHEMA: &str = "plur1bus.backup/2";
 /// With the unit [`MEDIA`], which format 2 does not know: a binary that reads only 2 says that it is too old.
 pub const SCHEMA_WITH_MEDIA: &str = "plur1bus.backup/3";
+/// With the unit [`EXT_DATA`], and with or without media.
+pub const SCHEMA_WITH_EXT_DATA: &str = "plur1bus.backup/4";
 /// The newest format. The older ones are still read; [`since`] says which units they do not have.
-pub const FORMAT_MAJOR: u64 = 3;
+pub const FORMAT_MAJOR: u64 = 4;
 pub const MANIFEST_NAME: &str = "manifest.json";
 pub const DATA_PREFIX: &str = "data/";
 /// A manifest larger than this is refused unread: it is never legitimately big.
@@ -39,10 +41,13 @@ pub const FIXED_FILES: &[&str] = &[
 pub const DIARIES: &str = "state/dream-diaries";
 /// Images, videos and attachments (`media.rs`). As with the diaries, an archive without them says nothing about them.
 pub const MEDIA: &str = "media";
+/// What extensions keep for themselves (`ext_data.rs`). An archive without it says nothing about it either.
+pub const EXT_DATA: &str = "data/ext";
 /// Places that no archive has, though somebody could miss them: `create`, `verify`, `restore` and `uninstall --purge`
 /// name those that hold something. `Manifest::skipped` is where an archive says so, and that [`MEDIA`] were left out.
+/// [`EXT_DATA`] is one of them unless it is a unit: earlier versions never took it, and somebody can leave it out.
 pub const NOT_ARCHIVED: &[&str] = &[
-    "data/ext",
+    EXT_DATA,
     "mcp",
     "state/_proposals",
     "state/tool-results",
@@ -316,7 +321,9 @@ pub fn registry_target(store_target: &str) -> String {
 
 /// The first format that has this unit.
 fn since(target: &str, store_target: &str) -> u64 {
-    if target == MEDIA {
+    if target == EXT_DATA {
+        4
+    } else if target == MEDIA {
         3
     } else if target == DIARIES || target == registry_target(store_target) {
         2
@@ -369,7 +376,7 @@ pub fn target_kind(target: &str, store_target: &str) -> Option<Kind> {
     if target == store_target {
         return Some(Kind::Dir);
     }
-    if FIXED_DIRS.contains(&target) || target == DIARIES || target == MEDIA {
+    if FIXED_DIRS.contains(&target) || [DIARIES, MEDIA, EXT_DATA].contains(&target) {
         return Some(Kind::Dir);
     }
     if FIXED_FILES.contains(&target) {
@@ -461,10 +468,10 @@ impl Manifest {
                     u.target
                 ));
             }
-            if u.target == MEDIA
-                && (within(&self.store_target, MEDIA) || within(MEDIA, &self.store_target))
+            if [MEDIA, EXT_DATA].contains(&u.target.as_str())
+                && (within(&self.store_target, &u.target) || within(&u.target, &self.store_target))
             {
-                return bad("the store and the media lie in one another".into());
+                return bad(format!("the store and {} lie in one another", u.target));
             }
             if u.archive != archive_prefix(&u.target, &self.store_target) {
                 return bad(format!(
@@ -840,7 +847,7 @@ mod tests {
         m.secrets.included = true;
         assert_eq!(m.validate().unwrap_err().reason, "manifest-invalid");
         let mut m = base();
-        m.schema = "plur1bus.backup/4".into();
+        m.schema = "plur1bus.backup/5".into();
         let refused = m.validate().unwrap_err();
         assert_eq!(refused.reason, "unsupported-format");
         assert!(refused.detail.contains("update this one first"));
