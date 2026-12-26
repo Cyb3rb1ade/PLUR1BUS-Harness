@@ -4,16 +4,16 @@ from lauf import main
 P = 'stuck_plan::'
 MUT = [
  # part 2
- ('beiseite-grundlauf', None, None, None, 'set_aside_tests::', None),
- ('verbraucht-weg', 'capture/pipeline_capture.rs', '        let closed = if kept {\n', '        let closed = if false && kept {\n', 'set_aside_tests::', 'a_record_that_used_up_its_attempts_is_set_aside_and_told'),
- ('nie-ablaufen', 'capture/admission.rs', '            if at.is_some_and(|at| expired(at, now_ms)) {\n', '            if false && at.is_some_and(|at| expired(at, now_ms)) {\n', 'set_aside_tests::', 'a_record_that_used_up_its_attempts_is_set_aside_and_told'),
- ('forget-erreicht-nicht', 'capture/admission.rs', '                Ok(Some(record)) if is_forgotten(base, &record)? => {\n', '                Ok(Some(record)) if false && is_forgotten(base, &record)? => {\n', 'set_aside_tests::', 'a_forgotten_message_does_not_stay_in_what_was_set_aside'),
- ('abgelehnt-weg', 'capture/pipeline_capture.rs', '                        if !self.neo_has(&admission.record) && !NOT_FOR_NEO.contains(&reason) {\n', '                        if false && !self.neo_has(&admission.record) && !NOT_FOR_NEO.contains(&reason) {\n', 'set_aside_tests::', 'a_turn_that_was_set_aside_can_be_delivered_again'),
- ('ohne-karte-fertig', 'capture/pipeline_capture.rs', '        if bare && self.neo_has(&admission.record) {\n', '        if bare {\n', 'set_aside_tests::', 'a_turn_without_a_card_waits_for_neo_too'),
- ('abbruch-verliert', 'capture/pipeline_capture.rs', 'Ok(owes(&admission.record) || (in_neo', 'Ok(false && owes(&admission.record) || (in_neo', 'set_aside_tests::', 'a_caller_that_gives_up_after_the_card_leaves_neo_its_message'),
+ ('beiseite-grundlauf', None, None, None, 'set_aside::', None),
+ ('verbraucht-weg', 'capture/pipeline_capture.rs', '        let closed = if kept {\n', '        let closed = if false && kept {\n', 'set_aside::', 'a_record_that_used_up_its_attempts_is_set_aside_and_told'),
+ ('nie-ablaufen', 'capture/admission.rs', '            if at.is_some_and(|at| expired(at, now_ms)) {\n', '            if false && at.is_some_and(|at| expired(at, now_ms)) {\n', 'set_aside::', 'a_record_that_used_up_its_attempts_is_set_aside_and_told'),
+ ('forget-erreicht-nicht', 'capture/admission.rs', '                Ok(Some(record)) if is_forgotten(base, &record)? => {\n', '                Ok(Some(record)) if false && is_forgotten(base, &record)? => {\n', 'set_aside::', 'a_forgotten_message_does_not_stay_in_what_was_set_aside'),
+ ('abgelehnt-weg', 'capture/pipeline_capture.rs', '                        if !self.neo_has(&admission.record) && !NOT_FOR_NEO.contains(&reason) {\n', '                        if false && !self.neo_has(&admission.record) && !NOT_FOR_NEO.contains(&reason) {\n', 'set_aside::', 'a_turn_that_was_set_aside_can_be_delivered_again'),
+ ('ohne-karte-fertig', 'capture/pipeline_capture.rs', '        if bare && self.neo_has(&admission.record) {\n', '        if bare {\n', 'set_aside::', 'a_turn_without_a_card_waits_for_neo_too'),
+ ('abbruch-verliert', 'capture/pipeline_capture.rs', 'Ok(owes(&admission.record) || (in_neo', 'Ok(false && owes(&admission.record) || (in_neo', 'set_aside::', 'a_caller_that_gives_up_after_the_card_leaves_neo_its_message'),
  ('neo-hat-ihn-akte-weg', 'capture/pipeline_capture.rs', 'close(&admission, admission.in_neo);', 'close(&admission, false);', 'a_turn_cut_off_after_neo_has_it_is_said_there_once', 'a_turn_cut_off_after_neo_has_it_is_said_there_once'),
  ('offener-plan-akte-weg', 'capture/pipeline_capture.rs', 'Err(error) => failure::held_up(error) || failure::interrupted(error, cancelled),', 'Err(error) => false && (failure::held_up(error) || failure::interrupted(error, cancelled)),', 'a_turn_cut_off_after_neo_has_it_is_said_there_once', 'a_turn_cut_off_after_neo_has_it_is_said_there_once'),
- ('stehen-ungemeldet', 'neo/check.rs', '    let old = |at: i64| now_ms.saturating_sub(at) >= STILL_MS;\n', '    let old = |at: i64| now_ms.saturating_sub(at) >= STILL_MS * 100;\n', 'set_aside_tests::', 'a_neo_that_does_not_go_on_is_told_after_ten_minutes'),
+ ('stehen-ungemeldet', 'neo/check.rs', '    let old = |at: i64| now_ms.saturating_sub(at) >= STILL_MS;\n', '    let old = |at: i64| now_ms.saturating_sub(at) >= STILL_MS * 100;\n', 'set_aside::', 'a_neo_that_does_not_go_on_is_told_after_ten_minutes'),
  ('jedes-mal-gemeldet', 'capture/logging.rs', '        if new {\n            told.push(', '        let new = true;\n        if new {\n            told.push(', 'stuck_plan::', 'a_host_that_stays_away_makes_no_tight_loop_and_no_full_log'),
  ('volles-journal-ungemeldet', 'neo/check.rs', '        if size < FULL_BYTES && rows < FULL_ROWS {\n', '        if size < FULL_BYTES || rows < FULL_ROWS {\n', 'neo::check::', 'a_journal_is_told_before_it_is_full'),
  # append history, only on claude/append-history-ende
