@@ -42,6 +42,14 @@ pub struct NativeNeoCaptureHook {
 }
 /// How long the pass waits beyond a binding's budget for its attempt to return.
 const ATTEMPT_GRACE: Duration = Duration::from_secs(1);
+/// A step of a turn that ran out of time while its caller still has some has waited for the workspace
+/// all that time: somebody else has it.
+fn waited(error: EngineError, cancel: &Cancel) -> EngineError {
+    match error {
+        EngineError::Cancelled(_) if !cancel.is_cancelled() => StoreError::Busy.into(),
+        error => error,
+    }
+}
 impl NativeNeoCaptureHook {
     /// Bind the same effective configuration/policy and recover prepared Neo plans before
     /// returning: every owner binding once, each under its own budget.
@@ -217,10 +225,10 @@ impl NativeNeoCaptureHook {
                         .episodes
                         .finish_revision_of(&context.workspace_key, cancel)? =>
                 {
-                    record()?;
+                    record().map_err(|error| waited(error, cancel))?;
                 }
                 recorded => {
-                    recorded?;
+                    recorded.map_err(|error| waited(error, cancel))?;
                 }
             }
             if !turn.incognito {
@@ -229,25 +237,26 @@ impl NativeNeoCaptureHook {
         }
         Ok(())
     }
-    /// The post-store step; `waited` as in [`EpisodeStore::finish_inner`].
+    /// The post-store step; `resumed` is `waited` in [`EpisodeStore::finish_inner`].
     fn finish(
         &self,
         turn: &TurnRecord,
         context: &RequestContext,
-        waited: bool,
+        resumed: bool,
         metadata: Option<&[MessageMetadata]>,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         // CaptureRuntime reports the inline fallback when deferred scheduling is unavailable.
         // Optional narrative enrichment uses that same inline path; no job is scheduled here.
-        self.episodes.finish_inner(
+        let finished = self.episodes.finish_inner(
             turn,
             context,
             cancel,
             self.enabled && !context.background(),
             metadata,
-            waited,
-        )?;
+            resumed,
+        );
+        finished.map_err(|error| waited(error, cancel))?;
         self.settle(turn, cancel);
         Ok(())
     }

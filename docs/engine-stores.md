@@ -2538,7 +2538,7 @@ counted durably in the record before anything else runs (`recoveryAttempts`,
 RE-D159); after five unsuccessful attempts the record is closed
 (`recovery-exhausted`). What fails for something else than the record is no
 attempt and is given back (`capture::failure::held_up`): a busy lease or another
-plan, a host that is gone (`HostError::Unavailable`), maintenance, a stop. A
+plan, a Neo step that waited its whole time for a workspace that somebody else holds, a host that is gone (`HostError::Unavailable`), maintenance, a stop. A
 deadline that ran out and a host that answers with an error are counted. The replay WAL is described in RE-D159.
 
 `postSkipped` and `recoveryAttempts` are new record fields. An older binary reads
@@ -3202,8 +3202,7 @@ RX known gaps → RY. These are known limits that RX leaves as they are:
   those calls no budget of its own. In the process each call is bounded by the
   host client (`RpcHost`, 30 seconds per call). A holder that never returns
   disables Neo for that workspace: every other Neo step there runs out of its
-  wait, and every record counts attempts until it is closed
-  (`recovery-exhausted`, its rows stay). The status shows this only indirectly
+  wait, and every record waits until its age bound. The status shows this only indirectly
   (`capture-recovery-deferred` while records wait, the capture log); the holder
   itself is not reported.
 - A scope lease that another process holds without end: that owner's own records

@@ -448,3 +448,42 @@ fn archived(root: &Path) -> String {
     }
     all
 }
+
+/// Somebody holds the workspace over more starts than a record has attempts.
+#[test]
+fn a_record_outlives_every_start_beside_a_writer_that_does_not_let_go() {
+    use crate::store::{directory::TrustedDirectory, kernel_lease, lock::Lock};
+    let scratch = scratch();
+    let root = scratch.path();
+    let host = drain_host(root);
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["neo"]["agentEndBudgetMs"] = json!(1000);
+    host.set_config(serde_json::from_value(config).unwrap());
+    let engine = open(host.clone());
+    assert_eq!(capture(&engine, turn(root, "owner-a", 0))["stored"], 1);
+    drained(root);
+    let leases = TrustedDirectory::open(&partition(root).join(".native-capture-leases")).unwrap();
+    let kernel = kernel_lease::acquire(&leases, "workspace", &Cancel::never(), &mut || {}).unwrap();
+    let neo = Lock::try_acquire_neo(
+        &partition(root).join(".neo-write.lock"),
+        Duration::from_secs(300),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(capture(&engine, turn(root, "owner-a", 1))["stored"], 1);
+    engine.close(None).unwrap();
+    for _ in 0..7 {
+        assert_eq!(admission_files(root).len(), 1);
+        let engine = open(host.clone());
+        ProcessCapture::open(&engine, &root.join("db")).unwrap();
+        recovery_settled(&engine);
+        engine.close(None).unwrap();
+    }
+    drop((neo, kernel));
+    let engine = open(host);
+    ProcessCapture::open(&engine, &root.join("db")).unwrap();
+    eventually("the record stays", || admission_files(root).is_empty());
+    drained(root);
+    complete(root, 2);
+    engine.close(None).unwrap();
+}
