@@ -47,7 +47,8 @@ jobs:
       - run: cargo clippy --locked -p plur1bus-engine --all-targets -- -D warnings
       - run: cargo clippy --locked -p plur1bus-engine --all-targets --features testkit -- -D warnings
       - name: tests of this change
-        run: cargo test --locked -p plur1bus-engine --lib -- stuck_plan:: set_aside:: abort:: recovery append_history
+        run: |
+          cargo test --locked -p plur1bus-engine --lib -- stuck_plan:: set_aside:: abort:: recovery append_history
         env:
           PLUR1BUS_TOKENIZER_DIR: ${{ runner.temp }}/plur1bus-tokenizers
   suite:
