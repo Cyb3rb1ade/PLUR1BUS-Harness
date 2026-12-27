@@ -21,15 +21,16 @@ function `plur1bus_fuzz::<name>::run(&[u8])` in `fuzz/src/`; `fuzz/fuzz_targets/
 | `client_response_line` | `plur1bus_rpc::Client` against a unix-socket server replying with the input (Unix only) | raw reply bytes | `Ok` or typed `RpcError`; no panic, no hang, memory bounded by `MAX_LINE` |
 | `rpc_message` | generated wire types of `plur1bus-rpc` (`Request`, `Response`, `Notification`, `ErrorObject`, `Id`, `Capabilities`, `JournalLine`, `CoreStatus`, `ExtInspection`), `RpcError`, `capabilities()` | selector byte + JSON | parse then serialise then parse is a fixed point; the bytes of an accepted `Value` also parse with `from_slice` (a repeated key in the raw input is not compared: `Value` keeps the last one, as `Client` does, a derived struct from bytes refuses it) |
 | `config_parse` | `plur1bus-config` `parse` / `validate` / `serialize` / `revision` / `get` / `set` / `restart_plan` / tier helpers | `config.json` text, NUL, `key`, NUL, JSON value | a parsed config validates and round-trips; `set` never returns an invalid config |
-| `backup_manifest` | `backup/manifest.rs` (`Manifest`, `validate`, `safe_rel`, `target_kind`, ...) and `backup/archive.rs` (`verify`: the tar.gz reader) | mode byte + raw manifest, raw file, gzip-wrapped tar, or a structured manifest and matching tar built with `arbitrary` | `safe_rel` never holds for an absolute, `..`, `.`, backslash, colon or NUL path; a validated manifest names only safe paths and round-trips; a verified archive yields a validated manifest |
+| `backup_manifest` | `backup/manifest.rs` (`Manifest`, `validate`, `safe_rel`, `target_kind`, ...) and `backup/archive.rs` (`verify`: the tar.gz reader, with `forgotten.rs` and `tombstones.rs` for the records in it) | mode byte + raw manifest, raw file, gzip-wrapped tar, or a structured manifest and matching tar built with `arbitrary` | `safe_rel` never holds for an absolute, `..`, `.`, backslash, colon or NUL path; a validated manifest names only safe paths and round-trips; a verified archive yields a validated manifest |
 | `install_manifest` | `install/manifest.rs` (`parse_install`, `parse_release`: the release manifest is what `update --check` reads) and `install/pins.rs` lookups | selector byte + JSON | an install manifest that parses round-trips |
 | `ext_manifest` | `plur1bus-ext`: `parse_manifest`, `check_kind`, `check_compat`, `parse_skill_md`, `harness_req`, `url_host`, naming rules, `audit_zip` (central-directory parser) with `hash_entry` / `read_entry` | mode byte + manifest JSON, `SKILL.md`, text, or ZIP bytes | a manifest that parses round-trips; an audited ZIP lists only relative, non-traversing entry names within the limits |
 | `log_record` | `plur1bus-log-schema` `validate_line` and `validate_audit_line` | mode byte + a line, or a catalogue example mutated by the rest of the input | an accepted line names a catalogue event, in the stream of the validator that accepted it |
 
 The `plur1bus` crate is a binary without a lib target, so the backup and install parsers are compiled into the fuzz
 crate by `#[path]` includes (`fuzz/src/backup.rs`, `fuzz/src/install.rs`): the real source files, unmodified, with
-small stand-ins for `crate::audit::create_private`, `crate::paths::Layout` and `BackupError` (copied from
-`backup/mod.rs`; if that type gains a field the include fails to compile, which is the signal to update the copy).
+small stand-ins for `crate::audit::create_private`, `backup::restore::create_private_dirs`, `crate::paths::Layout` and
+`BackupError` (copied from `backup/mod.rs`; if that type gains a field the include fails to compile, which is the signal
+to update the copy). When one of these files starts to use another module of the crate, include that one there as well.
 The update module exposes no parser that takes bytes (everything takes a `Layout`), so there is no separate update
 target: the release manifest parser `update --check` uses is covered by `install_manifest`.
 
