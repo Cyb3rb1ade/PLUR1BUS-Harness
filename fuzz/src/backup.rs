@@ -1,4 +1,4 @@
-//! The real `backup/manifest.rs` and `backup/archive.rs` of the `plur1bus` binary crate (which has no lib target),
+//! The real `backup/{manifest,archive,forgotten,tombstones}.rs` of the `plur1bus` binary crate (which has no lib target),
 //! included by path and unmodified. `BackupError` is copied from `backup/mod.rs` (the rest of that file is CLI glue).
 #![allow(dead_code, clippy::all)]
 use std::fmt;
@@ -37,3 +37,16 @@ pub mod manifest;
 
 #[path = "../../crates/plur1bus/src/backup/archive.rs"]
 pub mod archive;
+
+#[path = "../../crates/plur1bus/src/backup/forgotten.rs"]
+pub mod forgotten;
+
+#[path = "../../crates/plur1bus/src/backup/tombstones.rs"]
+pub mod tombstones;
+
+/// Stand-in for the one function of `backup/restore.rs` that `tombstones.rs` uses, from a writer no target calls.
+mod restore {
+    pub(super) fn create_private_dirs(dir: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)
+    }
+}
