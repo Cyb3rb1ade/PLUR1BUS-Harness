@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import type { Page } from "playwright";
 import { PAGES } from "../src/pages/registry.ts";
-import { BORROWED } from "../src/simple/nav.ts";
 import { modeKey } from "../src/ui-mode.ts";
 import { browserSkip, setup, signIn, teardown, TOKEN, until, withApp } from "./harness.ts";
 import { expectSimplePage, PHONE, withSimple } from "./simple-harness.ts";
@@ -13,6 +12,8 @@ before(setup);
 after(teardown);
 
 const approval = (id: string): unknown => ({ id, subject: { kind: "agent", id: "forge" }, capability: "shell.exec", summary: "x", status: "pending", createdAt: "2026-12-30T06:00:00Z", expiresAt: "2026-12-30T07:00:00Z", actionHash: "0".repeat(64) });
+/** What Today says depends on the situation (simple-today.test.ts); for the frame it only has to be there. */
+const TODAY = 'main[data-page="today"] h1';
 const stored = (page: Page): Promise<string | null> => page.evaluate((k) => localStorage.getItem(k), `plur1bus.web.${modeKey("owner")}`);
 
 describe("simple frame", { skip: browserSkip }, () => {
@@ -20,7 +21,8 @@ describe("simple frame", { skip: browserSkip }, () => {
     await withApp({ mode: "default", locale: "de-DE" }, async (app) => {
       const { page } = app;
       await signIn(page, TOKEN, "de");
-      await expectSimplePage(app, "Heute");
+      await page.locator(TODAY).waitFor();
+      await expectSimplePage(app, /./);
       assert.equal(await page.title(), "Heute · PLUR1BUS");
       const nav = page.getByRole("navigation", { name: "Hauptnavigation" });
       assert.deepEqual(await nav.locator("ul").first().locator(".label").allTextContents(), ["Heute", "Chat", "Projekte", "Agenten", "Erinnerungen", "Bibliothek"]);
@@ -48,7 +50,7 @@ describe("simple frame", { skip: browserSkip }, () => {
       assert.match(page.url(), /#\/simple\/chat$/);
       assert.equal(await stored(page), "simple");
       await page.goto(page.url().split("#")[0]!);
-      await page.locator(".s-main").getByRole("heading", { name: "Today", level: 1 }).waitFor();
+      await page.locator(TODAY).waitFor();
       assert.deepEqual(problems, []);
     });
   });
@@ -59,7 +61,7 @@ describe("simple frame", { skip: browserSkip }, () => {
       await page.locator(".sidebar").waitFor();
       assert.equal(await stored(page), null);
       await page.goto(page.url().split("#")[0]!);
-      await page.locator(".s-main").getByRole("heading", { name: "Today", level: 1 }).waitFor();
+      await page.locator(TODAY).waitFor();
     });
   });
 
@@ -69,19 +71,19 @@ describe("simple frame", { skip: browserSkip }, () => {
         if (id === "identities") continue; // moved to the settings long ago; router-routes.test.ts
         await page.evaluate((h) => { location.hash = h; }, `#/${id}`);
         await page.locator(`main[data-page="${id}"] h1`).first().waitFor();
-        assert.equal(await page.locator(".sidebar").count(), BORROWED.includes(id) ? 0 : 1, `${id}: the frame it always had, except the pages the simple sidebar lists`);
+        assert.equal(await page.locator(".sidebar").count(), 1, `${id}: the frame it always had`);
       }
       await page.evaluate(() => { location.hash = "#/settings/security"; });
       await page.locator('.settings-nav-link[aria-current]').waitFor();
     });
   });
 
-  test("Projects and Library open inside the simple frame and are marked there; in expert mode they have the expert frame", async () => {
-    await withSimple("today", {}, async ({ page }) => {
-      for (const [name, id] of [["Projects", "projects"], ["Library", "library"]] as const) {
+  test("every goal of the sidebar opens its own page and is marked there; expert mode stays on the subject", async () => {
+    await withSimple("settings", {}, async ({ page }) => {
+      for (const [name, id] of [["Chat", "chat"], ["Projects", "projects"], ["Agents", "agents"], ["Memories", "memories"], ["Library", "library"]] as const) {
         await page.locator(".s-side").getByRole("link", { name }).click();
-        await page.locator(`.s-borrowed h1`).waitFor();
-        assert.match(page.url(), new RegExp(`#/${id}$`));
+        await page.locator(`main[data-page="${id}"] h1`).waitFor();
+        assert.match(page.url(), new RegExp(`#/simple/${id}$`));
         assert.equal(await page.locator(".s-side [aria-current=page]").innerText(), name);
       }
       await page.getByRole("link", { name: "Expert mode", exact: true }).click();
@@ -90,12 +92,38 @@ describe("simple frame", { skip: browserSkip }, () => {
     });
   });
 
+  test("light or dark is one button on every page; the choice is kept and holds in expert mode", async () => {
+    await withSimple("gallery", { colorScheme: "light", lang: "de" }, async ({ page }) => {
+      const ground = (): Promise<string> => page.evaluate(() => getComputedStyle(document.querySelector(".s-app")!).backgroundColor);
+      assert.equal(await ground(), "rgb(245, 244, 241)");
+      await page.getByRole("button", { name: "Dunkles Design" }).click();
+      const back = page.getByRole("button", { name: "Helles Design" });
+      await back.waitFor();
+      assert.equal(await ground(), "rgb(15, 15, 17)");
+      await page.reload();
+      await back.waitFor();
+      assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+      await page.getByRole("link", { name: "Expertenmodus", exact: true }).click();
+      await page.locator(".sidebar").waitFor();
+      assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    });
+  });
+
+  test("while nobody has chosen, light or dark follows the operating system", async () => {
+    await withSimple("gallery", { colorScheme: "dark" }, async ({ page }) => {
+      await page.getByRole("button", { name: "Light mode" }).waitFor();
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.getByRole("button", { name: "Dark mode" }).waitFor();
+      assert.equal(await page.locator("html").getAttribute("data-theme"), null);
+    });
+  });
+
   test("an unknown address says so in the simple view, with a way back to Today", async () => {
     await withSimple("today", {}, async (app) => {
       await app.page.evaluate(() => { location.hash = "#/simple/nope"; });
       await expectSimplePage(app, "There’s nothing here.");
       await app.page.getByRole("link", { name: "Back to Today" }).click();
-      await app.page.getByRole("heading", { name: "Today", level: 1 }).waitFor();
+      await app.page.locator(TODAY).waitFor();
     });
   });
 
@@ -170,8 +198,9 @@ describe("simple frame: every width", { skip: browserSkip }, () => {
   for (const width of [320, 390, 767, 768, 1024, 1440, 2560]) {
     test(`${width} px`, async () => {
       await withSimple("today", { width, height: 800, lang: "de" }, async (app) => {
-        await expectSimplePage(app, "Heute");
         const { page } = app;
+        await page.locator(TODAY).waitFor();
+        await expectSimplePage(app, /./);
         assert.equal(await page.locator(".s-side").isVisible(), width >= 768);
         assert.equal(await page.locator(".s-bar").isVisible(), width < 768);
         assert.equal(await page.getByRole("navigation").count(), 1, "one navigation at a time");
