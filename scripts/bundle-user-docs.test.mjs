@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +51,17 @@ test("check mode leaves the bundle untouched; regeneration prunes stale files", 
   checkBundle({ userDocsDir: docs, outDir: out });
   assert.equal(readFileSync(join(out, "en", "old.ts"), "utf8"), before);
   bundleDocs({ userDocsDir: docs, outDir: out });
+  assert.deepEqual(checkBundle({ userDocsDir: docs, outDir: out }), []);
+}));
+
+test("a second run writes only what has changed, so a build beside it never reads a half-written page", () => fixture((docs, out) => {
+  bundleDocs({ userDocsDir: docs, outDir: out });
+  const files = ["de-index.ts", "de/index.ts", "de/page.ts", "en-index.ts", "en/index.ts", "en/page.ts"];
+  const old = new Date("2026-01-01T00:00:00Z");
+  for (const f of files) utimesSync(join(out, f), old, old);
+  writeFileSync(join(docs, "en", "page.md"), "# Page en\n\nChanged\n");
+  bundleDocs({ userDocsDir: docs, outDir: out });
+  assert.deepEqual(files.filter((f) => statSync(join(out, f)).mtimeMs !== old.getTime()), ["en/page.ts"]);
   assert.deepEqual(checkBundle({ userDocsDir: docs, outDir: out }), []);
 }));
 

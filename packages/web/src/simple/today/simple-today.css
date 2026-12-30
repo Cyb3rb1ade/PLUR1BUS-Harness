@@ -1,1 +1,93 @@
-/* Rules of this page only; every class starts with `today-`. Shared pieces: ../simple.css. */
+/* Rules of this page only; every class starts with `today-`. Shared pieces: ../simple.css. Sizes from the canvas boards S1Today and S1Phone. */
+.today-page { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+
+/* The open question: with buttons on a wide window, one large button on a phone */
+.today-ask-tap { display: none; }
+.today-ask-error { margin-top: 10px; padding: 0 22px; color: var(--err-ink); font-size: 15px; font-weight: 600; }
+
+/* The live map: channels | wires | agents | wires | memory. All columns share one height, so row i of n has its middle at (i + 0.5) / n. */
+.today-map { position: relative; flex: 1 0 auto; min-height: 420px; display: grid; grid-template-columns: 168px minmax(36px, 1fr) minmax(180px, 264px) minmax(36px, 1fr) 132px; padding: 12px clamp(36px, 9%, 113px) 12px 34px; border-radius: 30px; overflow: hidden; color: var(--s-stage-ink); background: radial-gradient(circle at 84% 48%, var(--s-stage-glow) 0%, var(--s-stage-2) 34%, var(--s-stage) 62%); }
+.today-map[data-channels="false"] { grid-template-columns: minmax(180px, 264px) minmax(36px, 1fr) 132px; }
+.today-map :focus-visible { outline-color: var(--s-stage-focus); }
+.today-map-wait { display: flex; }
+.today-map-wait :is(p, i) { color: var(--s-stage-ink-2); }
+.today-map-wait i { background: var(--s-stage-ink); }
+.today-channels, .today-agents { position: relative; z-index: 1; grid-row: 1; min-width: 0; list-style: none; margin: 0; padding: 0; display: grid; grid-auto-rows: minmax(56px, 1fr); }
+.today-channels { grid-column: 1; }
+.today-agents { grid-column: -4 / -3; grid-auto-rows: minmax(70px, 1fr); }
+.today-channels li, .today-agents li { min-width: 0; display: flex; align-items: center; }
+.today-channel, .today-agent { width: 100%; min-width: 0; display: flex; align-items: center; border-radius: 999px; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: opacity 0.2s; }
+.today-channel { gap: 10px; min-height: 46px; padding: 0 16px; border: 1.5px solid var(--s-stage-line); background: var(--s-stage-node); font-size: 16px; font-weight: 600; }
+.today-channel[aria-pressed="true"] { border-color: var(--s-stage-ink); }
+.today-agent { gap: 13px; min-height: 62px; padding: 0 14px 0 6px; border: 0; background: transparent; }
+.today-channel:hover, .today-agent:hover, .today-agent[aria-pressed="true"] { background: var(--s-stage-hover); }
+.today-channel[data-dim="true"], .today-agent[data-dim="true"] { opacity: 0.35; }
+.today-dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--s-stage-ok); }
+.today-dot[data-look="retrying"], .today-dot[data-look="broken"] { background: var(--s-stage-away); }
+.today-dot[data-look="starting"] { background: var(--s-stage-ink-2); }
+.today-who { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.today-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.today-agent .today-name { font-size: 17px; font-weight: 700; }
+.today-doing { font-size: 14px; color: var(--s-stage-ink-2); }
+.today-doing[data-waiting="true"] { color: var(--s-stage-wait); }
+
+/* Out of the flow, or its aspect ratio would set the height of the whole map. The box to fill is still its column; with both lines of the row
+ * named, or the box would reach down to the edge of the map. */
+.today-wires { position: absolute; inset: 0 auto auto 0; grid-row: 1 / 2; height: 100%; overflow: visible; }
+.today-in { grid-column: 2 / 3; width: calc(100% + 10px); }
+.today-out { grid-column: -3 / -2; width: calc(100% + 66px); }
+.today-wires path { fill: none; stroke: var(--s-wire-grey); stroke-width: 3.5; stroke-linecap: round; vector-effect: non-scaling-stroke; opacity: 0.62; transition: opacity 0.2s; }
+.today-wires path[data-colour="petrol"] { stroke: var(--s-wire-petrol); }
+.today-wires path[data-colour="magenta"] { stroke: var(--s-wire-magenta); }
+.today-wires path[data-colour="green"] { stroke: var(--s-wire-green); }
+.today-wires path[data-colour="violet"] { stroke: var(--s-wire-violet); }
+.today-wires path[data-colour="orange"] { stroke: var(--s-wire-orange); }
+.today-wires path[data-colour="yellow"] { stroke: var(--s-wire-yellow); }
+.today-wires path[data-colour="blue"] { stroke: var(--s-wire-blue); }
+.today-wires path[data-colour="off"] { stroke: var(--s-wire-off); opacity: 0.5; stroke-dasharray: 2 9; }
+.today-wires path[data-dim="true"] { opacity: 0.1; }
+.today-wires .today-pulse { stroke: var(--s-stage-ink); stroke-width: 5; stroke-dasharray: 14 106; opacity: 1; animation: today-flow 3.2s linear infinite; }
+@keyframes today-flow { to { stroke-dashoffset: -240; } }
+
+/* Placed in the last column, its middle where the wires meet (ORB_Y in map.ts). */
+.today-memory { position: absolute; z-index: 1; grid-row: 1 / 2; grid-column: -2 / -1; top: 46%; left: 50%; transform: translate(-50%, -66px); display: flex; flex-direction: column; align-items: center; gap: 16px; border-radius: 40px; color: inherit; text-decoration: none; }
+.today-orb { display: flex; align-items: center; justify-content: center; width: 132px; height: 132px; border-radius: 50%; background: var(--s-stage-orb); font-family: var(--font-mark); font-size: 92px; line-height: 1; box-shadow: 0 0 50px 4px var(--s-stage-halo); animation: today-orb 5s ease-in-out infinite; }
+@keyframes today-orb { 0%, 100% { box-shadow: 0 0 50px 4px var(--s-stage-halo); } 50% { box-shadow: 0 0 90px 16px var(--s-stage-halo-wide); } }
+.today-memory-words { display: flex; flex-direction: column; align-items: center; gap: 2px; white-space: nowrap; }
+.today-memory .today-name { font-size: 18px; font-weight: 700; }
+.today-memory .today-doing { font-size: 14.5px; }
+.today-memory:hover .today-name { text-decoration: underline; text-underline-offset: 4px; }
+.today-more { position: absolute; z-index: 1; right: 26px; bottom: 16px; min-height: 24px; color: var(--s-stage-ink-2); font-size: 15px; font-weight: 600; text-underline-offset: 3px; }
+
+/* News */
+.today-news { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 18px 36px; }
+.today-news-item { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.today-news-item a { padding: 2px 0; color: var(--ink-2); font-size: 15.5px; text-underline-offset: 3px; }
+
+@media (max-width: 1023.98px) {
+  .today-map { grid-template-columns: 140px minmax(28px, 1fr) minmax(170px, 230px) minmax(28px, 1fr) 100px; padding-inline: 20px; }
+  .today-map[data-channels="false"] { grid-template-columns: minmax(170px, 230px) minmax(28px, 1fr) 100px; }
+  .today-memory { transform: translate(-50%, -50px); }
+  .today-orb { width: 100px; height: 100px; font-size: 70px; }
+  .today-out { width: calc(100% + 50px); }
+}
+/* Phone (S1Phone): the agents and the one memory they share; the channels are in the settings */
+@media (max-width: 767.98px) {
+  .today-ask-wide { display: none; }
+  .today-ask-tap { display: flex; align-items: center; gap: 14px; min-height: 86px; padding: 16px 18px; border-radius: 24px; background: var(--surface); box-shadow: var(--s-raise); color: var(--ink); text-decoration: none; }
+  .today-ask-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+  .today-ask-sentence { font-size: 17px; font-weight: 700; line-height: 1.3; }
+  .today-ask-hint { font-size: 15px; color: var(--ink-2); }
+  .today-map, .today-map[data-channels="false"] { flex: none; min-height: 0; grid-template-columns: minmax(0, 1fr) 58px 74px; padding: 14px 20px 14px 12px; border-radius: 28px; background: radial-gradient(circle at 86% 50%, var(--s-stage-glow) 0%, var(--s-stage-2) 46%, var(--s-stage) 80%); }
+  .today-map-wait { min-height: 240px; }
+  .today-channels, .today-in, .today-memory-words { display: none; }
+  .today-agents { grid-auto-rows: minmax(61px, 1fr); }
+  .today-agent { min-height: 54px; gap: 12px; }
+  .today-agent .today-name { font-size: 16px; }
+  .today-memory { transform: translate(-50%, -37px); }
+  .today-orb { width: 74px; height: 74px; font-size: 52px; }
+  .today-out { width: calc(100% + 37px); }
+  .today-wires path { stroke-width: 3; }
+  .today-more { position: static; grid-column: 1 / -1; padding: 10px 8px 4px; }
+  .today-news { grid-template-columns: minmax(0, 1fr); }
+}
