@@ -131,7 +131,7 @@ export function Talk({ item, sessionId, narrow }: { item: SimpleItem; sessionId:
       return { ok: false, message: reason === "turn-running" || reason === "turn-in-progress" ? t("simpleChat.problem.busy", { name }) : t("simple.failed.short") };
     }
     shelved.value = { id: sessionId, title: session.title };
-    void refreshList(true);
+    await refreshList(true);
     navigate(simplePath("chat"));
     return { ok: true };
   };

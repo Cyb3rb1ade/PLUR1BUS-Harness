@@ -53,6 +53,13 @@ type Line = { id: string; href: string; agentId: string; title: string; at: numb
 const own = (s: SessionRecord): Line => ({ id: s.id, href: simplePath("chat", s.id), agentId: s.agentId, title: s.title, at: s.lastTurnAt ?? s.updatedAt, quiet: s.memoryMode === "incognito" });
 const read = (c: ChannelChat): Line => ({ id: c.id, href: simplePath("chat", "channel", c.id), agentId: c.agentId, title: c.title, at: c.updatedAt, quiet: false, channel: c.channel });
 
+/** The chat a wide window opens beside the list: the newest one, but not one that is not to be remembered, nor the one that was just put away.
+ *  Undefined: there is none. */
+export function newestChat(): string | undefined {
+  const own = list.value.status === "ready" ? list.value.sessions.filter((s) => s.memoryMode !== "incognito" && s.id !== shelved.value?.id) : [];
+  return own.toSorted((a, b) => (b.lastTurnAt ?? b.updatedAt) - (a.lastTurnAt ?? a.updatedAt))[0]?.id;
+}
+
 /** The time words go on while the page stays open. */
 function useNow(): number {
   const [, again] = useState(0);

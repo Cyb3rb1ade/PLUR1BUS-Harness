@@ -46,6 +46,6 @@ export function ChannelTalk({ item, sessionId, narrow }: { item: SimpleItem; ses
   });
   return h("div", { class: "chat-s-talk" },
     h(Head, { agentId: session.agentId, name, about: t("simpleChat.channel.on", { channel }), ...(narrow ? { back: backToList() } : {}), menu: () => h("a", { href: `#${item.expert}/channel/${encodeURIComponent(sessionId)}` }, t("simple.openExpert")) }),
-    h(Flow, { name, rows, log, toEnd: rows.length }),
+    h(Flow, { name, rows, log }),
     h("div", { class: "chat-s-foot" }, h("p", null, t("simpleChat.channel.read", { channel }), messages.length < NEWEST ? null : ` ${t("simpleChat.channel.newest", { channel })}`)));
 }

@@ -19,13 +19,17 @@ import { endedIn, memoriesIn, type Ended, type Memory } from "./turns.ts";
 type Opened = RpcMethods["session.resume"]["result"];
 
 const PAGE = 200;
-/** So many of the last events are read once a chat is open: they tell how its last answers ended and which memories were looked up. */
-const TAIL = 500;
+/** So many of the last events are read once a chat is open: they tell how its last answers ended and which memories were looked up. Every piece
+ *  of an answer is an event of its own, so one call (at most 500) can hold less than one answer. */
+const EVENTS = 500, CALLS = 4;
 
 export const chatPath = (id: string, rest = ""): string => `/api/v1/chats/${encodeURIComponent(id)}${rest}`;
 
 /** The server does not have this chat (not: it does not have this function). */
 export const isGone = (e: unknown): boolean => isApiError(e) && "errorCode" in e && e.errorCode === "E_NOT_FOUND" && !("reason" in e && e.reason === "route");
+
+/** The server was not reached, or it was not up yet. */
+export const isAway = (e: unknown): boolean => isApiError(e) && e.kind === "unavailable" && !("reason" in e && e.reason === "no-provider");
 
 /** The first message of a new chat did not go out: the chat opens with the text in its box and says why. */
 const carried = new Map<string, unknown>();
@@ -47,11 +51,12 @@ export class ChatLine {
   readonly #abort = new AbortController();
   readonly #unwatch: () => void;
   #lastSeq = 0;
+  /** When the first message shown was written. */
+  #since = 0;
+  #reading = 0;
 
   constructor(id: string) {
     this.#id = id;
-    this.problem.value = carried.get(id) ?? null;
-    carried.delete(id);
     const chat = getChatApi();
     const rpc = async <M extends string>(method: M, params?: RpcMethods[M]["params"], opts?: RpcOptions): Promise<RpcMethods[M]["result"]> => {
       try {
@@ -75,9 +80,15 @@ export class ChatLine {
       return { status: streamStatus, done: new Promise(() => {}), close: stop };
     };
     this.ctl = new ChatController(id, { ...chat, rpc, events });
-    this.#unwatch = effect(() => {
+    const failures = effect(() => {
       for (const e of this.ctl.tr.value.entries) if (e.state === "failed" && e.turnId !== null) this.#end(e.turnId, { text: e.text, error: e.error ?? "" });
     });
+    // The connection is back: what it was in the way of can be tried again, so the page stops saying that there is none.
+    const back = effect(() => { if (streamStatus.value === "open" && isAway(this.problem.peek())) this.problem.value = null; });
+    this.#unwatch = () => { failures(); back(); };
+    // Last, so that a problem that was brought along is told even when the connection is fine by now.
+    this.problem.value = carried.get(id) ?? null;
+    carried.delete(id);
   }
 
   /** Opens the chat; also "Try again". */
@@ -117,16 +128,27 @@ export class ChatLine {
     for (const e of shown) if (e.state === "running" && e.turnId !== null && e.turnId !== answer.runningTurnId && !answered.has(e.turnId)) this.#end(e.turnId, { text: e.text, error: null });
     this.more.value = Math.min(first, this.earlier.peek()[0]?.seq ?? first) > 1 && answer.messages.length > 0;
     this.#lastSeq = answer.lastEventSeq;
+    this.#since = answer.messages.reduce((n, m) => Math.min(n, m.createdAt), Number.MAX_SAFE_INTEGER);
     return answer;
   }
 
+  /** From the newest events backwards, until the first message shown, the beginning or the limit is reached. */
   async #readTail(): Promise<void> {
-    if (this.#lastSeq === 0 || this.#abort.signal.aborted) return;
-    try {
-      const { events } = await getChatApi().rpc("session.events", { sessionId: this.#id, afterSeq: Math.max(0, this.#lastSeq - TAIL), limit: TAIL }, { write: false, signal: this.#abort.signal });
+    const mine = ++this.#reading, since = this.#since;
+    let read: SessionEvent[] = [];
+    for (let to = this.#lastSeq, call = 0; to > 0 && call < CALLS; call++) {
+      const after = Math.max(0, to - EVENTS);
+      let events: readonly SessionEvent[];
+      try {
+        ({ events } = await getChatApi().rpc("session.events", { sessionId: this.#id, afterSeq: after, limit: to - after }, { write: false, signal: this.#abort.signal }));
+      } catch { return; /* the conversation is there without it; an answer that is missing then only says so, not why */ }
+      if (mine !== this.#reading || this.#abort.signal.aborted) return;
+      read = [...events, ...read];
       this.#hear(events);
-      for (const [turnId, e] of endedIn(events)) this.#end(turnId, e);
-    } catch { /* the conversation is there without it; an answer that is missing then only says so, not why */ }
+      for (const [turnId, e] of endedIn(read)) this.#end(turnId, e);
+      if ((events[0]?.at ?? 0) < since) return;
+      to = after;
+    }
   }
 
   #hear(events: readonly SessionEvent[]): void {

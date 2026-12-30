@@ -149,8 +149,6 @@ async function open(path: string, opts: Omit<SimpleOptions, "seed"> & { seed?: (
     seed?.(chat);
   } }, async (app) => { await run({ ...app, chat: chat! }); });
 }
-/** Texts of the board that come from the person, the agent or a file: they may hold what the page itself never says. */
-const FROM_DATA = ["exec.run"];
 const box = (page: Page, name = "Bernd") => page.getByRole("textbox", { name: `Message to ${name}` });
 const log = (page: Page) => page.getByRole("log");
 const path = (page: Page): Promise<string> => page.evaluate(() => location.hash);
@@ -182,7 +180,14 @@ describe("simple: chat", { skip: browserSkip }, () => {
       assert.match(said[3]!, /Not remembered/);
       assert.match(said[4]!, /Bernd, .+ on Telegram/);
       assert.deepEqual(await rows.getByRole("link").evaluateAll((l) => l.map((a) => a.getAttribute("href"))), ["#/simple/chat/c2", "#/simple/chat/c1", "#/simple/chat/c3", "#/simple/chat/c4", "#/simple/chat/channel/tg"]);
-      await expectSimplePage(app, "Chat", FROM_DATA);
+      await log(page).getByText("Wie weit bist du?").waitFor();
+      assert.equal(await path(page), "#/simple/chat/c2", "a wide window opens the newest one");
+      await expectSimplePage(app, "Chat");
+    });
+    // A chat that is not to be remembered does not open by itself, even when it is the newest.
+    await open("chat", { seed: (c) => { c.sessions.find((s) => s.id === "c4")!.lastTurnAt = Date.now(); c.sessions.find((s) => s.id === "c1")!.lastTurnAt = Date.now() - 1000; } }, async ({ page }) => {
+      await log(page).getByText("Mache ich. Am 2. Januar").waitFor();
+      assert.equal(await path(page), "#/simple/chat/c1");
     });
   });
 
@@ -315,6 +320,7 @@ describe("simple: chat", { skip: browserSkip }, () => {
       await log(page).getByText("Von unterwegs gefragt").waitFor();
       await log(page).getByText("Unterwegs beantwortet.").waitFor();
       await gone.waitFor({ state: "detached" });
+      await page.getByRole("alert").filter({ hasText: "No connection" }).waitFor({ state: "detached" });
       assert.equal(await box(page).inputValue(), "Und noch etwas");
       assert.equal(await marked(page), true, "the page was not loaded again");
     });
@@ -663,7 +669,8 @@ describe("simple: more about chats", { skip: browserSkip }, () => {
   });
 
   test("putting a chat away asks first; it can still be read and taken out again", async () => {
-    await open("chat/c1", {}, async (app) => {
+    // The newest one: it must not be the one that opens next.
+    await open("chat/c1", { seed: (c) => { c.sessions.find((s) => s.id === "c1")!.lastTurnAt = Date.now(); } }, async (app) => {
       const { page, chat } = app;
       const menu = page.getByRole("button", { name: "More about this chat" });
       await menu.click();
@@ -680,7 +687,9 @@ describe("simple: more about chats", { skip: browserSkip }, () => {
       await page.getByRole("alert").filter({ hasText: "Bernd is still writing." }).waitFor();
       await yes.click();
       await page.getByRole("status").filter({ hasText: "Archived: Geschenk für Mara" }).waitFor();
-      assert.equal(await path(page), "#/simple/chat");
+      await log(page).getByText("Wie weit bist du?").waitFor(); // the newest chat takes its place
+      assert.equal(await path(page), "#/simple/chat/c2");
+      await page.getByRole("status").filter({ hasText: "Archived: Geschenk für Mara" }).waitFor();
       await page.getByRole("link", { name: /Geschenk für Mara/ }).waitFor({ state: "detached" });
       await page.getByRole("link", { name: "Archived chats" }).click();
       await page.getByRole("link", { name: /Geschenk für Mara/ }).click();
