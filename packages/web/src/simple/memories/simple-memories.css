@@ -1,1 +1,103 @@
-/* Rules of this page only; every class starts with `memories-`. Shared pieces: ../simple.css. */
+/* Rules of this page only; every class starts with `memories-`. Shared pieces: ../simple.css. Sizes and distances are those of the board
+ * S1Memories (1440 px); the phone sizes follow S1Phone. */
+.memories-views, .memories-panel { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.memories-tab { gap: 9px; }
+.memories-known { display: flex; flex-direction: column; gap: 12px; }
+
+/* Search */
+.memories-search { display: flex; align-items: center; gap: 14px; height: 64px; margin-bottom: 6px; padding: 0 24px; border-radius: 999px; background: var(--surface); box-shadow: var(--s-raise); }
+.memories-search:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+.memories-search input { flex: 1; min-width: 0; height: 50px; padding: 0; border: 0; background: transparent; font-size: 19px; font-weight: 500; }
+.memories-search input:focus-visible { outline: none; }
+.memories-search input::placeholder { color: var(--ink-3); opacity: 1; }
+
+/* A day and its memories */
+.memories-known .memories-day { margin: 8px 0 0; padding-left: 6px; font-size: 16px; font-weight: 600; color: var(--ink-2); }
+.memories-list { list-style: none; margin: 0; padding: 0; }
+.memories-item + .memories-item { border-top: 1px solid var(--s-line); }
+.memories-row { display: flex; align-items: center; gap: 18px; width: 100%; min-height: 74px; padding: 12px 24px; border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.memories-row:hover { background: var(--hover-bg); }
+.memories-row:focus-visible { outline-offset: -3px; border-radius: 26px; }
+.memories-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.memories-text { font-size: 18px; font-weight: 600; line-height: 1.35; }
+.memories-from { font-size: 15px; color: var(--ink-2); }
+.memories-lock { flex: none; display: flex; align-items: center; gap: 6px; font-size: 14.5px; color: var(--ink-2); }
+.memories-more { display: flex; flex-direction: column; gap: 14px; padding: 2px 24px 20px 84px; }
+.memories-more[hidden], .memories-more [hidden] { display: none; }
+.memories-full { max-width: 78ch; font-size: 16.5px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.memories-full[data-cut="true"] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 9; overflow: hidden; }
+.memories-about { font-size: 15.5px; color: var(--ink-2); }
+.memories-about a { color: inherit; font-weight: 600; text-underline-offset: 3px; }
+.memories-end { align-self: center; margin-top: 10px; font-size: 15.5px; color: var(--ink-2); text-align: center; }
+
+/* After forgetting */
+.memories-forgotten { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+.memories-forgotten:focus-visible { outline-offset: -3px; border-radius: 26px; }
+.memories-same { padding: 0 8px; font-size: 16px; font-weight: 600; }
+.memories-locked { padding: 0 8px; font-size: 15.5px; color: var(--ink-2); }
+.memories-locked ul { margin: 6px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+
+/* One question at a time */
+.memories-review { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding-bottom: 40px; }
+.memories-question { display: flex; flex-direction: column; align-items: center; gap: 22px; width: 100%; text-align: center; }
+.memories-review .memories-question h2 { max-width: 800px; font-size: 36px; line-height: 1.14; letter-spacing: -0.016em; text-wrap: balance; }
+.memories-review h2:focus { outline: none; }
+.memories-why { max-width: 640px; margin-top: -10px; font-size: 18px; line-height: 1.45; color: var(--ink-2); }
+.memories-statement { display: flex; flex-direction: column; gap: 16px; width: min(560px, 100%); padding: 26px 28px; border: 1px solid var(--s-edge); border-radius: 28px; background: var(--surface); box-shadow: var(--s-raise); text-align: left; }
+.memories-statement-text { font-size: 22px; font-weight: 700; line-height: 1.3; white-space: pre-line; overflow-wrap: anywhere; }
+.memories-statement-text[data-long="true"] { font-size: 17px; font-weight: 500; line-height: 1.5; }
+.memories-statement-from { display: flex; align-items: center; gap: 12px; font-size: 15.5px; color: var(--ink-2); }
+.memories-answers { justify-content: center; }
+.memories-problem { font-size: 16px; font-weight: 600; color: var(--err-ink); }
+.memories-past { max-width: 640px; font-size: 15px; color: var(--ink-2); text-align: center; overflow-wrap: anywhere; }
+
+/* Dreams: dark in both themes, like the live map */
+.memories-stage { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 330px; border-radius: 30px; overflow: hidden; color: var(--s-stage-ink); background: radial-gradient(circle at 78% 20%, color-mix(in srgb, var(--s-duo-violet) 34%, var(--s-stage)) 0%, color-mix(in srgb, var(--s-duo-violet) 14%, var(--s-stage)) 40%, var(--s-stage) 78%); }
+.memories-stage[data-alone="true"] { grid-template-columns: minmax(0, 1fr); }
+.memories-stage :focus-visible { outline-color: var(--s-stage-focus); }
+.memories-dream { min-width: 0; display: flex; flex-direction: column; gap: 18px; padding: 44px 48px; overflow-wrap: anywhere; }
+.memories-night { font-size: 16px; color: var(--s-stage-ink-2); }
+.memories-stage .memories-dream h2 { font-size: 38px; line-height: 1.15; letter-spacing: -0.018em; text-wrap: balance; }
+.memories-dream h2:focus { outline: none; }
+.memories-tale { max-width: 620px; font-size: 19px; line-height: 1.6; white-space: pre-line; }
+.memories-dream-note { max-width: 620px; margin-top: auto; padding-top: 12px; font-size: 15.5px; line-height: 1.5; color: var(--s-stage-ink-2); }
+.memories-nights { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 44px 34px 34px 0; }
+.memories-nights h3 { margin: 0; padding: 0 16px 2px; font-size: 15px; font-weight: 400; color: var(--s-stage-ink-2); }
+.memories-nights ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.memories-pick { display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 62px; padding: 10px 16px; border: 0; border-radius: 18px; background: transparent; color: var(--s-stage-ink); font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.memories-pick:hover { background: color-mix(in srgb, var(--s-stage-ink) 7%, transparent); }
+.memories-pick[aria-pressed="true"] { background: color-mix(in srgb, var(--s-stage-ink) 14%, transparent); }
+.memories-pick-day { font-size: 16.5px; font-weight: 600; }
+.memories-pick-title { font-size: 14.5px; color: var(--s-stage-ink-2); }
+.memories-nights .s-btn { margin-top: 8px; border-color: var(--s-dark-outline); background: transparent; color: var(--s-stage-ink); }
+
+@media (max-width: 767.98px) {
+  .memories-views .memories-tab { padding: 0 12px; font-size: 16px; }
+  .memories-tab { gap: 6px; }
+  .memories-search { height: 54px; padding: 0 18px; gap: 10px; }
+  .memories-search .s-glyph { width: 21px; height: 21px; }
+  .memories-search input { height: 42px; font-size: 17px; }
+  .memories-row { flex-wrap: wrap; gap: 6px 14px; min-height: 78px; padding: 13px 16px; }
+  .memories-row .memories-words { flex-basis: 170px; }
+  .memories-text { font-size: 16.5px; }
+  .memories-from { font-size: 14.5px; }
+  .memories-lock { flex-basis: 100%; padding-left: 56px; }
+  .memories-more { padding: 2px 16px 18px; }
+  .memories-more > .s-actions .s-btn { flex: 1 1 100%; min-height: 58px; font-size: 17px; }
+  .memories-forgotten { padding: 10px; }
+  .memories-review { justify-content: flex-start; padding-bottom: 0; }
+  .memories-question { gap: 16px; }
+  .memories-review .memories-question h2 { font-size: 28px; }
+  .memories-why { margin-top: -6px; font-size: 16.5px; }
+  .memories-statement { padding: 20px; border-radius: 24px; }
+  .memories-statement-text { font-size: 19px; }
+  .memories-answers { width: 100%; }
+  .memories-answers .s-btn { flex: 1 1 100%; min-height: 58px; font-size: 17px; }
+  .memories-stage { grid-template-columns: minmax(0, 1fr); border-radius: 26px; }
+  .memories-dream { gap: 14px; padding: 26px 22px 20px; }
+  .memories-stage .memories-dream h2 { font-size: 28px; }
+  .memories-tale { font-size: 17px; }
+  .memories-nights { padding: 6px 10px 20px; }
+  .memories-nights h3 { padding: 0 12px 2px; }
+  .memories-pick { padding: 10px 12px; }
+}
