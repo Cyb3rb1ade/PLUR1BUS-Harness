@@ -1,6 +1,7 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync, mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { defaults } from "@plur1bus/config-schema";
 import type { JournalLine } from "@plur1bus/rpc-schema";
@@ -8,6 +9,7 @@ import { createAgentRegistry } from "../src/agents.ts";
 import { appendJournalLine, drainJournal, JOURNAL_BACKLOG_MAX_BYTES, journalBacklog, replayJournal } from "../src/journal.ts";
 import { createLogger, type HarnessLogger } from "../src/logger.ts";
 import { layout } from "../src/paths.ts";
+import { callerToPrincipal } from "../src/principal.ts";
 import { tempDir } from "./helpers/temp-dir.ts";
 
 const caller = { channel: "cli" as const, accountId: "h", userId: "u" };
@@ -447,6 +449,74 @@ describe("journal", () => {
       const r = await drainJournal({ dir: l.journal, agents, engine, logger, clock: () => 1, signal: ac.signal });
       assert.equal(calls, 1);
       assert.deepEqual(r, { replayed: 1, kept: 1, passes: 1 });
+    });
+  });
+
+  // ADR-012 §7: `personOf` names the person a line's writer acts as on a direct call (the core passes it with the Rust engine).
+  describe("whose a line is", () => {
+    const LOCAL = `user:v2:${createHash("sha256").update("local-owner").digest("hex")}`;
+    const id = "11111111-1111-4111-8111-111111111111";
+    const WINDOWS = process.platform === "win32" && "Windows does not tell Node who may write a file";
+    /** Replays the journal of `l` once and returns the principals the engine was given. */
+    async function replayed(s: ReturnType<typeof setup>, personOf?: Parameters<typeof replayJournal>[0]["personOf"]) {
+      const principals: unknown[] = [];
+      const engine = { capture: (t: any) => { principals.push(t.principal); return { id: "x", acceptedAt: 1, done: Promise.resolve({ stored: 1, skipped: 0 }), abort() {} }; } } as any;
+      const r = await replayJournal({ dir: s.l.journal, agents: s.agents, engine, logger: s.logger, clock: () => 1, ...(personOf ? { personOf } : {}) });
+      return { principals, r };
+    }
+    const ofCaller = (s: ReturnType<typeof setup>) => callerToPrincipal(caller, "bernd", s.agents.workspaceOf("bernd")!).principal;
+
+    it("is the person the caller acts as; everything else stays the caller's", { skip: WINDOWS }, async () => {
+      const s = setup(); appendJournalLine(s.l.journal, line(id, "one"));
+      const asked: unknown[] = [];
+      const { principals, r } = await replayed(s, async (c) => { asked.push(c); return "local-owner"; });
+      assert.deepEqual(asked, [caller]);
+      assert.deepEqual(principals, [{ ...ofCaller(s), user: LOCAL }]);
+      assert.deepEqual(r, { replayed: 1, kept: 0 });
+    });
+
+    it("is the caller where nobody is named, and without the option (the Node engine)", async () => {
+      for (const personOf of [async () => null, undefined]) {
+        const s = setup(); appendJournalLine(s.l.journal, line(id, "one"));
+        assert.deepEqual((await replayed(s, personOf)).principals, [ofCaller(s)]);
+      }
+    });
+
+    it("is nobody's for a caller that proves nothing, as on a direct call", async () => {
+      const s = setup(); appendJournalLine(s.l.journal, { ...line(id, "one"), caller: { ...caller, accountId: "h\u0000" } });
+      const { principals } = await replayed(s, async () => { throw new Error("must not be asked"); });
+      assert.equal((principals[0] as { trust: string }).trust, "inferred");
+      assert.equal(Object.hasOwn(principals[0] as object, "user"), false);
+    });
+
+    it("keeps the line when the question cannot be answered: nothing is stored under a guess", { skip: WINDOWS }, async () => {
+      const s = setup(); appendJournalLine(s.l.journal, line(id, "one"));
+      const { principals, r } = await replayed(s, async () => { throw new Error("store is busy"); });
+      assert.deepEqual(principals, []);
+      assert.deepEqual(r, { replayed: 0, kept: 1 });
+      assert.equal(readFileSync(join(s.l.journal, "bernd.jsonl"), "utf8"), `${JSON.stringify(line(id, "one"))}\n`);
+    });
+
+    it("is the caller where Node does not tell who may write the file (Windows)", async () => {
+      const s = setup(); appendJournalLine(s.l.journal, line(id, "one"));
+      const { geteuid } = process;
+      delete process.geteuid;
+      try { assert.deepEqual((await replayed(s, async () => "local-owner")).principals, [ofCaller(s)]); }
+      finally { if (geteuid) process.geteuid = geteuid; }
+    });
+
+    it("is the caller where somebody else may write the file or its directory", { skip: WINDOWS }, async () => {
+      for (const open of [(s: ReturnType<typeof setup>) => chmodSync(join(s.l.journal, "bernd.jsonl"), 0o620),
+        (s: ReturnType<typeof setup>) => chmodSync(join(s.l.journal, "bernd.jsonl"), 0o602),
+        (s: ReturnType<typeof setup>) => chmodSync(s.l.journal, 0o770)]) {
+        const s = setup(); appendJournalLine(s.l.journal, line(id, "one")); open(s);
+        const { principals, r } = await replayed(s, async () => "local-owner");
+        assert.deepEqual(principals, [ofCaller(s)]);
+        assert.deepEqual(r, { replayed: 1, kept: 0 }, "the note is stored all the same");
+      }
+      // Being readable is no doubt: nobody else can have written a line.
+      const s = setup(); appendJournalLine(s.l.journal, line(id, "one")); chmodSync(join(s.l.journal, "bernd.jsonl"), 0o644); chmodSync(s.l.journal, 0o755);
+      assert.deepEqual((await replayed(s, async () => "local-owner")).principals, [{ ...ofCaller(s), user: LOCAL }]);
     });
   });
 });
