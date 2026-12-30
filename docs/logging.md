@@ -235,6 +235,8 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `knowledge`: `changed-copies-kept` (somebody changed the copy of a forgotten card in a `KNOWLEDGE.md`, so it stays
     there and can be read with the file tools), `copies-not-taken-out` (a file or the key file could not be read or
     written, or a promotion was writing; the other files are done, and it is tried again every hour).
+  - `conflicts`: `evidence-not-taken-out` (a file with what a conflict or a proposal said of a forgotten card could not
+    be read or removed; it is tried again every hour).
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
     written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and

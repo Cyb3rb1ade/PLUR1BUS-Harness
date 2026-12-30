@@ -17,7 +17,8 @@ reports legacy version `"0"`; an unreadable or unsupported marker is an error.
 | `vectors.<gen>.f32`, `vector-index.json` | `store::neo_files` | Little-endian Float32 vectors; the index names the generation and records byte offsets, lengths and dimensions. The index is the commit point. |
 | `turn-journal.jsonl`, `record-index.json` | `store::neo_files`, `store::ledger_types` | Actual Node turn records retain `content`; the reader does not invent a `statement` field. |
 | `candidate-index.jsonl` | `neo::index`, `neo::candidate_index` | Vector-free latest-candidate metadata. Native projection preserves every D130 binding/contradiction field (RE-D61), including canonical origin bindings and root workspace aliases/aclBindings, and `captureContext`. Duplicate fields and malformed origins cannot be projected into access grants. Projection alone neither authorizes sources nor publishes an index. |
-| `conflict-log.jsonl`, `conflict-resolved.jsonl`, `memory-candidates.jsonl`, `destructive-ops.jsonl` | `store::ledger`, `store::ledger_types` | Typed records through tolerant JSON; a lone UTF-16 surrogate stays an escaped surrogate when serialized. |
+| `conflict-log.jsonl`, `conflict-resolved.jsonl`, `memory-candidates.jsonl`, `destructive-ops.jsonl` | `store::ledger`, `store::ledger_types` | Typed records through tolerant JSON; a lone UTF-16 surrogate stays an escaped surrogate when serialized. What a line may say: "Logs beside the tables". |
+| `conflict-evidence/<id>.json` | `ops::conflict_evidence` | What one line of `conflict-log.jsonl`, `conflict-resolved.jsonl` or `merge-proposals.jsonl` is about, as plugin 7.29.5 writes it: private, read only together with its line. |
 | `behavior-cards.jsonl`, `retrieval-ledger.jsonl`, `reply-outcomes.jsonl`, `reconsolidation-events.jsonl`, `reaction-ledger.jsonl` | `store::ledger`, `store::ledger_types` | Node JSONL record shapes. |
 | `run-state.json`, `snapshot.json`, `.emotional-state.json`, `semantic-lens-index.json`, `hook-state.json`, re-embedding state | `store::state_file` | Tolerant JSON load and atomic replace. Invalid state remains a distinct failure; only an absent file returns no state. |
 | `workspaces/<canonical>/native-hook-state-<binding-sha256>.json` | `neo::session_store` | Native S2 checkpoint extension (RE-D60): exact ownership proof plus `agentEnd` session state. Bound to agent, person, workspace key and the ID of the root ("A root is known by its ID"); a checkpoint of another root or key is refused, never begun anew. 4 MiB maximum, atomic fsync/replace. Never adopts ownerless Node `hook-state.json` implicitly. |
@@ -425,6 +426,44 @@ release timestamp helper interprets numeric values below 1e12 as seconds; existi
 C4 recall ordering remains unchanged. The original Node golden and the SHA-bound
 `neo-n1-native-exceptions.json` record the stricter native behavior, including the
 strict cap instead of Node's hysteresis and private 0600 archives.
+
+## Logs beside the tables
+
+A log tells that something was done, when, to which card and who decided. It does not tell what the card says.
+
+| File | What it says of a card | When the card is forgotten |
+|---|---|---|
+| `curation-log.jsonl` | ID, action and `textLength` in UTF-16 units; a merge names the other card | stays |
+| `conflict-log.jsonl`, `conflict-resolved.jsonl`, `merge-proposals.jsonl` | IDs, score, decision, confidence and fingerprints, and which file has the words (`evidenceId`, `evidenceHash`) | stays |
+| `conflict-evidence/<id>.json` | the words of the cards and of the model | goes |
+| `destructive-ops.jsonl` | event, IDs, path of the archive, who decided | stays |
+| `_tombstones/<agent>.jsonl` | IDs, a fingerprint of the text, who decided | is written |
+| `memory/_archive/`, `archive/` | the whole card, private | stays: it is the way back |
+
+All but the last two are in `.adaptive-learning/` of the workspace, and what the daily job proposes in the directory of
+the same name below `_consolidation/<owner-binding>/`. A line from before can hold words of its cards. It is read as it
+is and stays as it is.
+
+**The evidence of a conflict.** The file is written before its line and holds the whole entry. If the line does not come
+about, the file goes again. A line whose file is gone, was changed or is about other cards has no entry: nobody reviews
+or applies it. `forget` removes every file that names the card, one it replaced or was merged from, or a dream made of
+it, in the workspace of its agent and among the proposals of every person. The recovery pass does what is left
+(`evidence-not-taken-out`), also for deletions that a restore or `import deletions` added and for a file that came back.
+It does not look into the workspace of an agent of which no card was ever forgotten.
+
+**Who decided.** `actor` in `destructive-ops.jsonl` and in a tombstone is the person for what was said in a chat, or
+`principal:<agent>` if the request proves nobody (`actorType` `human`). It is `operator`, the word of the audit chain, for
+what comes over the command line or from another client of the Core, from a schedule and from a service. The principal of
+such a request stands beside it as `sessionPrincipal`. The update evidence of a card then begins with `Operator corrected`
+instead of `User corrected`. Nobody may do more or less for this name.
+
+**A line that was never finished.** A crash or a full disk leaves half a line at the end of a log. The next entry starts
+a line of its own, so none is lost with it, and a reader leaves out what it cannot read. The writers of the Neo journals,
+of their retention and of durable merges, which compare a file byte by byte with their plan, cut the half line off or
+complete it.
+
+**Rights.** New files are `0600` on Unix. The SQLite caches with their `-wal` and `-shm` and `knowledge-cache.json` are set
+to it whenever they are opened or written, because an earlier version made some of them with the mode of the umask.
 
 ## Locks
 
@@ -1291,13 +1330,15 @@ policy under the shared Node/native operation writer. The new row must belong
 privately to this agent; the other row must be currently visible through real
 sharing. Both rows remain unchanged. The private derived observation includes
 real source IDs and the Node conflict fields; text cuts keep complete Unicode.
+What the cards say is in the evidence of the line alone ("Logs beside the tables").
 A stable caller-scoped UUID accepts an identical retry and rejects a changed pair.
 
 The authoritative `.adaptive-learning/conflict-log.jsonl` is replaced through
 a private fsynced sibling and atomic rename. Complete old bytes are preserved.
 Bounds are 64 MiB, 50,000 nonblank records and 1 MiB per new record. Malformed or
-torn records, links/hardlinks, unsafe cache paths and exceeded bounds refuse;
-no automatic truncation or foreign-source cleanup occurs. Unix directory rights
+torn records are left out, as the Node resolver leaves them out, and stay where they
+are; links/hardlinks, unsafe cache paths and exceeded bounds refuse. No automatic
+truncation or foreign-source cleanup occurs. Unix directory rights
 are restricted through the held directory handle; new files use mode 0600.
 Windows retains verified directory DACLs and has no directory-fsync claim.
 
@@ -1312,7 +1353,7 @@ claimed; cost is O(log bytes) per operation plus repeated source validation.
 
 Sixteen twice-recorded actual Node cases preserve row fields and document the
 legacy summary behavior. Seven SHA-bound native expectations cover unordered
-timestamp extrema, UTF-8 byte counts, epoch zero, malformed/torn refusal and
+timestamp extrema, UTF-8 byte counts, epoch zero, malformed and torn lines and
 complete counting beyond Node's 1,000-line bootstrap. Existing goldens remain
 unchanged. This is post-store observation: pending candidates, normal-store path
 and merge-hook composition, confirmed resolution and ProcessEngine activation
@@ -1400,8 +1441,8 @@ Ten actual Node proposal shapes, eighteen selectors and five confirmation gates
 are frozen through the recorder. Pure proposal JSONL is byte-exact; text selectors
 retain original UTF-16 units. A SHA-bound native exception refuses confidence
 outside [0,1]. The actual persistent writer uses the existing strict JSONL codec,
-so isolated surrogate strings and malformed/torn records refuse without lossy
-replacement or truncation. Bounds remain 64 MiB / 50,000 records / 1 MiB per new
+so isolated surrogate strings refuse without lossy replacement. Malformed and torn
+records are left out and stay. Bounds remain 64 MiB / 50,000 records / 1 MiB per new
 record. No automatic model call, resolver schedule or source mutation is added.
 The normal-store hook, confirmed application and ProcessEngine composition remain
 open.
@@ -2238,6 +2279,8 @@ workspace is open to the file tools of every chat.
   put right. Then it searches again.
 - **What was kept aside** by `knowledge-to-person` in `_knowledge-backup/` is cleaned by the pass in the same
   way, not by `forget` itself: no chat can open it.
+
+**What a conflict or a proposal said of the card** goes with it too ("Logs beside the tables").
 - **What it does not reach:** backups, and a version control in the workspace.
 
 Persona lines and the notes of `proactive-check` (`proactive.json`) made before the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
@@ -3984,9 +4027,9 @@ At the Core flip, the host must invoke the authorized path after recording the c
 
 The daily job takes candidates from the authorized agent's physical Lance generation. Its scan is scoped to agent, workspace, owner and the current ACL partition. It considers live, non-protected cards from the last 30 days. It groups identical normalized text across batch boundaries. Remaining rows can form similarity groups in batches of 50 at cosine 0.88 when the table's embedding identity is verified. The newest row anchors each group. Compatible rows may receive a merge suggestion from the configured merging route. Deterministic actions cover other cases. The proposal retains the source IDs, evidence state and validity bounds. Changes to those inputs, ownership or tombstones are checked before publication.
 
-Native proposals and the compatible compaction cursor fields live below `_consolidation/<owner-binding>/.adaptive-learning`. The partition hash incorporates agent, workspace and owner. The job keeps the existing Node envelope fields in `merge-proposals.jsonl`. It advances the per-partition cursor after durable proposal publication and reuses matching exact candidates from the preceding page. A retry after publication recognizes the existing snapshots. Private output stays in the bound sink.
+Native proposals and the compatible compaction cursor fields live below `_consolidation/<owner-binding>/.adaptive-learning`. The partition hash incorporates agent, workspace and owner. The job keeps the existing Node envelope fields in `merge-proposals.jsonl`; the merged text and the reason the model gave are in the evidence of the line ("Logs beside the tables"). It advances the per-partition cursor after durable proposal publication and reuses matching exact candidates from the preceding page. A retry after publication recognizes the existing snapshots. Private output stays in the bound sink.
 
-A configured host completion route can review up to 20 unresolved, explicitly owned conflict pairs at least seven days old. The job checks both current rows and the workspace log before model access and again before publication. `conflict-resolved.jsonl` keeps the original observation and unknown fields, the Node-compatible recommendation and a timestamp. Missing, stale or ambiguous observations remain pending in the source log. The Node resolver recognizes an exported native receipt when reopening the same synthetic observation. Appending a recommendation grants no authority to apply it.
+A configured host completion route can review up to 20 unresolved, explicitly owned conflict pairs at least seven days old. The job checks both current rows and the workspace log before model access and again before publication. The evidence of a line in `conflict-resolved.jsonl` keeps the original observation and unknown fields, the Node-compatible recommendation and a timestamp. The observations of the plugin are read with their evidence too. Missing, stale or ambiguous observations remain pending in the source log. The Node resolver recognizes an exported native receipt when reopening the same synthetic observation. Appending a recommendation grants no authority to apply it.
 
 ### Where a new card comes from (RS2-7a)
 

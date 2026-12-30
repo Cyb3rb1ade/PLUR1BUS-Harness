@@ -229,7 +229,8 @@ Record `lastSeq` and `lastHash` from `plur1bus audit verify --json` somewhere th
 - **The two Rust appenders** that sit next to it, `logs/audit.log` (`crates/plur1bus/src/audit.rs`) and the offline memory journal
   (`src/journal.rs`), are tested for append-only writes (no earlier byte is rewritten), one physical line per entry whatever the content,
   eight concurrent writers without interleaved lines, private permissions, and a last line left torn by a crash: the next entry now starts
-  a line of its own instead of being glued to the fragment.
+  a line of its own instead of being glued to the fragment. The three writers of the TypeScript core (roles and rights, people and links,
+  secrets; `packages/core/src/append-line.ts`) do the same, and a line of which the disk took only a part counts as not written.
 - **Detail redaction at the two remaining writers:** the Rust writer behind `audit::append`, `append_as` and `append_as_degrading` (`crates/plur1bus/src/audit.rs`, `audit_redact.rs`; the redaction sits in the shared `append_inner`, so the supervisor's `audit.config.set` rows and the pending journal are covered) and the
   secret store's `createFileAuditSink` (`packages/core/src/secrets/audit.ts`) run `detail` through the D111 §4 redactor once, before the
   record goes to the chain and to `audit.log`, so both copies hold the same redacted line and the hash is taken over it. The Rust side reads
