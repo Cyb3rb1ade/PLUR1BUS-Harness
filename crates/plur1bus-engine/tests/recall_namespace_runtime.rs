@@ -8,7 +8,7 @@ mod support;
 
 use std::fs::{self, File, FileTimes};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 
 use plur1bus_engine::context::RequestContext;
@@ -188,6 +188,17 @@ fn bounded_recall_integer_matches_the_actual_node_helper() {
     }
 }
 
+/// Each table asks its model on its own, so none waits for another and none gets what another left of the
+/// time (Ü114).
+#[test]
+fn two_models_are_asked_side_by_side() {
+    let mut data = recorded("namespaces-foreign-identities-available");
+    data["runtime"]["sideBySide"] = json!(true);
+    let fixture = &data["runtime"];
+    let capture = capture(fixture, None).unwrap();
+    assert_value(&capture.result, &fixture["result"], "side by side");
+}
+
 fn assert_runtime(name: &str) {
     let data = recorded(name);
     let fixture = &data["runtime"];
@@ -239,9 +250,12 @@ fn capture(fixture: &Value, ranking: Option<Ranking<'_>>) -> Result<Capture, Nam
     let rows = fixture["rows"].as_array().unwrap();
     let active: VectorSpaceIdentity = serde_json::from_value(rows[0]["identity"].clone()).unwrap();
     let calls = Mutex::new(Vec::new());
+    let meeting = Meeting::default();
+    let meeting = (fixture["sideBySide"] == true).then_some(&meeting);
     let provider = Flat {
         identity: active,
         calls: &calls,
+        meeting,
     };
     let foreign_identity = rows
         .iter()
@@ -251,6 +265,7 @@ fn capture(fixture: &Value, ranking: Option<Ranking<'_>>) -> Result<Capture, Nam
     let foreign = Flat {
         identity: foreign_identity,
         calls: &calls,
+        meeting,
     };
     let other_providers: Vec<&dyn EmbeddingProvider> = if fixture["foreignAvailable"] == true {
         vec![&foreign]
@@ -571,9 +586,30 @@ struct Discard;
 impl DenialSink for Discard {
     fn denied(&self, _: &str, _: &'static str, _: &RequestContext) {}
 }
+/// Where two models wait for each other.
+#[derive(Default)]
+struct Meeting {
+    there: Mutex<usize>,
+    changed: Condvar,
+}
+impl Meeting {
+    fn takes_place(&self) -> bool {
+        let mut there = self.there.lock().unwrap();
+        *there += 1;
+        self.changed.notify_all();
+        let limit = Duration::from_secs(30);
+        let alone = |there: &mut usize| *there < 2;
+        let (there, _) = self
+            .changed
+            .wait_timeout_while(there, limit, alone)
+            .unwrap();
+        *there >= 2
+    }
+}
 struct Flat<'a> {
     identity: VectorSpaceIdentity,
     calls: &'a Mutex<Vec<Value>>,
+    meeting: Option<&'a Meeting>,
 }
 impl EmbeddingProvider for Flat<'_> {
     fn identity(&self) -> &VectorSpaceIdentity {
@@ -585,6 +621,9 @@ impl EmbeddingProvider for Flat<'_> {
         kind: EmbedKind,
         _: &Cancel,
     ) -> Result<Vec<Vec<f32>>, EmbedError> {
+        if self.meeting.is_some_and(|meeting| !meeting.takes_place()) {
+            return Err(EmbedError::Unavailable);
+        }
         for _ in texts {
             self.calls
                 .lock()

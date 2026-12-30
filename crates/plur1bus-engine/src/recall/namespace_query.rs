@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::namespace_trace::TraceLimits;
+use super::question_vector::Attempt;
 use crate::embedding::identity::try_identity_id;
 use crate::embedding::{Cancel, EmbedError, EmbedKind, EmbeddingProvider, VectorSpaceIdentity};
 
@@ -14,9 +15,11 @@ type QueryFlight = Arc<OnceLock<QueryResult>>;
 /// Passages and queries other than the original text go directly to the provider.
 pub struct RequestQueries {
     query: String,
+    /// The question as the stages embed it.
+    embedded: String,
     multi_identity: bool,
     trace_limits: Option<TraceLimits>,
-    flights: Mutex<HashMap<String, QueryFlight>>,
+    flights: Mutex<HashMap<(String, bool), QueryFlight>>,
     identities: HashMap<Option<String>, VectorSpaceIdentity>,
 }
 
@@ -31,6 +34,7 @@ impl RequestQueries {
     pub fn new(query: &str) -> Self {
         Self {
             query: query.to_owned(),
+            embedded: super::stages::shorten(query),
             multi_identity: false,
             trace_limits: Some(TraceLimits::default()),
             flights: Mutex::new(HashMap::new()),
@@ -76,10 +80,12 @@ impl RequestQueries {
     pub(crate) fn wrap<'a>(
         &'a self,
         provider: &'a dyn EmbeddingProvider,
+        attempt: Option<Attempt>,
     ) -> impl EmbeddingProvider + 'a {
         RequestEmbedder {
             queries: self,
             provider,
+            attempt,
         }
     }
 }
@@ -87,6 +93,7 @@ impl RequestQueries {
 struct RequestEmbedder<'a> {
     queries: &'a RequestQueries,
     provider: &'a dyn EmbeddingProvider,
+    attempt: Option<Attempt>,
 }
 
 impl EmbeddingProvider for RequestEmbedder<'_> {
@@ -95,9 +102,11 @@ impl EmbeddingProvider for RequestEmbedder<'_> {
     }
 
     fn embed(&self, texts: &[String], kind: EmbedKind, cancel: &Cancel) -> QueryResult {
-        if kind != EmbedKind::Query || texts.len() != 1 || texts[0] != self.queries.query {
+        if kind != EmbedKind::Query || texts.len() != 1 || texts[0] != self.queries.embedded {
             return self.provider.embed(texts, kind, cancel);
         }
+        let limited = self.attempt.map(|attempt| cancel.limited_to(attempt.until));
+        let cancel = limited.as_ref().unwrap_or(cancel);
         cancel.check().map_err(EmbedError::Cancelled)?;
         let identity =
             try_identity_id(self.provider.identity()).map_err(|_| EmbedError::InvalidVector)?;
@@ -106,7 +115,7 @@ impl EmbeddingProvider for RequestEmbedder<'_> {
             .flights
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(identity)
+            .entry((identity, self.attempt.is_some_and(|attempt| attempt.again)))
             .or_default()
             .clone();
         // The map lock is released before provider code runs. OnceLock also releases

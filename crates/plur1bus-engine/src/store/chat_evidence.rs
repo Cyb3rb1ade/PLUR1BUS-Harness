@@ -27,7 +27,7 @@ const CHUNK: usize = 200;
 /// `sessionKey` and `origin` of a row, NULL as `None`.
 pub(crate) type ChatTexts = (Option<String>, Option<String>);
 
-fn texts<'a>(
+pub(super) fn texts<'a>(
     batch: &'a RecordBatch,
     name: &str,
 ) -> Result<Box<dyn Iterator<Item = Option<&'a str>> + 'a>, StoreError> {
@@ -101,7 +101,7 @@ impl Store {
     }
 
     /// A read of a few columns that goes over the arrays instead of over one JSON object for each row.
-    fn each_batch(
+    pub(super) fn each_batch(
         &self,
         columns: &[&str],
         filter: String,

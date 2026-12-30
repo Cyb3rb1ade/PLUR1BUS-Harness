@@ -9,6 +9,7 @@ use super::merge::NamespaceResult;
 use super::namespace_entry::project_entry;
 use super::namespace_query::RequestQueries;
 use super::namespaces::{CanonicalSource, NamespaceError, TableRecall};
+use super::question_vector::Attempt;
 use super::stages::{self, StageClocks, StageFlags, StageInput, StageLimits};
 use super::{namespace_identity, namespace_rerank};
 use crate::context::RequestContext;
@@ -53,6 +54,21 @@ pub struct Pipeline<'a> {
     pub clocks: StageClocks,
     /// Post-hydration controls; child caps are deferred to the global merge.
     pub finalise_limits: FinaliseLimits,
+}
+
+/// One table of a request.
+pub(super) struct Table<'a> {
+    pub store: &'a Store,
+    pub canonical: CanonicalSource,
+    pub queries: &'a RequestQueries,
+    pub provider: &'a dyn EmbeddingProvider,
+}
+
+/// What finds the first hits of a table.
+#[derive(Clone, Copy)]
+pub(super) enum First {
+    Vector(Option<Attempt>),
+    Words,
 }
 
 impl TableRecall for Pipeline<'_> {
@@ -113,40 +129,57 @@ impl Pipeline<'_> {
                 "EMBEDDER_UNAVAILABLE",
             ));
         };
-        let snapshot =
-            match self.snapshot(store, canonical, queries, provider, control.as_deref_mut()) {
-                Ok(snapshot) => snapshot,
-                Err(stages::StageError::Embed(error))
-                    if queries.is_multi_identity()
-                        && !matches!(error, crate::embedding::EmbedError::Cancelled(_)) =>
-                {
-                    return Ok(namespace_identity::unavailable(
-                        namespace,
-                        routed.identity,
-                        namespace_identity::failure_code(&error),
-                    ));
-                }
-                Err(error) => return Err(NamespaceError::Stage(error)),
-            };
+        let table = Table {
+            store,
+            canonical,
+            queries,
+            provider,
+        };
+        let (snapshot, outage) = match self.stages(&table, control.as_deref_mut()) {
+            Ok(found) => found,
+            Err(stages::StageError::Embed(error))
+                if queries.is_multi_identity()
+                    && !matches!(error, crate::embedding::EmbedError::Cancelled(_)) =>
+            {
+                return Ok(namespace_identity::unavailable(
+                    namespace,
+                    routed.identity,
+                    namespace_identity::failure_code(&error),
+                ));
+            }
+            Err(error) => return Err(NamespaceError::Stage(error)),
+        };
         let marks = self.origin.map(|origin| (origin, store));
-        self.complete(
+        let degraded = outage
+            .map(|error| namespace_identity::answered_by_words(routed.identity.as_deref(), &error));
+        let mut result = self.complete(
             (namespace, routed.identity),
             snapshot,
             queries,
             control,
             filter,
             marks,
-        )
+        )?;
+        result.degraded = degraded;
+        Ok(result)
     }
-    fn snapshot(
+    pub(super) fn snapshot(
         &self,
-        store: &Store,
-        canonical: CanonicalSource,
-        queries: &RequestQueries,
-        provider: &dyn EmbeddingProvider,
+        table: &Table<'_>,
+        first: First,
         control: Option<&mut super::control::RecallControl>,
     ) -> Result<stages::StageSnapshot, stages::StageError> {
-        let embedder = queries.wrap(provider);
+        let Table {
+            store,
+            canonical,
+            queries,
+            provider,
+        } = *table;
+        let attempt = match first {
+            First::Vector(attempt) => attempt,
+            First::Words => None,
+        };
+        let embedder = queries.wrap(provider, attempt);
         let mut flags = self.flags.clone();
         flags.canonical &= canonical == CanonicalSource::Read;
         flags.defer_final_cap = true;
@@ -167,6 +200,13 @@ impl Pipeline<'_> {
             clocks: self.clocks.clone(),
         };
         match control {
+            Some(control) if matches!(first, First::Words) => stages::run_by_words(
+                &input,
+                self.denials,
+                queries.trace_limits(),
+                self.emotion,
+                control,
+            ),
             Some(control) => stages::run_controlled_stage_7(
                 &input,
                 self.denials,

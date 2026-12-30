@@ -2334,7 +2334,8 @@ overwritten. Bound Neo graph and pattern sources are
 read when present.
 
 After admission, cancellation, unavailable capabilities and invalid input stay
-typed errors. Every other failure, including store opening and a Neo source
+typed errors. A question that gets no vector is answered by its words (below).
+Every other failure, including store opening and a Neo source
 that exists but cannot be opened, answers no blocks with the degradation
 `{reason: "error", capability: "recall"}` and the usual `recall.degraded` and
 `recall.completed` events. A1 counts only the rendered cards of a successful,
@@ -2343,6 +2344,28 @@ status reports ready once capture, journal, jobs and the schema marker are
 composed as well (RE-D154, RE-D157). Start
 notices, session time, persona and other prompt additions, reminders, the
 retrieval ledger and the Neo prelude are not composed yet.
+
+### When the question gets no vector (Ü114)
+
+If the embedding model fails, or has not answered when a quarter of the time is left (three seconds at most), recall
+searches the cards for the words of the question. Before, such a recall answered nothing. The answer carries `degraded`
+with the reason `embedding-unavailable`, the detail `searched for the words of the question alone` and the code of the
+failure; as with every degraded recall no card is counted. There is no setting for it.
+
+The scan reads id, time, text and summary of the live cards and no vector. It needs neither a model nor an index, not
+even that of `recall.hybridEnabled`, and writes nothing. A word is found in its German and English stem, without
+accents, at the beginning of a word, and from six letters on also inside one ("Rechnung" in "Stromrechnung"). Fillers of
+either language do not count, and of a long message only the twelve longest words. A word weighs more the fewer cards
+have it. A card with less than half of what the best one has is left out. A card with all words scores 0.6: the model
+sees the score, and words prove less than a vector.
+
+What the words find passes the checks of every hit: lifecycle, ACL, deletion records, origin, and the days the question
+names. What needs a vector is left out: the refined search, `KNOWLEDGE.md` and the graph.
+
+A model that is only late loses nothing. If its vector is there when the scan ends, or comes before a twelfth of the
+time is left, it is used as always and nothing is degraded. The call goes on in any case and fills the cache for the
+next question. All tables of a request go on with the vector or all without it. Where a request reads several vector
+spaces, a space without its model still gives no cards, as at the pin.
 
 ### Query refinement (RE-D151)
 

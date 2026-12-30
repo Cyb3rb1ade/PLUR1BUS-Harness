@@ -7,6 +7,8 @@
 //! wins), with a `query-refinement` trace guard. The pinned engine emits no skip trace
 //! when `queryRefinerEnabled` is false.
 //!
+//! A question whose vector did not come is searched for by its words ([`words`], Ü114).
+//!
 //! `clocks.now_ms` is the pipeline `now` (lifecycle and expiry). `clocks.temporal_now_ms`
 //! is `Date.now()`, which `parseTemporal` reads instead of that argument. The stage
 //! recorder freezes both to the same instant.
@@ -245,7 +247,33 @@ pub fn run_controlled_stage_7(
         clocks: input.clocks.clone(),
         ..*input
     };
-    run_stages(&bounded, sink, trace, emotion, control)
+    run_stages(&bounded, sink, trace, emotion, control, false)
+}
+
+/// The same recall by the words of the question alone (Ü114). It does not ask the model again. What needs
+/// it is left out: the refined search, the knowledge file and the graph, whose cards could not be checked
+/// for relevance.
+pub(super) fn run_by_words(
+    input: &StageInput<'_>,
+    sink: &dyn DenialSink,
+    trace: Option<TraceLimits>,
+    emotion: Option<&dyn score::EmotionalRecallState>,
+    control: &mut super::control::RecallControl,
+) -> Result<StageSnapshot, StageError> {
+    let embedder = super::question_vector::NoEmbedder(input.embedder);
+    let input = StageInput {
+        embedder: &embedder,
+        limits: input.limits.clone(),
+        flags: StageFlags {
+            canonical: false,
+            associative: false,
+            query_refiner: false,
+            ..input.flags.clone()
+        },
+        clocks: input.clocks.clone(),
+        ..*input
+    };
+    run_stages(&input, sink, trace, emotion, control, true)
 }
 
 #[derive(Default)]
@@ -264,6 +292,7 @@ fn run_stages(
     trace: Option<TraceLimits>,
     emotion: Option<&dyn score::EmotionalRecallState>,
     control: &mut super::control::RecallControl,
+    by_words: bool,
 ) -> Result<StageSnapshot, StageError> {
     let mut state = Progress::default();
     let mut observations = Observations::new(trace, control.trace_policy.clone());
@@ -287,7 +316,12 @@ fn run_stages(
         }};
     }
     phase!("embedding", false, {
-        state.vector = embed_query(input)?;
+        if by_words {
+            let reason = "the question has no vector and is searched for by its words";
+            observations.guard("query-vector", false, reason, None);
+        } else {
+            state.vector = embed_query(input)?;
+        }
         Ok(())
     });
     phase!("vector_search", false, {
@@ -297,6 +331,7 @@ fn run_stages(
             "initial-acl",
             sink,
             &mut state.rejections,
+            control,
         )?;
         observations.rejections(&state.rejections);
         state.candidates = state.hits.iter().map(|hit| hit.id.clone()).collect();
@@ -473,10 +508,12 @@ fn embed_query(input: &StageInput<'_>) -> Result<Vec<f32>, StageError> {
     vectors
         .into_iter()
         .next()
+        .filter(|vector| !vector.is_empty())
         .ok_or(StageError::Embed(EmbedError::InvalidVector))
 }
 
-fn shorten(query: &str) -> String {
+/// What is embedded of a question.
+pub(super) fn shorten(query: &str) -> String {
     const LIMIT: usize = 20_000;
     if query.chars().count() <= LIMIT {
         return query.to_owned();
@@ -484,13 +521,20 @@ fn shorten(query: &str) -> String {
     query.chars().skip(query.chars().count() - LIMIT).collect()
 }
 
+mod words;
+
+/// The first hits: by the vector of the question, or without one by its words.
 fn search_hits(
     input: &StageInput<'_>,
     query_vector: &[f32],
     acl_stage: &str,
     sink: &dyn DenialSink,
     rejections: &mut Vec<Rejection>,
+    control: &mut super::control::RecallControl,
 ) -> Result<Vec<Hit>, StageError> {
+    if query_vector.is_empty() {
+        return words::hits(input, acl_stage, sink, rejections, control);
+    }
     let hits = read_hits(
         input,
         input.query,

@@ -20,7 +20,10 @@ use plur1bus_engine::{
 };
 use serde_json::json;
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -33,6 +36,9 @@ struct Provider {
     hash: HashEmbedder,
     calls: AtomicUsize,
     slow_passage: bool,
+    /// How often the question gets no answer in time, and how long the recall was ready to wait for it.
+    late: AtomicUsize,
+    waits: Mutex<Vec<Duration>>,
 }
 impl EmbeddingProvider for Provider {
     fn identity(&self) -> &VectorSpaceIdentity {
@@ -49,6 +55,17 @@ impl EmbeddingProvider for Provider {
             cancel.remaining().is_some(),
             "all stages must receive the request deadline"
         );
+        if kind == EmbedKind::Query {
+            self.waits.lock().unwrap().extend(cancel.remaining());
+            let late = |left: usize| left.checked_sub(1);
+            let order = Ordering::SeqCst;
+            if self.late.fetch_update(order, order, late).is_ok() {
+                let reason = plur1bus_engine::contract::CancelReason::Deadline;
+                return Err(EmbedError::Cancelled(
+                    plur1bus_engine::contract::Cancelled { reason },
+                ));
+            }
+        }
         if self.slow_passage && kind == EmbedKind::Passage {
             // Cooperative fake waits only for its injected bounded request token.
             while !cancel.is_cancelled() {
@@ -119,6 +136,8 @@ impl Fixture {
                 hash,
                 calls: AtomicUsize::new(0),
                 slow_passage,
+                late: AtomicUsize::new(0),
+                waits: Mutex::default(),
             },
         }
     }
@@ -672,3 +691,45 @@ fn degraded_runtime_does_not_initialize_statistics() {
 
 #[path = "support/recall_pattern_source.rs"]
 mod pattern_source;
+
+/// A recall whose model is too late `late` times, and how long it waited each time.
+fn asked_while_late(late: usize, question: &str) -> (serde_json::Value, Vec<Duration>) {
+    let fixture = Fixture::new(false);
+    fixture.provider.late.store(late, Ordering::SeqCst);
+    let caller = Cancel::never();
+    let mut request = fixture.request(&caller);
+    request.render.prompt = question.into();
+    request.budget_overrides = json!({"softMs":5000,"hardMs":8000});
+    let result = plur1bus_engine::recall::runtime::run(request).unwrap();
+    let waits = fixture.provider.waits.lock().unwrap().clone();
+    (
+        serde_json::from_str(&result.to_json_line().unwrap()).unwrap(),
+        waits,
+    )
+}
+
+#[test]
+fn a_vector_that_comes_while_the_words_are_searched_is_still_used() {
+    // The card has none of these words, so only the vector finds it.
+    let (wire, waits) = asked_while_late(1, "fixture query");
+    assert!(wire["degraded"].is_null(), "{wire}");
+    assert!(wire.to_string().contains("visible"), "{wire}");
+    // Of eight seconds the first attempt leaves two and the second a third of them.
+    assert_eq!(waits.len(), 2);
+    assert!(waits[0] <= Duration::from_millis(6000), "{waits:?}");
+    assert!(waits[1] > Duration::from_millis(6000), "{waits:?}");
+    assert!(waits[1] <= Duration::from_millis(7334), "{waits:?}");
+}
+
+#[test]
+fn a_vector_that_does_not_come_leaves_the_words() {
+    // As long as what is embedded of a message can be, and longer.
+    for before in ["", &"x".repeat(30_000)] {
+        let question = format!("{before} Is there a note?");
+        let (wire, waits) = asked_while_late(2, &question);
+        assert_eq!(wire["degraded"]["reason"], "embedding-unavailable");
+        assert!(wire.to_string().contains("visible"), "{wire}");
+        assert_eq!(waits.len(), 2, "both attempts are over");
+        assert!(waits[0] <= Duration::from_millis(6000), "{waits:?}");
+    }
+}

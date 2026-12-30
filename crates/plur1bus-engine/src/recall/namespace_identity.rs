@@ -64,6 +64,13 @@ pub(crate) fn unavailable(
     }
 }
 
+/// What an answer says that was found by the words of the question alone (Ü114).
+pub(crate) fn answered_by_words(identity: Option<&str>, error: &EmbedError) -> Value {
+    json!({"reason":"embedding-unavailable","capability":"recall",
+        "detail":"searched for the words of the question alone",
+        "identities":[{"identityId":identity.unwrap_or_default(),"code":failure_code(error)}]})
+}
+
 pub(crate) fn failure_code(error: &EmbedError) -> &'static str {
     match error {
         EmbedError::DimensionMismatch { .. } | EmbedError::InvalidVector => {
@@ -184,7 +191,12 @@ pub(crate) fn degradation(children: &[NamespaceResult]) -> Option<Value> {
         }
     }
     (!failures.is_empty()).then(|| {
-        json!({"reason":"embedding-unavailable",
-        "capability":"recall","identities":failures})
+        let mut degraded = json!({"reason":"embedding-unavailable",
+        "capability":"recall","identities":failures});
+        let mut notes = children.iter().filter_map(|child| child.degraded.as_ref());
+        if let Some(detail) = notes.find_map(|note| note.get("detail")) {
+            degraded["detail"] = detail.clone();
+        }
+        degraded
     })
 }

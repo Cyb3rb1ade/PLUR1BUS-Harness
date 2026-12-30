@@ -58,6 +58,8 @@ pub(crate) mod origin_step;
 mod origin_step_tests;
 #[path = "shared_store.rs"]
 mod shared_store;
+#[path = "text_scan.rs"]
+mod text_scan;
 #[cfg(test)]
 #[path = "vector_index_tests.rs"]
 mod vector_index_tests;
