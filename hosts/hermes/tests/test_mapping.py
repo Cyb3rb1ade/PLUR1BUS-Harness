@@ -148,6 +148,8 @@ class MappingTest(unittest.TestCase):
             ("plur1bus_memory_correct", {"id": "m", "text": "t" * 8001}),
             ("plur1bus_memory_share", {"id": "m", "target": "all"}),
             ("plur1bus_memory_forget", "m-1"),
+            # The core takes this for every memory of a message. The tool forgets one, and nobody confirms it.
+            ("plur1bus_memory_forget", {"id": "message:m-1"}),
         ):
             with self.subTest(name=name, args=args), self.assertRaises(ToolArgsError):
                 tool_params(name, args)

@@ -333,6 +333,9 @@ def tool_params(tool_name: str, args: object) -> dict[str, Any]:
             if isinstance(value, bool) or not isinstance(value, int) or not spec["minimum"] <= value <= spec["maximum"]:
                 raise ToolArgsError(f"{key} is out of range")
         out[key] = value
+    if tool_name == "plur1bus_memory_forget" and out["id"].startswith("message:"):
+        # The core takes that for every memory of a message. This tool forgets one, and nobody confirms the call.
+        raise ToolArgsError("id must name one memory")
     return out
 
 
