@@ -61,7 +61,8 @@ rest of the deep phase back keeps it (`deadlines` in `PHASE_DEFAULTS`):
   completed run over the same material in the same window (`idempotent`).
 
 `dreams run deep --dry-run` tells of the phase, not of this job. With the Rust engine it needs the grant of each person, as
-every job does. Tests: `deadlines.test.ts`; the Rust runner does the same (`crates/plur1bus-core/src/dreams/deadline_tests.rs`).
+every job does. Tests: `scheduler-guards.test.ts > dreams scheduler: deadlines`; the Rust runner does the same
+(`crates/plur1bus-core/src/dreams/deadline_tests.rs`).
 
 ## Where things live
 
