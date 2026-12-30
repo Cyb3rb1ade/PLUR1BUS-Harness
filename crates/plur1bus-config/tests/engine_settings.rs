@@ -404,3 +404,24 @@ fn a_value_the_engine_does_not_know_cannot_be_set() {
     assert!(cfg::set(&old, recall, json!("active")).is_ok());
     assert!(cfg::set(&old, "engine.language", json!("de")).is_ok());
 }
+
+/// Only the Rust engine has these, so nobody may meet them with the Node engine unwarned.
+#[test]
+fn what_only_the_rust_engine_has_is_known_by_name() {
+    use plur1bus_config::engine_settings::only_in_rust;
+    let engine = json!({
+        "implementation":"node","recall":{"contextWeighting":{"mode":"active"},"scoreScale":"legacy",
+            "maxPromptMemories":12},
+        "criticalPush":{"enabled":true,"lookbackHours":48,"maxCardsPerRun":null},
+    });
+    assert_eq!(
+        only_in_rust(&engine),
+        [
+            "recall.contextWeighting",
+            "recall.scoreScale",
+            "criticalPush.lookbackHours"
+        ]
+    );
+    assert!(only_in_rust(&json!({"criticalPush":{"enabled":true}})).is_empty());
+    assert!(only_in_rust(&json!(null)).is_empty());
+}

@@ -475,12 +475,15 @@ fn emit_warnings(layout: &Layout, changes: Option<&[(String, Value)]>) {
         for line in super::firstaid_keys::engine_change(layout, &config, &plan.after) {
             crate::output::say_err(&line);
         }
-        let node = |config: &Value| config["engine"]["implementation"] != "rust";
-        if node(&plan.after)
-            && !node(&config)
-            && !plan.after["engine"]["recall"]["contextWeighting"].is_null()
-        {
-            crate::output::say_err("warning: the Node engine does not know engine.recall.contextWeighting and does not start with it. Take it out of config.json before the next start");
+        let refused = |config: &Value| match config["engine"]["implementation"] == "rust" {
+            true => Vec::new(),
+            false => cfg::engine_settings::only_in_rust(&config["engine"]),
+        };
+        let before = refused(&config);
+        for name in refused(&plan.after) {
+            if !before.contains(&name) {
+                crate::output::say_err(&format!("warning: the Node engine does not know engine.{name} and does not start with it. Take it out of config.json before the next start"));
+            }
         }
         config = plan.after;
     }

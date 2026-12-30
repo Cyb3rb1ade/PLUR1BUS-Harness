@@ -232,6 +232,31 @@ fn the_check_and_the_change_of_the_engine_say_what_is_not_in_order() {
     assert_eq!(mine, [&asked; 4]);
 }
 
+/// The Node engine does not start with a setting it does not know. That is said when such a setting comes to
+/// it and when it comes to the setting, not for one that has long been there.
+#[test]
+fn a_setting_only_the_rust_engine_has_is_said_before_the_node_engine_meets_it() {
+    let home = Home::new("", "");
+    let write = |implementation: &str, critical: Value| {
+        let config = json!({"schemaVersion": 1, "agents": {"alpha": {}},
+            "engine": {"implementation": implementation, "criticalPush": critical}});
+        std::fs::write(home.dir.path().join("config.json"), config.to_string()).unwrap();
+    };
+    let change = |key: &str, to: &str| {
+        let (code, _, stderr) = home.run(&["config", "set", key, to, "--dry-run"]);
+        assert_eq!(code, 0, "{stderr}");
+        stderr.contains("does not know engine.criticalPush.lookbackHours")
+    };
+    write("rust", json!({"lookbackHours": 48}));
+    assert!(change("engine.implementation", "node"));
+    assert!(!change("engine.language", "de"));
+    write("node", json!({}));
+    assert!(change("engine.criticalPush.lookbackHours", "48"));
+    write("node", json!({"lookbackHours": 48}));
+    assert!(!change("engine.language", "de"));
+    assert!(!change("engine.implementation", "rust"));
+}
+
 #[test]
 fn without_a_terminal_and_without_yes_nothing_is_applied() {
     let home = Home::changing();

@@ -300,6 +300,42 @@ pub fn engine_schema() -> &'static Value {
     })
 }
 
+/// The settings in `engine` that only the Rust engine has, by their names. The Node engine refuses its whole
+/// configuration while one of them is there.
+pub fn only_in_rust(engine: &Value) -> Vec<String> {
+    let pinned = parsed(PINNED);
+    let set = |path: &[&str]| {
+        let value = path.iter().try_fold(engine, |node, name| node.get(*name));
+        value.is_some_and(|value| !value.is_null())
+    };
+    let refused = |path: &[&str]| {
+        let Some((name, place)) = path.split_last() else {
+            return false;
+        };
+        let node = place
+            .iter()
+            .try_fold(&pinned, |node, name| node["properties"].get(*name));
+        node.is_some_and(|node| {
+            node["additionalProperties"] == false && node["properties"].get(*name).is_none()
+        })
+    };
+    let mut found = Vec::new();
+    for native in NATIVE {
+        let file = parsed(native.text);
+        let names = match file["properties"].as_object().filter(|_| !native.whole) {
+            Some(fields) => fields.keys().map(|name| Some(name.as_str())).collect(),
+            None => vec![None],
+        };
+        for name in names {
+            let path = [native.place, name.as_slice()].concat();
+            if set(&path) && refused(&path) {
+                found.push(path.join("."));
+            }
+        }
+    }
+    found
+}
+
 fn resolved(node: &'static Value) -> &'static Value {
     node.get("$ref")
         .and_then(Value::as_str)
