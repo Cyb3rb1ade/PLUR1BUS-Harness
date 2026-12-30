@@ -151,12 +151,8 @@ fn validate_shared_schema(schema: &Schema, dim: usize, partial: bool) -> Result<
     // The Harness's own columns stand outside the order the plugin's layouts have.
     let schema = super::plugin_columns::without_own(schema)?;
     let schema = schema.as_ref();
-    // Columns the plugin appended are required and follow every column of the seed row.
-    let seed_end = schema
-        .fields()
-        .iter()
-        .rposition(|field| field.is_nullable())
-        .ok_or(StoreError::Corrupt)?;
+    // Columns the plugin appended with a literal are required and follow every column of the seed row.
+    let seed_end = super::plugin_columns::seed_end(schema)?;
     let mut next_seed = 0;
     let mut base = 0;
     let mut shared = 0;

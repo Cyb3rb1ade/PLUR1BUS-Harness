@@ -1491,6 +1491,13 @@ const NEWER_PLUGIN_COLUMNS: [&str; 6] = [
     "embeddingContextVersion",
 ];
 
+/// What the plugin appends since 7.29.5, the last one only where old shared cards were moved.
+const LATEST_PLUGIN_COLUMNS: [&str; 3] = [
+    "retrievalOperationId",
+    "sourceTextHash",
+    "legacyShareMigrationMarker",
+];
+
 fn append_plugin_columns(root: &Path, names: &[&str]) {
     let values = names
         .iter()
@@ -1498,6 +1505,8 @@ fn append_plugin_columns(root: &Path, names: &[&str]) {
             let value = match *name {
                 "embeddingContextVersion" => "0",
                 "embeddingTextMode" => "'raw'",
+                "retrievalOperationId" | "sourceTextHash" => "nullif('', '')",
+                "legacyShareMigrationMarker" => "'{}'",
                 _ => "''",
             };
             (*name, value)
@@ -1821,10 +1830,14 @@ fn assert_older_layouts_refuse(entry: &str) {
     }
 }
 
-/// R-RS2-0d: each of the sixteen columns alone refuses every gated entry.
+/// R-RS2-0d: each of the nineteen columns alone refuses every gated entry.
 #[test]
 fn rs2_0a_every_single_plugin_column_refuses_every_entry() {
-    for column in OLDER_PLUGIN_COLUMNS.into_iter().chain(NEWER_PLUGIN_COLUMNS) {
+    let columns = OLDER_PLUGIN_COLUMNS
+        .into_iter()
+        .chain(NEWER_PLUGIN_COLUMNS)
+        .chain(LATEST_PLUGIN_COLUMNS);
+    for column in columns {
         let (scratch, engine, row) = plugin_fixture(&[column]);
         for entry in GATED_ENTRIES {
             assert_eq!(

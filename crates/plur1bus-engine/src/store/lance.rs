@@ -33,6 +33,9 @@ pub(crate) mod migration_table;
 mod plugin_store;
 
 #[cfg(test)]
+#[path = "plugin_7297_tests.rs"]
+mod plugin_7297_tests;
+#[cfg(test)]
 #[path = "plugin_column_tests.rs"]
 mod plugin_column_tests;
 
@@ -1475,6 +1478,9 @@ impl Store {
             .is_some_and(|text| previous.is_none_or(|old| &old.text != text));
         if patch.vector.is_some() || text_changed {
             values.extend(super::plugin_columns::clear_context_header(&self.schema));
+        }
+        if text_changed {
+            values.extend(super::plugin_columns::clear_source_hash(&self.schema));
         }
         if self.snapshot_bound_content(patch) {
             return self.maintain_lexical(self.executor.run(super::plugin_columns::patch_content(

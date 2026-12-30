@@ -29,6 +29,8 @@ mod store_neo_locks;
 mod store_paths;
 #[path = "../store_plugin_7293.rs"]
 mod store_plugin_7293;
+#[path = "../store_plugin_7297.rs"]
+mod store_plugin_7297;
 #[path = "../store_plugin_compat.rs"]
 mod store_plugin_compat;
 #[path = "../store_pool.rs"]

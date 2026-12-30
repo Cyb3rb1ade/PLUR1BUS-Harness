@@ -1,0 +1,91 @@
+{
+  "format": "plur1bus-plugin-store-delta/1",
+  "basis": "plugin-7293/schema.json",
+  "pluginVersion": "7.29.7",
+  "tag": "v7.29.7",
+  "commit": "d3b94250389c58a744c1f7700a402b3d23f8b337",
+  "sameIn": [
+    "v7.29.5",
+    "v7.29.6"
+  ],
+  "sources": [
+    {
+      "path": "engine/store/memory-db.js",
+      "blob": "55292b1d9637453c5a0e51ca4a38a671fb8985c1",
+      "lines": "891 (seed row), 643-646 (what a new row holds)"
+    },
+    {
+      "path": "lib/memory-columns.js",
+      "blob": "d83d5da91fba499846b8f3e4b9ef4a35689a7187",
+      "lines": "64-139 (addColumns list)"
+    },
+    {
+      "path": "lib/db-adapter.js",
+      "blob": "8ea9e90b6e42cf8b3a32e414f955abd277f07d7d",
+      "lines": "380-384, 412-432 (columns it appends itself), 1118 (a new text)"
+    },
+    {
+      "path": "lib/shared-memory-migration.js",
+      "blob": "b6dc4ade74c91f1537946d1bf6772b609003e387",
+      "lines": "425-455 (marker column), 1080-1130 (marker value)"
+    },
+    {
+      "path": "lib/shared-memory.js",
+      "blob": "3c79695d9b9573cd44d89312cb8f4218d17425af",
+      "lines": "249-267 (shared copy)"
+    },
+    {
+      "path": "lib/reembedding/lance-backend.js",
+      "blob": "315e53f1c20599bffba160cc45f6d08274f85adc",
+      "lines": "645-656 (columns a copy gains while it is made)"
+    },
+    {
+      "path": "lib/tombstone.js",
+      "blob": "a2e11bd399fc00def51bca605d17cc42c0556d60",
+      "lines": "removal notes in _tombstones/<agent>.removals.log"
+    }
+  ],
+  "seedColumns": [
+    {
+      "name": "retrievalOperationId",
+      "type": "Utf8",
+      "after": "retrievalCount"
+    },
+    {
+      "name": "sourceTextHash",
+      "type": "Utf8",
+      "after": "retrievalOperationId"
+    }
+  ],
+  "addColumns": [
+    {
+      "name": "sourceTextHash",
+      "valueSql": "nullif('', '')",
+      "after": "evidenceQuote"
+    },
+    {
+      "name": "retrievalOperationId",
+      "valueSql": "nullif('', '')",
+      "after": "retrievalCount"
+    }
+  ],
+  "dbAdapterFirst": [
+    {
+      "name": "type",
+      "valueSql": "''"
+    },
+    {
+      "name": "confirmed",
+      "valueSql": "0"
+    },
+    {
+      "name": "retrievalOperationId",
+      "valueSql": "nullif('', '')"
+    }
+  ],
+  "shareMigrationMarker": {
+    "name": "legacyShareMigrationMarker",
+    "valueSql": "'{}'"
+  },
+  "addedToACopy": "arrow_cast(NULL, 'Utf8')"
+}
