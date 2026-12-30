@@ -2,7 +2,8 @@
 //!
 //! A proposal can hold the text that it would make of two cards, and nobody needs that for longer than its
 //! person has to decide. After a day only the fingerprints of its actions are left: they hold no text, and
-//! the job does not propose the same again. What names a forgotten card goes at once and leaves nothing.
+//! the job does not propose the same again. What names a forgotten card goes at once and leaves nothing. An
+//! action can also name a file with its text (`evidenceId`). That goes with it.
 //!
 //! The job can make everything in here anew from the cards. So a line that nobody can read goes as well, and
 //! a full file gives up what is oldest in it instead of refusing what is new.
@@ -11,6 +12,7 @@ use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, StoreError},
     jobs::ledger::io,
+    ops::promoted_copy::there,
     recall::knowledge::private_key,
     store::{
         directory::TrustedDirectory,
@@ -25,9 +27,12 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+use uuid::Uuid;
 
 pub(super) const ROOT: &str = "_consolidation";
 pub(super) const SINK: &str = ".adaptive-learning";
+/// Where an action has its text, if that is not in the line.
+const TEXTS: &str = "conflict-evidence";
 /// Whoever changes the file holds this, and the daily job as long as it works with the file.
 pub(super) const LEASE: &str = "consolidation";
 /// How long a person can decide on a proposal, in milliseconds.
@@ -36,7 +41,11 @@ const TIME: u64 = 24 * 60 * 60 * 1000;
 const MAX_READ: usize = 4 * MAX_FILE;
 
 /// The file, line by line.
-pub(super) struct Journal(Vec<Line>);
+pub(super) struct Journal {
+    lines: Vec<Line>,
+    /// The texts of actions that were taken out of it.
+    texts: Vec<Uuid>,
+}
 
 struct Line {
     /// As it stands in the file, without its end.
@@ -51,17 +60,16 @@ impl Journal {
             let entry = serde_json::from_str::<Value>(&text).ok()?;
             entry.is_object().then_some(Line { text, entry })
         };
-        Self(
-            bytes
-                .split(|byte| *byte == b'\n')
-                .filter_map(line)
-                .collect(),
-        )
+        let lines = bytes.split(|byte| *byte == b'\n').filter_map(line);
+        Self {
+            lines: lines.collect(),
+            texts: Vec::new(),
+        }
     }
 
     pub(super) fn bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.0.iter().map(Line::len).sum());
-        for line in &self.0 {
+        let mut bytes = Vec::with_capacity(self.lines.iter().map(Line::len).sum());
+        for line in &self.lines {
             bytes.extend_from_slice(line.text.as_bytes());
             bytes.push(b'\n');
         }
@@ -70,34 +78,34 @@ impl Journal {
 
     /// The fingerprints of all that was proposed, whether it can still be decided on or not.
     pub(super) fn known(&self) -> HashSet<String> {
-        self.0.iter().flat_map(Line::fingerprints).collect()
+        self.lines.iter().flat_map(Line::fingerprints).collect()
     }
 
     /// Put an entry behind the others. If the file is full, the text of the oldest goes first, and then the
     /// oldest themselves. Returns how many proposals lost their text for it.
     pub(super) fn push(&mut self, entry: Value) -> usize {
-        self.0.push(Line::of(entry));
+        self.lines.push(Line::of(entry));
         self.fit()
     }
 
     fn fit(&mut self) -> usize {
-        let mut size: usize = self.0.iter().map(Line::len).sum();
-        let newest = self.0.len().saturating_sub(1);
+        let mut size: usize = self.lines.iter().map(Line::len).sum();
+        let newest = self.lines.len().saturating_sub(1);
         let mut closed = 0;
-        for line in &mut self.0[..newest] {
+        for line in &mut self.lines[..newest] {
             if size <= MAX_FILE {
                 return closed;
             }
             size -= line.len();
-            closed += line.close();
+            closed += line.close(&mut self.texts);
             size += line.len();
         }
         let mut gone = 0;
         while size > MAX_FILE && gone < newest {
-            size -= self.0[gone].len();
+            size -= self.lines[gone].len();
             gone += 1;
         }
-        self.0.drain(..gone);
+        self.lines.drain(..gone);
         closed
     }
 
@@ -108,7 +116,8 @@ impl Journal {
             let proposed = line.entry["proposedAt"].as_i64();
             proposed.is_none_or(|at| now.abs_diff(at) >= TIME)
         };
-        self.0.iter_mut().filter(old).map(Line::close).sum()
+        let old = self.lines.iter_mut().filter(old);
+        old.map(|line| line.close(&mut self.texts)).sum()
     }
 
     /// Take out what names one of these cards of `agent`.
@@ -122,13 +131,17 @@ impl Journal {
             })
         };
         let mut gone = 0;
-        self.0.retain_mut(|line| {
+        self.lines.retain_mut(|line| {
             let actions = line.entry.get_mut("actions").and_then(Value::as_array_mut);
             let Some(actions) = actions else {
                 return true;
             };
             let before = actions.len();
-            actions.retain(|action| !named(action));
+            actions.retain(|action| {
+                let named = named(action);
+                self.texts.extend(named.then(|| text(action)).flatten());
+                !named
+            });
             let left = actions.len();
             if left < before {
                 gone += before - left;
@@ -137,6 +150,23 @@ impl Journal {
             left > 0 || left == before
         });
         gone
+    }
+
+    /// Remove the texts of what was taken out. This comes before the file is written: if the process ends in
+    /// between, the next one finds the action and does both again.
+    ///
+    /// # Errors
+    ///
+    /// One could not be removed. Then the file stays as it is and still names it.
+    pub(super) fn remove_texts(&self, dir: &TrustedDirectory) -> Result<(), StoreError> {
+        if self.texts.is_empty() {
+            return Ok(());
+        }
+        let Some(texts) = there(dir.open_child(TEXTS))? else {
+            return Ok(());
+        };
+        let mut names = self.texts.iter().map(|id| format!("{id}.json"));
+        names.try_for_each(|name| there(texts.remove_file(&name)).map(|_| ()))
     }
 }
 
@@ -160,8 +190,9 @@ impl Line {
     }
 
     /// Keep nothing of its actions but their fingerprints. Returns how many it had.
-    fn close(&mut self) -> usize {
+    fn close(&mut self, texts: &mut Vec<Uuid>) -> usize {
         let actions = list(&self.entry, "actions").count();
+        texts.extend(list(&self.entry, "actions").filter_map(text));
         if actions > 0 {
             *self = Self::of(
                 json!({"proposedAt":self.entry["proposedAt"],"status":"expired",
@@ -174,6 +205,11 @@ impl Line {
 
 fn list<'a>(value: &'a Value, name: &'static str) -> impl Iterator<Item = &'a Value> {
     value[name].as_array().into_iter().flatten()
+}
+
+/// The file with the text of this action, if it has one.
+fn text(action: &Value) -> Option<Uuid> {
+    Uuid::parse_str(action["evidenceId"].as_str()?).ok()
 }
 
 /// Tells an action by what it would do with which cards, as these were. What it would write is not part of it.
@@ -298,8 +334,7 @@ fn change(
         let mut journal = Journal::of(&old);
         let done = edit(&mut journal);
         journal.fit();
-        let new = journal.bytes();
-        Ok((new != old).then_some((old, new, done)))
+        Ok((journal.bytes() != old).then_some((old, journal, done)))
     };
     // The daily job has the file for as long as a model takes to answer. Nobody waits for that without need.
     if let Ok(None) = edited() {
@@ -307,27 +342,18 @@ fn change(
     }
     let wait = cancel.limited_to(Instant::now() + WAIT);
     let lease = kernel_lease::acquire(dir, LEASE, &wait, &mut || {})?;
-    let Some((old, new, done)) = edited()? else {
+    let Some((old, journal, done)) = edited()? else {
         return Ok(0);
     };
     let held = || {
         lease.check(dir)?;
         check()
     };
+    held()?;
+    journal.remove_texts(dir)?;
+    let new = journal.bytes();
     io::replace(dir, PROPOSALS, Some(&old), &new, MAX_READ, cancel, &held)?;
     Ok(done)
-}
-
-fn there(
-    found: Result<TrustedDirectory, StoreError>,
-) -> Result<Option<TrustedDirectory>, StoreError> {
-    match found {
-        Ok(found) => Ok(Some(found)),
-        Err(StoreError::Io {
-            kind: std::io::ErrorKind::NotFound,
-        }) => Ok(None),
-        Err(error) => Err(error),
-    }
 }
 
 #[cfg(test)]
@@ -360,7 +386,7 @@ mod tests {
     }
 
     fn texts(journal: &Journal) -> Vec<bool> {
-        let lines = journal.0.iter();
+        let lines = journal.lines.iter();
         lines.map(|line| line.text.contains(TEXT)).collect()
     }
 
@@ -387,7 +413,7 @@ mod tests {
         assert_eq!(journal.expire(NOW), 5);
         let kept = [true, false, false, false, false, true, false];
         assert_eq!(texts(&journal), kept);
-        for (line, entry) in journal.0.iter().zip(&entries) {
+        for (line, entry) in journal.lines.iter().zip(&entries) {
             let as_it_was = line.text == entry.to_string();
             assert_eq!(as_it_was, !entry["actions"].is_array() || texts_in(line));
         }
@@ -429,10 +455,10 @@ mod tests {
             text.push_str(&format!("{}\n", closed(1000 + n)));
         }
         let mut full = Journal::of(text.as_bytes());
-        assert_eq!(full.0.len(), lines);
+        assert_eq!(full.lines.len(), lines);
         assert_eq!(full.push(entry(9, &["z"])), 0);
         assert!(full.bytes().len() <= MAX_FILE);
-        assert!(texts_in(full.0.last().unwrap()));
+        assert!(texts_in(full.lines.last().unwrap()));
         let known = full.known();
         assert!(!known.contains(&format!("{:064}", 1000)));
         assert!(known.contains(&format!("{:064}", 1000 + lines - 1)));
@@ -456,12 +482,12 @@ mod tests {
         let mut journal = journal(&entries);
         assert_eq!(journal.forget("alpha", &cards(&["a", "unknown"])), 2);
         let left = Journal::of(&journal.bytes());
-        let left: Vec<_> = left.0.iter().map(|line| line.entry.clone()).collect();
+        let left: Vec<_> = left.lines.iter().map(|line| line.entry.clone()).collect();
         assert_eq!(left, [entry(1, &["b"]), of_other.clone(), entry(3, &["c"])]);
         // The other card of a pair is a card of it as well.
         assert_eq!(journal.forget("alpha", &cards(&["other"])), 2);
-        assert_eq!(journal.0.len(), 1);
-        assert_eq!(journal.0[0].entry, of_other);
+        assert_eq!(journal.lines.len(), 1);
+        assert_eq!(journal.lines[0].entry, of_other);
     }
 
     /// Half a line can hold text, and nobody can read or decide on it.
@@ -518,6 +544,52 @@ mod tests {
         fs::remove_dir(files.dir("a").join(PROPOSALS)).unwrap();
         settle(&files.base, NOW, &never).unwrap();
         assert!(!told(&busy) && !told(&other));
+    }
+
+    /// A text in a file of its own goes with its action, and before it: what cannot be removed is still named.
+    #[test]
+    fn the_text_of_an_action_goes_with_it() {
+        let files = Files::new();
+        let never = Cancel::never();
+        let place = files.dir("a").join(TEXTS);
+        fs::create_dir(&place).unwrap();
+        let text = |id: u128| place.join(format!("{}.json", Uuid::from_u128(id)));
+        let own = |at: i64, card: &str, id: &str| {
+            let mut entry = entry(at, &[card]);
+            entry["actions"][0]["evidenceId"] = json!(id);
+            entry
+        };
+        let named = |at, card, id| own(at, card, &Uuid::from_u128(id).to_string());
+        let entries = [
+            named(1, "a", 1),
+            own(1, "a", "../run-state"),
+            named(NOW, "b", 2),
+            named(NOW, "c", 3),
+        ];
+        let path = files.write("a", &entries);
+        let other = files.dir("a").join("run-state.json");
+        fs::write(&other, "{}").unwrap();
+        for id in 2..5 {
+            fs::write(text(id), TEXT).unwrap();
+        }
+        fs::create_dir(text(1)).unwrap();
+        let left = || [1, 2, 3, 4].map(|id| text(id).exists());
+
+        let gone = take_out(&files.base, "alpha", &cards(&["b"]), &never).unwrap();
+        assert_eq!((gone, left()), (1, [true, false, true, true]));
+        let before = fs::read(&path).unwrap();
+        assert!(settle(&files.base, NOW, &never).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        fs::remove_dir(text(1)).unwrap();
+        fs::write(text(1), TEXT).unwrap();
+        for _ in 0..2 {
+            settle(&files.base, NOW, &never).unwrap();
+            assert_eq!(left(), [false, false, true, true]);
+        }
+        assert!(other.exists(), "that is no name of a text");
+        let kept = Journal::of(&fs::read(&path).unwrap());
+        assert_eq!(texts(&kept), [false, false, true]);
     }
 
     /// A process that was killed between writing and renaming leaves a whole file under another name.

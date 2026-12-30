@@ -289,6 +289,8 @@ fn compact_scope(
         if proposed.push(envelope) > 0 {
             crate::rpc::diagnostics::degraded("consolidation", "proposals-shortened");
         }
+        lease.check(&dir)?;
+        proposed.remove_texts(&dir)?;
         io::replace(
             &dir,
             PROPOSALS,

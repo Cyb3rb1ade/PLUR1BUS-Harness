@@ -218,7 +218,7 @@ pub(super) fn read(
     text.map_err(|_| StoreError::Corrupt.into())
 }
 
-pub(super) fn there<T>(found: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
+pub(crate) fn there<T>(found: Result<T, StoreError>) -> Result<Option<T>, StoreError> {
     match found {
         Ok(found) => Ok(Some(found)),
         Err(StoreError::Io {

@@ -75,7 +75,7 @@ impl Proposed {
 /// The card, and the dream that told of its message. A backup brings the file back while the deletion stands.
 #[test]
 fn a_proposal_goes_with_any_of_its_cards() {
-    let proposed = Proposed::new("Schwarzdornspeicher");
+    let proposed = Proposed::new("Stechpalmenspeicher");
     let before = fs::read(&proposed.file).unwrap();
     proposed.world.forget();
     assert_eq!(proposed.named(), [false, false, true]);
@@ -99,7 +99,7 @@ fn a_proposal_goes_with_any_of_its_cards() {
 /// the recovery pass does what is left.
 #[test]
 fn what_forget_cannot_take_out_at_once_goes_later() {
-    let proposed = Proposed::new("Traubenkirschspeicher");
+    let proposed = Proposed::new("Tamariskenspeicher");
     let before = fs::read(&proposed.file).unwrap();
     let dir = TrustedDirectory::open(proposed.file.parent().unwrap()).unwrap();
     let job = kernel_lease::acquire(&dir, "consolidation", &Cancel::never(), &mut || {}).unwrap();
