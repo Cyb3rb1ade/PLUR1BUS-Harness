@@ -9,17 +9,22 @@
 //! could not do it, did not know of it yet, or a backup brought it back.
 //!
 //! And the copies of forgotten cards in the `KNOWLEDGE.md` of the workspace and of the persons, for the same
-//! reasons ([`super::promoted_copy`]).
-use super::{promoted_copy, write::lineage};
+//! reasons ([`super::promoted_copy`]), and the skills that were mined from such cards
+//! ([`crate::jobs::skill_miner::forgotten`]).
+use super::{archive, promoted_copy, write::lineage};
 use crate::{
     contract::{Cancel, EngineError, HostServices},
-    jobs::dream_diary,
+    jobs::{
+        dream_diary,
+        skill_miner::forgotten::{self, Card, Ledger, Settled},
+    },
     neo::{
         forgotten_later::{card_id, unnamed, wants_message, Journals},
         forgotten_source::ForgottenSources,
     },
     recall::{lifecycle::is_recall_entry_live, namespaces::NamespaceStores},
     store::{
+        kernel_lease,
         tombstone::{registry_owners, TombstoneRegistry},
         Store,
     },
@@ -60,6 +65,8 @@ pub(crate) struct MissingRefs {
     host: Option<Arc<dyn HostServices>>,
     cleared: Mutex<HashMap<String, Cleared>>,
     copies: Mutex<HashMap<String, (Cleared, promoted_copy::Waits)>>,
+    /// The same for each ledger of mined skills.
+    skills: Mutex<HashMap<PathBuf, Cleared>>,
 }
 type Cleared = (Option<(SystemTime, u64)>, Vec<(PathBuf, SystemTime, u64)>);
 
@@ -73,6 +80,7 @@ impl MissingRefs {
             host: None,
             cleared: Mutex::default(),
             copies: Mutex::default(),
+            skills: Mutex::default(),
         }
     }
 
@@ -122,6 +130,55 @@ impl MissingRefs {
         if left_copies {
             crate::rpc::diagnostics::degraded("knowledge", "copies-not-taken-out");
         }
+        if self.clear_skills(cancel).unwrap_or(!cancel.is_cancelled()) {
+            crate::rpc::diagnostics::degraded("skills", "proposals-not-taken-out");
+        }
+    }
+
+    /// Take out what was mined from forgotten cards. Says whether some of it may be left.
+    fn clear_skills(&self, cancel: &Cancel) -> Result<bool, EngineError> {
+        let Some(host) = self.host.as_deref() else {
+            return Ok(false);
+        };
+        let (ledgers, mut left) = forgotten::ledgers(&self.base, cancel)?;
+        for ledger in ledgers {
+            let done = self.clear_ledger(&ledger, host.now_ms(), cancel);
+            cancel.check()?;
+            left |= !done.unwrap_or(false);
+        }
+        Ok(left)
+    }
+
+    /// `false` if the miner works on this ledger now.
+    fn clear_ledger(
+        &self,
+        ledger: &Ledger,
+        now: i64,
+        cancel: &Cancel,
+    ) -> Result<bool, EngineError> {
+        let registry = TombstoneRegistry::new(&self.base, &ledger.agent)?;
+        let stand: Cleared = (registry.stamp()?, vec![ledger.stand.clone()]);
+        let skills = || self.skills.lock().unwrap_or_else(PoisonError::into_inner);
+        if skills().get(&ledger.stand.0) == Some(&stand) {
+            return Ok(true);
+        }
+        let Some(lease) = kernel_lease::try_acquire(&ledger.dir, forgotten::LEASE)? else {
+            return Ok(false);
+        };
+        let named = forgotten::cards_named(&ledger.dir, cancel)?;
+        let store = self.stores.existing_write_store(&ledger.agent)?;
+        let gone = forgotten_among(&named, &registry, store.as_deref(), now, cancel)?;
+        let card = |id: &str| match gone.contains(id) {
+            true => Card::Forgotten,
+            false => Card::There,
+        };
+        let at = archive::iso(now)?;
+        let settled = forgotten::settle(&ledger.dir, &lease, &at, &card, cancel)?;
+        // A ledger that was changed is looked at once more next time.
+        if settled == Settled::default() {
+            skills().insert(ledger.stand.0.clone(), stand);
+        }
+        Ok(true)
     }
 
     /// How many copies of this agent's forgotten cards somebody changed, if anything is new since the last
@@ -145,7 +202,9 @@ impl MissingRefs {
             }
         }
         let mut gone = registry.gone()?;
-        self.add_earlier_cards(host, agent, &mut gone, cancel)?;
+        let named = promoted_copy::named(host, &self.base, agent, cancel)?;
+        let store = self.stores.existing_write_store(agent)?;
+        add_earlier_cards(&named, store.as_deref(), &mut gone, host.now_ms(), cancel)?;
         let reach = promoted_copy::Reach::Kept;
         let done = promoted_copy::take_out(host, &self.base, agent, &gone, reach, cancel)?;
         // A promotion that is written meanwhile changes the file, and it is looked at again.
@@ -157,44 +216,6 @@ impl MissingRefs {
             copies().insert(agent.to_owned(), (after, done.waits));
         }
         Ok((done.changed, left))
-    }
-
-    /// Add the cards that a forgotten one replaced or was merged from. They are looked for only where a file
-    /// names a card that is neither forgotten nor alive.
-    fn add_earlier_cards(
-        &self,
-        host: &dyn HostServices,
-        agent: &str,
-        gone: &mut HashSet<String>,
-        cancel: &Cancel,
-    ) -> Result<(), EngineError> {
-        let Some(store) = self.stores.existing_write_store(agent)? else {
-            return Ok(());
-        };
-        let mut open = HashSet::new();
-        for id in promoted_copy::named(host, &self.base, agent, cancel)? {
-            if !gone.contains(&id) {
-                let card = store.get(&id)?;
-                if card.is_some_and(|card| !is_recall_entry_live(&card, host.now_ms(), None)) {
-                    open.insert(id);
-                }
-            }
-        }
-        let forgotten: Vec<_> = gone.iter().cloned().collect();
-        for id in forgotten {
-            if open.is_empty() {
-                break;
-            }
-            cancel.check()?;
-            if let Some(card) = store.get(&id)? {
-                for earlier in lineage(&card, &store) {
-                    if open.remove(&earlier.id) {
-                        gone.insert(earlier.id);
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// How many entries of this agent somebody changed, if anything is new since the last time.
@@ -280,6 +301,57 @@ impl MissingRefs {
     fn done(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<(SystemTime, u64)>>> {
         self.done.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Which of the `named` cards are forgotten: by themselves, or because one replaced them or was merged from
+/// them that is.
+pub(crate) fn forgotten_among(
+    named: &HashSet<String>,
+    registry: &TombstoneRegistry,
+    store: Option<&Store>,
+    now: i64,
+    cancel: &Cancel,
+) -> Result<HashSet<String>, EngineError> {
+    let mut gone = registry.gone()?;
+    add_earlier_cards(named, store, &mut gone, now, cancel)?;
+    Ok(named.intersection(&gone).cloned().collect())
+}
+
+/// Add the cards that a forgotten one replaced or was merged from. They are looked for only where a file
+/// names a card that is neither forgotten nor alive.
+fn add_earlier_cards(
+    named: &HashSet<String>,
+    store: Option<&Store>,
+    gone: &mut HashSet<String>,
+    now: i64,
+    cancel: &Cancel,
+) -> Result<(), EngineError> {
+    let Some(store) = store else {
+        return Ok(());
+    };
+    let others = named.iter().filter(|id| !gone.contains(*id));
+    let others: Vec<_> = others.map(String::as_str).collect();
+    let mut open: HashSet<_> = store
+        .get_many(&others)?
+        .into_values()
+        .filter(|card| !is_recall_entry_live(card, now, None))
+        .map(|card| card.id)
+        .collect();
+    let forgotten: Vec<_> = gone.iter().cloned().collect();
+    for id in forgotten {
+        if open.is_empty() {
+            break;
+        }
+        cancel.check()?;
+        if let Some(card) = store.get(&id)? {
+            for earlier in lineage(&card, store) {
+                if open.remove(&earlier.id) {
+                    gone.insert(earlier.id);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A deletion once more, with what was found.

@@ -1,7 +1,12 @@
-//! What the agent teaches itself: which cards count, and when the owner has to be asked. Over real captures
-//! and through the job, as the scheduler runs it.
+//! What the agent teaches itself: which cards count, when the owner has to be asked, and what becomes of a
+//! skill whose cards are gone. Over real captures and through the job, as the scheduler runs it.
+use super::super::handover::asks;
 use super::*;
-use crate::neo::turn_batch::MessageMetadata;
+use crate::{
+    neo::turn_batch::MessageMetadata,
+    ops::tombstone_refs::MissingRefs,
+    store::{directory::TrustedDirectory, kernel_lease},
+};
 
 /// One procedure in separate messages.
 const CHECKS: [&str; 4] = [
@@ -196,4 +201,196 @@ fn the_settings_of_the_miner_are_checked() {
         let config = json!({"skillMiner":miner});
         assert_eq!(crate::config::validate(&config).is_ok(), good, "{config}");
     }
+}
+
+const LEFT: (&str, &str) = ("skills", "proposals-not-taken-out");
+/// What the model wrote (`Fixture::miner`).
+const WRITTEN: &str = "Verify every checksum";
+
+impl Fixture {
+    fn ledger(&self) -> PathBuf {
+        self.skills().join("skill-proposals.jsonl")
+    }
+    fn text(&self) -> String {
+        fs::read_to_string(self.ledger()).unwrap()
+    }
+    fn forget(&self, id: &str) {
+        let request = asks(self.root(), DIRECT, &json!({ "id": id }));
+        call(&self.engine, "engine.memory.forget", &request).unwrap();
+    }
+    /// What the recovery pass reports, each time it runs.
+    fn passes(&self) -> impl Fn() -> Vec<(&'static str, &'static str)> {
+        let stores = self.engine.live_stores.recall_pools().unwrap();
+        let base = self.root().join("db");
+        let missing = MissingRefs::new(base.clone(), base.join("_neo"), stores);
+        let missing = missing.with_diaries(self.host.clone());
+        move || {
+            reported::take();
+            missing.run(&Cancel::never());
+            reported::take()
+        }
+    }
+    /// Three messages and what the miner made of them.
+    fn with_a_proposal() -> (Self, Vec<String>) {
+        let f = Self::miner(REPEATED);
+        let ids = CHECKS[..3].iter().map(|text| f.teach(DIRECT, text));
+        let ids = ids.collect();
+        assert_eq!(f.first_run().1.len(), 1);
+        assert!(f.text().contains(WRITTEN));
+        (f, ids)
+    }
+}
+
+/// The text was made from the forgotten card, so it goes with it, also where the miner is switched off by
+/// now. What is left of the evidence can make a new one, and the model does not hear of the old one.
+#[test]
+fn an_open_proposal_goes_with_each_of_its_cards() {
+    let (f, ids) = Fixture::with_a_proposal();
+    f.set_miner(r#"{"enabled":false}"#);
+    f.forget(&ids[1]);
+    assert_eq!(f.text(), "");
+    assert_eq!(f.passes()(), []);
+
+    f.set_miner(REPEATED);
+    f.teach(DIRECT, CHECKS[3]);
+    f.host.set_now_ms(f.host.now_ms() + 86_400_000);
+    f.asked.lock().unwrap().clear();
+    let done = f.run(JobName::SkillMiner);
+    assert_eq!(done["counts"]["proposalsCreated"], 1, "{done}");
+    let asked = f.asked.lock().unwrap().join("\n");
+    assert!(!asked.contains(WRITTEN), "{asked}");
+    assert!(!asked.contains(CHECKS[1]), "{asked}");
+}
+
+/// Cards also end without being forgotten. A proposal waits as long as one of them is left.
+#[test]
+fn a_proposal_without_any_card_is_withdrawn() {
+    let (f, ids) = Fixture::with_a_proposal();
+    let run = || {
+        f.host.set_now_ms(f.host.now_ms() + 86_400_000);
+        f.run(JobName::SkillMiner)["counts"]["proposalsWithdrawn"].clone()
+    };
+    for id in &ids[..2] {
+        f.sql(id, &[("status", "superseded")]);
+    }
+    assert_eq!(run(), 0);
+    assert!(f.text().contains(WRITTEN));
+    f.sql(&ids[2], &[("status", "superseded")]);
+    assert_eq!(run(), 1);
+    assert_eq!(f.text(), "");
+}
+
+/// Somebody took the skill over and may work with it. It stays, and its entry says once that the owner has
+/// to look at it.
+#[test]
+fn a_skill_that_was_taken_over_waits_for_its_owner() {
+    let (f, ids) = Fixture::with_a_proposal();
+    let active = f.text().replace("pending_review", "active");
+    fs::write(f.ledger(), active).unwrap();
+    f.forget(&ids[0]);
+    let [skill] = &f.proposals()[..] else {
+        panic!("{}", f.text())
+    };
+    assert_eq!(skill["status"], "active");
+    assert_eq!(skill["review"]["reason"], "evidence-forgotten");
+    assert!(f.text().contains(WRITTEN));
+    let noted = f.text();
+    f.forget(&ids[1]);
+    assert_eq!(f.passes()(), []);
+    assert_eq!(f.text(), noted);
+
+    // The same procedure is found again. Nothing is built on the old text, and the model hears the name only.
+    f.teach(DIRECT, CHECKS[3]);
+    f.teach(
+        DIRECT,
+        "I always compare the checksums of a release with the list.",
+    );
+    f.host.set_now_ms(f.host.now_ms() + 86_400_000);
+    f.asked.lock().unwrap().clear();
+    let done = f.run(JobName::SkillMiner);
+    assert_eq!(done["counts"]["proposalsCreated"], 0, "{done}");
+    assert_eq!(f.text(), noted);
+    let asked = f.asked.lock().unwrap().join("\n");
+    assert!(
+        asked.contains("release-checksums") && !asked.contains(WRITTEN),
+        "{asked}"
+    );
+}
+
+/// Whoever forgets does not wait for a miner that asks its model. The recovery pass makes up for it, and
+/// also for a ledger that a backup brought back.
+#[test]
+fn a_ledger_the_miner_works_on_is_waited_for() {
+    let (f, ids) = Fixture::with_a_proposal();
+    let before = f.text();
+    let directory = TrustedDirectory::open(&f.skills()).unwrap();
+    let lease = kernel_lease::try_acquire(&directory, "skill-miner").unwrap();
+    assert!(lease.is_some());
+    f.forget(&ids[0]);
+    let pass = f.passes();
+    assert_eq!([pass(), pass()], [[LEFT], [LEFT]]);
+    assert_eq!(f.text(), before);
+    drop(lease);
+    for _ in 0..2 {
+        assert_eq!(pass(), []);
+        assert_eq!(f.text(), "");
+        fs::write(f.ledger(), &before).unwrap();
+    }
+}
+
+/// The card was corrected before it was forgotten. The skill was made from what it said first.
+#[test]
+fn an_earlier_version_of_a_forgotten_card_is_forgotten_too() {
+    let (f, ids) = Fixture::with_a_proposal();
+    let before = f.text();
+    let more = json!({"id":ids[0],"newText":"I always verify the signature before a release."});
+    let corrected = call(
+        &f.engine,
+        "engine.memory.correct",
+        &asks(f.root(), DIRECT, &more),
+    );
+    f.forget(corrected.unwrap()["id"].as_str().unwrap());
+    assert_eq!(f.text(), "");
+    fs::write(f.ledger(), before).unwrap();
+    assert_eq!(f.passes()(), []);
+    assert_eq!(f.text(), "");
+}
+
+/// Each question to the model names the skills there are. If a card is forgotten between two of them, the
+/// run ends: the next question could still hold what was made from it.
+#[test]
+fn a_run_ends_when_a_card_is_forgotten_meanwhile() {
+    let (f, ids) = Fixture::with_a_proposal();
+    // Newer than the first ones, so they come first.
+    f.host.set_now_ms(f.host.now_ms() + 7 * 86_400_000);
+    for about in ["greenhouse window", "library cupboard"] {
+        for when in ["morning", "midday", "evening"] {
+            f.teach(
+                DIRECT,
+                &format!("Every {when} I always inspect the {about}."),
+            );
+        }
+    }
+    f.asked.lock().unwrap().clear();
+    let answer = f.answer.lock().unwrap();
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| {
+            let options = serde_json::from_value(json!({"trigger":"manual"})).unwrap();
+            let grant = f.grant(JobName::SkillMiner);
+            f.engine
+                .run_authorized_job(grant, options, &Cancel::never())
+        });
+        // The model has the question and is still thinking.
+        let end = Instant::now() + Duration::from_secs(60);
+        while f.asked.try_lock().is_ok() {
+            assert!(Instant::now() < end, "the model was not asked");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        f.forget(&ids[0]);
+        drop(answer);
+        let _ = job.join().unwrap();
+    });
+    let asked = f.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1, "{asked:#?}");
+    assert!(asked[0].contains(WRITTEN));
 }

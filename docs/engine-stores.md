@@ -2240,6 +2240,21 @@ workspace is open to the file tools of every chat.
   way, not by `forget` itself: no chat can open it.
 - **What it does not reach:** backups, and a version control in the workspace.
 
+**What was mined from the card** (`_skills/<binding>/skill-proposals.jsonl`) goes as well
+(`jobs::skill_miner::forgotten`), with every line of its entry.
+
+- **An open draft** goes as soon as one of its cards, or a card that one replaced or was merged from, is
+  forgotten: its text was made from all of them. The next run makes a new one of what is left, if that is
+  enough. A draft also goes when none of its cards is live any more, whatever the reason; the job looks for
+  that before it does anything else.
+- **A skill that was taken over** stays as it is, because it may be in use. Its entry gets
+  `review: {reason: "evidence-forgotten", since}` once. As long as that stands there, no draft extends the skill, and the model of the miner hears its name alone.
+- **Any other entry**, such as a rejected one, keeps its name and loses its texts.
+- **When.** `forget` does it after its `committed` line, for one second at most. It does not wait for a miner
+  that works on the ledger; the recovery pass does what is left (`proposals-not-taken-out`), also for
+  deletions from before and for a ledger that a restore brought back. A run of the miner that meets a
+  deletion ends, because the skills there are go to the model with each question.
+
 Persona lines and the notes of `proactive-check` (`proactive.json`) made before the deletion stay (A4). A fact that is also in another message, such as the assistant's reply, is not covered.
 
 Writers that compare, cap, move or repair rows need all of them: a row they did not see would be
@@ -3905,6 +3920,9 @@ these reasons that applies is noted, for the cards the model saw:
 | `low-confidence` | The model is less sure than `skillMiner.autoApplyMinConfidence` (0 to 1) asks. This comes on top of the rules above and replaces none; without a value, or with `null`, there is no such floor. |
 
 The two settings are native. The pinned Node engine does not know them and does not start with them.
+
+What a forgotten card takes along stands under
+[Who reads the messages of forgotten cards](#who-reads-the-messages-of-forgotten-cards).
 
 ## Rust background job grants and diaries (RY-B)
 

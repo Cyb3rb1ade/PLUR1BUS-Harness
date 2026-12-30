@@ -5,6 +5,7 @@
 mod approval;
 pub(crate) mod benefit;
 mod evidence;
+pub(crate) mod forgotten;
 mod messages;
 
 use super::{
@@ -21,17 +22,19 @@ use crate::{
         Cancel, EngineError, JobName, JobOutcome, LlmParams, MemoryRow, Message, MessageRole,
         StoreError,
     },
+    ops::tombstone_refs::forgotten_among,
     recall::{lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask},
-    store::{directory::TrustedDirectory, kernel_lease},
+    store::{directory::TrustedDirectory, kernel_lease, tombstone::TombstoneRegistry, Store},
     text::{
         js::{js_trim, utf16_slice},
         json::{write_json, TolerantJsonValue as Json},
     },
 };
+use forgotten::Card;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -88,13 +91,17 @@ impl JobBody for SkillMiner {
         let binding =
             crate::recall::knowledge::private_key(request).ok_or(StoreError::InvalidInput)?;
         let dir = TrustedDirectory::open(&self.base)?
-            .create_child("_skills")?
+            .create_child(forgotten::ROOT)?
             .create_child(&binding)?;
-        let lease = kernel_lease::acquire(&dir, "skill-miner", cancel, &mut || {})?;
+        let lease = kernel_lease::acquire(&dir, forgotten::LEASE, cancel, &mut || {})?;
+        let deletions = TombstoneRegistry::new(&self.base, request.agent_id.as_str())?;
+        let deletions_seen = deletions.stamp()?;
         let check = || -> Result<(), EngineError> {
             lease.check(&dir)?;
+            // The texts of earlier skills go to the model, and one may be made from a card forgotten since.
             if self.scope.check(authority, cancel)?.is_some()
                 || serde_json::to_value(host.config()).map_err(|_| StoreError::Corrupt)? != raw
+                || deletions.stamp()? != deletions_seen
             {
                 return Err(StoreError::Unavailable.into());
             }
@@ -103,6 +110,16 @@ impl JobBody for SkillMiner {
         let timestamp = chrono::DateTime::from_timestamp_millis(context.now_ms)
             .ok_or(StoreError::InvalidInput)?
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        // First of all, also where this run does nothing else.
+        let cards = self.cards_of_skills(&dir, &store, &deletions, context, cancel)?;
+        let card = |id: &str| *cards.get(id).unwrap_or(&Card::Gone);
+        let settled = forgotten::settle(&dir, &lease, &timestamp, &card, cancel)?;
+        for (name, value) in [
+            ("proposalsWithdrawn", settled.withdrawn),
+            ("skillsForReview", settled.for_review),
+        ] {
+            context.note_count(name, value)?;
+        }
         let clock = host.clone();
         let state = RateLimitStore::open(dir.path(), Arc::new(move || clock.now_ms() as f64))?;
         let key = Key::new("skill-miner", Some(context.agent.as_str()), Some(&binding))?;
@@ -311,6 +328,36 @@ impl JobBody for SkillMiner {
     }
 }
 
+impl SkillMiner {
+    /// How the cards stand that the skills in `dir` were made from.
+    fn cards_of_skills(
+        &self,
+        dir: &TrustedDirectory,
+        store: &Store,
+        deletions: &TombstoneRegistry,
+        context: &JobContext,
+        cancel: &Cancel,
+    ) -> Result<HashMap<String, Card>, EngineError> {
+        let named = forgotten::cards_named(dir, cancel)?;
+        let ids: Vec<_> = named.iter().map(String::as_str).collect();
+        let rows = store.get_many(&ids)?;
+        let gone = forgotten_among(&named, deletions, Some(store), context.now_ms, cancel)?;
+        let request = context.authority()?.request();
+        let mask = TombstoneMask::new(&self.base);
+        let mut cards = HashMap::new();
+        for id in named {
+            let card = match rows.get(&id) {
+                _ if gone.contains(&id) => Card::Forgotten,
+                Some(row) if row.status == "deleted" || mask.masks(row)? => Card::Forgotten,
+                Some(row) if owned(row, request, context.now_ms) => Card::There,
+                _ => Card::Gone,
+            };
+            cards.insert(id, card);
+        }
+        Ok(cards)
+    }
+}
+
 /// Whether a card is evidence at all: the person's own, alive, and not said in a turn that texts from outside
 /// came into.
 fn owned(row: &MemoryRow, ctx: &RequestContext, now: i64) -> bool {
@@ -459,6 +506,7 @@ fn bind_proposal(
         return Ok(Ok(()));
     };
     if prior["status"] != "active"
+        || forgotten::under_review(prior)
         || duplicate(candidate, prior, evidence_ids)
         || catalogue.iter().any(|item| {
             item["skillName"] == name
@@ -537,21 +585,20 @@ fn prompt(
     let entries = related
         .into_iter()
         .map(|(item, _)| {
+            // What was made from a forgotten card is not told any more. The name still says that it is there.
+            let told = |name: &str, max| match forgotten::under_review(item) {
+                true => json_string(&Value::Null, max),
+                false => json_string(&item[name], max),
+            };
             Json::Object(vec![
                 (
                     "skillName".into(),
                     json_string(&item["skillName"], usize::MAX),
                 ),
-                (
-                    "skillTitle".into(),
-                    json_string(&item["skillTitle"], usize::MAX),
-                ),
+                ("skillTitle".into(), told("skillTitle", usize::MAX)),
                 ("status".into(), json_string(&item["status"], usize::MAX)),
-                ("description".into(), json_string(&item["description"], 300)),
-                (
-                    "instructions".into(),
-                    json_string(&item["instructions"], 1200),
-                ),
+                ("description".into(), told("description", 300)),
+                ("instructions".into(), told("instructions", 1200)),
             ])
         })
         .collect();

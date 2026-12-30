@@ -11,6 +11,7 @@ use crate::{
         AgentContext, Cancel, EngineError, MemoryForgetResult, MemoryOpErrorCode, MemoryRow,
         Principal, StoreError,
     },
+    jobs::skill_miner,
     neo::forgotten_source::ForgottenSources,
     recall::{
         acl,
@@ -124,6 +125,14 @@ impl MemoryWriter {
         if done.is_ok_and(|done| done.changed > 0) {
             crate::rpc::diagnostics::degraded("knowledge", "changed-copies-kept");
         }
+    }
+    /// Take back what was mined from these cards and is still open. Again the deletion stands whatever comes
+    /// of it, and the recovery pass does what is left: nothing here waits for a miner that asks its model.
+    fn clear_skills(&self, forgotten: &[MemoryRow], now: i64) {
+        const TIME: Duration = Duration::from_secs(1);
+        let cancel = Cancel::with_deadline(Instant::now() + TIME);
+        let _ = archive::iso(now)
+            .and_then(|at| skill_miner::forgotten::withdraw(&self.base, forgotten, &at, &cancel));
     }
     /// Process parity substitutes only the source of newly allocated receipt IDs.
     pub(crate) fn set_tombstone_id_source(
@@ -252,6 +261,7 @@ impl MemoryWriter {
             append(&registry, &tombstone)?;
             self.clear_diaries(&tombstone);
             self.clear_copies(ctx.agent_id.as_str(), &lineage(&row, &store), &tombstone);
+            self.clear_skills(&lineage(&row, &store), now);
         }
         archive::audit(
             &workspace,

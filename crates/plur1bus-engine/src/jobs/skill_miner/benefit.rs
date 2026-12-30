@@ -59,7 +59,7 @@ impl JobBody for BenefitBackfill {
         };
         let binding = private_key(request).ok_or(StoreError::InvalidInput)?;
         let dir = match TrustedDirectory::open(&self.base)?
-            .open_child("_skills")
+            .open_child(super::forgotten::ROOT)
             .and_then(|dir| dir.open_child(&binding))
         {
             Ok(dir) => dir,
@@ -68,7 +68,7 @@ impl JobBody for BenefitBackfill {
             }) => return Ok(JobReport::completed()),
             Err(error) => return Err(error.into()),
         };
-        let lease = kernel_lease::acquire(&dir, "skill-miner", cancel, &mut || {})?;
+        let lease = kernel_lease::acquire(&dir, super::forgotten::LEASE, cancel, &mut || {})?;
         let check = || -> Result<(), EngineError> {
             lease.check(&dir)?;
             if self.scope.check(authority, cancel)?.is_some()
