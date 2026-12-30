@@ -95,9 +95,15 @@ pub mod emotion_state;
 pub mod emotion_store;
 /// Host-only joint importance/emotion encoding and deterministic refinement patches.
 pub mod encoding;
+/// What a message asks for: a reminder to set, one to ask about, or none.
+pub mod reminder_request;
+#[cfg(test)]
+mod reminder_request_tests;
 /// Caller-bound reminder capture into the actual agent Lance store.
 pub mod reminder_store;
-/// Deterministic relative-time reminder parsing and capture eligibility.
+mod reminder_time;
+mod reminder_words;
+/// Injected reminders, taken out of a message before it is read.
 pub mod reminders;
 /// Canonical diarization segments and contextual speaker-name proposals.
 pub mod speaker;
