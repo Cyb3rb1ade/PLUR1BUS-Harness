@@ -22,7 +22,7 @@ by `hash(agentId, phase) % 1800 s` so many agents do not start together; at most
 * **Importance** (primary): every stored capture adds 5 to each phase's accumulator; a phase fires when its accumulator
   reaches its threshold (light 150, rem 300, deep 450), at most once per minimum gap (1 h, 6 h, 12 h).
 * **Cron** (floor): the phase fires on its schedule. A phase with fewer than its minimum corpus (stored captures since it
-  last completed: light 1, rem 3, deep 3) records `skipped / min_corpus`.
+  last completed: light 1, rem 3, deep 3) records `skipped / min_corpus`. Its [deadlines](#deadlines) are kept all the same.
 * **Catch-up**: after downtime, a phase whose window was missed runs **once** (`trigger = catchup`), not once per missed tick.
   The same holds for an agent that left the registry and returns: its stale window fires once as `catchup`. A crashed
   window is retried once as `catchup` (see "Agent registry and crash recovery").
@@ -43,6 +43,25 @@ An engine job that fails, comes back `incomplete` or `abandoned`, or a diary the
 `failed` — never `completed`. A run that crashed mid-way is reconciled at the next start to `aborted / crashed` and its
 corpus stays eligible. Cost is **measured, not capped**, and only in tokens: tokens per run are in the ledger. There is no
 money dimension (owner decision 2026-10-19); the ledger's legacy money column stays empty.
+
+## Deadlines
+
+`auto-accept-stale` keeps what has a deadline. A critical card that nobody answered in time becomes a plain note, and with
+the Rust engine the cards past their end date are deleted and the proposals of the daily job lose their text after a day
+(`docs/engine-stores.md`, "What runs out goes every night"). It needs no model and no switch, so nothing that keeps the
+rest of the deep phase back keeps it (`deadlines` in `PHASE_DEFAULTS`):
+
+* When the phase is skipped with `min_corpus`, `no_llm_route` or `breaker_open`, this job still runs. The row keeps its
+  outcome and reason, and `counts.jobs` says that something ran. The captures stay counted for the phase.
+* When a job before it failed or did not finish, or the breaker stopped the phase, it is made up for at the end. The other
+  jobs are not: `gc-run` stays with the phase.
+* When it fails itself, `gc-run` runs all the same. A phase that completed or was skipped is then `failed` with the reason
+  of this job, so that nobody takes the deadline for kept.
+* It does not run for a disabled phase, for a run that is cancelled or refused as `already_running`, and not again after a
+  completed run over the same material in the same window (`idempotent`).
+
+`dreams run deep --dry-run` tells of the phase, not of this job. With the Rust engine it needs the grant of each person, as
+every job does. Tests: `deadlines.test.ts`; the Rust runner does the same (`crates/plur1bus-core/src/dreams/deadline_tests.rs`).
 
 ## Where things live
 

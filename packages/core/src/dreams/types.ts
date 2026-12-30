@@ -112,7 +112,11 @@ export interface DreamEvent {
 
 export interface DreamLogger { info(m: string, f?: object): void; warn(m: string, f?: object): void; error(m: string, f?: object): void }
 
-export interface PhaseDefaults { cron: string; minCorpus: number; importanceThreshold: number; minGapMs: number; jobs: readonly string[]; primary: string }
+export interface PhaseDefaults {
+  cron: string; minCorpus: number; importanceThreshold: number; minGapMs: number; jobs: readonly string[]; primary: string;
+  /** Jobs that keep a deadline. They need no model, and what keeps the rest of the phase back does not keep them. */
+  deadlines?: readonly string[];
+}
 
 const HOUR = 3_600_000;
 // RULING (ADR-009 Q2, default "ship both"): importance accumulation is the primary trigger, cron the floor. A stored capture
@@ -125,7 +129,7 @@ const HOUR = 3_600_000;
 export const PHASE_DEFAULTS: Record<Phase, PhaseDefaults> = {
   light: { cron: "0 */4 * * *", minCorpus: 1, importanceThreshold: 150, minGapMs: 1 * HOUR, jobs: ["light-dream", "embedding-drain"], primary: "light-dream" },
   rem: { cron: "15 1 * * *", minCorpus: 3, importanceThreshold: 300, minGapMs: 6 * HOUR, jobs: ["rem-dream", "discover-semantic-links"], primary: "rem-dream" },
-  deep: { cron: "0 4 * * *", minCorpus: 3, importanceThreshold: 450, minGapMs: 12 * HOUR, jobs: ["consolidate-daily", "auto-accept-stale", "gc-run"], primary: "consolidate-daily" },
+  deep: { cron: "0 4 * * *", minCorpus: 3, importanceThreshold: 450, minGapMs: 12 * HOUR, jobs: ["consolidate-daily", "auto-accept-stale", "gc-run"], primary: "consolidate-daily", deadlines: ["auto-accept-stale"] },
 };
 
 export const DIARY_FILE = "DREAMS.md"; // Canonical diary filename written by the engine (A5).

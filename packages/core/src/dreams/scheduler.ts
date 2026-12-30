@@ -14,6 +14,10 @@ import {
 } from "./types.ts";
 
 type PromotionCandidate = { candidateId: string; memoryId: string; decision: Decision };
+/** How a run ends: what closes its row. */
+type End = [outcome: Outcome, reason: string | null, counts: RunCounts, extra?: { tokensIn?: number | null; tokensOut?: number | null; error?: DreamRun["error"] } | undefined];
+/** The jobs of a run that keep a deadline: which jobs ran so far, and how the first deadline that was missed was. */
+interface Deadlines { names: ReadonlySet<string>; ran: Set<string>; missed: { outcome: Outcome; reason: string; error?: DreamRun["error"] } | null }
 
 export interface SchedulerOptions {
   learn?: { due(signal: AbortSignal): Promise<void>; nextRunAt(): number | null; runner: { idle(): Promise<void> } };
@@ -435,9 +439,19 @@ export class DreamScheduler {
 
     if (this.#running.has(runKey)) return finish("skipped", REASON.alreadyRunning, {});
     this.#running.add(runKey); owned = true;
+    const dueId = this.#o.nativeJobDues && o.trigger !== "manual" ? (o.scheduledFor == null ? key : `due:${o.scheduledFor}`) : undefined;
+    const deadlines: Deadlines = { names: new Set(this.#phase(phase).deadlines), ran: new Set(), missed: null };
+    // A phase does without its jobs, but not without its deadlines.
+    const without = async (...end: End): Promise<DreamRun> => {
+      if (!jobs.some((j) => deadlines.names.has(j.name) && !deadlines.ran.has(j.name))) return finish(...end);
+      await this.#sem.acquire();
+      try { return finish(...await this.#keepDeadlines(agentId, dueId, jobs, logFile, o.signal, deadlines, end)); } finally { this.#sem.release(); }
+    };
     try {
       const skip = this.#guards(agentId, phase, sched, jobs, key, now);
-      if (skip) return finish("skipped", skip.reason, skip.counts);
+      // The run that went over the same today kept them.
+      if (skip?.reason === REASON.idempotent) return finish("skipped", skip.reason, skip.counts);
+      if (skip) return await without("skipped", skip.reason, skip.counts);
 
       // Candidate guards (inert until a producer is wired, see CandidateSource).
       const cand: RunCounts = {};
@@ -455,25 +469,64 @@ export class DreamScheduler {
         }
       }
 
-      if (this.#o.llmRoute && jobs.some((j) => j.needsLlm) && !(await this.#o.llmRoute(agentId))) return finish("skipped", REASON.noLlmRoute, cand);
+      if (this.#o.llmRoute && jobs.some((j) => j.needsLlm) && !(await this.#o.llmRoute(agentId))) return await without("skipped", REASON.noLlmRoute, cand);
       if (!store.claimKey(runId, key)) return finish("skipped", REASON.idempotent, cand);
 
       await this.#sem.acquire();
       try {
-        return await this.#execute(agentId, phase, runId, this.#o.nativeJobDues && o.trigger !== "manual" ? (o.scheduledFor == null ? key : `due:${o.scheduledFor}`) : undefined, jobs, logFile, o.signal, cand, promotable, finish, candidateError);
+        const end = await this.#execute(agentId, phase, runId, dueId, jobs, logFile, o.signal, cand, promotable, (...end) => end, deadlines, candidateError);
+        return finish(...await this.#keepDeadlines(agentId, dueId, jobs, logFile, o.signal, deadlines, end));
       } finally { this.#sem.release(); }
     } catch (e) {
-      return finish("failed", REASON.engineError, {}, { error: { message: String((e as Error).message ?? e), name: (e as Error).name } });
+      return await without("failed", REASON.engineError, {}, { error: { message: String((e as Error).message ?? e), name: (e as Error).name } });
     } finally { this.#running.delete(runKey); }
+  }
+
+  #signal(caller: AbortSignal | undefined): AbortSignal { return caller ? AbortSignal.any([caller, this.#stop.signal]) : this.#stop.signal; }
+
+  /** Runs one engine job. `why` says why it did not do its work, if it did not; a job that threw has no `run`. */
+  async #runJob(name: string, agentId: string, dueId: string | undefined, signal: AbortSignal, logFile: string | null): Promise<{ run?: DreamJobRun; why: string | null; error?: DreamRun["error"] }> {
+    this.#log(logFile, `job ${name} start`);
+    let run: DreamJobRun;
+    try { run = await this.#o.engine.jobs.run(name, agentId, { signal, trigger: "harness", ...(dueId === undefined ? {} : { dueId }) }); }
+    catch (e) {
+      this.#log(logFile, `job ${name} threw: ${String(e)}`);
+      return { why: REASON.engineError, error: { message: String((e as Error).message ?? e), name: (e as Error).name } };
+    }
+    // RULING (ADR-009 Q1, amended 2026-10-19): cost is measured in tokens only; the harness has no money dimension.
+    this.#log(logFile, `job ${name} ${run.outcome}${run.reason ? ` (${run.reason})` : ""}`);
+    if (run.outcome === "failed") return { run, why: run.reason ?? REASON.engineError };
+    return { run, why: run.outcome === "incomplete" || run.outcome === "abandoned" ? `${REASON.incomplete}:${run.reason ?? run.outcome}` : null };
+  }
+
+  /** Runs the jobs that keep a deadline and that the phase did not get to, however it ended: too little new material, a
+   *  missing model route, an open breaker and another job that failed keep them from nothing. A phase that went well, or had
+   *  nothing else to do, does not hide a deadline that was missed. */
+  async #keepDeadlines(
+    agentId: string, dueId: string | undefined, jobs: { name: string }[], logFile: string | null, callerSignal: AbortSignal | undefined, kept: Deadlines, end: End,
+  ): Promise<End> {
+    const signal = this.#signal(callerSignal);
+    const [outcome, reason, counts, extra] = end;
+    for (const j of jobs) {
+      if (!kept.names.has(j.name) || kept.ran.has(j.name)) continue;
+      if (signal.aborted) { kept.missed ??= { outcome: "aborted", reason: this.#stop.signal.aborted ? REASON.shutdown : REASON.cancelled }; break; }
+      kept.ran.add(j.name);
+      const { run, why, error } = await this.#runJob(j.name, agentId, dueId, signal, logFile);
+      if (run) counts.jobs = (counts.jobs ?? 0) + 1;
+      if (why !== null) kept.missed ??= { outcome: "failed", reason: why, ...(error ? { error } : {}) };
+    }
+    if (!kept.missed || (outcome !== "completed" && outcome !== "skipped")) return [outcome, reason, counts, extra];
+    return [kept.missed.outcome, kept.missed.reason, counts, { ...extra, ...(kept.missed.error ? { error: kept.missed.error } : {}) }];
   }
 
   async #execute(
     agentId: string, phase: Phase, runId: string, dueId: string | undefined, jobs: { name: string; needsLlm: boolean }[], logFile: string | null, callerSignal: AbortSignal | undefined,
     counts: RunCounts, promotable: PromotionCandidate[],
-    finish: (o: Outcome, r: string | null, c: RunCounts, x?: { tokensIn?: number | null; tokensOut?: number | null; error?: DreamRun["error"] }) => DreamRun,
+    finish: (...end: End) => End,
+    deadlines: Deadlines,
     candidateError?: Error,
-  ): Promise<DreamRun> {
-    const signal = callerSignal ? AbortSignal.any([callerSignal, this.#stop.signal]) : this.#stop.signal;
+  ): Promise<End> {
+    const signal = this.#signal(callerSignal);
     const primary = this.#phase(phase).primary;
     const results: { job: string; run: DreamJobRun }[] = [];
     let sessions = 0, tokensIn = 0, tokensOut = 0, sawTokens = false;
@@ -489,21 +542,18 @@ export class DreamScheduler {
         this.#log(logFile, `breaker: ${this.#breakerLimit} LLM sessions used in this sweep; ${j.name} not run`);
         return finish("aborted", REASON.breakerSessions, tally(), usage());
       }
-      this.#log(logFile, `job ${j.name} start`);
-      let r: DreamJobRun;
-      try { r = await this.#o.engine.jobs.run(j.name, agentId, { signal, trigger: "harness", ...(dueId === undefined ? {} : { dueId }) }); }
-      catch (e) {
-        this.#log(logFile, `job ${j.name} threw: ${String(e)}`);
-        return finish("failed", REASON.engineError, tally(), { ...usage(), error: { message: String((e as Error).message ?? e), name: (e as Error).name } });
+      deadlines.ran.add(j.name);
+      const { run: r, why, error } = await this.#runJob(j.name, agentId, dueId, signal, logFile);
+      if (r) {
+        results.push({ job: j.name, run: r });
+        if (countsAsSession && r.outcome !== "skipped") { sessions++; this.#openSessions.set(runId, { agentId, n: sessions }); }
+        if (r.cost?.inputTokens !== undefined || r.cost?.outputTokens !== undefined) { sawTokens = true; tokensIn += r.cost?.inputTokens ?? 0; tokensOut += r.cost?.outputTokens ?? 0; }
       }
-      results.push({ job: j.name, run: r });
-      if (countsAsSession && r.outcome !== "skipped") { sessions++; this.#openSessions.set(runId, { agentId, n: sessions }); }
-      if (r.cost?.inputTokens !== undefined || r.cost?.outputTokens !== undefined) { sawTokens = true; tokensIn += r.cost?.inputTokens ?? 0; tokensOut += r.cost?.outputTokens ?? 0; }
-      // RULING (ADR-009 Q1, amended 2026-10-19): cost is measured in tokens only; the harness has no money dimension.
-      this.#log(logFile, `job ${j.name} ${r.outcome}${r.reason ? ` (${r.reason})` : ""}`);
-      if (r.outcome === "failed" || r.outcome === "incomplete" || r.outcome === "abandoned") {
-        return finish("failed", r.outcome === "failed" ? (r.reason ?? REASON.engineError) : `${REASON.incomplete}:${r.reason ?? r.outcome}`, tally(), usage());
-      }
+      if (why === null) continue;
+      const failed = { ...usage(), ...(error ? { error } : {}) };
+      if (!deadlines.names.has(j.name)) return finish("failed", why, tally(), failed);
+      // A deadline that was missed keeps nothing else back, and is told in the end.
+      deadlines.missed ??= { outcome: "failed", reason: why, ...(error ? { error } : {}) };
     }
 
     if (candidateError) return finish("failed", REASON.engineError, tally(), { ...usage(), error: { message: candidateError.message, name: candidateError.name } });

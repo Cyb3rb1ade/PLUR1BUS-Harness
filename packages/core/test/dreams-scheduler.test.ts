@@ -24,7 +24,7 @@ describe("dreams scheduler: the ledger (L15, L16)", () => {
   it("a skip writes its row first, with a reason code, and never touches the engine", async () => {
     const h = mkHarness();
     // no captures: below the minimum corpus
-    const run = await h.sched.runPhase("bernd", "deep", { trigger: "manual" });
+    const run = await h.sched.runPhase("bernd", "rem", { trigger: "manual" });
     assert.equal(run.outcome, "skipped");
     assert.equal(run.reason, "min_corpus");
     assert.deepEqual(run.counts, { corpus: 0, minCorpus: 3 });

@@ -34,12 +34,12 @@ describe("dreams scheduler: engine result -> run outcome", () => {
     });
   }
 
-  it("a throwing job is failed/engine_error with the error recorded, and the remaining jobs of the phase do not run", async () => {
+  it("a throwing job is failed/engine_error with the error recorded, and of the remaining jobs of the phase only the one that keeps deadlines runs", async () => {
     const h = harness(dirs); h.captures("alpha", 3);
     h.engine.behaviours.set("consolidate-daily", () => { throw Object.assign(new Error("kaputt"), { name: "EngineCrash" }); });
     const r = await manual(h, "deep");
     assert.equal(r.outcome, "failed"); assert.equal(r.reason, "engine_error"); assert.deepEqual(r.error, { message: "kaputt", name: "EngineCrash" });
-    assert.equal(h.engine.callsOf("auto-accept-stale"), 0); assert.equal(h.engine.callsOf("gc-run"), 0);
+    assert.equal(h.engine.callsOf("auto-accept-stale"), 1); assert.equal(h.engine.callsOf("gc-run"), 0);
   });
 
   it("a completed phase runs its jobs in the documented order, with the phase's jobs only", async () => {
@@ -88,13 +88,13 @@ describe("dreams scheduler: engine result -> run outcome", () => {
 });
 
 describe("dreams scheduler: minimum corpus", () => {
-  const needs: [string, number][] = [["light", 1], ["rem", 3], ["deep", 3]];
-  for (const [phase, min] of needs) {
+  const needs: [phase: string, min: number, deadlines: string[]][] = [["light", 1, []], ["rem", 3, []], ["deep", 3, ["auto-accept-stale"]]];
+  for (const [phase, min, deadlines] of needs) {
     it(`${phase} needs ${min} captures: ${min - 1} is skipped/min_corpus with the numbers, ${min} runs`, async () => {
       const h = harness(dirs); h.captures("alpha", min - 1);
       const short = await manual(h, phase as "light");
-      assert.equal(short.outcome, "skipped"); assert.equal(short.reason, "min_corpus"); assert.deepEqual(short.counts, { corpus: min - 1, minCorpus: min });
-      assert.equal(h.engine.calls.length, 0);
+      assert.equal(short.outcome, "skipped"); assert.equal(short.reason, "min_corpus"); assert.deepEqual(short.counts, { corpus: min - 1, minCorpus: min, ...(deadlines.length ? { jobs: deadlines.length } : {}) });
+      assert.deepEqual(h.engine.calls.map((c) => c.job), deadlines);
       h.captures("alpha", 1);
       assert.equal((await manual(h, phase as "light")).outcome, "completed");
     });
