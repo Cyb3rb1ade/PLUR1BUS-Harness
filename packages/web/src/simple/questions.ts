@@ -5,7 +5,7 @@ import { getApi } from "../api/shared.ts";
 import type { SseEvent } from "../api/sse.ts";
 import type { ApprovalRecord } from "../pages/common/surfaces-rpc.ts";
 
-/** The open approvals, oldest first as the server answers them; null while unknown (not asked yet, no right to see them, or the call failed). */
+/** The open approvals, the one that waits longest first (the server answers newest first); null while unknown (not asked yet, no right to see them, or the call failed). */
 export const openQuestions = signal<readonly ApprovalRecord[] | null>(null);
 
 let turn = 0;
@@ -17,7 +17,7 @@ export async function refreshQuestions(): Promise<void> {
     const answer: unknown = await getApi().rpc("approval.list", { status: "pending" }, { write: false });
     const list = Array.isArray(answer) ? answer : (answer as { approvals?: unknown } | null)?.approvals;
     // A wrong number is worse than none.
-    next = Array.isArray(list) ? (list as ApprovalRecord[]) : null;
+    next = Array.isArray(list) ? [...(list as ApprovalRecord[])].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) : null;
   } catch { /* unknown: no badge */ }
   if (mine === turn) openQuestions.value = next;
 }
