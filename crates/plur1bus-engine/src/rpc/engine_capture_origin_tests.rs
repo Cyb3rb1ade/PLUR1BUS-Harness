@@ -886,6 +886,8 @@ mod handover;
 mod knowledge_moves;
 #[path = "engine_learned_tests.rs"]
 mod learned;
+#[path = "engine_message_tests.rs"]
+mod messages;
 #[path = "engine_reminder_tests.rs"]
 mod reminders;
 #[path = "engine_system_tests.rs"]

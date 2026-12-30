@@ -4,6 +4,7 @@ use super::{
     context::error,
     memory::valid_id,
     proposal_store::{Proposal, ProposalStore},
+    workspace_switch::refuse_switched_off,
     write::MemoryWriter,
 };
 use crate::{
@@ -131,6 +132,7 @@ impl Proposals {
         let operation = self.writer.context.enter(principal, agent)?;
         let ctx = &operation.context;
         let workspace = self.writer.context.destructive_workspace(ctx)?;
+        refuse_switched_off(&self.writer.base, ctx)?;
         let text = js_trim(text);
         if !valid_id(id) || text.is_empty() || text.encode_utf16().count() > 8000 {
             return Err(error(MemoryOpErrorCode::InvalidInput));
@@ -219,6 +221,7 @@ impl Proposals {
         let operation = self.writer.context.enter(principal, agent)?;
         let ctx = &operation.context;
         let workspace = self.writer.context.destructive_workspace(ctx)?;
+        refuse_switched_off(&self.writer.base, ctx)?;
         if !valid_id(id) {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
@@ -293,6 +296,7 @@ impl Proposals {
         let operation = self.writer.context.enter(principal, agent)?;
         let ctx = &operation.context;
         let workspace = self.writer.context.destructive_workspace(ctx)?;
+        refuse_switched_off(&self.writer.base, ctx)?;
         if !valid_id(id) {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
@@ -321,6 +325,7 @@ impl MemoryProposalsOps for Proposals {
             .writer
             .context
             .enter_reading_journals(principal, agent)?;
+        refuse_switched_off(&self.writer.base, &operation.context)?;
         let limit = query
             .limit
             .as_ref()

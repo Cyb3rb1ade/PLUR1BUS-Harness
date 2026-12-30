@@ -476,6 +476,13 @@ impl OriginFilter {
         self.known().values().any(|verdict| !verdict.keeps())
     }
 
+    /// How many cards were held back from this request so far, each once wherever it lies.
+    pub(crate) fn held_back(&self) -> usize {
+        let known = self.known();
+        let held = known.iter().filter(|(_, verdict)| !verdict.keeps());
+        held.map(|((_, id, _), _)| id).collect::<HashSet<_>>().len()
+    }
+
     /// Whether a text was certainly said in the asking chat, by the rule the cards follow.
     pub(crate) fn same_chat(&self, row: &RowOrigin) -> bool {
         relation(row, &self.request, None) == Relation::SameChat

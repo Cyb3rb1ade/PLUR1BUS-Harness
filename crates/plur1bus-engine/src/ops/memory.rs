@@ -1,6 +1,8 @@
 //! ACL-filtered list and show over required private and optional shared sources.
 use super::context::{error, OperationContext};
 use super::ledgers::Provenance;
+use super::message_cards::{count, message_of};
+use super::workspace_switch::refuse_switched_off;
 use crate::{
     context::RequestContext,
     contract::{
@@ -90,6 +92,7 @@ impl MemoryReader {
     ) -> Result<MemoryListResult, EngineError> {
         let operation = self.context.enter_reading(principal, agent)?;
         let ctx = &operation.context;
+        refuse_switched_off(&self.base, ctx)?;
         let since = query.since.as_ref().and_then(serde_json::Number::as_f64);
         let until = query.until.as_ref().and_then(serde_json::Number::as_f64);
         if query.topic.is_some() == since.is_some()
@@ -108,6 +111,9 @@ impl MemoryReader {
             .unwrap_or(20.)
             .floor()
             .clamp(1., 100.) as usize;
+        if let Some(card) = query.topic.as_deref().and_then(message_of) {
+            return self.list_message(card, limit, ctx, now);
+        }
         let vector = query
             .topic
             .as_ref()
@@ -239,6 +245,7 @@ impl MemoryReader {
             agent_id: ctx.agent_id.clone(),
             items,
             truncated,
+            withheld: count(filter.held_back()),
         })
     }
     /// Look up a visible card using the host clock.
@@ -259,6 +266,7 @@ impl MemoryReader {
         now: i64,
     ) -> Result<MemoryCard, EngineError> {
         let operation = self.context.enter_reading(principal, agent)?;
+        refuse_switched_off(&self.base, &operation.context)?;
         if !valid_id(id) {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }
@@ -485,7 +493,7 @@ fn operator_list(ctx: &RequestContext) -> Option<&'static str> {
     }
 }
 /// The private and shared tables, in which one card may lie more than once.
-fn tables(sources: &[ReadSource]) -> Vec<Arc<Store>> {
+pub(super) fn tables(sources: &[ReadSource]) -> Vec<Arc<Store>> {
     sources.iter().map(|source| source.store.clone()).collect()
 }
 pub(super) fn reachable(kind: SourceKind, ctx: &RequestContext) -> bool {
@@ -525,7 +533,7 @@ fn card(
     serde_json::from_value(value).map_err(|_| error(MemoryOpErrorCode::Storage))
 }
 
-fn record_card(
+pub(super) fn record_card(
     record: &MemoryRecord,
     score: Option<f64>,
     provenance: &Provenance,

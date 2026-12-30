@@ -52,7 +52,7 @@ pub struct MemoryWriter {
     pub(super) base: PathBuf,
     pub(super) corrections: Option<super::correction::CorrectionServices>,
     pub(super) sharing: Option<super::sharing::ShareServices>,
-    neo: Option<ForgottenSources>,
+    pub(super) neo: Option<ForgottenSources>,
     tombstone_id: Box<dyn Fn() -> Uuid + Send + Sync>,
 }
 impl MemoryWriter {
@@ -160,16 +160,15 @@ impl MemoryWriter {
     ) -> Result<MemoryForgetResult, EngineError> {
         self.forget_at(id, principal, agent, self.context.host().now_ms())
     }
-    /// Archive and tombstone at a captured operation time, or repair an interrupted prior forget.
-    pub fn forget_at(
+    /// Archive and tombstone one card, or repair an interrupted prior forget. With `own` it is only a card
+    /// of the agent's own table, never a shared copy, and only one that this says yes to under the gate.
+    pub(super) fn forget_card(
         &self,
         id: &str,
-        principal: &Principal,
-        agent: &AgentContext,
+        ctx: &RequestContext,
         now: i64,
+        own: Option<&dyn Fn(&MemoryRow) -> bool>,
     ) -> Result<MemoryForgetResult, EngineError> {
-        let operation = self.context.enter(principal, agent)?;
-        let ctx = &operation.context;
         let workspace = self.context.destructive_workspace(ctx)?;
         if !valid_id(id) {
             return Err(error(MemoryOpErrorCode::InvalidInput));
@@ -192,9 +191,15 @@ impl MemoryWriter {
             });
         let row = readable(origin.as_ref(), store.as_deref(), id, row, |row| row)?;
         let Some(row) = row else {
+            if own.is_some() {
+                return Err(error(MemoryOpErrorCode::NotFound));
+            }
             let card = self.require_shared(id, ctx, now, origin.as_ref())?;
             return self.retract_locked(&card, ctx, now, "MemoryOps.forget");
         };
+        if own.is_some_and(|still| !still(&row)) {
+            return Err(error(MemoryOpErrorCode::Conflict));
+        }
         let store = store.ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
         let registry = TombstoneRegistry::new(&self.base, ctx.agent_id.as_str())
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;

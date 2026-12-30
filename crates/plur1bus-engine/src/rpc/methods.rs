@@ -133,6 +133,16 @@ impl From<EngineError> for WireError {
                     "a plugin wrote a memory table of this agent; only recall in a person's own direct chat reads it, and only where `imported` is set",
                 )
             }
+            // Ü98: a command in a workspace that is switched off.
+            EngineError::NotAvailable { reason }
+                if reason == crate::ops::workspace_switch::SWITCHED_OFF =>
+            {
+                Self::application(
+                    "E_NOT_AVAILABLE",
+                    crate::ops::workspace_switch::SWITCHED_OFF,
+                    "memory is switched off for this workspace",
+                )
+            }
             // What was forgotten in the plugin is not known here (RS2-11a).
             EngineError::NotAvailable { reason }
                 if reason == crate::store::imported_deletions::UNVERIFIED =>

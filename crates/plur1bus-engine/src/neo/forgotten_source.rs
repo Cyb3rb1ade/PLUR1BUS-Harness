@@ -240,7 +240,7 @@ impl ForgottenSources {
         unread.map_or(Ok(done), Err)
     }
 
-    fn find(
+    pub(super) fn find(
         &self,
         cards: &[MemoryRow],
         agent: &str,

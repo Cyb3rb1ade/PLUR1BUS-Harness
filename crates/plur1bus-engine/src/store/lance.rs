@@ -49,6 +49,8 @@ pub mod fragment_optimize;
 mod lexical;
 #[path = "memory_read.rs"]
 mod memory_read;
+#[path = "message_rows.rs"]
+mod message_rows;
 #[path = "origin_step.rs"]
 pub(crate) mod origin_step;
 #[cfg(test)]

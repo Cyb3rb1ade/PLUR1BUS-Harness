@@ -2,6 +2,7 @@
 use super::{
     context::error,
     memory::{valid_id, MemoryReader},
+    workspace_switch::refuse_switched_off,
 };
 use crate::{
     contract::{
@@ -21,6 +22,7 @@ impl MemoryReader {
         agent: &AgentContext,
     ) -> Result<MemoryStatsResult, EngineError> {
         let operation = self.context.look(principal, agent)?;
+        refuse_switched_off(&self.base, &operation.context)?;
         if ids.is_some_and(|ids| ids.len() > 500 || ids.iter().any(|id| !valid_id(id))) {
             return Err(error(MemoryOpErrorCode::InvalidInput));
         }

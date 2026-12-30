@@ -21,6 +21,21 @@
     "id": "workspace:v1:test",
     "archived": false,
     "tombstoneId": "workspace:v1:test",
-    "alreadyForgotten": false
+    "alreadyForgotten": false,
+    "alsoForgotten": [],
+    "remains": {
+      "cards": [
+        {
+          "id": "m-2",
+          "kind": "whole"
+        },
+        {
+          "id": "m-3",
+          "kind": "part"
+        }
+      ],
+      "truncated": true,
+      "unchecked": true
+    }
   }
 }

@@ -2,6 +2,7 @@
 use super::{
     context::error,
     memory::{valid_id, MemoryReader},
+    workspace_switch::refuse_switched_off,
     write::MemoryWriter,
 };
 use crate::{
@@ -162,6 +163,7 @@ impl MemoryWriter {
         now: i64,
     ) -> Result<MemoryShareResult, EngineError> {
         let operation = self.context.enter(principal, agent)?;
+        refuse_switched_off(&self.base, &operation.context)?;
         let _mutation = self.context.mutation()?;
         let origin = self.change_check(&operation.context)?;
         self.share_locked(

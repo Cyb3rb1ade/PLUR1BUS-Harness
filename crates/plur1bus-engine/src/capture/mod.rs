@@ -69,6 +69,7 @@ pub mod pipeline;
 /// Capture adapter for the canonical workspace policy.
 pub mod shared_scope;
 
+pub(crate) mod one_message;
 mod output_unicode;
 
 /// Ordered lexical blend and transition rules.

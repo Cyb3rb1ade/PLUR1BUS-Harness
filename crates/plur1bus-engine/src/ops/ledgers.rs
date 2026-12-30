@@ -8,6 +8,13 @@ pub(super) struct Provenance {
     links: BTreeMap<String, Vec<Value>>,
 }
 impl Provenance {
+    /// For a card nobody asks the provenance of.
+    pub fn none() -> Self {
+        Self {
+            imports: BTreeMap::new(),
+            links: BTreeMap::new(),
+        }
+    }
     pub fn load(base: &Path, agent: &str) -> Self {
         let mut imports = BTreeMap::new();
         for row in lines(&base.join("_imports").join(format!("{agent}.jsonl"))).unwrap_or_default()

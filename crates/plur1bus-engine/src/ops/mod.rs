@@ -25,6 +25,7 @@ pub mod link;
 pub mod memory;
 mod memory_state;
 mod memory_stats;
+mod message_cards;
 /// Non-creating private reads and explicit active-writer routes from native namespace pools.
 pub mod private_routes;
 /// Real private/shared memory routes without new request authority.
@@ -57,6 +58,7 @@ pub(crate) mod refinement_queue;
 pub mod workspace_policy;
 /// Native caller-bound policy administration; contextless wire remains unavailable.
 pub mod workspace_policy_ops;
+pub(crate) mod workspace_switch;
 
 /// Read-only status assembly with bounded host backlog and real native sources.
 pub mod status;
@@ -72,6 +74,8 @@ pub mod migrate;
 
 /// Shared C7 validation, TTL and query-forget decisions for native adapters.
 pub mod memory_guards;
+/// Forgetting by a query without a person who looks at the card.
+pub mod unreviewed_forget;
 
 /// S5 committed-tombstone reapplication against an explicitly selected generation.
 pub mod tombstone_reapply;

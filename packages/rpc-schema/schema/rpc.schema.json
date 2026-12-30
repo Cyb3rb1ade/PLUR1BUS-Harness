@@ -5,6 +5,86 @@
   "description": "JSON-RPC 2.0 over NDJSON. Methods are $defs/methods/<name>; notifications are $defs/notifications/<name>. x-server names the process that serves each one: core, supervisor, module (methods only), or engine (since 1.7.0). host.* is served by core and requires the engine principal at dispatch. D120: tools methods are served by plur1bus-tools and require the Core principal. Phase 4 (P4-10, since 1.25.0): bridge methods are served by the Rust front door to the legacy core behind it only, and are removed at the 0.1 cut.",
   "x-rpc-version": "1.28.0",
   "$defs": {
+    "EngineContractMemoryForgetRemainsData": {
+      "title": "EngineContractMemoryForgetRemainsData",
+      "type": "object",
+      "properties": {
+        "cards": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "whole",
+                  "part",
+                  "merged",
+                  "original"
+                ],
+                "description": "`whole` holds the message, `part` a piece of it, `merged` was made from one of these and other cards. `original` is the card a shared copy was made from, where the copy was taken back."
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The agent's own cards that hold the message or a piece of it. `forget` with `message:<id>` takes `whole` and `part`."
+        },
+        "copies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/$defs/EngineContractMemoryScopeData"
+              }
+            },
+            "required": [
+              "id",
+              "scope"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Shared copies of these cards and of their earlier versions. Each is taken back with `forget` and its own ID."
+        },
+        "media": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Media that came with the message, by the ID in its marker."
+        },
+        "withheld": {
+          "type": "number",
+          "description": "How many more there are that this chat may not see."
+        },
+        "truncated": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "description": "More than 100 of one kind; the first 100 are named."
+        },
+        "unchecked": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "description": "It could not be found out completely. There can be more."
+        }
+      },
+      "additionalProperties": false,
+      "description": "What a forgotten card leaves behind: IDs and kinds, never a text, and only what the caller may see."
+    },
     "EngineContractEngineCapabilitiesData": {
       "title": "EngineContractEngineCapabilitiesData",
       "type": "object",
@@ -1789,7 +1869,7 @@
       "properties": {
         "topic": {
           "type": "string",
-          "description": "Topic query (vector search, best first). Exactly one of `topic` and `since` is required."
+          "description": "Topic query (vector search, best first). Exactly one of `topic` and `since` is required. `message:<id>` lists the cards of the message that this card is from instead, the whole first, and the shared copies of them. The card itself can be forgotten already."
         },
         "since": {
           "type": "number",
@@ -1822,6 +1902,10 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "withheld": {
+          "type": "number",
+          "description": "How many cards were found that this chat may not see. Absent when there are none."
         }
       },
       "required": [
@@ -1887,7 +1971,8 @@
           "description": "1.6.0, only on workspace/user copies: the sharing agent and its original card."
         },
         "sourceId": {
-          "type": "string"
+          "type": "string",
+          "description": "In the list of one message also on a card merged from one of its cards: that card."
         },
         "provenance": {
           "type": "string",
@@ -1898,7 +1983,7 @@
         },
         "sourceRef": {
           "type": "string",
-          "description": "1.11.0: import source reference, truncated to \u2264 500 characters before store."
+          "description": "1.11.0: import source reference, truncated to ≤ 500 characters before store."
         },
         "links": {
           "type": "array",
@@ -2000,6 +2085,17 @@
         },
         "alreadyForgotten": {
           "type": "boolean"
+        },
+        "alsoForgotten": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only for `message:<id>`: the other cards of the message that this call forgot, by ID."
+        },
+        "remains": {
+          "$ref": "#/$defs/EngineContractMemoryForgetRemainsData",
+          "description": "What is still there of the message after this call. Absent when nothing is."
         }
       },
       "required": [
@@ -11063,7 +11159,8 @@
           ],
           "properties": {
             "id": {
-              "type": "string"
+              "type": "string",
+              "description": "The card, or `message:<id>` for every card of the message it is from."
             },
             "p": {
               "$ref": "#/$defs/EngineContractPrincipalData"
@@ -19704,6 +19801,11 @@
             "truncated": {
               "type": "boolean"
             },
+            "withheld": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How many cards were found that this chat may not see. Absent when there are none."
+            },
             "degraded": {
               "$ref": "#/$defs/Degraded"
             }
@@ -19805,9 +19907,20 @@
             },
             "alreadyForgotten": {
               "type": "boolean"
+            },
+            "alsoForgotten": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Only for the id `message:<id>`: the other cards of the message that this call forgot."
+            },
+            "remains": {
+              "$ref": "#/$defs/EngineContractMemoryForgetRemainsData"
             }
           }
-        }
+        },
+        "description": "Forgets one card. The answer names in `remains` what is still there of the message it is from. The id `message:<id>` means every card of that message; engine.implementation node refuses it."
       },
       "memory.correct": {
         "x-stability": "experimental",

@@ -3661,6 +3661,7 @@
         },
         "sourceId": {
           "type": "string",
+          "description": "In the list of one message also on a card merged from one of its cards: that card.",
           "x-since": "1.6.0"
         },
         "provenance": {
@@ -3841,7 +3842,7 @@
       "properties": {
         "topic": {
           "type": "string",
-          "description": "Topic query (vector search, best first). Exactly one of `topic` and `since` is required.",
+          "description": "Topic query (vector search, best first). Exactly one of `topic` and `since` is required. `message:<id>` lists the cards of the message that this card is from instead, the whole first, and the shared copies of them. The card itself can be forgotten already.",
           "x-since": "1.5.0"
         },
         "since": {
@@ -3882,6 +3883,11 @@
         "truncated": {
           "type": "boolean",
           "x-since": "1.5.0"
+        },
+        "withheld": {
+          "type": "number",
+          "description": "How many cards were found that this chat may not see. Absent when there are none.",
+          "x-since": "1.18.0"
         }
       },
       "required": [
@@ -3919,6 +3925,19 @@
         "alreadyForgotten": {
           "type": "boolean",
           "x-since": "1.5.0"
+        },
+        "alsoForgotten": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only for `message:<id>`: the other cards of the message that this call forgot, by ID.",
+          "x-since": "1.18.0"
+        },
+        "remains": {
+          "$ref": "#/$defs/MemoryForgetRemains",
+          "description": "What is still there of the message after this call. Absent when nothing is.",
+          "x-since": "1.18.0"
         }
       },
       "required": [
@@ -3930,6 +3949,97 @@
       "additionalProperties": false,
       "x-since": "1.5.0",
       "description": "Memory Forget Result in the engine contract."
+    },
+    "MemoryForgetRemains": {
+      "title": "MemoryForgetRemains",
+      "type": "object",
+      "properties": {
+        "cards": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "x-since": "1.18.0"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "whole",
+                  "part",
+                  "merged",
+                  "original"
+                ],
+                "description": "`whole` holds the message, `part` a piece of it, `merged` was made from one of these and other cards. `original` is the card a shared copy was made from, where the copy was taken back.",
+                "x-since": "1.18.0"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "description": "The agent's own cards that hold the message or a piece of it. `forget` with `message:<id>` takes `whole` and `part`.",
+          "x-since": "1.18.0"
+        },
+        "copies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "x-since": "1.18.0"
+              },
+              "scope": {
+                "$ref": "#/$defs/MemoryScope",
+                "x-since": "1.18.0"
+              }
+            },
+            "required": [
+              "id",
+              "scope"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Shared copies of these cards and of their earlier versions. Each is taken back with `forget` and its own ID.",
+          "x-since": "1.18.0"
+        },
+        "media": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Media that came with the message, by the ID in its marker.",
+          "x-since": "1.18.0"
+        },
+        "withheld": {
+          "type": "number",
+          "description": "How many more there are that this chat may not see.",
+          "x-since": "1.18.0"
+        },
+        "truncated": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "description": "More than 100 of one kind; the first 100 are named.",
+          "x-since": "1.18.0"
+        },
+        "unchecked": {
+          "type": "boolean",
+          "enum": [
+            true
+          ],
+          "description": "It could not be found out completely. There can be more.",
+          "x-since": "1.18.0"
+        }
+      },
+      "additionalProperties": false,
+      "x-since": "1.18.0",
+      "description": "What a forgotten card leaves behind: IDs and kinds, never a text, and only what the caller may see."
     },
     "MemoryCorrectResult": {
       "title": "MemoryCorrectResult",
@@ -4604,7 +4714,8 @@
               "name": "id",
               "optional": false,
               "schema": {
-                "type": "string"
+                "type": "string",
+                "description": "The card, or `message:<id>` for every card of the message it is from."
               }
             },
             {

@@ -45,6 +45,7 @@ mod journal_memo;
 mod memo_lru;
 pub mod merged;
 pub(crate) mod merged_order;
+mod message_media;
 pub(crate) mod ownership;
 mod participant_names;
 pub mod postprocessing;

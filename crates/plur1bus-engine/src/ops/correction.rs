@@ -1,5 +1,8 @@
 //! Archive-first foreground correction; persist the successor before superseding the source.
-use super::{archive, context::error, memory::valid_id, write::MemoryWriter};
+use super::{
+    archive, context::error, memory::valid_id, workspace_switch::refuse_switched_off,
+    write::MemoryWriter,
+};
 use crate::{
     context::RequestContext,
     contract::{
@@ -71,6 +74,7 @@ impl MemoryWriter {
         let operation = self.context.enter(principal, agent)?;
         let ctx = &operation.context;
         self.context.destructive_workspace(ctx)?;
+        refuse_switched_off(&self.base, ctx)?;
         let new_text = js_trim(new_text);
         if !valid_id(id) || new_text.is_empty() || new_text.encode_utf16().count() > 8000 {
             return Err(error(MemoryOpErrorCode::InvalidInput));
