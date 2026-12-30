@@ -600,8 +600,8 @@ fn harness_controls_follow_the_active_bundled_connection_and_the_runtime() {
         ),
         (
             ControlReason::RuntimeDown,
-            "Harness starten — Runtime nicht erreichbar",
-            "Start harness — runtime not reachable",
+            "Harness starten — Runtime nicht verfügbar",
+            "Start harness — runtime unavailable",
         ),
         (
             ControlReason::NotInstalled,
@@ -813,5 +813,36 @@ fn the_shell_chip_reads_the_tray_view_its_badge_and_the_active_connection() {
         (HarnessState::Crashed, "crashed"),
     ] {
         assert_eq!(serde_json::to_value(state).unwrap(), word);
+    }
+}
+
+/// #740: there is one word list. Every harness state has its word in both of the shell's catalogues, and the tray says
+/// exactly that word.
+#[test]
+fn harness_words_come_from_the_shell_catalogues() {
+    let catalogues = [
+        (Language::En, include_str!("../../ui/src/i18n/en.json")),
+        (Language::De, include_str!("../../ui/src/i18n/de.json")),
+    ];
+    for (language, source) in catalogues {
+        let words: std::collections::HashMap<String, String> =
+            serde_json::from_str(source).expect("catalogue");
+        for state in [
+            HarnessState::Starting,
+            HarnessState::Ready,
+            HarnessState::Degraded,
+            HarnessState::Down,
+            HarnessState::Disconnected,
+            HarnessState::Unpaired,
+            HarnessState::Updating,
+            HarnessState::Rollback,
+            HarnessState::Crashed,
+        ] {
+            assert_eq!(
+                Some(language.harness(state)),
+                words.get(state.word_key()).map(String::as_str),
+                "{state:?}"
+            );
+        }
     }
 }

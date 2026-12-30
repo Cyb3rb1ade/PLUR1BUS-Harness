@@ -300,7 +300,7 @@ and nothing contacts the harness; a failure opens the list with the error on tha
 a connection no longer in `connections.json` is ignored. *Start/Stop harness* are enabled only for the open bundled
 connection whose runtime is reachable, and call the controller path of `harness_start`/`harness_stop` (no command of
 their own). Native menus have no tooltips, so a disabled item carries its reason after the label („Harness starten —
-Runtime nicht erreichbar“; also *wechsle zur gebündelten Verbindung*, *nicht installiert*, *Vorgang läuft*, *läuft
+Runtime nicht verfügbar“; also *wechsle zur gebündelten Verbindung*, *nicht installiert*, *Vorgang läuft*, *läuft
 bereits*, *läuft nicht*). Debug fixture mode (`PLUR1BUS_DESKTOP_CONFIG_DIR` set) builds no tray; a manual tray pass
 needs a normal profile.
 

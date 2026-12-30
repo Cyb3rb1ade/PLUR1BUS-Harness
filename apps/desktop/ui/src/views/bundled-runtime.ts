@@ -9,7 +9,8 @@ import { redactedTail } from "../models/redact.ts";
 import { isTimeout } from "../models/deadline.ts";
 import { enrollmentGrants } from "./enrollment-grants.ts";
 import type { EnrollmentGrants } from "../ipc.ts";
-const knownStates = new Set(["not-installed","ready","stopped","starting","runtime-down","crashed","error"]);
+// A state the harness can be in reads the tray's word (#740); the rest describe the runtime or an operation.
+const stateKeys = new Map<string,MessageKey>([["ready","tray.state.ready"],["stopped","tray.state.down"],["starting","tray.state.starting"],["crashed","tray.state.crashed"],["not-installed","runtime.status.not-installed"],["runtime-down","runtime.status.runtime-down"],["error","runtime.status.error"]]);
 export function bundledRuntime(transport:DesktopTransport,t:(key:MessageKey,values?:Record<string,string>)=>string,refresh:()=>void) {
  const renderInstallRuntime=installRuntime(transport,t,refresh,()=>{state={...state,step:"runtime"};void detect();});
  let state:Wizard=initialWizard(), busy=false, status="", log="", memory=3, phase="image";
@@ -36,7 +37,7 @@ export function bundledRuntime(transport:DesktopTransport,t:(key:MessageKey,valu
  async function loadLogs(){if(logs==="loading")return;logs="loading";refresh();try{log=await transport.harnessLogsTail?.()??"";logs="idle";}catch(error){logs=isTimeout(error)?"timeout":"failed";}finally{refresh();}}
  function settings():HTMLElement {
   const body=element("section","settings-card runtime-settings");append(body,element("h2",undefined,t("nav.runtime")),element("p",undefined,t("runtime.nativeOnly")));
-  const stateText=element("p",undefined,knownStates.has(status)?t((`runtime.status.${status}`) as MessageKey):t("runtime.status.unknown"));stateText.setAttribute("role","status");body.append(stateText);
+  const stateText=element("p",undefined,t(stateKeys.get(status)??"runtime.status.unknown"));stateText.setAttribute("role","status");body.append(stateText);
   const recheck=button(t("runtime.recheck"),()=>{void detect();void transport.harnessStatus?.().then(value=>{status=value.state;refresh();});});recheck.disabled=busy;body.append(recheck);
   for(const row of state.runtimes)body.append(element("p","runtime-endpoint",`${row.engine} ${row.version} — ${row.endpoint}`));
   const label=element("label","memory-control"),input=document.createElement("input");input.type="range";input.min="2";input.max="16";input.step="1";input.value=String(memory);input.setAttribute("aria-label",t("runtime.memory"));const output=element("output",undefined,t("runtime.memoryValue",{gib:String(memory)}));input.addEventListener("input",()=>{memory=Number(input.value);output.textContent=t("runtime.memoryValue",{gib:String(memory)});});append(label,element("span",undefined,t("runtime.memory")),input,output);body.append(label);
