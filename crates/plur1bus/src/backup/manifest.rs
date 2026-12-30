@@ -866,7 +866,7 @@ mod tests {
         m.secrets.included = true;
         assert_eq!(m.validate().unwrap_err().reason, "manifest-invalid");
         let mut m = base();
-        m.schema = "plur1bus.backup/5".into();
+        m.schema = "plur1bus.backup/6".into();
         let refused = m.validate().unwrap_err();
         assert_eq!(refused.reason, "unsupported-format");
         assert!(refused.detail.contains("update this one first"));

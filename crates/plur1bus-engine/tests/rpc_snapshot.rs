@@ -716,8 +716,8 @@ fn reapply_over_the_grant_soft_deletes_the_active_rows_and_is_idempotent() {
     }
 }
 
-/// A deletion registry that cannot be read stops writes; the process log says which file it is,
-/// once, and never what it holds.
+/// A deletion registry that cannot be read keeps the store closed, and the answer says why. The process
+/// log says which file it is, once, and never what it holds.
 #[test]
 fn an_unreadable_deletion_registry_is_named_once_in_the_process_log() {
     let _serial = process_test();
@@ -732,7 +732,7 @@ fn an_unreadable_deletion_registry_is_named_once_in_the_process_log() {
     let mut peer = connect(&engine);
     for id in [2, 3] {
         let refused = call(&mut peer, id, "engine.tombstones.reapply", json!({}));
-        assert_eq!(reason(&refused), "operation-unavailable");
+        assert_eq!(reason(&refused), "deletion-records-unverified");
     }
     drop(peer);
     engine.close_stdin();

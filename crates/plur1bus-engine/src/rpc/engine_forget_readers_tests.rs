@@ -577,8 +577,10 @@ fn published(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-/// The deletion, taken back until the returned act makes it again.
+/// The deletion, taken back until the returned act makes it again. The store must not know of it either, or it
+/// would miss the record and stay closed.
 fn taken_back(world: &World) -> Act {
+    fs::remove_file(world.root().join("db/control/deletions.json")).unwrap();
     let registry = TombstoneRegistry::new(&world.root().join("db"), "agent").unwrap();
     let path = registry.path().to_owned();
     let record = fs::read(&path).unwrap();

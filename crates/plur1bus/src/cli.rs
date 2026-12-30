@@ -1362,7 +1362,8 @@ pub enum BackupCmd {
     /// leaves it out. The output says how much of both is in the archive and which places with data of yours are not:
     /// `mcp` (installed MCP packages), among others. Extensions go on working; a file of theirs that keeps changing is
     /// left out and named by its extension. Media that the core removes meanwhile are no error. The core removes every medium 30 days after it
-    /// was made, a restored one as well. With media the archive has format 3, with data of extensions format 4, which an earlier version refuses to read.
+    /// was made, a restored one as well. With media the archive has format 3, with data of extensions format 4, and with
+    /// a record of what was taken back (a shared copy, an import) format 5, which an earlier version refuses to read.
     /// The archive is private to the user. The secret store is never read: API keys stay in the OS keyring and
     /// `run/` (tokens) is never archived, and a webhook secret kept in `config.json` is replaced by a placeholder. The API
     /// account database (`state/api/accounts.db`) is excluded unless `--include-api-accounts` is supplied; including it

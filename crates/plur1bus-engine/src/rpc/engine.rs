@@ -344,16 +344,14 @@ impl ProcessEngine {
             "sharedMemory":{"supported":false,"mode":"unavailable"}
         }))?;
         let closed = Arc::new(AtomicBool::new(false));
-        let restore_marker = host.state_dir().join(super::snapshot::RESTORE_MARKER);
-        let live_stores = EngineStores::new(
+        let live_stores = Arc::new(EngineStores::new(
             config,
             base.clone(),
             space,
             fingerprint_id,
             store_clock,
             store_cancel.clone(),
-        );
-        let live_stores = Arc::new(live_stores.with_restore_marker(restore_marker));
+        ));
         // Capture's classifier resolves the effective block; recall shares its engines.
         let effective_emotion = crate::config::effective_config(&raw).map_or_else(
             |_| raw["emotion"].clone(),
@@ -361,6 +359,7 @@ impl ProcessEngine {
         );
         let mood =
             engine_recall::RecallMood::new(host.clone(), raw["emotion"].clone(), effective_emotion);
+        live_stores.set_restore_marker(host.state_dir().join(super::snapshot::RESTORE_MARKER));
         let neo_enabled = crate::config::effective_config(&raw).map_or_else(
             |_| raw["neo"]["enabled"] != false,
             |config| config["neo"]["enabled"] != false,
@@ -720,7 +719,7 @@ impl super::snapshot::ReapplyRoutes for SnapshotRoutes {
             )
         }))
     }
-    fn closed_on_opening(&self) -> Vec<(String, String)> {
+    fn closed_on_opening(&self) -> crate::ops::catch_up::Closed {
         self.stores.closed_on_opening()
     }
     fn stopped(&self) -> bool {

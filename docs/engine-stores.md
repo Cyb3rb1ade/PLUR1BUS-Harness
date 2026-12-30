@@ -609,6 +609,36 @@ The pinned Node `0 -> 1` migration only writes `_schema.json`; Rust preserves th
 
 The 24 S5 Node/Lance fixtures in `tests/fixtures/ops/golden/reapply.json` cover apply/preview, missing stores/rows, duplicate commits, torn/corrupt registries and injected write/verification failures. They were recorded twice from the immutable S5 source identified in `s5-sources.json`, with network disabled. Native tests additionally cover selected-generation routing, unchanged lossless registry bytes, cancellation and non-creation of missing tables. This is the internal generation service: startup-marker consumption, full configured-route composition, snapshot/restore journals, process-crash recovery and deferred pre-restore retention remain RX4/RX8 integration work. The Node Core fallback is unchanged.
 
+## An older state of the store comes back
+
+A restore puts an older state of the store in place, and so does the way back to an earlier embedding generation. Both still have what was taken away since then. The records of that lie beside the store, in `<parent of the store base>/_tombstones`, where neither of the two replaces them:
+
+| File | Says | The text |
+|---|---|---|
+| `<agent>.jsonl` | what was forgotten | cannot be stored again |
+| `<agent>.withdrawn.log` | which shared copy was taken back, which imported card with its import | can be shared or imported again |
+
+**Withdrawals** (`store/withdrawals.rs`). One JSON line each, append-only: `schemaVersion`, `withdrawalId`, `agentId`, `status`, `memoryId`, `place` (`private` or `shared`), `at`, `source`, and where they apply `previousVersions`, `importRunId` and `replacedBy`, the newer copy after a correction of a shared text. No line has a word of the card. The line `withdrawn` is on the disk before the card is closed. The same record as `returned` ends it: the card could not be closed, or the same note is imported again, which is written down before the new card because that has the same ID. So the lines of two files can be put together in any order. A copy that was only replaced counts where the pool has the newer one, or where that was taken back too; otherwise the older state keeps the older text. Torn lines, damage and locks are treated as in the registry, and the name does not end in `.jsonl` because earlier versions take every such file for a registry.
+
+**What goes with a forgotten card.** Its tombstone names in `refs.previousVersions` the versions it replaced and the cards it was merged from, and in `refs.sameText` the live cards with the same words that stay. No reader gets one of the first any more. Shared copies of the card and of its earlier versions go with it: the one of the workspace, and the one the same person shared with themselves. The copy that another person shared stays, and stays visible to that person. Which person of an agent shared a card with the workspace is not on record, so that copy counts as one's own. Where the request named no proved person, every copy goes.
+
+**Catching up** (`ops/catch_up.rs`). The records are applied once more to every table of a state: the agents' own in all namespaces, and the shared ones. A card is closed (`status=deleted`, `epistemicStatus=invalidated`; text, vector and times stay) if it
+
+- is named by a deletion or a withdrawal,
+- is live and an earlier version or a source of such a card; where an older record does not name these, the card itself does,
+- is live, has the forgotten words, was written before the deletion and is not in `sameText`. Without that list (older versions, a plugin) every such card is closed after a restore, after a change of the generation only those that the state in use until then does not have as live cards, and none in a store that simply goes on,
+- is a shared copy that was taken back or goes with a forgotten card.
+
+An import that was undone gets its `unimported` receipt again, or its notes could never be imported any more. Doing it twice changes nothing.
+
+It runs when the process opens the store, before anybody reads and before S5, for the state in use if not all records were applied to it. So a deletion that was cut off after its record is finished and not given up. After a restore it runs for every state of the store, whatever they say about themselves. A state that is not in use and cannot be brought up to date is only reported; that happens again before it is used. A table that cannot be opened is reported too, because nobody can read it either. Whoever changes the generation without a new start calls `on_opening` for the new one first and keeps the old one if that fails.
+
+**`control/deletions.json`** lies in the store and comes back with it. `applied` says for each state (`""` for the root, `generations/<id>`) how many lines of each agent's two files were applied to it, `last` which state was in use last, and `known` how many lines there were at least; every deletion updates that number.
+
+**Closed.** If a line of one of the files is damaged, or there are fewer lines than `known` says, nobody can tell what is to stay away. Then the store is not opened: recall, `memory list`, `memory show` and the others answer `E_NOT_AVAILABLE` with `deletion-records-unverified`, and the log names the file (`engine.deletions.unreadable`) or the directory (`engine.deletions.missing`). Retained captures wait. As soon as the files are back the next request opens the store. After a restore the process starts all the same and the marker waits.
+
+Tests: `rpc/engine_restore_tests.rs` for whole homes, `store/withdrawals.rs` and `store/applied_deletions.rs` for the files.
+
 ## Engine snapshot verification (RX4)
 
 `ops::snapshot::verify_snapshot` reads `plur1bus.snapshot/1` directories and returns Node's `id`, `files` and `bytes` fields. Every regular payload must be listed and match its recorded byte length and SHA-256. The verifier does not modify files or repair malformed input. Unknown metadata, duplicate JSON members and duplicate file paths retain Node's last-value semantics; non-path entries count toward the reported manifest length but are ignored as in Node. The total `bytes` field retains Node's numeric coercion and is diagnostic metadata, not a substitute for the individual size checks.
@@ -634,7 +664,7 @@ RE-D170 (Controller F9): the engine process serves the three existing wire metho
 
 **Verify.** Read-only, not audited, no gate; the existing verifier with cancellation between files and per 64 KiB read (`verify_snapshot_cancellable`). Result `{id, files, bytes}` with an integral `bytes` written as an integer, as Node writes it.
 
-**Reapply.** The wire call means `apply = true`; the report is the unchanged `ReapplyReport`. `NamespaceReapplyTarget` uses the process's own namespace routes after S5 recovery (the same pools as recall and `forget`), so the active generation of every agent is hit, in namespace mode and after a re-embedding switch; without a store root every committed tombstone is `notFound` and nothing is created. The engine neither reads nor removes the CLI marker `state/.restore-reapply-tombstones` (it belongs to Core and CLI). A reapply changes source versions, so a running re-embedding then stops with drift, as after any `forget`.
+**Reapply.** The wire call means `apply = true`; the report is the unchanged `ReapplyReport`. `NamespaceReapplyTarget` uses the process's own namespace routes after S5 recovery (the same pools as recall and `forget`), so the active generation of every agent is hit, in namespace mode and after a re-embedding switch; without a store root every committed tombstone is `notFound` and nothing is created. What else belongs to the deletions ("An older state of the store comes back") is applied in the same run, to every state of the store, and counted in `applied`. At its start the process does the same if the CLI left its marker `state/.restore-reapply-tombstones`, and removes that when it is done. A reapply changes source versions, so a running re-embedding then stops with drift, as after any `forget`.
 
 **Gate decision.** `forget` patches its row under the engine-wide mutation gate (`ops/write.rs`: `let _mutation = self.context.mutation()?` before `store.patch`). Reapply therefore takes the same gate for each row patch only (same `MUTATION_WAIT` budget, same `MAX_MUTATION_WAITERS` limit, released after the one write). A gate still held after its wait becomes an `errors` entry with the fixed category `"busy"` for that id; the run continues, `failed()` is true and a repeat is idempotent. The target is built per run and latches the first `busy`: every further id of the same run is `"busy"` at once, without another gate attempt, so a run waits for the gate at most once (one `MUTATION_WAIT`), whatever the registry size, and holds at most one waiter place for that long. After close the verification loop reads no further row (`"verify: storage"`). A store lock `Busy` from the existing generation target is reported `"busy"` as well (previously `"storage"`). After `close` the gate refuses, which is a `"storage"` entry, never a write.
 

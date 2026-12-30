@@ -189,6 +189,15 @@ fn write_lock(relative: &str) -> bool {
     relative.starts_with("store/") && name.starts_with(".neo-write.lock")
 }
 
+/// Plain text that a plugin copied out of an Obsidian vault. No record of what was forgotten speaks of these
+/// files, so a copy that has them could bring a forgotten text back.
+fn legacy_export(relative: &str) -> bool {
+    let mut parts = relative
+        .split('/')
+        .skip_while(|name| *name != ".plur1bus-authority");
+    relative.starts_with("store/") && parts.nth(1) == Some("legacy-exports")
+}
+
 /// A file in the recall counters' directory of the copied store.
 fn counter_file(relative: &str) -> bool {
     let mut parts = relative.split('/').skip(1);
@@ -415,7 +424,11 @@ impl<'a> Copier<'a> {
         relative: &str,
         in_table: bool,
     ) -> Result<(), SnapshotError> {
-        if derived_cache(relative) || write_lock(relative) || LAST.contains(&relative) {
+        if derived_cache(relative)
+            || write_lock(relative)
+            || legacy_export(relative)
+            || LAST.contains(&relative)
+        {
             return Ok(());
         }
         let kind = match fs::symlink_metadata(source.path().join(name)) {

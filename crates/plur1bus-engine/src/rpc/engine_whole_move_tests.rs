@@ -124,7 +124,8 @@ fn a_moved_installation_recalls_the_same_after_a_backup_in_another_home() {
     assert_eq!(cards(&recalled(&elsewhere, BOT, ANN).unwrap()), NONE);
     assign(&base);
     fs::remove_dir_all(elsewhere.join("state/_tombstones")).unwrap();
-    assert_eq!(recalled(&elsewhere, BOT, ANN), refused);
+    let missing = Err("deletion-records-unverified".to_owned());
+    assert_eq!(recalled(&elsewhere, BOT, ANN), missing);
 }
 
 /// A copy of a card as a promotion writes it, here and in the plugin.

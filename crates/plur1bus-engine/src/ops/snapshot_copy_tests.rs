@@ -405,3 +405,31 @@ fn the_write_lock_of_a_neo_workspace_is_not_copied() {
     let copied: Vec<_> = tree(&stage).into_keys().collect();
     assert_eq!(copied, [stage.join(&files[0])]);
 }
+
+#[test]
+fn copies_of_an_obsidian_vault_stay_behind() {
+    let tmp = tempdir();
+    let (source, stage) = (tmp.path().join("source"), tmp.path().join("stage"));
+    fs::create_dir(&stage).unwrap();
+    for file in [
+        ".plur1bus-authority/legacy-exports/0123456789abcdef/Notes/note.md",
+        ".plur1bus-authority/generated.json",
+        "generations/one/.plur1bus-authority/legacy-exports/0123456789abcdef/note.md",
+        "agent/legacy-exports/note.md",
+    ] {
+        write(&source, file, b"{}");
+    }
+    let (source_pin, stage_pin) = (
+        TrustedDirectory::open(&source).unwrap(),
+        TrustedDirectory::open(&stage).unwrap(),
+    );
+    let cancel = Cancel::never();
+    let mut copier = Copier::new(&stage_pin, &cancel).unwrap();
+    copier.copy_directory(&source_pin, "store").unwrap();
+    let files: Vec<_> = copier.files().into_iter().map(|file| file.path).collect();
+    let kept = [
+        "store/.plur1bus-authority/generated.json",
+        "store/agent/legacy-exports/note.md",
+    ];
+    assert_eq!(files, kept);
+}

@@ -235,14 +235,14 @@ pub struct ReapplyReport {
 impl ReapplyReport {
     /// Add the cards that were closed beside the ones the registry names, or when the store was opened for
     /// this run. These were still counted as deleted before.
-    pub(crate) fn add_closed(&mut self, closed: Vec<(String, String)>) {
-        let closed = closed.into_iter();
-        let closed: Vec<_> = closed
-            .map(|(agent, id)| json!({"agent":agent,"memoryId":id}))
-            .collect();
-        self.already_tombstoned
-            .retain(|entry| !closed.contains(entry));
-        self.applied.extend(closed);
+    pub(crate) fn add_closed(&mut self, closed: super::catch_up::Closed) {
+        for (agent, id) in closed {
+            let entry = json!({"agent":agent,"memoryId":id});
+            self.already_tombstoned.retain(|before| *before != entry);
+            if !self.applied.contains(&entry) {
+                self.applied.push(entry);
+            }
+        }
     }
     /// Any unverified deletion keeps restore recovery pending.
     pub fn failed(&self) -> bool {

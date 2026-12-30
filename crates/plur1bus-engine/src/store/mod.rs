@@ -45,10 +45,11 @@ pub mod state_file;
 pub mod tombstone;
 pub(crate) mod withdrawals;
 pub use filter::RowFilter;
-pub(crate) use lance::{Closable, FiledRow};
+pub(crate) use lance::FiledRow;
 pub use lance::{IdentityStatus, OpenMode, Store};
 pub use schema_version::StoreSchemaVersion;
 
+pub(crate) use lance::Closable;
 pub use row::{RowPatch, Scored};
 
 pub use pool::StorePool;

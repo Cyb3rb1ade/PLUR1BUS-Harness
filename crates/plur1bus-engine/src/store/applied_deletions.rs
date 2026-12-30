@@ -94,9 +94,9 @@ impl Applied {
         })
     }
 
-    /// Whether `state` is the one that was in use last.
-    pub(crate) fn is_last(&self, state: &str) -> bool {
-        self.last == state
+    /// The state that was in use last.
+    pub(crate) fn last(&self) -> &str {
+        &self.last
     }
 
     /// The agents whose records were not all applied to `state`.
@@ -118,16 +118,16 @@ impl Applied {
     pub(crate) fn applied_to(
         root: &Path,
         before: Option<Self>,
-        states: &[(&str, BTreeSet<String>)],
-        last: Option<&str>,
+        states: &[(String, BTreeSet<String>)],
+        last: Option<String>,
         records: &Counts,
     ) -> Result<(), StoreError> {
         let mut after = before.clone().unwrap_or_else(|| Self::new(""));
-        after.last = last.map_or(after.last, str::to_owned);
+        after.last = last.unwrap_or(after.last);
         for (state, left) in states {
             let mut done = records.clone();
             done.retain(|agent, _| !left.contains(agent));
-            after.applied.insert((*state).to_owned(), done);
+            after.applied.insert(state.clone(), done);
         }
         after.know(records);
         if before.as_ref() == Some(&after) {
@@ -182,8 +182,9 @@ mod tests {
         assert_eq!(Applied::load(&root).unwrap(), None);
         assert_eq!(Applied::behind(None, "", &counts(2, 0)), ["agent"]);
 
-        let all = BTreeSet::new;
-        Applied::applied_to(&root, None, &[("", all())], Some(""), &counts(2, 1)).unwrap();
+        let all = |state: &str| (state.to_owned(), BTreeSet::new());
+        let used = Some(String::new());
+        Applied::applied_to(&root, None, &[all("")], used, &counts(2, 1)).unwrap();
         let before = Applied::load(&root).unwrap();
         let behind =
             |state: &str, records: &Counts| Applied::behind(before.as_ref(), state, records).len();
@@ -193,13 +194,18 @@ mod tests {
         assert_eq!(behind("generations/two", &counts(2, 1)), 1);
         // The tables of this agent could not be looked at, so there it still has to be done.
         let left = BTreeSet::from(["agent".to_owned()]);
-        let states = [("", left), ("generations/two", all())];
+        let states = [(String::new(), left), all("generations/two")];
         Applied::applied_to(&root, before.clone(), &states, None, &counts(2, 1)).unwrap();
         let after = Applied::load(&root).unwrap();
         let behind = |state: &str| Applied::behind(after.as_ref(), state, &counts(2, 1)).len();
         assert_eq!((behind(""), behind("generations/two")), (1, 0));
+        // It was looked at, not used.
+        assert_eq!(after.clone().unwrap().last(), "");
+        let used = Some("generations/two".to_owned());
+        Applied::applied_to(&root, after, &[], used, &counts(2, 1)).unwrap();
+        let after = Applied::load(&root).unwrap().unwrap();
+        assert_eq!(after.last(), "generations/two");
         let said = before.unwrap();
-        assert!(said.is_last("") && !said.is_last("generations/two"));
         assert!(said.has_all(&counts(2, 1)) && said.has_all(&counts(5, 5)));
         assert!(!said.has_all(&counts(1, 1)) && !said.has_all(&counts(2, 0)));
         assert!(!said.has_all(&Counts::new()));
@@ -214,8 +220,8 @@ mod tests {
             deletions: 4,
             withdrawals: 0,
         };
-        let states = [("", BTreeSet::new())];
-        Applied::applied_to(&root, None, &states, Some(""), &counts(2, 1)).unwrap();
+        let states = [(String::new(), BTreeSet::new())];
+        Applied::applied_to(&root, None, &states, None, &counts(2, 1)).unwrap();
         Applied::remember(&root, "", "agent", more).unwrap();
         let said = Applied::load(&root).unwrap().unwrap();
         assert!(said.has_all(&counts(4, 1)));
@@ -235,8 +241,8 @@ mod tests {
         let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let root = temp.path().join("db");
         fs::create_dir(&root).unwrap();
-        let states = [("", BTreeSet::new())];
-        Applied::applied_to(&root, None, &states, Some(""), &counts(2, 1)).unwrap();
+        let states = [(String::new(), BTreeSet::new())];
+        Applied::applied_to(&root, None, &states, None, &counts(2, 1)).unwrap();
         let path = root.join("control").join(NAME);
         let whole = fs::read_to_string(&path).unwrap();
         for damaged in [

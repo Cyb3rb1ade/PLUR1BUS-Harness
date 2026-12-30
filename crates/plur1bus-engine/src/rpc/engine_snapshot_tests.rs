@@ -74,7 +74,7 @@ fn entry(id: &str) -> Value {
 }
 
 #[test]
-fn reapply_hits_the_selected_generation_and_never_the_legacy_root() {
+fn reapply_hits_the_selected_generation_and_the_tables_from_before_it() {
     let temp = temp();
     let base = temp.path().join("db/current");
     let state = temp.path().join("state");
@@ -118,7 +118,8 @@ fn reapply_hits_the_selected_generation_and_never_the_legacy_root() {
         (row.status.as_str(), row.epistemic_status.as_str()),
         ("deleted", "invalidated")
     );
-    assert_eq!(legacy.get(LIVE).unwrap().unwrap().status, "active");
+    // Whoever goes back to these tables does not find the card there either.
+    assert_eq!(legacy.get(LIVE).unwrap().unwrap().status, "deleted");
     let second = reapply(&snapshots).unwrap();
     assert_eq!(second["alreadyTombstoned"], json!([entry(LIVE)]));
     assert_eq!(second["applied"], json!([]));
@@ -163,12 +164,16 @@ fn reapply_in_namespace_mode_uses_the_named_writer() {
     );
     let snapshots = ProcessSnapshots::new(host, process.snapshot_routes());
     let report = reapply(&snapshots).unwrap();
-    assert_eq!(report["applied"], json!([entry(LIVE)]), "{report}");
+    let applied = report["applied"].as_array().unwrap();
+    assert_eq!(applied.len(), 2, "{report}");
+    assert!(applied.contains(&entry(LIVE)), "{report}");
     assert_eq!(writer.get(LIVE).unwrap().unwrap().status, "deleted");
-    // An attempted tombstone whose row survived young stays pending: never reapplied.
-    assert_eq!(writer.get(OTHER).unwrap().unwrap().status, "active");
-    assert_eq!(legacy.get(LIVE).unwrap().unwrap().status, "active");
-    assert_eq!(root.get(LIVE).unwrap().unwrap().status, "active");
+    // An attempt whose card is still there was cut off. It is finished, not given up.
+    assert!(applied.contains(&entry(OTHER)), "{report}");
+    assert_eq!(writer.get(OTHER).unwrap().unwrap().status, "deleted");
+    // Nor does the card stay in the tables that nobody writes to.
+    assert_eq!(legacy.get(LIVE).unwrap().unwrap().status, "deleted");
+    assert_eq!(root.get(LIVE).unwrap().unwrap().status, "deleted");
 }
 
 #[test]

@@ -238,29 +238,19 @@ impl Unimporter {
         }
         Ok(decision)
     }
-    /// Write down that this card is taken back, before it is, so that no older state of the store brings it
-    /// back ([`catch_up`]). Returns the note, if there was none.
-    fn note(
+    /// The withdrawal of one card of this run.
+    fn withdrawal(
         &self,
         agent: &str,
         run: &str,
         card: &MemoryRow,
         store: &Store,
-    ) -> Result<Vec<Withdrawal>, EngineError> {
-        let withdrawals = Withdrawals::new(&self.base, agent).map_err(storage)?;
-        let (held, _) = withdrawals.held(true).map_err(storage)?;
-        let mut on_record = held.iter().filter(|it| it.place == Place::Private);
-        if on_record.any(|it| it.memory_id == card.id) {
-            return Ok(Vec::new());
-        }
+    ) -> Result<Withdrawal, EngineError> {
         let at = archive::iso(self.context.host().now_ms())?;
-        let mut note = Withdrawal::new(agent, &card.id, Place::Private, "unimport", at);
-        note.import_run_id = Some(run.to_owned());
-        note.previous_versions = lineage(card, store).drain(1..).map(|it| it.id).collect();
-        let note = vec![note];
-        withdrawals.note(&note).map_err(storage)?;
-        catch_up::remember(&self.base, &self.context.host().config(), agent);
-        Ok(note)
+        let mut withdrawal = Withdrawal::new(agent, &card.id, Place::Private, "unimport", at);
+        withdrawal.import_run_id = Some(run.to_owned());
+        withdrawal.previous_versions = lineage(card, store).drain(1..).map(|it| it.id).collect();
+        Ok(withdrawal)
     }
     /// Preview by default; apply is explicitly false dryRun, system-origin and foreground only.
     pub fn unimport(
@@ -400,6 +390,12 @@ impl Unimporter {
         } else {
             Some(self.stores.writable(&operator.context).map_err(storage)?)
         };
+        // Each card is written down before it is taken back, so that no older state of the store brings it
+        // back ([`catch_up`]).
+        let withdrawals = Withdrawals::new(&self.base, agent).map_err(storage)?;
+        let (held, _) = withdrawals.held(true).map_err(storage)?;
+        let held = held.into_iter().filter(|it| it.place == Place::Private);
+        let on_record: HashSet<String> = held.map(|it| it.memory_id).collect();
         let mut cleanup = vec![];
         for card in &selected {
             lease.heartbeat()?;
@@ -497,12 +493,15 @@ impl Unimporter {
                     break;
                 }
                 self.fence(&lease)?;
-                let note = self.note(agent, run, row, store)?;
+                let mut note = Vec::new();
+                if !on_record.contains(&id) {
+                    note.push(self.withdrawal(agent, run, row, store)?);
+                    withdrawals.note(&note).map_err(storage)?;
+                }
                 if self.stores.tombstone(store, &id).is_err() {
                     // As with a shared copy: the note holds unless the card is certainly still there.
                     if matches!(store.get(&id), Ok(Some(row)) if row.status != "deleted") {
                         let at = archive::iso(self.context.host().now_ms())?;
-                        let withdrawals = Withdrawals::new(&self.base, agent).map_err(storage)?;
                         let _ = withdrawals.give_back(&note, &at);
                     }
                     result.card(card, "failed", Some("storage"));
@@ -532,8 +531,9 @@ impl Unimporter {
                 if let Some(workspace) = &workspace {
                     self.effects.audit(workspace, &json!({"event":"memory.unimported","source":"memory_unimport","agentId":agent,"memoryId":id,"importRunId":run,"archivePath":path.to_string_lossy(),"forced":"","result":"committed","recovered":true,"timestamp":archive::iso(self.context.host().now_ms())?}))?;
                 }
-                if let Some(row) = &current {
-                    self.note(agent, run, row, store)?;
+                if let Some(row) = current.as_ref().filter(|_| !on_record.contains(&id)) {
+                    let note = self.withdrawal(agent, run, row, store)?;
+                    withdrawals.note(&[note]).map_err(storage)?;
                 }
             }
             // A concurrent forget must never be turned into a free idempotency key.
@@ -594,6 +594,7 @@ impl Unimporter {
             result.card(card, "unimported", None);
             cleanup.push(id);
         }
+        catch_up::remember(&self.base, &self.context.host().config(), agent);
         if !cancel.is_cancelled() {
             let current = plan::links(&self.base, agent, run, keys.as_ref())?;
             for link in &links {

@@ -55,7 +55,7 @@ pub trait ReapplyRoutes: Send + Sync {
     /// The active writer routes, or `None` when the configured store root does not exist.
     fn reapply_target(&self) -> Result<Option<NamespaceReapplyTarget>, EngineError>;
     /// The cards that were closed when the store was opened, by agent, each time once.
-    fn closed_on_opening(&self) -> Vec<(String, String)>;
+    fn closed_on_opening(&self) -> catch_up::Closed;
     /// Whether the engine has begun to close.
     fn stopped(&self) -> bool;
 }

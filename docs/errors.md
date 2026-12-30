@@ -259,6 +259,12 @@ Reasons of `plur1bus import deletions` ([`import.md`](import.md) 10.8). Messages
 | `native-recall-origin-unverified` | `E_NOT_AVAILABLE` | The agent has a table that a plugin wrote. Only recall in a person's own direct chat reads it, with `engine.recall.contextWeighting.recall` set to `imported` ([`import.md`](import.md) 10.8). Groups, `memory list` and `memory show` stay refused. |
 | `native-recall-deletions-unverified` | `E_NOT_AVAILABLE` | Nobody has said what was forgotten in the plugin. Stop the Core and run `plur1bus import deletions --apply`. |
 
+## Records of what was deleted (every read)
+
+| Reason | Error | What to do |
+|---|---|---|
+| `deletion-records-unverified` | `E_NOT_AVAILABLE` | A file in `state/_tombstones` is damaged or missing, so nobody can say what was forgotten or taken back. The engine log names it. Put it back from the newest backup (`tombstones/` in the archive) or repair the line; the next request then opens the store. If the records are lost for good, stop the Core and delete `control/deletions.json` in the store: what was deleted can then come back with an older backup. |
+
 ## Account names (`memory chat-account`)
 
 Reasons of `plur1bus memory chat-account` ([`engine-stores.md`](engine-stores.md), "Account names of a plugin"). Messages do not repeat what was given.

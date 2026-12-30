@@ -586,7 +586,7 @@ fn an_archive_cannot_claim_more_than_its_format_has() {
     assert!(!notices(&manifest)[0].contains(['\n', '\u{1b}']));
     manifest.schema = "plur1bus.backup/3".into();
     assert_eq!(manifest.validate().unwrap_err().reason, "manifest-invalid");
-    manifest.schema = "plur1bus.backup/5".into();
+    manifest.schema = "plur1bus.backup/6".into();
     let newer = manifest.validate().unwrap_err();
     assert_eq!(newer.reason, "unsupported-format");
 }

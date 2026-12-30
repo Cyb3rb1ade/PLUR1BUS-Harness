@@ -278,26 +278,28 @@ impl Importer {
             encoding,
         }
     }
-    /// Give back what an undone import took away, because the card is to be there again. Returns it.
+    /// Give these back, because the card is to be there again.
     fn wanted_again(
         &self,
         agent: &str,
-        id: &str,
+        withdrawn: &[Withdrawal],
         now: i64,
-    ) -> Result<Vec<Withdrawal>, EngineError> {
-        let withdrawals = Withdrawals::new(&self.base, agent).map_err(storage)?;
-        let (mut held, _) = withdrawals.held(true).map_err(storage)?;
-        held.retain(|it| it.place == Place::Private && it.memory_id == id);
-        if !held.is_empty() {
-            withdrawals
-                .give_back(&held, &archive::iso(now)?)
-                .map_err(storage)?;
-            catch_up::remember(&self.base, &self.context.host().config(), agent);
+    ) -> Result<(), EngineError> {
+        if withdrawn.is_empty() {
+            return Ok(());
         }
-        Ok(held)
+        let withdrawals = Withdrawals::new(&self.base, agent).map_err(storage)?;
+        withdrawals
+            .give_back(withdrawn, &archive::iso(now)?)
+            .map_err(storage)?;
+        catch_up::remember(&self.base, &self.context.host().config(), agent);
+        Ok(())
     }
     /// The card could not be written after all, so it stays taken back.
     fn taken_back_again(&self, agent: &str, returned: &[Withdrawal], now: i64) {
+        if returned.is_empty() {
+            return;
+        }
         let done = archive::iso(now).and_then(|at| {
             let again: Vec<_> = returned.iter().map(|it| it.again(at.clone())).collect();
             let withdrawals = Withdrawals::new(&self.base, agent).map_err(storage)?;
@@ -558,6 +560,14 @@ impl Importer {
                 }
             }
         }
+        // What undone imports took away. Read once: the import lease keeps other imports out.
+        let withdrawals = Withdrawals::new(&self.base, ctx.agent_id.as_str()).map_err(storage)?;
+        let mut withdrawn: HashMap<String, Vec<Withdrawal>> = HashMap::new();
+        for it in withdrawals.held(true).map_err(storage)?.0 {
+            if it.place == Place::Private {
+                withdrawn.entry(it.memory_id.clone()).or_default().push(it);
+            }
+        }
         for position in pending {
             lease.heartbeat()?;
             let entry = &mut entries[position];
@@ -630,20 +640,20 @@ impl Importer {
             }
             // A card that was taken back once is wanted again. Its ID is the same, so this is written down
             // first: otherwise the next start could close the new card.
-            let Ok(returned) = self.wanted_again(ctx.agent_id.as_str(), &plan.id, now) else {
+            let returned = withdrawn.remove(&plan.id).unwrap_or_default();
+            let agent = ctx.agent_id.as_str();
+            if self.wanted_again(agent, &returned, now).is_err() {
                 entry.reject("storage");
                 continue;
-            };
-            let undo = |returned: &[Withdrawal]| {
-                self.taken_back_again(ctx.agent_id.as_str(), returned, now);
-            };
+            }
+            let undo = || self.taken_back_again(agent, &returned, now);
             if replace && self.stores.delete(&store, &plan.id).is_err() {
-                undo(&returned);
+                undo();
                 entry.reject("storage");
                 continue;
             }
             if let Err(err) = store.upsert(&[row]) {
-                undo(&returned);
+                undo();
                 entry.reject(if err == StoreError::TombstoneBlocked {
                     "tombstone-blocked"
                 } else {
@@ -678,7 +688,7 @@ impl Importer {
                 .is_err()
             {
                 let _ = self.stores.delete(&store, &plan.id);
-                undo(&returned);
+                undo();
                 entry.reject("storage");
                 continue;
             }

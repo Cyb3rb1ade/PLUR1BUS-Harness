@@ -49,7 +49,8 @@ impl World {
         .filter_map(|(who, tells)| tells.then_some(who))
         .collect()
     }
-    /// Nothing is there, and then what the backup brings.
+    /// Nothing is there, and then what the backup brings. Without the registry the store does not know either
+    /// that there was one, as with an older version, or it would stay closed.
     fn arrives(&mut self, backup: &Path, registry: bool) {
         self.engine.close(None).unwrap();
         for entry in fs::read_dir(self.root()).unwrap().flatten() {
@@ -61,6 +62,8 @@ impl World {
         fs::remove_file(&path).unwrap();
         if registry {
             fs::write(&path, merged(b"", &theirs, "agent")).unwrap();
+        } else {
+            fs::remove_file(self.root().join("db/control/deletions.json")).unwrap();
         }
         self.starts();
     }

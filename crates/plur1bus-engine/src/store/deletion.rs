@@ -98,18 +98,15 @@ impl Deletion {
 
     /// Whether a live card with the forgotten words is to be closed as well. It was written at
     /// `written_at`. One that was there and stayed when the other was forgotten stays. Where nobody wrote
-    /// down which these were, `older` decides: whether the card comes from an older state of the store.
+    /// down which these were, it is `stayed`.
     pub(crate) fn takes_twin(
         &self,
         id: &str,
         written_at: i64,
         context: TombstoneContext<'_>,
-        older: bool,
+        stayed: bool,
     ) -> bool {
-        let stayed = match &self.kept {
-            Some(kept) => kept.contains(id),
-            None => !older,
-        };
+        let stayed = self.kept.as_ref().map_or(stayed, |kept| kept.contains(id));
         // A text that was written after its deletion was let in on purpose.
         let before = self.at_ms().is_none_or(|at| written_at <= at);
         !stayed && before && tombstone_blocks_capture(&self.record, context)

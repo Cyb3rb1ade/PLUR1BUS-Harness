@@ -277,13 +277,11 @@ pub(crate) fn state(root: &Path, place: &Path) -> std::io::Result<State> {
     })
 }
 
-/// Every state of the store: its root and all its generations.
-pub(crate) fn states(root: &Path) -> std::io::Result<Vec<State>> {
+/// Where the states of the store are: its root and all its generations.
+pub(crate) fn places(root: &Path) -> Vec<PathBuf> {
     let generations = directories(&root.join("generations")).into_iter();
-    let places = [root.to_owned()]
-        .into_iter()
-        .chain(generations.map(|(_, path)| path));
-    places.map(|place| state(root, &place)).collect()
+    let generations = generations.map(|(_, path)| path);
+    [root.to_owned()].into_iter().chain(generations).collect()
 }
 
 #[derive(Default)]

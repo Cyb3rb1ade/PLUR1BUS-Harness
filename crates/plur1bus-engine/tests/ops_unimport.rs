@@ -343,8 +343,31 @@ fn normalize(v: &Value, root: &Path) -> Value {
     support::normalize_workspace_fixture(v, root)
 }
 
+/// What the Node engine does not write: that a card was taken back, for older states of the store.
+const WITHDRAWN: &str = "_tombstones/agent.withdrawn.log";
+
+/// The cards that the lines of this kind name in one of the files.
+fn named(root: &Path, file: &str, kind: (&str, &str), card: &str) -> Vec<String> {
+    let text = fs::read_to_string(root.join(file)).unwrap_or_default();
+    let lines = text.lines().map(serde_json::from_str::<Value>);
+    lines
+        .map(Result::unwrap)
+        .filter(|line| line[kind.0] == kind.1)
+        .map(|line| line[card].as_str().unwrap().to_owned())
+        .collect()
+}
+fn taken_back(root: &Path) -> Vec<String> {
+    named(root, WITHDRAWN, ("status", "withdrawn"), "memoryId")
+}
+fn released(root: &Path) -> Vec<String> {
+    let kind = ("kind", "unimported");
+    named(root, "store/_imports/agent.jsonl", kind, "cardId")
+}
+
+/// The files that both engines write.
 fn normalize_files(files: &Value, root: &Path) -> Value {
     let mut files = parsed_files(files);
+    files.as_object_mut().unwrap().remove(WITHDRAWN);
     if let Some(lines) = files
         .get_mut("workspace/.adaptive-learning/destructive-ops.jsonl")
         .and_then(Value::as_array_mut)
@@ -523,6 +546,7 @@ fn actual_node_apply_rows_receipts_archives_and_recovery() {
         if c["cancelBefore"] == true {
             f.cancel.cancel();
         }
+        let released_before = released(f.root.path()).len();
         let results = if recover {
             vec![f.call()]
         } else {
@@ -553,6 +577,11 @@ fn actual_node_apply_rows_receipts_archives_and_recovery() {
             parsed_files(&e["cases"][name].get("files").unwrap_or(&c["files"]).clone()),
             &format!("{name}:files"),
         );
+        // No key is free again before the card is on record as taken back.
+        let on_record = taken_back(f.root.path());
+        for card in &released(f.root.path())[released_before..] {
+            assert!(on_record.contains(card), "{name}: {card}");
+        }
         if !recover {
             let mut cleanup = json!(*f.effects.cleanup_calls.lock().unwrap());
             for call in cleanup.as_array_mut().unwrap() {
@@ -657,6 +686,8 @@ fn independent_unimporters_serialize_and_commit_one_rollback() {
         parsed_files(&c["files"].clone()),
         "one durable rollback",
     );
+    assert_eq!(taken_back(f.root.path()), released(f.root.path()));
+    assert_eq!(taken_back(f.root.path()).len(), 1);
 }
 
 #[test]

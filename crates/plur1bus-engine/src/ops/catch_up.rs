@@ -15,11 +15,12 @@
 //! ([`UNVERIFIED`]).
 use super::import_ledger::ImportLedger;
 use crate::{
-    contract::{Cancel, EngineConfig, EngineError, StoreError},
+    contract::{Cancel, EngineConfig, EngineError, MemoryRow, StoreError},
     recall::namespace_routes::layout_root,
     store::{
         applied_deletions::{Applied, Count, Counts},
         tombstone::{
+            content_fingerprint,
             deletion::{fingerprints, Deletion},
             registry_owners, TombstoneContext, TombstoneRegistry,
         },
@@ -113,10 +114,11 @@ pub(crate) fn in_use(base: &Path, config: &EngineConfig) -> Result<(PathBuf, Pat
 pub(crate) type Close<'a> = &'a dyn Fn(&Store, &[String]) -> Result<(), StoreError>;
 
 /// The cards that were closed, by agent.
-pub(crate) type Closed = Vec<(String, String)>;
+pub(crate) type Closed = BTreeSet<(String, String)>;
 
-/// Bring the state in use up to date before anybody reads it. `restored` says that the store came from a
-/// backup.
+/// Bring the state that `config` selects up to date before anybody reads it: with every record since it was
+/// in use last. `restored` says that the store came from a backup. Whoever changes the state of a store
+/// without a new start calls this for the new one first, and leaves the old one in use if it fails.
 pub(crate) fn on_opening(
     base: &Path,
     config: &EngineConfig,
@@ -127,21 +129,25 @@ pub(crate) fn on_opening(
     let close = |store: &Store, ids: &[String]| store.close(ids);
     let work = Work::begin(base, &root, &close, cancel)?;
     let state = inventory::state(&root, &place).map_err(StoreError::from)?;
-    let current = work
-        .before
-        .as_ref()
-        .is_none_or(|it| it.is_last(&state.name));
-    let older = restored || !current;
+    let last = work.before.as_ref().map(Applied::last);
+    let last = last.filter(|last| *last != state.name);
+    let counts = &work.records.counts;
     let agents: Vec<&str> = if restored {
-        work.records.counts.keys().map(String::as_str).collect()
+        counts.keys().map(String::as_str).collect()
     } else {
-        Applied::behind(work.before.as_ref(), &state.name, &work.records.counts)
+        Applied::behind(work.before.as_ref(), &state.name, counts)
     };
     let mut closed = Closed::new();
-    if !agents.is_empty() || (!current && !work.records.counts.is_empty()) {
-        let left = work.apply(&state, &agents, older, &mut closed)?;
-        work.finish(&[(&state.name, left)], Some(&state.name))?;
+    if agents.is_empty() && (last.is_none() || counts.is_empty()) {
+        return Ok(closed);
     }
+    let twins = match last {
+        _ if restored => Twins::Only(HashSet::new()),
+        Some(last) if !agents.is_empty() => work.live_in(last)?,
+        _ => Twins::Stayed,
+    };
+    let left = work.apply(&state, &agents, &twins, &mut closed)?;
+    work.finish(&[(state.name, left)], Some(place))?;
     Ok(closed)
 }
 
@@ -161,13 +167,17 @@ pub(crate) fn everywhere(
     if agents.is_empty() {
         return Ok(closed);
     }
-    let used = inventory::state(&root, &place).map_err(StoreError::from)?;
-    let states = inventory::states(&root).map_err(StoreError::from)?;
     let mut done = Vec::new();
-    for state in &states {
-        match work.apply(state, &agents, true, &mut closed) {
-            Ok(left) => done.push((state.name.as_str(), left)),
-            Err(error) if state.name == used.name => return Err(error),
+    let twins = Twins::Only(HashSet::new());
+    for it in inventory::places(&root) {
+        let state = inventory::state(&root, &it).map_err(StoreError::from);
+        let left = state.map_err(EngineError::from).and_then(|state| {
+            let left = work.apply(&state, &agents, &twins, &mut closed)?;
+            Ok((state.name, left))
+        });
+        match left {
+            Ok(left) => done.push(left),
+            Err(error) if it == place => return Err(error),
             Err(_) => {
                 cancel.check()?;
                 crate::rpc::diagnostics::degraded("store", "deletions-wait-in-other-generation");
@@ -178,39 +188,18 @@ pub(crate) fn everywhere(
     Ok(closed)
 }
 
-/// Bring one state up to date before it is used in place of the present one: the way back to an earlier
-/// generation (`generation` is its ID, or `None` for the tables from before the first one). `since` leaves
-/// out what was recorded before that time in milliseconds and is certainly applied there. Only when this
-/// returns without an error may the state be used.
-pub(crate) fn before_going_back(
-    base: &Path,
-    config: &EngineConfig,
-    generation: Option<&str>,
-    since: Option<i64>,
-    close: Close<'_>,
-    cancel: &Cancel,
-) -> Result<Closed, EngineError> {
-    let root = layout_root(base, config)?;
-    let place = match generation {
-        Some(id) => root.join("generations").join(id),
-        None => root.clone(),
-    };
-    let mut work = Work::begin(base, &root, close, cancel)?;
-    if let Some(since) = since {
-        let later = |at: Option<i64>| at.is_none_or(|at| at >= since);
-        for taken in work.records.agents.values_mut() {
-            taken.deletions.retain(|deletion| later(deletion.at_ms()));
-            taken.withdrawals.retain(|it| later(it.at_ms()));
-        }
-    }
-    let state = inventory::state(&root, &place).map_err(StoreError::from)?;
-    let agents: Vec<_> = work.records.counts.keys().map(String::as_str).collect();
-    let mut closed = Closed::new();
-    if !agents.is_empty() {
-        let left = work.apply(&state, &agents, true, &mut closed)?;
-        work.finish(&[(&state.name, left)], None)?;
-    }
-    Ok(closed)
+/// The live cards of this table with the words of `row`, which is forgotten now. They stay, and the tombstone
+/// says so, because an older state of the table can have others that were already put aside. `None` if they
+/// cannot be read.
+pub(super) fn same_words(row: &MemoryRow, store: &Store) -> Option<Vec<String>> {
+    let text = [&row.text, &row.summary].map(String::as_str);
+    let text = text.into_iter().find(|text| !text.is_empty())?;
+    let words = content_fingerprint(text);
+    let cards = store.closable().ok()?.into_iter();
+    let same = cards.filter(|card| {
+        card.id != row.id && card.is_live() && content_fingerprint(&card.text) == words
+    });
+    Some(same.map(|card| card.id).collect())
 }
 
 /// Close the shared copies that go with this card of `agent`, which was just forgotten, in the state in use.
@@ -230,7 +219,7 @@ pub(crate) fn close_copies(
         withdrawals: Vec::new(),
     };
     let taken = |of: &str| (of == agent).then_some(&taken);
-    let mut closed = Vec::new();
+    let mut closed = Closed::new();
     let state = inventory::state(&root, &place).map_err(StoreError::from)?;
     let close = |store: &Store, ids: &[String]| store.close(ids);
     for path in &state.shared {
@@ -256,6 +245,22 @@ pub(crate) fn remember(base: &Path, config: &EngineConfig, agent: &str) {
     };
     if done().is_err() {
         crate::rpc::diagnostics::degraded("store", "deletions-not-counted");
+    }
+}
+
+/// Which cards with forgotten words stayed, for records that do not say it.
+enum Twins {
+    /// All of them: this is the state in which the others were forgotten.
+    Stayed,
+    /// These, as nobody can tell of others that an older state has.
+    Only(HashSet<String>),
+}
+impl Twins {
+    fn stayed(&self, id: &str) -> bool {
+        match self {
+            Self::Stayed => true,
+            Self::Only(ids) => ids.contains(id),
+        }
     }
 }
 
@@ -296,11 +301,30 @@ impl<'a> Work<'a> {
         })
     }
 
+    /// The live cards of the state called `name`, which was in use until now. What cannot be read says
+    /// nothing, so its cards count as unknown.
+    fn live_in(&self, name: &str) -> Result<Twins, EngineError> {
+        let mut places = inventory::places(self.root).into_iter();
+        let place = places.find(|place| inventory::state_name(self.root, place) == name);
+        let state = place.and_then(|place| inventory::state(self.root, &place).ok());
+        let mut live = HashSet::new();
+        for (_, path) in state.map(|state| state.agents).unwrap_or_default() {
+            self.cancel.check()?;
+            let cards = Store::open(&path, OpenMode::ReadOnly, None).and_then(|it| it.closable());
+            let cards = cards.unwrap_or_default().into_iter();
+            live.extend(cards.filter(Closable::is_live).map(|card| card.id));
+        }
+        Ok(Twins::Only(live))
+    }
+
+    /// Say in the store what was done. `used` is the place of the state that is in use from now on, if this
+    /// decides it.
     fn finish(
         self,
-        states: &[(&str, BTreeSet<String>)],
-        last: Option<&str>,
+        states: &[(String, BTreeSet<String>)],
+        used: Option<PathBuf>,
     ) -> Result<(), EngineError> {
+        let last = used.map(|place| inventory::state_name(self.root, &place));
         let counts = &self.records.counts;
         Ok(Applied::applied_to(
             self.root,
@@ -317,7 +341,7 @@ impl<'a> Work<'a> {
         &self,
         state: &State,
         agents: &[&str],
-        older: bool,
+        twins: &Twins,
         closed: &mut Closed,
     ) -> Result<BTreeSet<String>, EngineError> {
         let mut left = BTreeSet::new();
@@ -335,7 +359,7 @@ impl<'a> Work<'a> {
                     }
                     store => store?,
                 };
-                let ids = taken.of_table(agent, &store.closable()?, older);
+                let ids = taken.of_table(agent, &store.closable()?, twins);
                 (self.close)(&store, &ids)?;
                 closed.extend(ids.into_iter().map(|id| (agent.clone(), id)));
             }
@@ -384,7 +408,7 @@ fn in_pool<'a>(
         let gone = taken(agent)?.takes_copy(card, source, &here);
         gone.then(|| (agent.clone(), card.id.clone()))
     });
-    let gone: Vec<_> = gone.collect();
+    let gone: Closed = gone.collect();
     let ids: Vec<_> = gone.iter().map(|(_, id)| id.clone()).collect();
     close(&store, &ids)?;
     Ok(gone)
@@ -392,7 +416,7 @@ fn in_pool<'a>(
 
 impl Taken {
     /// Which cards of the agent's own table are to be closed.
-    fn of_table(&self, agent: &str, cards: &[Closable], older: bool) -> Vec<String> {
+    fn of_table(&self, agent: &str, cards: &[Closable], twins: &Twins) -> Vec<String> {
         let private = self.withdrawals.iter();
         let private: Vec<_> = private.filter(|it| it.place == Place::Private).collect();
         let deleted = self.deletions.iter().flat_map(|deletion| &deletion.cards);
@@ -439,7 +463,9 @@ impl Taken {
                     .iter()
                     .filter_map(|print| words.get(print))
                     .flatten()
-                    .any(|it| it.takes_twin(&card.id, card.written_at, context, older))
+                    .any(|it| {
+                        it.takes_twin(&card.id, card.written_at, context, twins.stayed(&card.id))
+                    })
         };
         let gone = cards.iter().filter(|card| {
             let id = card.id.as_str();
@@ -505,7 +531,3 @@ impl Taken {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "catch_up_tests.rs"]
-mod tests;

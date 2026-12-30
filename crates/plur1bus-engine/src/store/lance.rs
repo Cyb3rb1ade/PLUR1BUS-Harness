@@ -40,9 +40,6 @@ mod plugin_column_tests;
 mod capture_compare;
 #[path = "chat_evidence.rs"]
 pub(crate) mod chat_evidence;
-#[path = "closing.rs"]
-mod closing;
-pub(crate) use closing::Closable;
 #[path = "daily_decay.rs"]
 mod daily_decay;
 /// Bounded fragment statistics and compaction (RE-D161).
@@ -63,6 +60,10 @@ mod shared_store;
 #[path = "filed_rows.rs"]
 mod filed_rows;
 pub(crate) use filed_rows::FiledRow;
+
+#[path = "closing.rs"]
+mod closing;
+pub(crate) use closing::Closable;
 
 /// Whether an opened handle permits mutations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

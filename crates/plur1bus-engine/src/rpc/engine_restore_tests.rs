@@ -272,6 +272,19 @@ impl Home {
     fn records(&self, name: &str) -> PathBuf {
         self.root().join("state/_tombstones").join(name)
     }
+    /// As an older version writes the tombstones: they name no other cards.
+    fn without_refs(&mut self) {
+        self.stop();
+        let registry = self.records("agent.jsonl");
+        let lines = std::fs::read_to_string(&registry).unwrap();
+        let lines = lines.lines().map(|line| {
+            let mut line: Value = serde_json::from_str(line).unwrap();
+            line["refs"] = json!({});
+            format!("{line}\n")
+        });
+        std::fs::write(&registry, lines.collect::<String>()).unwrap();
+        self.starts();
+    }
     fn all_records(&self) -> Vec<String> {
         let files = ["agent.jsonl", "agent.withdrawn.log"].map(|name| self.records(name));
         let imports = self.base().join("_imports/agent.jsonl");
@@ -415,9 +428,14 @@ fn next_generation(home: &mut Home) {
         "dimensions":identity.dimensions,
         "tables":{"agent/memories":{"sourceVersion":"1","sourceRows":0,"writtenRows":0}}});
     std::fs::write(generation.join("generation.json"), manifest.to_string()).unwrap();
-    home.config["reembedding"] = json!({"activeGeneration":"selected",
-        "fingerprintId":identity.fingerprint_id,"dimensions":identity.dimensions});
+    home.config["reembedding"] = selected(home);
     home.starts();
+}
+/// The configuration that names the generation.
+fn selected(home: &Home) -> Value {
+    let identity = home.engine.embedding().identities().remove(0);
+    json!({"activeGeneration":"selected","fingerprintId":identity.fingerprint_id,
+        "dimensions":identity.dimensions})
 }
 fn former_generation(home: &mut Home) {
     home.stop();
@@ -473,21 +491,37 @@ fn tombstones_of_older_versions_are_read_strictly_after_a_restore() {
     let backup = home.back_up();
     home.replaced(&first, &second);
     [&second, &gate].iter().for_each(|id| home.forget(id));
-    home.stop();
-    let registry = home.records("agent.jsonl");
-    let lines = std::fs::read_to_string(&registry).unwrap();
-    let lines = lines.lines().map(|line| {
-        let mut line: Value = serde_json::from_str(line).unwrap();
-        line["refs"] = json!({});
-        format!("{line}\n")
-    });
-    std::fs::write(&registry, lines.collect::<String>()).unwrap();
-    home.starts();
+    home.without_refs();
     assert!(!home.sees(&gate) && home.sees(&twin));
     home.restore(&backup);
     for id in [&first, &second, &gate, &twin] {
         assert!(!home.sees(id));
     }
+}
+
+/// Where the tombstones do not say which cards with these words stayed, the state that was in use until then
+/// does, whichever way the generation changes.
+#[test]
+fn a_change_of_the_generation_takes_no_card_that_stayed() {
+    let mut home = Home::new();
+    let (gate, twin) = (home.card(GATE), home.card(&GATE.to_uppercase()));
+    let lower = home.card(&GATE.to_lowercase());
+    let spaced = home.card(&format!(" {GATE}"));
+    next_generation(&mut home);
+    home.replaced(&lower, &twin);
+    home.forget(&gate);
+    home.without_refs();
+    assert!(!home.sees(&gate) && home.sees(&twin) && home.sees(&spaced));
+    former_generation(&mut home);
+    assert!(!home.sees(&gate) && home.sees(&twin));
+    assert!(!home.sees(&lower) && home.sees(&spaced));
+    // The other generation still has this one, and the store does not know what was applied there.
+    home.replaced(&spaced, &twin);
+    home.config["reembedding"] = selected(&home);
+    home.stop();
+    home.starts();
+    assert!(!home.sees(&gate) && home.sees(&twin));
+    assert!(!home.sees(&lower) && !home.sees(&spaced));
 }
 
 /// Whoever forgets a card takes the copies along that they shared. What another person shared stays with
@@ -585,6 +619,7 @@ fn doing_it_once_more_changes_nothing() {
 fn what_is_imported_again_after_a_restore_stays() {
     for imported_before in [true, false] {
         let mut home = Home::new();
+        let well = home.card(WELL);
         let mut backup = home.back_up();
         let imported = home.import("run-1");
         if imported_before {
@@ -606,6 +641,7 @@ fn what_is_imported_again_after_a_restore_stays() {
             imported.iter().all(|id| !home.sees(id)),
             "{imported_before}"
         );
+        assert!(home.sees(&well), "{imported_before}");
     }
 }
 
@@ -748,31 +784,97 @@ fn every_namespace_and_generation_is_brought_up_to_date() {
     assert_eq!(home.status(&well), vec!["active"; 3]);
 }
 
-/// The way back to an earlier generation can be tried before anybody uses it.
+/// Whoever changes the generation can bring the other one up to date first.
 #[test]
 fn a_generation_is_brought_up_to_date_before_it_is_used() {
     let mut home = Home::new();
     let (gate, lamp, well) = (home.card(GATE), home.card(LAMP), home.card(WELL));
     home.forget(&lamp);
+    let former = home.host.config();
     next_generation(&mut home);
-    let since = home.host.now_ms();
-    home.host.set_now_ms(since + HOUR);
     home.forget(&gate);
-    let config = home.host.config();
-    let go_back = |since: Option<i64>| {
-        let close = |store: &Store, ids: &[String]| store.close(ids);
+    let base = home.base();
+    let go_back = || {
         let never = Cancel::never();
-        let base = home.base();
-        crate::ops::catch_up::before_going_back(&base, &config, None, since, &close, &never)
+        crate::ops::catch_up::on_opening(&base, &former, false, &never)
     };
-    let closed = vec![("agent".to_owned(), gate.clone())];
-    assert_eq!(go_back(Some(since + 1)).unwrap(), closed);
-    assert!(go_back(None).unwrap().is_empty());
+    let closed = BTreeSet::from([("agent".to_owned(), gate.clone())]);
+    assert_eq!(go_back().unwrap(), closed);
+    assert!(go_back().unwrap().is_empty());
     assert_eq!(home.status(&gate), ["deleted"; 2]);
     assert_eq!(home.status(&well), ["active"; 2]);
     // Without the records it says no.
     let path = home.records("agent.jsonl");
     std::fs::rename(&path, path.with_extension("aside")).unwrap();
-    let refused = go_back(None).unwrap_err();
+    let refused = go_back().unwrap_err();
     assert!(crate::ops::catch_up::is_refusal(&refused));
+}
+
+/// A table in an old generation is damaged. Nobody can read it, so it keeps nobody waiting, and the store does
+/// not claim that its cards were closed.
+#[test]
+fn a_table_that_nobody_can_open_holds_nobody_up() {
+    let mut home = Home::new();
+    let (gate, well) = (home.card(GATE), home.card(WELL));
+    let broken = home.base().join("generations/broken/agent/memories.lance");
+    crate::store::paths::secure_dir(&broken).unwrap();
+    std::fs::write(broken.join("nothing"), "").unwrap();
+    let backup = home.back_up();
+    home.forget(&gate);
+    home.restore(&backup);
+    assert!(!home.sees(&gate) && home.sees(&well));
+    let said = std::fs::read_to_string(home.base().join("control/deletions.json")).unwrap();
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["applied"][""]["agent"]["deletions"], 2, "{said}");
+    assert_eq!(
+        said["applied"]
+            .get("generations/broken")
+            .and_then(|it| it.get("agent")),
+        None
+    );
+}
+
+/// Records that were taken over from a plugin: they name persons in another way, a copy by its own ID, and
+/// not which cards with the same words stayed.
+#[test]
+fn records_from_a_plugin_close_what_they_name() {
+    let mut home = Home::new();
+    let (gate, twin) = (home.card(GATE), home.card(&GATE.to_uppercase()));
+    let (well, lamp) = (home.card(WELL), home.card(LAMP));
+    let copies = [home.share(&gate, "user"), home.share(&well, "user")];
+    home.stop();
+    let record = |card: &str, words: &str, more: Value| {
+        let mut record = json!({"schemaVersion":1,"tombstoneId":uuid::Uuid::new_v4(),"memoryId":card,
+            "canonicalOriginId":card,"agentId":"agent","scope":"agent-private","status":"committed",
+            "actor":"telegram:somebody","deletedAt":"2026-12-29T00:00:00.000Z","adopted":1,
+            "contentFingerprint":crate::store::tombstone::content_fingerprint(words)});
+        for (key, value) in more.as_object().unwrap() {
+            record[key] = value.clone();
+        }
+        format!("{record}\n")
+    };
+    let records = [
+        record(
+            &uuid::Uuid::new_v4().to_string(),
+            "other words",
+            json!({"refs":{"previousVersions":[gate]}}),
+        ),
+        record(&copies[1], "removed without its words", json!({})),
+        record(
+            &uuid::Uuid::new_v4().to_string(),
+            GATE,
+            json!({"deletedAt":"2027-12-29T00:00:00.000Z"}),
+        ),
+    ];
+    let path = home.records("agent.jsonl");
+    crate::store::paths::secure_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(path, records.concat()).unwrap();
+    home.starts();
+    assert!(!home.sees(&gate) && !home.sees(&copies[0]) && !home.sees(&copies[1]));
+    // The other card with these words was not named, and this store did not come from a backup.
+    assert!(home.sees(&twin) && home.sees(&well) && home.sees(&lamp));
+    let backup = home.back_up();
+    home.restore(&backup);
+    assert!(!home.sees(&twin));
+    assert!(home.sees(&well) && home.sees(&lamp));
 }

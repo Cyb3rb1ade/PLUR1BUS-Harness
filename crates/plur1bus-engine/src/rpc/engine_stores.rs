@@ -6,6 +6,7 @@ use crate::{
         StoreError, VectorSpaceIdentity,
     },
     ops::{
+        catch_up::Closed,
         context::{deletions_refusal, origin_refusal, refuse_unverified_sources},
         import::ImportStores,
         memory::{ReadSource, ReadStores},
@@ -27,7 +28,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
 };
 
@@ -79,7 +80,7 @@ struct State {
     warm_routes: Option<Arc<MemoryStores>>,
     recovered: bool,
     /// The cards that had to be closed once more before the store could be read, by agent.
-    closed_on_opening: Vec<(String, String)>,
+    closed_on_opening: Closed,
     agents: BTreeSet<String>,
     closed: bool,
 }
@@ -93,11 +94,11 @@ pub(super) struct EngineStores {
     count: AtomicUsize,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     cancel: Cancel,
-    /// The file that stands for a store that came from a backup and is not brought up to date yet.
-    restored: Option<PathBuf>,
     /// The shared-pool support the last share decision found (RE-D165): 0 not decided yet,
     /// 1 supported, 2 confirmed unsafe root. Status reads it without any lock.
     shared: AtomicU8,
+    /// The file that stands for a store that came from a backup and is not brought up to date yet.
+    restored: OnceLock<PathBuf>,
 }
 impl EngineStores {
     pub(super) fn new(
@@ -117,14 +118,9 @@ impl EngineStores {
             count: AtomicUsize::new(0),
             clock,
             cancel,
-            restored: None,
             shared: AtomicU8::new(0),
+            restored: OnceLock::new(),
         }
-    }
-    /// Look for the file that a restore leaves in the host's state directory.
-    pub(super) fn with_restore_marker(mut self, marker: PathBuf) -> Self {
-        self.restored = Some(marker);
-        self
     }
     pub(super) fn open(self: &Arc<Self>, agent: &AgentId) -> Result<AgentStoreHandle, EngineError> {
         // Contract AgentId is broader than the physical store segment grammar.
@@ -206,7 +202,7 @@ impl EngineStores {
         };
         if !state.recovered {
             // Before S5, which gives up a deletion whose card it still finds.
-            let restored = self.restored.as_ref().is_some_and(|marker| marker.exists());
+            let restored = self.restored.get().is_some_and(|marker| marker.exists());
             let caught_up =
                 crate::ops::catch_up::on_opening(base, &self.config, restored, &self.cancel)?;
             state.closed_on_opening.extend(caught_up);
@@ -261,11 +257,16 @@ impl EngineStores {
         self.namespaces(&mut state, false)
     }
 
+    /// Where a restore leaves its mark, in the host's state directory.
+    pub(super) fn set_restore_marker(&self, marker: PathBuf) {
+        let _ = self.restored.set(marker);
+    }
+
     /// The cards that were closed once more when the store was opened, each time once.
-    pub(super) fn closed_on_opening(&self) -> Vec<(String, String)> {
+    pub(super) fn closed_on_opening(&self) -> Closed {
         let state = self.state.lock();
         state.map_or_else(
-            |_| Vec::new(),
+            |_| Closed::new(),
             |mut state| std::mem::take(&mut state.closed_on_opening),
         )
     }

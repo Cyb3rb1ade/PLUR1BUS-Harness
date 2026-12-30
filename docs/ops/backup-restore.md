@@ -155,7 +155,8 @@ diese Daten gehen sie bei einem Umzug verloren, denn niemand kann sie neu bezieh
 ### Archivformat
 
 Seit den Traumtagebüchern und dem Verzeichnis des Vergessenen ist das Format `plur1bus.backup/2`, mit Medien
-`plur1bus.backup/3` und mit eigenen Daten der Erweiterungen `plur1bus.backup/4`. Ohne beides bleibt es bei 2, damit die vorige Version das Archiv lesen kann. Archive im Format 1
+`plur1bus.backup/3`, mit eigenen Daten der Erweiterungen `plur1bus.backup/4` und mit einer Aufzeichnung dessen, was
+zurückgenommen wurde, `plur1bus.backup/5`. Ohne all das bleibt es bei 2, damit die vorige Version das Archiv lesen kann. Archive im Format 1
 lassen sich weiter prüfen und einspielen. Eine ältere CLI lehnt ein neueres Format mit `unsupported-format` ab
 („archive format 3 is not supported (this binary reads 1 to 2); a newer plur1bus wrote it: update this one first“), bevor
 sie etwas ändert: Aktualisiere sie zuerst.
@@ -371,6 +372,10 @@ vorhandene (im Plan `merge`): So kommt auf einem neuen Rechner nichts Vergessene
 vergessen wurde, bleibt ebenfalls vermerkt. Das gilt auch für Registries, die eine frühere Konfiguration im Store selbst
 hinterlassen hat.
 
+Daneben liegt `<agent>.withdrawn.log`, sobald jemand etwas zurückgenommen hat, dessen Text wieder gespeichert werden darf:
+eine geteilte Kopie oder einen Import. Dafür gilt dasselbe. Ein Archiv mit einer solchen Datei hat Format 5; ältere
+Versionen von `plur1bus` lehnen es als zu neu ab.
+
 * **Zeilen:** Die vorhandenen Zeilen bleiben Byte für Byte und in ihrer Reihenfolge, fehlende kommen dahinter. Dasselbe
   Archiv noch einmal einzuspielen, fügt nichts hinzu.
 * **Verschiedener Stand derselben Löschung:** Im Zweifel bleibt es vergessen. `committed` gilt immer; `failed` aus dem
@@ -396,12 +401,21 @@ Fehlt ein Tagebuch im Archiv, bleibt ein am Ziel vorhandenes unberührt. Enthäl
 jede andere Einheit nach `pre-restore-<id>/` verschoben. Einträge vergessener Träume nimmt die Engine nach dem Start wieder
 heraus.
 
+`create` und `restore` lassen `.plur1bus-authority/legacy-exports` im Store weg. Dort legt ein Plugin Klartextkopien aus einem
+Obsidian-Vault ab, und keine Aufzeichnung sagt, was davon vergessen wurde.
+
 Der Marker bleibt trotzdem nötig, für das, was nach dem Backup oder währenddessen vergessen wurde. Die wiederhergestellten Store-Zeilen sind aber der Stand des Backups, eine danach vergessene Erinnerung ist in
 ihnen wieder aktiv. Deshalb legt `restore` vor dem Austausch die Marker-Datei `<home>/state/.restore-reapply-tombstones`
-an (ein fehlgeschlagener, zurückgerollter Restore entfernt sie wieder). Beim Start der Rust-Engine spielt sie die
-committed Tombstones unter ihrer Writer-Sperre vor dem Öffnen ihres Sockets ein. Der Marker fällt erst nach
+an (ein fehlgeschlagener, zurückgerollter Restore entfernt sie wieder). Beim Start der Rust-Engine spielt sie beide
+Aufzeichnungen unter ihrer Writer-Sperre vor dem Öffnen ihres Sockets ein, in allen Namensräumen und Generationen des Stores.
+Geschlossen werden die genannten Karten und Kopien, frühere Fassungen, zusammengeführte Quellen, eigene geteilte Kopien und
+Karten mit denselben Worten, die beim Vergessen schon zur Seite gelegt waren. Der Marker fällt erst nach
 vollständiger Verifikation weg. Bei einem Fehler bleibt die Engine bis zum nächsten Start unverfügbar und der
 Marker erhalten. Das Erfolgslog enthält nur die Anzahlen der verarbeiteten Zeilen.
+
+Ist eine der Aufzeichnungen beschädigt oder fehlen Zeilen, die der Store schon kannte, startet die Engine, liest aber nichts:
+Jede Anfrage scheitert mit `deletion-records-unverified`, das Log nennt die Datei oder das Verzeichnis, und der Marker bleibt.
+Liegt sie wieder an ihrem Platz, öffnet die nächste Anfrage den Store ([`errors.md`](../errors.md)).
 
 **KNOWN GAP (Node):** Die gepinnte Node-Engine liefert `lib/tombstone-reapply.js` noch nicht (Engine-PR #259). Solange sie fehlt, bleibt
 der Marker liegen, der Core startet trotzdem und warnt bei jedem Start, dass nach dem Backup vergessene Erinnerungen
@@ -489,7 +503,7 @@ Nach einer Wiederherstellung sind Dienstbereitschaft, Archivprüfung und Audit-I
 | Ziel existiert bereits (`exists`) | Das Ziel wird nicht überschrieben. Einen anderen Pfad mit `--out <FILE>` wählen. |
 | Restore meldet `E_LOCKED` / `core-running` | Ein Supervisor oder Core antwortet noch oder der Core-Lock ist belegt. `plur1bus daemon stop` ausführen und sicherstellen, dass kein Prozess für dieses Home mehr läuft. |
 | `verify` meldet `archive-corrupt`, `truncated`, `manifest-invalid`, `unsupported-format`, `unexpected-entry`, `checksum-mismatch` oder `missing-entry` | Das Archiv ist beschädigt, unvollständig oder wird nicht unterstützt. Nicht wiederherstellen; eine intakte Kopie verwenden. |
-| `create`, `verify` oder `restore` meldet `tombstones-damaged` | Das Verzeichnis dessen, was vergessen wurde, ist an der genannten Stelle nicht lesbar. Ohne sie käme Vergessenes zurück, deshalb wurde nichts geändert. Die genannte Zeile in der Datei reparieren und wiederholen; bei einem Archiv eine intakte Kopie verwenden. |
+| `create`, `verify` oder `restore` meldet `tombstones-damaged` | Das Verzeichnis dessen, was vergessen oder zurückgenommen wurde, ist an der genannten Stelle nicht lesbar. Ohne sie käme Vergessenes zurück, deshalb wurde nichts geändert. Die genannte Zeile in der Datei reparieren und wiederholen; bei einem Archiv eine intakte Kopie verwenden. |
 | `verify` oder `restore` meldet `unsupported-format` mit einer höheren Formatnummer | Das Archiv stammt von einer neueren Version. Zuerst `plur1bus` aktualisieren. |
 | Snapshot meldet `source-busy` | Der Store änderte sich während der Snapshot-Erstellung. Erneut versuchen, wenn weniger Schreibaktivität stattfindet. |
 | Snapshot, `create` oder `restore` meldet `insufficient-disk` | Der Speicherplatz reicht nicht; `create` und `restore` nennen das Laufwerk. Platz schaffen und erneut versuchen. Bei `create` hilft auch ein anderes Ziel mit `--out`, `--no-media` oder `--no-extension-data`. |

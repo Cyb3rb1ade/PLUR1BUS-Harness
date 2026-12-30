@@ -246,7 +246,8 @@ fn a_manifest_schema_that_is_not_exactly_a_version_this_binary_reads_is_refused(
         (json!("plur1bus.backup/2"), vec!["manifest-invalid"]),
         (json!("plur1bus.backup/3"), vec!["manifest-invalid"]),
         (json!("plur1bus.backup/4"), vec!["manifest-invalid"]),
-        (json!("plur1bus.backup/5"), vec!["unsupported-format"]),
+        (json!("plur1bus.backup/5"), vec!["manifest-invalid"]),
+        (json!("plur1bus.backup/6"), vec!["unsupported-format"]),
         (json!("plur1bus.backup/10"), vec!["unsupported-format"]),
         (
             json!("plur1bus.backup/1.1"),
