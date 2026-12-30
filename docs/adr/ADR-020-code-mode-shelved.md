@@ -9,7 +9,7 @@ In Code Mode the model does not see every third-party tool. It gets two fixed to
 Three facts frame the answer.
 
 - The harness already limits the offer. The router admits twelve tools per task (`packages/core/src/composition/provider.ts:361`). The session offer grows from turn to turn, up to a cap per model family: 128, 64 or 16 tools (`packages/core/src/toolcall/quirks.ts:20`).
-- A better offer is already decided. On 2026-10-31 the owner chose an offer that is frozen at session start, plus one meta tool `tool.invoke` for every tool outside it (D120 §6.5, Q8). This is package H2-4, 2.5 agent days. It is not built. The Phase 4 plan moves "the TypeScript parts of H2" to P4-42 and P4-43, but neither package names it in its scope.
+- A better offer is already decided. On 2026-10-31 the owner chose an offer that is frozen at session start, plus one meta tool `tool.invoke` for every tool outside it (D120 §6.5, Q8). This is package H2-4, 2.5 agent days. It is not built. Coding sessions already pre-admit their tool names (`packages/core/src/composition/index.ts:453`), but their offer still grows. The Phase 4 plan moves "the TypeScript parts of H2" to P4-42 and P4-43, but neither package names it in its scope.
 - The dispatcher moves to Rust in P4-43. Code Mode cannot be built before that, because D129 allows no new TypeScript in the core.
 
 ### What CM0 measured
@@ -23,19 +23,20 @@ The runs used the real core over RPC, up to the provider adapter. The request bo
 | Changes of the tool block in 24 messages | 13 | 0 | 0 | 15 | 0 |
 | Model rounds per third-party task | 5.5 | 4.3 / 4.1 | 4.1 | 4.1 | 4.1 |
 | Weighted input of the session, thousand tokens | 1,262 / 953 | 763 / 655 | 634 / 599 | 791 / 714 | 438 / 397 |
+| The same, cache expired between two messages | 2,182 / 1,543 | 1,214 / 1,093 | 1,070 / 995 | 1,063 / 1,018 | 912 / 867 |
 
 - Tokens come from the harness counter (`crates/plur1bus-tokens`, o200k).
-- "Weighted input" counts new tokens with 1.25 and tokens read from the prompt cache with 0.1 (`packages/providers/schema/cache-profiles.json`).
+- "Weighted input" counts new tokens with 1.25 and tokens read from the prompt cache with 0.1 (`packages/providers/schema/cache-profiles.json`). The cache lives for five minutes by default. The last row is the case of a person who answers later than that.
 - "Today" is the Anthropic family with its cap of 64 tools.
 - "H1 and signatures" means that results above 8 KB are cut and stored, and that the search returns a short signature instead of the JSON schema.
 - Code Mode assumes one test call for new tools and one failed run before a longer script. H2-4 gets one failed call in the same tasks.
 
 What the numbers say:
 
-- The frozen offer brings most of the gain. H2-4 cuts the weighted input by 31 to 40 %, together with H1 and signatures by 37 to 50 %, and every third-party task finishes. Today a full session offer admits no tool that is found later, because earlier offers come first (`packages/core/src/toolcall/stable-tools.ts:32`). With the cap of 16 tools for local models, no third-party task finished at all.
-- Code Mode as planned costs 4 to 9 % more than H2-4. R-CM-1 leaves the harness's own tools in the growing offer, so the cached prefix keeps changing.
-- On top of H2-4, scripts save another 31 to 34 % against the best form without scripts. Nearly all of it comes from chains of three or more steps (about 36 %) and from tasks with many similar calls (about 65 %). A single lookup costs 9 % more.
-- The saving depends on the mix. It reaches 30 % when about three in ten third-party tasks are long chains or have many similar calls. If models call tools one after another instead of in parallel, one in ten is enough. The evaluation corpora of the harness contain no third-party task, so the real share is unknown.
+- The frozen offer brings most of the gain. H2-4 cuts the weighted input by 29 to 44 %, together with H1 and signatures by 35 to 51 %, and every third-party task finishes. Today a full session offer admits no tool that is found later, because earlier offers come first (`packages/core/src/toolcall/stable-tools.ts:32`). With the cap of 16 tools for local models, no third-party task finished at all.
+- Code Mode as planned does not beat the best form without scripts. With a warm cache it costs 19 to 25 % more: R-CM-1 leaves the harness's own tools in the growing offer, so the cached prefix keeps changing. With an expired cache both cost about the same.
+- On top of H2-4, scripts save another 31 to 34 % against the best form without scripts, and 13 to 15 % with an expired cache. Nearly all of it comes from chains of three or more steps (about 36 %) and from tasks with many similar calls (about 65 %). A single lookup costs 9 % more.
+- The saving depends on the mix. With a warm cache it reaches 30 % when about three in ten third-party tasks are long chains or have many similar calls. If models call tools one after another instead of in parallel, one in ten is enough. The evaluation corpora of the harness contain no third-party task, so the real share is unknown.
 - Public numbers show the same pattern. On a benchmark with 75 tools, Anthropic measured 38 % fewer billed input tokens. Where each turn needs one or two calls in sequence, the cost rose by about 8 % ([Anthropic](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling), checked 2026-12-30).
 
 ## Decision
@@ -55,7 +56,7 @@ Code Mode stays documented here. It is reopened only when the conditions under "
 | Work | 2.5 agent days; H1 is planned separately | 13 more agent days | 15.5 agent days | not estimated; an adapter change after H2-4 |
 | New dependency | none | script interpreter | script interpreter | none |
 | New attack surface | none: `tool.invoke` is rewritten into a normal call before dispatch | interpreter and script entry point | as B | third-party results stay in the provider's container for up to 30 days |
-| Weighted input against today | −31 to −40 %; with H1 and signatures −37 to −50 % | −25 to −37 % | −58 to −65 % | not measured |
+| Weighted input against today | −29 to −44 %; with H1 and signatures −35 to −51 % | −25 to −51 % | −44 to −65 % | not measured |
 | Limits | tasks with many calls stay expensive | the cached prefix still changes | the gain depends on tasks nobody has counted | a pending call times out after about four minutes, so waiting for an approval fails; checked for Anthropic only |
 
 **Trade-off.** C saves the most tokens. It pays for that with an interpreter, a second way into the dispatcher, and a place where injected text can chain calls without a model round in between. How much it saves depends on how often people ask for tasks with many calls, and nobody has counted that. A brings the larger and certain part now. It also keeps C open: a search that returns signatures is the first half of `tools.search`.
