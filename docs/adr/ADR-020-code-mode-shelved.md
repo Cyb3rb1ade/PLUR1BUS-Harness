@@ -8,29 +8,34 @@ In Code Mode the model does not see every third-party tool. It gets two fixed to
 
 Three facts frame the answer.
 
-- The harness never sends all tools. The router admits twelve per task (`packages/core/src/composition/provider.ts:361`). The session offer grows from turn to turn, up to a cap per model family: 128, 64 or 16 tools (`packages/core/src/toolcall/quirks.ts:20`).
-- A better offer is already decided. On 2026-10-31 the owner chose an offer that is frozen at session start, plus one meta tool `tool.invoke` for every tool outside it (D120 §6.5, Q8). This is package H2-4, 2.5 agent days. It is not built, and the scopes of P4-42 and P4-43 do not name it.
+- The harness already limits the offer. The router admits twelve tools per task (`packages/core/src/composition/provider.ts:361`). The session offer grows from turn to turn, up to a cap per model family: 128, 64 or 16 tools (`packages/core/src/toolcall/quirks.ts:20`).
+- A better offer is already decided. On 2026-10-31 the owner chose an offer that is frozen at session start, plus one meta tool `tool.invoke` for every tool outside it (D120 §6.5, Q8). This is package H2-4, 2.5 agent days. It is not built. The Phase 4 plan moves "the TypeScript parts of H2" to P4-42 and P4-43, but neither package names it in its scope.
 - The dispatcher moves to Rust in P4-43. Code Mode cannot be built before that, because D129 allows no new TypeScript in the core.
 
 ### What CM0 measured
 
-The runs used the real core over RPC, up to the provider adapter. The request bodies were captured there, and no request left the machine. The tool catalogues are synthetic: five invented servers with 100 tools, once with long and once with short descriptions. The model's behaviour was scripted. The runs therefore measure tokens and rounds, not how well a model writes scripts. A session has 24 turns, and 15 of them need third-party tools.
+The runs used the real core over RPC, up to the provider adapter. The request bodies were captured there, and no request left the machine. The tool catalogues are synthetic: five invented servers with 100 tools, once with long and once with short descriptions. A session has 24 user messages, and 15 of them need third-party tools. The model's behaviour was scripted, so the runs measure tokens and rounds, not how well a model writes scripts. `tool.invoke` and the two Code Mode tools do not exist; stand-ins with full descriptions went through the same prompt builder. Every third-party tool was declared `read`; otherwise each call would have waited for an approval.
 
-| Five servers, long / short descriptions | Today | H2-4 | Code Mode as planned | Code Mode on a frozen offer |
-|---|---|---|---|---|
-| Tool descriptions per request, tokens | 25,774 / 7,480 | 1,462 / 1,462 | 6,164 / 6,164 | 1,566 / 1,566 |
-| Changes of the cached prefix in 24 turns | 13 / 13 | 0 / 0 | 15 / 15 | 0 / 0 |
-| Third-party tasks finished, of 15 | 8 / 8 | 15 / 15 | 15 / 15 | 15 / 15 |
-| Model requests in the session | 94 / 94 | 67 / 65 | 73 / 73 | 73 / 73 |
-| Weighted input, thousand tokens | 1,142 / 821 | 575 / 467 | 676 / 594 | 364 / 302 |
+| Five servers, long / short descriptions | Today | H2-4 | H2-4 with H1 and signatures | Code Mode as planned | Code Mode on top of H2-4 |
+|---|---|---|---|---|---|
+| Tool descriptions per request, tokens | 22,260 / 6,676 | 1,339 | 1,339 | 5,818 | 1,446 |
+| Third-party tasks finished, of 15 | 8 | 15 | 15 | 15 | 15 |
+| Changes of the tool block in 24 messages | 13 | 0 | 0 | 15 | 0 |
+| Model rounds per third-party task | 5.5 | 4.3 / 4.1 | 4.1 | 4.1 | 4.1 |
+| Weighted input of the session, thousand tokens | 1,262 / 953 | 763 / 655 | 634 / 599 | 791 / 714 | 438 / 397 |
 
-Provisional: tokens are estimated as characters / 4. "Weighted input" counts new tokens with 1.25 and tokens read from the prompt cache with 0.1 (`packages/providers/schema/cache-profiles.json`).
+- Tokens come from the harness counter (`crates/plur1bus-tokens`, o200k).
+- "Weighted input" counts new tokens with 1.25 and tokens read from the prompt cache with 0.1 (`packages/providers/schema/cache-profiles.json`).
+- "Today" is the Anthropic family with its cap of 64 tools.
+- "H1 and signatures" means that results above 8 KB are cut and stored, and that the search returns a short signature instead of the JSON schema.
+- Code Mode assumes one test call for new tools and one failed run before a longer script. H2-4 gets one failed call in the same tasks.
 
 What the numbers say:
 
-- The frozen offer brings most of the gain. H2-4 halves the weighted input, and every third-party task finishes. Today a full session offer admits no tool that is found later, because earlier offers come first (`packages/core/src/toolcall/stable-tools.ts:32`). With the cap of 16 tools for local models, no third-party task finished at all.
-- Code Mode as planned costs more than H2-4. R-CM-1 leaves the harness's own tools in the growing offer, so the cached prefix keeps changing.
-- On top of a frozen offer, scripts save about a third more. The realistic flow assumed one test call per new tool and one failed run before a longer script. Nearly all of the saving comes from tasks with many similar calls and from large results that the model does not need to read. A single lookup gains nothing.
+- The frozen offer brings most of the gain. H2-4 cuts the weighted input by 31 to 40 %, together with H1 and signatures by 37 to 50 %, and every third-party task finishes. Today a full session offer admits no tool that is found later, because earlier offers come first (`packages/core/src/toolcall/stable-tools.ts:32`). With the cap of 16 tools for local models, no third-party task finished at all.
+- Code Mode as planned costs 4 to 9 % more than H2-4. R-CM-1 leaves the harness's own tools in the growing offer, so the cached prefix keeps changing.
+- On top of H2-4, scripts save another 31 to 34 % against the best form without scripts. Nearly all of it comes from chains of three or more steps (about 36 %) and from tasks with many similar calls (about 65 %). A single lookup costs 9 % more.
+- The saving depends on the mix. It reaches 30 % when about three in ten third-party tasks are long chains or have many similar calls. If models call tools one after another instead of in parallel, one in ten is enough. The evaluation corpora of the harness contain no third-party task, so the real share is unknown.
 - Public numbers show the same pattern. On a benchmark with 75 tools, Anthropic measured 38 % fewer billed input tokens. Where each turn needs one or two calls in sequence, the cost rose by about 8 % ([Anthropic](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling), checked 2026-12-30).
 
 ## Decision
@@ -38,20 +43,20 @@ What the numbers say:
 Shelve package CM. CM2 to CM7 are not built. The harness gets the decided offer first:
 
 1. H2-4 (frozen offer plus `tool.invoke`) becomes a named part of P4-42 and P4-43.
-2. `capabilities.search` returns a short signature for each match instead of the full JSON schema.
-3. Large results go to the artifact store of D120 H1-4, which P4-43 already plans.
+2. `capabilities.search` returns a short signature for each match. The full JSON schema follows only where a parameter has nested objects. D120 §6.5 (b) returns the schema in every case.
+3. Large results go to the artifact store of D120 H1-4, which the Phase 4 plan already assigns to P4-43.
 
 Code Mode stays documented here. It is reopened only when the conditions under "Revisit when" are met.
 
 ## Options considered
 
-| | A: H2-4 first, Code Mode shelved (recommended) | B: Code Mode as planned | C: H2-4, then Code Mode on top | D: scripts run by the provider |
+| | A: H2-4 first, Code Mode shelved (recommended) | B: Code Mode as planned | C: H2-4, then Code Mode on top | D: scripts run by the provider ([Anthropic](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling)) |
 |---|---|---|---|---|
-| Work | 2.5 agent days | 13 more agent days | 15.5 agent days | not estimated; an adapter change after H2-4 |
+| Work | 2.5 agent days; H1 is planned separately | 13 more agent days | 15.5 agent days | not estimated; an adapter change after H2-4 |
 | New dependency | none | script interpreter | script interpreter | none |
 | New attack surface | none: `tool.invoke` is rewritten into a normal call before dispatch | interpreter and script entry point | as B | third-party results stay in the provider's container for up to 30 days |
-| Token effect | about half of today | less than A | about a third below A | as C, for one provider |
-| Limits | tasks with many similar calls stay expensive | the prefix still changes | the gain depends on tasks nobody has counted | a pending call times out after about four minutes, so waiting for an approval fails; checked for Anthropic only |
+| Weighted input against today | −31 to −40 %; with H1 and signatures −37 to −50 % | −25 to −37 % | −58 to −65 % | not measured |
+| Limits | tasks with many calls stay expensive | the cached prefix still changes | the gain depends on tasks nobody has counted | a pending call times out after about four minutes, so waiting for an approval fails; checked for Anthropic only |
 
 **Trade-off.** C saves the most tokens. It pays for that with an interpreter, a second way into the dispatcher, and a place where injected text can chain calls without a model round in between. How much it saves depends on how often people ask for tasks with many calls, and nobody has counted that. A brings the larger and certain part now. It also keeps C open: a search that returns signatures is the first half of `tools.search`.
 
@@ -72,17 +77,18 @@ Code Mode stays documented here. It is reopened only when the conditions under "
 
 | Ruling | Result | Evidence and change if reopened |
 |---|---|---|
-| R-CM-1: an addition, core tools stay direct | Partly right | A2A peers bring no tool descriptions; they are targets of the harness's own tools (`packages/core/src/composition/index.ts:518`). So only MCP and extension tools are left. The stable core lacks `exec.run` and `file.write` (`packages/core/src/toolcall/stable-tools.ts:3`), and the growing offer breaks the prefix. Needs the frozen offer first |
-| R-CM-2: one gate per call | Right, outdated in detail | The ticket is now a type, `ApprovedAction`, for `exec` and `fs` only, and nothing is wired (`crates/plur1bus-tools/src/gate/mod.rs:31`). The audit fields have no parent (`packages/core/src/policy/audit.ts:22`). The egress gate covers MCP over HTTP (`packages/core/src/mcp/http.ts:17`); a stdio server is a normal process with its own network access |
+| R-CM-1: an addition, core tools stay direct | Partly right | A2A peers bring no tool descriptions; they are targets of the harness's own tools (`packages/core/src/composition/index.ts:518`). Only MCP and extension tools are left. The stable core lacks `exec.run` and `file.write` (`packages/core/src/toolcall/stable-tools.ts:3`), and the growing offer breaks the prefix. Needs the frozen offer first |
+| R-CM-2: one gate per call | Right, outdated in detail | The ticket is now a type, `ApprovedAction`, for `exec` and `fs` only, and nothing is wired (`crates/plur1bus-tools/src/gate/mod.rs:31`). The audit fields have no parent (`packages/core/src/policy/audit.ts:25`). The egress gate covers MCP over HTTP (`packages/core/src/mcp/http.ts:17`); a stdio server is a normal process with its own network access (`packages/core/src/mcp/stdio.ts:73`) |
 | R-CM-3: runtime in the tools process, no JIT | Right, one piece missing | Only the core calls `plur1bus-tools`; there is no call back (`docs/tools-service.md`). Needs the start, call request, resume protocol |
 | R-CM-4: search shows only what may be called | Right, wrong lists | `FORBIDDEN_EXACT` and `humanOnly` protect RPC methods and WebMCP, not agent tools. The names `tools.search` and `tools.run` cannot be registered, because `tools.` belongs to the RPC contract (`packages/core/src/tools/reserved-names.ts:33`) |
-| R-CM-5: read-only first | Right, but thin | Imported MCPB packages declare every tool as `write` (`crates/plur1bus-ext/src/mcpb.rs:258`), and undeclared tools count as `external`. Stage 1 would exclude both. More than ten approval requests per task and hour are refused (`packages/core/src/policy/capabilities.ts:38`) |
+| R-CM-5: read-only first | Right, but nearly empty | Imported MCPB packages declare every tool as `write` (`crates/plur1bus-ext/src/mcpb.rs:258`), undeclared tools count as `external`, and a server that sets `openWorldHint` raises even a declared `read` tool to `external` (`packages/core/src/policy/effects.ts:47`). Stage 1 would exclude all three. More than ten approval requests per task and hour are refused (`packages/core/src/policy/capabilities.ts:38`) |
 | R-CM-6: origin and confidentiality are inherited | Right, incomplete | A third-party result taints the turn (`packages/core/src/tools/dispatcher.ts:311`), but a `read` call still runs without asking and sends its arguments out. MCP results carry origin and trust, no confidentiality level |
-| R-CM-7: limits per run | Right, nothing exists | No turn budget counts tool calls. A large result is stored as `tool-result:<id>`, and no tool can read it (`packages/core/src/composition/index.ts:498`). Depends on H1-4 |
+| R-CM-7: limits per run | Right, nothing exists | Budgets count model calls and tokens, not tool calls (`packages/core/src/budget/calls.ts:2`). A large result is stored as `tool-result:<id>`, and no tool can read it (`packages/core/src/composition/index.ts:498`). Depends on H1-4 |
 | R-CM-8: `off`, `shadow`, `on` | `shadow` does not work | A comparison needs a second full model run per turn. Use an arm in the coding benchmark and in `turn-eval` instead. The switch per model stays |
 
 ## What depends on P4-43
 
+- CM3, the search, builds on the search that H2-4 changes.
 - CM4 to CM6 need the dispatcher, the turn loop and taint in Rust. `crates/plur1bus-core/src` has none of them yet.
 - MCP calls stay behind `legacy.tool.execute` until P4-70, so scripts would call back into TypeScript before that.
 - Approvals inside a run (CM5) need P4-22 in charge, not only ported.
@@ -92,8 +98,8 @@ Code Mode stays documented here. It is reopened only when the conditions under "
 ## Consequences
 
 - **Easier:** one offer mechanism for all tools, a stable prefix, and third-party tools that also work with local models. No new dependency.
-- **Harder:** tasks with many similar calls stay expensive, because every result enters the context. Arguments inside `tool.invoke` lose the provider's strict schema check; the harness validates them itself.
-- **Revisit when** all three hold: H2-4 and H1-4 run in the Rust core; at least one in four third-party tasks needs five or more calls, counted over at least 200 real tasks; and a configured model solves such tasks with scripts at least as reliably as with direct calls, in a paired test.
+- **Harder:** tasks with many calls stay expensive, because every result enters the context. Arguments inside `tool.invoke` lose the provider's strict schema check; the harness validates them itself.
+- **Revisit when** all three hold: H2-4 and H1-4 run in the Rust core; at least half of the installed third-party tools are declared `read` by a source the harness trusts; and in a paired test on at least 30 recorded third-party tasks, real models need at least 30 % less weighted input per finished task with scripts than with H2-4, with no lower success rate.
 
 ## Open questions for the owner
 
