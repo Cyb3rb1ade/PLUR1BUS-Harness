@@ -99,6 +99,15 @@ and malformed stored v1 hashes fail closed. `capturePrincipal(userV2)` returns e
 capture never writes one row for every union member. Unlinked channel callers continue using
 v1, not an inferred v2. The provider itself performs no memory or vector writes.
 
+The installation owner has no row in the directory: `local-owner` is whoever holds `run/core.token` or
+signs in with the owner's account (`docs/rbac.md`). The service does not know them, so the provider is told
+who they are and answers for them, in one place for web, desktop and terminal chats, recurring jobs and
+voice. They write under their own v2. With the Node engine the direct calls of their terminal keep the CLI
+caller's v1, so their chats read that key as well, unless this caller is linked to a human: then it is
+that human's, in the terminal too. With the Rust engine everything they do is filed under the v2, and one
+key is read. A channel sender never gets this answer: they act as the human they are linked to, and
+`local-owner` cannot be linked. `identity.principals` still answers `E_NOT_FOUND` for `local-owner`.
+
 Unlink archives the record immediately and removes v1 from future union resolutions. Old v1 rows
 become invisible through this user's union until relinking. Existing v2 rows remain visible,
 including rows deliberately transferred by back-fill. This distinction must be shown before

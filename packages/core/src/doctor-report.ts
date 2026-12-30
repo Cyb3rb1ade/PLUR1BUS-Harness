@@ -14,6 +14,14 @@ import { externalAgentRefusal } from "./external-agents/platform-policy.ts";
 
 type Status = "ok" | "warn" | "fail" | "skipped";
 type Check = { id: string; status: Status; summary: string; repair?: { kind: string; label: string } };
+/** Chat turns since the core started that went on without a recall or were not stored, and the last of them (a code). */
+export interface TurnMemoryFailures { recall: number; capture: number; last: string | null }
+export function turnMemoryCheck(f: TurnMemoryFailures): Check {
+  const turns = (n: number) => `${n} turn${n === 1 ? "" : "s"}`;
+  if (f.recall + f.capture === 0) return { id: "memory.turns", status: "ok", summary: "Since the core started, no chat turn failed to recall or to be stored." };
+  return { id: "memory.turns", status: "warn", summary: `Since the core started, ${turns(f.recall)} went on without recall and ${turns(f.capture)} could not be stored. Last: ${f.last}.`,
+    repair: { kind: "hint", label: "Look for \"session recall failed\", \"session capture failed\" and \"session capture done\" in the core log." } };
+}
 type Report = { generatedAt: string; groups: { id: string; title: string; checks: Check[] }[] };
 export function runFirstAid(home: string, binary = process.env.PLUR1BUS_BIN ?? "plur1bus"): Promise<unknown> {
   return new Promise((resolve, reject) => {

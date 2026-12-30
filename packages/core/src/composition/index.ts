@@ -149,8 +149,11 @@ export interface CompositionDeps {
   notify: (method: string, params: object, opts: import("../rpc/server.ts").NotifyOptions) => void;
   approver?: import("../session/methods.ts").SessionMethodDeps["approver"];
   onStoredCapture?: (agentId: string) => void;
+  /** The key the installation owner's terminal writes under beside their own, or null (identity/recall.ts). */
+  ownerTerminal?: () => string | null;
   /** Final session-turn observations for the core's metrics aggregate. */
   onProvedTurn?: (agentId: string, person: string) => Promise<void>;
+  onMemoryFailure?: (what: "recall" | "capture", reason: string) => void;
   onTurnTelemetry?: (telemetry: import("../session/turn-telemetry.ts").TurnTelemetry) => void;
   provider?: ChatProvider; options?: CompositionOptions;
   /** Inbox notices for media-index events; absent: the events only reach the log. */
@@ -219,7 +222,7 @@ export async function openTurnComposition(d: CompositionDeps): Promise<TurnCompo
     const linked = req.caller && d.identity.resolve(req.caller);
     return linked ? deriveUserPrincipal(linked.humanId) : req.principal!;
   };
-  const scope = createRecallScopeProvider(d.identity);
+  const scope = createRecallScopeProvider(d.identity, { id: LOCAL_OWNER.userId, terminal: d.ownerTerminal ?? (() => null) });
   const memory = engineTurnMemory({ engine: d.engine, config: d.config, agents: d.memoryAgents ?? d.agents, logger: d.logger, captureSignal: d.signal, isStopping: d.isStopping, ...(d.onStoredCapture ? { onStoredCapture: d.onStoredCapture } : {}), identity: d.identity, scope });
   const cfg = d.config();
   const budget = isolated('turn budget', () => createCallBudget({ path: join(d.home, 'state', 'budget.sqlite'), clock: { now: d.clock }, ...(d.maintenance ? { maintenance: d.maintenance } : {}), emitter: { emit(event) {
@@ -596,7 +599,7 @@ export async function openTurnComposition(d: CompositionDeps): Promise<TurnCompo
       const original = await d.approver?.(ctx, params) ?? { person: null, surface: 0 as const };
       const sessionId = (params as { sessionId?: unknown } | null)?.sessionId;
       return codeSessions && typeof sessionId === 'string' ? codeSessions.approver(ctx.connectionId, sessionId, original) : original;
-    }, ...(d.onProvedTurn ? { onProvedTurn: d.onProvedTurn } : {}), onTurnTelemetry: observeTurn });
+    }, linked: caller => d.identity.resolve(caller) !== null, ...(d.onProvedTurn ? { onProvedTurn: d.onProvedTurn } : {}), ...(d.onMemoryFailure ? { onMemoryFailure: d.onMemoryFailure } : {}), onTurnTelemetry: observeTurn });
     codeSessions = new CodingSessions({ home: d.home, store: () => sessions.store,
       codingAgent: agentId => d.config().agents[agentId]?.coding === true,
       storeFor: id => sessions.forSession(id).store, ephemeral: () => sessions.ephemeral().store,

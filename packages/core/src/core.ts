@@ -22,7 +22,7 @@ import { buildChatSurface } from "./rpc/chat-surface.ts";
 import { configuredDefaults } from './toolcall/host-eval-store.ts';
 import { apiAdmission } from "./rpc/api-admission.ts";
 import { apiIdentities } from "./rpc/api-identity.ts";
-import { buildDoctorMethods } from "./doctor-report.ts";
+import { buildDoctorMethods, turnMemoryCheck, type TurnMemoryFailures } from "./doctor-report.ts";
 import { buildTelemetryMethods } from "./rpc/telemetry-surface.ts";
 import { buildVoiceSessionMethods } from "./rpc/voice-session-surface.ts";
 import { createAuthSecretStore } from "./auth/secret-store.ts";
@@ -372,6 +372,7 @@ export function createCore(o: CoreOptions): Core {
   let toolsService: ToolsClient | null = null;
   let sessions: SessionService | null = null;
   let turnComposition: TurnComposition | null = null;
+  const turnMemory: TurnMemoryFailures = { recall: 0, capture: 0, last: null };
   let appleFm: AppleFmRuntime | null = null;
   let extensionSpawnSecrets: Awaited<ReturnType<typeof startExtensionSpawnSecrets>> | null = null;
   let importComposition: ReturnType<typeof composeImports> | null = null;
@@ -1075,6 +1076,10 @@ export function createCore(o: CoreOptions): Core {
           grants.renewJobGrantsFromTurn(person, agentId);
           if (people.agentOwner(agentId) === person) await issueOwnerJobs(agentId, "owner-returned");
         },
+        onMemoryFailure: (what, reason) => { turnMemory[what] += 1; turnMemory.last = `${what}: ${reason}`; },
+        // The installation owner's terminal: with the Node engine its direct calls and what they stored keep the CLI caller's key (rpc/methods.ts,
+        // `provedPerson`), so the owner's chats read it too, unless that caller is linked to a human and so belongs to them.
+        ownerTerminal: () => selectedEngine instanceof EngineClient || identity?.resolve(cliCaller()) ? null : userPrincipalHash(cliCaller()),
         onStoredCapture: agentId => dreams?.scheduler.recordCapture(agentId), onTurnTelemetry: usage => metrics.turnTelemetry(usage), ...(o.chatProvider ? { provider: o.chatProvider } : {}),
         ...(o.composition ? { options: o.composition } : {}), chatModels,
       });
@@ -1333,7 +1338,7 @@ export function createCore(o: CoreOptions): Core {
         discovery,
         dreams: () => dreams?.scheduler ?? null,
         dreamsError: () => dreamsError,
-        identity,
+        identity, principalOf: resolvePrincipal,
         backup: { layout: l, baseDbPath: String(engineConfig.baseDbPath), ...(selectedEngine instanceof EngineClient ? { native: selectedEngine.backup } : {}) },
         auditChain,
         ...(nativeVerify ? { nativeVerify } : {}),
@@ -1414,7 +1419,7 @@ export function createCore(o: CoreOptions): Core {
       // The other caller-taking memory ops (forget, correct, share, state, propose, proposals.*) act as the principal derived from `caller`: bind it to the authenticated person like memory.list/show and session.*.
       Object.assign(rawMethods, memoryCallerAccess({ methods: rawMethods, ownership, resolve: resolvePrincipal }));
       let initialDoctorCheck: (() => Promise<unknown>) | undefined;
-      Object.assign(rawMethods, buildDoctorMethods({ home: l.home, clock, sandboxRequired: () => cfg().tools.sandbox.required, sandboxMaxTasks: () => cfg().tools.sandbox.maxTasks, toolEvalDefaults: () => configuredDefaults(cfg()), redactor: secretStore.redaction.redactor({ pii: true }), capabilityStatus: () => turnComposition?.capabilities.status(), turnTelemetry: () => metrics.turnTelemetrySummary(), miningStatus: () => turnComposition?.mining.status(), compositionChecks: () => (turnComposition?.refusedProviders ?? []).map(r => ({ id: `providers.${r.provider.toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 80)}`, status: "fail" as const, summary: `turn provider ${r.provider} refused (${r.code}): ${r.reason}` })), scheduleInitial: start => { initialDoctorCheck = start; }, coreChecks: () => [localOnlyCheck(cfg()), ...emailAuthChecks(cfg()), { id: "tools.service", status: toolsService?.snapshot().ready ? "ok" as const : "fail" as const, summary: toolsService?.snapshot().ready ? "Native tools service is ready." : "Native tools service is unavailable; Core turns continue." }] }));
+      Object.assign(rawMethods, buildDoctorMethods({ home: l.home, clock, sandboxRequired: () => cfg().tools.sandbox.required, sandboxMaxTasks: () => cfg().tools.sandbox.maxTasks, toolEvalDefaults: () => configuredDefaults(cfg()), redactor: secretStore.redaction.redactor({ pii: true }), capabilityStatus: () => turnComposition?.capabilities.status(), turnTelemetry: () => metrics.turnTelemetrySummary(), miningStatus: () => turnComposition?.mining.status(), compositionChecks: () => (turnComposition?.refusedProviders ?? []).map(r => ({ id: `providers.${r.provider.toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 80)}`, status: "fail" as const, summary: `turn provider ${r.provider} refused (${r.code}): ${r.reason}` })), scheduleInitial: start => { initialDoctorCheck = start; }, coreChecks: () => [localOnlyCheck(cfg()), turnMemoryCheck(turnMemory), ...emailAuthChecks(cfg()), { id: "tools.service", status: toolsService?.snapshot().ready ? "ok" as const : "fail" as const, summary: toolsService?.snapshot().ready ? "Native tools service is ready." : "Native tools service is unavailable; Core turns continue." }] }));
       Object.assign(rawMethods, attachUserJobMethods({ ...rawMethods }, userJobs, resolvePrincipal));
       // events.subscribe is handled in the shared transport; this guard still supplies its admission/audit.
       rawMethods["events.subscribe"] = async () => ({});

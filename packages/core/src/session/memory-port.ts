@@ -16,8 +16,15 @@ import { AGENT_CONTEXT_CLI, callerToPrincipal } from "../principal.ts";
 
 /** Why the port did not hand a capture to the engine: a fixed code, never a text taken from a policy or a message. */
 export type CaptureSkipReason = "channel-policy" | "scope-not-permitted" | "core-stopping";
-/** What a capture did. A port that returns nothing makes no statement (the turn loop ignores the result). */
-export type CaptureOutcome = { submitted: true } | { submitted: false; reason: CaptureSkipReason };
+/** What a capture did. A port that returns nothing makes no statement. `lost`: the engine stored nothing and that was not intended; a code. */
+export type CaptureOutcome = { submitted: true; lost?: string } | { submitted: false; reason: CaptureSkipReason };
+/** Nothing stored, as asked or because it is there already. Any other reason is a loss (docs/user/en/memories.md); no reason: nothing worth keeping. */
+const NOT_LOST: ReadonlySet<string> = new Set(["duplicate-turn", "principal-agent-mismatch", "workspace-policy-disabled", "incognito", "incognito-unclassifiable", "not_captured"]);
+/** The engine's reason can be the text of an error: only a code leaves here. */
+const lostReason = (r: { stored: number; reason?: unknown }): string | null => {
+  const reason = r.stored > 0 || !r.reason ? "" : String(r.reason);
+  return !reason || NOT_LOST.has(reason) ? null : /^[a-z][a-z0-9_-]{0,63}$/.test(reason) ? reason : "capture-failed";
+};
 /** The scopes a recall may read (`workspace`, the person's `user` scope, `agentPrivate`). */
 export interface RecallScopes { readonly workspace: boolean; readonly user: boolean; readonly agentPrivate: boolean }
 /** Where a capture came from, beyond the session key and the run id the engine stores with a card. The engine has no
@@ -134,7 +141,8 @@ export function engineTurnMemory(d: EnginePortDeps): TurnMemory {
       const r = await handle.done;
       if (r.stored > 0) d.onStoredCapture?.(agentId);
       d.logger.info("session capture done", { ...provenance, agentId, sessionId, turnId, captureId: handle.id, stored: r.stored, skipped: r.skipped, reason: r.reason });
-      return { submitted: true };
+      const lost = d.captureSignal.aborted ? null : lostReason(r);
+      return { submitted: true, ...(lost ? { lost } : {}) };
     },
     async checkpoint({ agentId, reason }) {
       requireAgentScope(agentId);

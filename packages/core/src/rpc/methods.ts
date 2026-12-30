@@ -95,6 +95,8 @@ export interface MethodDeps {
   dreams?: () => import("../dreams/scheduler.ts").DreamScheduler | null;
   /** Why `dreams` is null when its store failed to open (shown as the refusal's detail). */
   dreamsError?: () => string | undefined;
+  /** Who a connection is, for the methods without a rule in RPC_RULES. */
+  principalOf?: import("../rbac/guard.ts").PrincipalResolver;
   /** M3: the identity service (humans, linked channel identities, pairing); `identity.*` is served only when present. */
   identity?: import("../identity/service.ts").IdentityService;
   /** M2: the `admin.reembed.*` handlers (embedding-migrate/rpc.ts), when the core built a migration driver. */
@@ -162,12 +164,14 @@ function identity(d: MethodDeps, caller: CallerIdentity, agentId: string, ctx?: 
     }
   }
   const result = callerToPrincipal(caller, agentId, workspace);
-  // The Rust owner partition uses the same stable person key for local CLI and Desktop captures.
-  const authenticated = ctx ? guardedPrincipal(ctx) : null;
-  if (d.config().engine.implementation === "rust" && authenticated?.kind === "person" && !result.degraded) {
-    result.principal.user = deriveUserPrincipal(authenticated.userId);
-  }
+  const person = ctx ? provedPerson(d, guardedPrincipal(ctx)) : null;
+  if (person && !result.degraded) result.principal.user = deriveUserPrincipal(person);
   return result;
+}
+
+/** The Rust owner partition uses the same stable person key for local CLI and Desktop captures. The Node engine keeps the caller's key. */
+function provedPerson(d: MethodDeps, who: import("../rbac/types.ts").Principal | null | undefined): string | null {
+  return d.config().engine.implementation === "rust" && who?.kind === "person" ? who.userId : null;
 }
 
 // The wire shapes are closed (rpc.schema.json): project every engine object onto exactly the schema's keys.
@@ -309,7 +313,12 @@ export function buildMethods(d: MethodDeps): Record<string, Handler> {
     },
 
     ...buildMemoryCurationMethods({ engine: d.engine, agents: d.agents, logger: d.logger, isStopping: d.isStopping }),
-    ...buildMemoryOpMethods({ engine: d.engine, agents: d.agents, logger: d.logger, isStopping: d.isStopping }),
+    ...buildMemoryOpMethods({ engine: d.engine, agents: d.agents, logger: d.logger, isStopping: d.isStopping,
+      keysOf: async (ctx, method, p) => {
+        // Half of these methods have no rule, so no guard has said who is calling.
+        const person = provedPerson(d, guardedPrincipal(ctx) ?? await d.principalOf?.(ctx, method, p));
+        return person ? [deriveUserPrincipal(person)] : null;
+      } }),
 
     "memory.importText.preview": async (p: { text: string }, ctx?: CallContext) => {
       if (d.isStopping()) throw coreStopping();

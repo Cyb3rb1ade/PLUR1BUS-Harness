@@ -221,3 +221,22 @@ it("user claim rate limit spans channels; unknown or corrupt principals fail clo
     assert.throws(() => s.resolvePrincipals(`user:v1:${"a".repeat(64)}`), IdentityError);
   } finally { s.close(); }
 });
+it("the installation owner is known without a row: written under one key, read with their terminal's beside it; nobody else is", () => {
+  const { s, h } = fixture();
+  const notFound = (e: unknown) => e instanceof IdentityError && e.code === "not-found";
+  try {
+    const owner = deriveUserPrincipal("local-owner"), alice = deriveUserPrincipal(h.id);
+    let terminal: string | null = `user:v1:${"c".repeat(64)}`;
+    const scopes = createRecallScopeProvider(s, { id: "local-owner", terminal: () => terminal });
+    assert.deepEqual(scopes.resolvePrincipals(owner), [owner, terminal]);
+    assert.equal(scopes.capturePrincipal(owner), owner);
+    assert.deepEqual(scopes.resolvePrincipals(alice), [alice]); assert.equal(scopes.capturePrincipal(alice), alice);
+    for (const id of ["nobody", "owner", "Local-owner", "local-owner "]) for (const ask of [scopes.resolvePrincipals, scopes.capturePrincipal]) assert.throws(() => ask(deriveUserPrincipal(id)), notFound, id);
+    assert.throws(() => scopes.capturePrincipal(terminal!), /expected v2 principal/);
+    terminal = null;
+    assert.deepEqual(scopes.resolvePrincipals(owner), [owner]);
+    // The directory itself does not know them, and without being told nobody is taken for them.
+    assert.throws(() => s.resolvePrincipals(owner), notFound);
+    assert.throws(() => createRecallScopeProvider(s).capturePrincipal(owner), notFound);
+  } finally { s.close(); }
+});

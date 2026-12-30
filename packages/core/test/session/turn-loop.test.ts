@@ -127,6 +127,29 @@ describe("turn loop", () => {
     assert.deepEqual((done.data.recall as { degraded: { reason: string } }).degraded.reason, "recall-error");
   });
 
+  it("tells whoever watches that a turn went without its recall or was not stored: a code, and nothing for a turn that was cancelled", async () => {
+    const seen: string[] = [];
+    const run = async (memory: Partial<TurnMemory>, cancel = false) => {
+      seen.length = 0;
+      const store = new SessionStore({ path: ":memory:" });
+      const all: TurnMemory = { recall: async () => ({ text: "", degraded: null }), capture: async () => {}, checkpoint: async () => {}, ...memory };
+      const runner = new TurnRunner({ store, compactor: new Compactor(store, defaultCompaction(8192), { beforeSwap: async () => {} }), memory: all, provider: () => new FakeChatProvider(),
+        onMemoryFailure: (what, reason) => { seen.push(`${what}: ${reason}`); throw new Error("an observer cannot hurt the turn"); } });
+      const s = store.createSession({ kind: "direct", agentId: "bernd", owner: OWNER });
+      const h = runner.submit({ session: s, caller: CALLER, text: "x" });
+      if (cancel) runner.cancel(s.id);
+      return (await h.done).state;
+    };
+    const unknown = async () => { throw Object.assign(new Error("a text with a name in it"), { code: "not-found" }); };
+    assert.equal(await run({ recall: unknown, capture: unknown }), "completed"); assert.deepEqual(seen, ["recall: not-found", "capture: not-found"]);
+    assert.equal(await run({ capture: async () => ({ submitted: true, lost: "queue-full" }) }), "completed"); assert.deepEqual(seen, ["capture: queue-full"]);
+    for (const capture of [async () => ({ submitted: true as const }), async () => ({ submitted: false as const, reason: "channel-policy" as const })]) {
+      assert.equal(await run({ capture }), "completed"); assert.deepEqual(seen, []);
+    }
+    assert.equal(await run({ recall: async ({ signal }) => { await new Promise((_, no) => signal.addEventListener("abort", () => no(signal.reason), { once: true })); return { text: "", degraded: null }; } }, true), "failed");
+    assert.deepEqual(seen, []);
+  });
+
   it("tool placeholders are persisted and relayed, nothing is executed", async () => {
     const r = rig(); const s = r.session();
     await r.runner.submit({ session: s, caller: CALLER, text: "use TOOL" }).done;

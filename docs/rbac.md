@@ -136,7 +136,7 @@ through untouched. A refusal is `E_DENIED` with the reason code, a missing or fa
 `createCore({ rbac: { resolve, audit } })` sets the resolver; the default maps the token-authenticated local connection to
 the installation owner (RULING R8), so today's behaviour is unchanged until the M3 Harness API supplies sessions.
 
-Caller-taking memory ops (`memory.forget`, `correct`, `share`, `state`, `propose`, `proposals.list|accept|reject`) additionally bind `params.caller` to the authenticated person (`E_DENIED`, reason `caller-not-linked`), as `memory.list|show` and `session.*` do; the installation owner keeps its OS caller.
+Caller-taking memory ops (`memory.forget`, `correct`, `share`, `state`, `propose`, `proposals.list|accept|reject`) additionally bind `params.caller` to the authenticated person (`E_DENIED`, reason `caller-not-linked`), as `memory.list|show` and `session.*` do; the installation owner may name its OS caller. The binding decides who may call. Whose memory it is: with the Rust engine the authenticated person's (`user:v2:`), as for `memory.recall` and `memory.capture`; with the Node engine the caller's own key.
 
 Secured now: `memory.forget` (→ `memory.forget` on the agent), `agent.status` (→ `agent.read`), `jobs.run`,
 `models.setOverride` and `models.removeManual` (→ `models.write`), `logs.query`, `logs.tail` and `logs.levels` (→ `logs.query`, Owner/Admin only, D4/D111), `egress.status` (→ `egress.read`, Owner/Admin; B4, `docs/egress.md`), and the whole `admin.*` family (`admin.obsidian.*`,

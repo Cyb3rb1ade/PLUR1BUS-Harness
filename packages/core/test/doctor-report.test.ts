@@ -1,6 +1,6 @@
 import { it } from "node:test";
 import assert from "node:assert/strict";
-import { buildDoctorMethods } from "../src/doctor-report.ts";
+import { buildDoctorMethods, turnMemoryCheck } from "../src/doctor-report.ts";
 import { guardMethods } from "../src/rbac/guard.ts";
 import type { Principal } from "../src/rbac/types.ts";
 import { createMetrics } from "../src/metrics/metrics.ts";
@@ -20,6 +20,14 @@ it("projects authoritative checks, removes private paths, shares refresh and rat
   now += 30000;
   await guarded["doctor.report"]!({ refresh: true }, ctx);
   assert.equal(runs, 2);
+});
+
+it("says when chat turns went on without recall or were not stored", () => {
+  assert.equal(turnMemoryCheck({ recall: 0, capture: 0, last: null }).status, "ok");
+  const check = turnMemoryCheck({ recall: 1, capture: 2, last: "capture: not-found" });
+  assert.equal(check.id, "memory.turns"); assert.equal(check.status, "warn");
+  assert.equal(check.summary, "Since the core started, 1 turn went on without recall and 2 turns could not be stored. Last: capture: not-found.");
+  assert.equal(check.repair?.kind, "hint");
 });
 
 it("can defer the internal snapshot until the Core is ready", async () => {

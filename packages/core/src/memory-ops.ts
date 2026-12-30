@@ -7,7 +7,7 @@ import type { AgentRegistry } from "./agents.ts";
 import type { HarnessLogger } from "./logger.ts";
 import { AGENT_CONTEXT_CLI, callerToPrincipal } from "./principal.ts";
 import { RpcError } from "./rpc/errors.ts";
-import type { Handler } from "./rpc/server.ts";
+import type { CallContext, Handler } from "./rpc/server.ts";
 
 export const MEMORY_OP_METHODS = ["memory.list", "memory.show", "memory.forget", "memory.correct", "memory.share", "memory.state",
   "memory.propose", "memory.proposals.list", "memory.proposals.accept", "memory.proposals.reject"] as const;
@@ -19,7 +19,13 @@ const requireText = (s: string): void => {
   if (isBlank(s)) throw new RpcError("E_INVALID_PARAMS", "text must not be blank", { reason: "blank-text" });
 };
 
-export interface MemoryOpDeps { engine: E.Engine; agents: AgentRegistry; logger: HarnessLogger; isStopping: () => boolean }
+export interface MemoryOpDeps {
+  engine: E.Engine; agents: AgentRegistry; logger: HarnessLogger; isStopping: () => boolean;
+  /** The keys the memory of whoever is calling lies under, the one to write under first; null: the caller's own key alone (rpc/methods.ts). */
+  keysOf?: (ctx: CallContext, method: MemoryOpMethod, params: unknown) => Promise<readonly E.UserPrincipal[] | null>;
+}
+/** What the engine lists when nobody says how many. */
+const LIST_LIMIT = 20;
 
 /** The H1 agent check every agent-scoped method shares: the workspace of a registered agent, else E_AGENT_UNKNOWN. */
 export function requireAgent(agents: AgentRegistry, agentId: string): string {
@@ -78,11 +84,33 @@ const withDegraded = <T extends object>(r: T, degraded: Degraded | null): T & { 
 
 export function buildMemoryOpMethods(d: MemoryOpDeps): Record<MemoryOpMethod, Handler> {
   const m = d.engine.memory;
-  type Call = { principal: E.Principal; degraded: Degraded | null };
+  /** `others`: the same person under their other keys, for what is not found under the first. */
+  type Call = { principal: E.Principal; degraded: Degraded | null; others: E.Principal[] };
+
+  /** Under the first key that has the card. */
+  async function withCard<R>(c: Call, run: (p: E.Principal) => Promise<R>): Promise<R> {
+    let missing: unknown;
+    for (const p of [c.principal, ...c.others]) {
+      try { return await run(p); }
+      catch (e) { if (mapMemoryOpError(e, { stopping: d.isStopping() })?.reason !== "not-found") throw e; missing ??= e; }
+    }
+    throw missing;
+  }
+
+  /** The newest (with a topic: the best) cards under all keys together, each once. */
+  async function listAll(c: Call, q: E.MemoryListQuery): Promise<E.MemoryListResult> {
+    const [first, ...rest] = await Promise.all([c.principal, ...c.others].map((p) => m.list(q, p, AGENT_CONTEXT_CLI)));
+    const cards = new Map(first!.items.map((i) => [i.id, i]));
+    for (const i of rest.flatMap((r) => r.items)) if (!cards.has(i.id)) cards.set(i.id, i);
+    if (cards.size === first!.items.length) return first!;
+    const items = [...cards.values()].sort((a, b) => q.topic !== undefined ? (b.score ?? 0) - (a.score ?? 0) : (b.createdAt ?? 0) - (a.createdAt ?? 0));
+    const limit = q.limit ?? LIST_LIMIT;
+    return { ...first!, items: items.slice(0, limit), truncated: items.length > limit || first!.truncated || rest.some((r) => r.truncated) };
+  }
 
   /** Steps (1)-(3) and (5)-(7) of every memory op; `fn` is the engine call plus the projection. */
   function op<P extends { caller: CallerIdentity; agentId: string }, R>(method: MemoryOpMethod, write: boolean, fn: (p: P, c: Call) => Promise<R>, pre?: (p: P) => void): Handler {
-    return async (p: P) => {
+    return async (p: P, ctx) => {
       if (d.isStopping()) throw coreStopping();
       const workspace = requireAgent(d.agents, p.agentId);
       let resolved: ReturnType<typeof callerToPrincipal>;
@@ -97,8 +125,13 @@ export function buildMemoryOpMethods(d: MemoryOpDeps): Record<MemoryOpMethod, Ha
       // G8: a write never reaches the engine with an inferred principal; a read proceeds and says so.
       if (degraded && write) throw new RpcError("E_DENIED", `caller identity is not valid (${degraded.detail ?? "identity"})`, { reason: "principal-invalid" });
       pre?.(p);
+      const keys = degraded ? null : await d.keysOf?.(ctx, method, p);
+      // What was stored under the caller's own key before stays within reach.
+      const [user, ...more] = new Set([...(keys ?? []), ...(principal.user ? [principal.user] : [])]);
+      const others = more.map((key) => ({ ...principal, user: key }));
+      if (user) principal.user = user;
       try {
-        return await fn(p, { principal, degraded });
+        return await fn(p, { principal, degraded, others });
       } catch (e) {
         const mapped = mapMemoryOpError(e, { stopping: d.isStopping() });
         if (!mapped) throw e; // the server answers E_INTERNAL handler-threw
@@ -114,7 +147,7 @@ export function buildMemoryOpMethods(d: MemoryOpDeps): Record<MemoryOpMethod, Ha
         ...(p.topic !== undefined ? { topic: p.topic } : {}), ...(p.since !== undefined ? { since: p.since } : {}),
         ...(p.until !== undefined ? { until: p.until } : {}), ...(p.limit !== undefined ? { limit: p.limit } : {}),
       };
-      const r = await m.list(q, c.principal, AGENT_CONTEXT_CLI);
+      const r = await listAll(c, q);
       return withDegraded({ agentId: r.agentId, items: r.items.map(projectCard), truncated: r.truncated }, c.degraded);
     }, (p) => {
       // G9: the flat params cannot express "exactly one of topic/since" (nor the engine's "until only with since").
@@ -125,15 +158,15 @@ export function buildMemoryOpMethods(d: MemoryOpDeps): Record<MemoryOpMethod, Ha
     }),
 
     "memory.show": op<MemoryShowParams, unknown>("memory.show", false, async (p, c) =>
-      withDegraded({ card: projectCard(await m.show(p.id, c.principal, AGENT_CONTEXT_CLI)) }, c.degraded)),
+      withDegraded({ card: projectCard(await withCard(c, (who) => m.show(p.id, who, AGENT_CONTEXT_CLI))) }, c.degraded)),
 
     "memory.forget": op<MemoryForgetParams, unknown>("memory.forget", true, async (p, c) => {
-      const r = await m.forget(p.id, c.principal, AGENT_CONTEXT_CLI);
+      const r = await withCard(c, (who) => m.forget(p.id, who, AGENT_CONTEXT_CLI));
       return { id: r.id, archived: r.archived, tombstoneId: r.tombstoneId, alreadyForgotten: r.alreadyForgotten };
     }),
 
     "memory.correct": op<MemoryCorrectParams, unknown>("memory.correct", true, async (p, c) => {
-      const r = await m.correct(p.id, p.text, c.principal, AGENT_CONTEXT_CLI);
+      const r = await withCard(c, (who) => m.correct(p.id, p.text, who, AGENT_CONTEXT_CLI));
       return { id: r.id, archived: r.archived };
     }, (p) => requireText(p.text)),
 

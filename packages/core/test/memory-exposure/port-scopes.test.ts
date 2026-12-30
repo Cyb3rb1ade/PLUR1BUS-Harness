@@ -8,7 +8,7 @@ import { tempDir } from "../helpers/temp-dir.ts";
 
 // The fake engine reads like the real one's ACL (acl-middleware.js checkAccess): the agent-private and workspace scopes
 // answer to the agent and its workspace, the user scope only to a principal that carries `user`.
-function fixture() {
+function fixture(answer: { stored: number; skipped: number; reason?: string } = { stored: 1, skipped: 0 }) {
   const recalls: { user: string | undefined; trust: string }[] = [];
   const captures: { user: string | undefined; sessionKey: string | undefined; runId: string | undefined; messages: { role: string; content: string }[] }[] = [];
   const engine: any = {
@@ -18,7 +18,7 @@ function fixture() {
       if (principal.user) blocks.push({ name: "user", text: `MARK-USER:${principal.user.slice(0, 12)}`, droppable: false });
       return { blocks: blocks.map(b => ({ ...b, chars: b.text.length })), capChars: Infinity, degraded: null };
     },
-    capture({ principal, sessionKey, runId, messages }: any) { captures.push({ user: principal.user, sessionKey, runId, messages }); return { id: "capture", done: Promise.resolve({ stored: 1, skipped: 0 }) }; },
+    capture({ principal, sessionKey, runId, messages }: any) { captures.push({ user: principal.user, sessionKey, runId, messages }); return { id: "capture", done: Promise.resolve(answer) }; },
   };
   const logs: { msg: string; fields: any }[] = [];
   const logger: any = { info: (msg: string, fields: any) => logs.push({ msg, fields }), warn: (msg: string, fields: any) => logs.push({ msg, fields }) };
@@ -68,4 +68,15 @@ test("a capture carries the session key, the run id and the provenance in the lo
   assert.deepEqual(f.captures.map(c => [c.user, c.sessionKey, c.runId]), [[deriveUserPrincipal("alice"), "session:s-1", "t-1"]]);
   const done = f.logs.find(l => l.msg === "session capture done");
   assert.equal(done?.fields.origin, "collab"); assert.equal(done?.fields.fromAgent, "asker");
+});
+
+test("a capture says when the engine stored nothing although it should have: a code, never the engine's text", async () => {
+  const outcome = async (answer: { stored: number; skipped: number; reason?: string }) => {
+    const f = fixture(answer);
+    return f.run(() => f.memory.capture({ ...f.base, sessionId: "s", turnId: "t", messages: [{ role: "user", content: "q" }], incognito: false }));
+  };
+  assert.deepEqual(await outcome({ stored: 0, skipped: 0, reason: "capture-incomplete" }), { submitted: true, lost: "capture-incomplete" });
+  assert.deepEqual(await outcome({ stored: 0, skipped: 0, reason: "EACCES: permission denied, open '/home/ada/x'" }), { submitted: true, lost: "capture-failed" });
+  for (const answer of [{ stored: 1, skipped: 0 }, { stored: 1, skipped: 1, reason: "capture-incomplete" }, { stored: 0, skipped: 1 }, { stored: 0, skipped: 0 },
+    ...["duplicate-turn", "workspace-policy-disabled", "incognito", "not_captured"].map(reason => ({ stored: 0, skipped: 1, reason }))]) assert.deepEqual(await outcome(answer), { submitted: true }, JSON.stringify(answer));
 });

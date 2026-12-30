@@ -193,12 +193,44 @@ test("the Core Dreams scheduler reads A1 recall statistics only with the adverti
   }
 });
 
-test("with the Rust engine a journaled memory add is the same person's as a direct one (ADR-012 §7)", async t => {
+/** A Rust engine's side of `home`: it writes down whom each call is for, finds nothing and stores nothing. */
+async function recordingEngine(home: string) {
   const { createRpcServer, createLogger, engineAddress, engineRunFiles, RpcError } = await import("@plur1bus/module-api");
   const { buildCapabilities, RPC_VERSION } = await import("@plur1bus/rpc-schema");
   const { mkdirSync } = await import("node:fs");
-  const { hostname, userInfo } = await import("node:os");
   const { join } = await import("node:path");
+  const l = layout(home), token = "c".repeat(64);
+  mkdirSync(l.run, { recursive: true, mode: 0o700 });
+  const run = engineRunFiles(home);
+  writeFileSync(run.token, token, { mode: 0o600 });
+  writeFileSync(run.pid, `${process.pid} fixture\n`, { mode: 0o600 });
+  const cfg = defaults(); cfg.agents.alpha = {}; cfg.engine = { implementation: "rust" };
+  writeFileSync(l.configPath, JSON.stringify(cfg));
+  const logger = createLogger({ file: join(home, "engine.log"), level: "error", role: "engine" });
+  const identity = { fingerprintId: "fixture", provider: "fixture", model: "fixture", dimensions: 3 };
+  const captured = new Map<string, any>(), asked: [method: string, user: string | undefined][] = [];
+  const nothing = (method: string, principal: { user?: string }, answer?: object) => {
+    asked.push([method, principal.user]);
+    if (answer) return answer;
+    throw new RpcError("E_NOT_AVAILABLE", "the fixture stores nothing");
+  };
+  const server = createRpcServer({ server: "engine", address: engineAddress(home), token, logger,
+    hello: () => ({ contract: "1.17.0", rpc: RPC_VERSION, instanceId: "fixture", pid: process.pid, capabilities: buildCapabilities([], "engine") }),
+    methods: {
+      "engine.status": async () => ({ ready: true, degraded: null, agents: 0, contract: "1.17.0", storeSchema: { current: "1", expected: "1" }, jobs: { ledger: "ok", agents: [] },
+        models: { embedder: { state: "ready", warming: false, checkedAt: 1, identity }, reranker: { state: "disabled", warming: false, checkedAt: null, provider: null } }, journal: null, sharedMemory: { supported: false, mode: "unavailable" } }),
+      "engine.channels.register": async ({ names }) => ({ names }), "engine.jobs.list": async () => [], "engine.embedding.identities": async () => [], "engine.systemSupplement": async () => [],
+      "engine.capture": async ({ turn }) => { captured.set(turn.runId, turn.principal); return nothing("capture", turn.principal); },
+      "engine.recall": async ({ query }) => nothing("recall", query.principal, { blocks: [], capChars: 10, degraded: null, timing: { phases: null, totalMs: 1 }, deferrals: [] }),
+      "engine.memory.list": async ({ p }) => nothing("list", p, { agentId: "alpha", items: [], truncated: false }),
+      "engine.memory.share": async ({ p }) => nothing("share", p), "engine.memory.forget": async ({ p }) => nothing("forget", p),
+    },
+  });
+  return { l, captured, asked, server, logger };
+}
+
+test("with the Rust engine a journaled memory add is the same person's as a direct one (ADR-012 §7)", async t => {
+  const { hostname, userInfo } = await import("node:os");
   const { appendJournalLine } = await import("../../src/journal.ts");
   const { userPrincipalHash } = await import("../../src/principal.ts");
   const { until } = await import("../helpers/until.ts");
@@ -211,31 +243,13 @@ test("with the Rust engine a journaled memory add is the same person's as a dire
 
   for (const [who, resolve] of [["the local owner", undefined], ["nobody", () => null]] as const) {
     await t.test(`the local connection is ${who}`, async () => {
-      const home = tempDir("rust-engine-journal-core-"), l = layout(home), token = "c".repeat(64);
-      mkdirSync(l.run, { recursive: true, mode: 0o700 });
-      const run = engineRunFiles(home);
-      writeFileSync(run.token, token, { mode: 0o600 });
-      writeFileSync(run.pid, `${process.pid} fixture\n`, { mode: 0o600 });
-      const cfg = defaults(); cfg.agents.alpha = {}; cfg.engine = { implementation: "rust" };
-      writeFileSync(l.configPath, JSON.stringify(cfg));
-      const logger = createLogger({ file: join(home, "engine.log"), level: "error", role: "engine" });
-      const identity = { fingerprintId: "fixture", provider: "fixture", model: "fixture", dimensions: 3 };
-      // The engine records whom it is asked to capture for and stores nothing.
-      const captured = new Map<string, any>();
-      const engine = createRpcServer({ server: "engine", address: engineAddress(home), token, logger,
-        hello: () => ({ contract: "1.17.0", rpc: RPC_VERSION, instanceId: "fixture", pid: process.pid, capabilities: buildCapabilities([], "engine") }),
-        methods: {
-          "engine.status": async () => ({ ready: true, degraded: null, agents: 0, contract: "1.17.0", storeSchema: { current: "1", expected: "1" }, jobs: { ledger: "ok", agents: [] },
-            models: { embedder: { state: "ready", warming: false, checkedAt: 1, identity }, reranker: { state: "disabled", warming: false, checkedAt: null, provider: null } }, journal: null, sharedMemory: { supported: false, mode: "unavailable" } }),
-          "engine.channels.register": async ({ names }) => ({ names }), "engine.jobs.list": async () => [], "engine.embedding.identities": async () => [], "engine.systemSupplement": async () => [],
-          "engine.capture": async ({ turn }) => { captured.set(turn.runId, turn.principal); throw new RpcError("E_NOT_AVAILABLE", "the fixture stores nothing"); },
-        },
-      });
+      const home = tempDir("rust-engine-journal-core-");
+      const { l, captured, server, logger } = await recordingEngine(home);
       callers.forEach((caller, n) => appendJournalLine(l.journal, { v: 1, id: lineId(n), at: 1, agentId: "alpha", caller, messages: [{ role: "user", content: "a note" }] }));
       const core = createCore({ home, testInternals: flatTestInternals(), dreams: { scheduler: false }, discovery: { scheduler: false }, ...(resolve ? { rbac: { resolve } } : {}) });
       let client: Awaited<ReturnType<typeof connect>> | undefined;
       try {
-        await engine.listen(); await core.start();
+        await server.listen(); await core.start();
         await until(() => core.status().journalReplay?.state === "done", "the journal replay");
         const replayed = callers.map((_, n) => captured.get(`journal:${lineId(n)}`));
         captured.clear();
@@ -257,7 +271,42 @@ test("with the Rust engine a journaled memory add is the same person's as a dire
         // On Windows the core cannot see who may write it, so every line keeps the key of its caller.
         const kept = (caller: typeof here) => caller === somebody || process.platform === "win32";
         assert.deepEqual(replayed, direct.map((p, n) => kept(callers[n]!) ? { ...p, user: userPrincipalHash(callers[n]!) } : p));
-      } finally { await client?.close(); await core.stop(); await engine.close(); logger.close(); }
+      } finally { await client?.close(); await core.stop(); await server.close(); logger.close(); }
     });
   }
+});
+
+test("with the Rust engine the installation owner is one person in the terminal, in the web chat and in every memory command", async () => {
+  const { deriveUserPrincipal } = await import("../../src/identity/principals.ts");
+  const { userPrincipalHash } = await import("../../src/principal.ts");
+  const home = tempDir("rust-engine-owner-core-");
+  const { asked, server, logger } = await recordingEngine(home);
+  const caller = { channel: "cli" as const, accountId: "laptop.example", userId: "ada" }, agentId = "alpha", id = "11111111-1111-4111-8111-111111111111";
+  const core = createCore({ home, testInternals: flatTestInternals(), dreams: { scheduler: false }, discovery: { scheduler: false },
+    chatProvider: { id: "fixture", async *stream() { yield { type: "delta", text: "ok" }; } } });
+  let client: Awaited<ReturnType<typeof connect>> | undefined;
+  try {
+    await server.listen(); await core.start();
+    client = await connect({ address: core.address, token: core.token });
+    /** Whom the engine is asked for while `method` is served; what it answers does not matter here. */
+    const during = async (method: string, params: object) => { asked.length = 0; await client!.call(method, params, 20_000).catch(() => {}); return [...asked]; };
+    const terminal = async () => during("session.submit", { caller, sessionId: (await client!.call<any>("session.create", { caller, agentId })).session.id, text: "hello", wait: true });
+    const web = async () => during("chat.submit", { sessionId: (await client!.call<any>("chat.create", { agentId })).session.id, text: "hello", wait: true });
+    const owner = deriveUserPrincipal("local-owner");
+    assert.deepEqual(await during("memory.capture", { caller, agentId, messages: [{ role: "user", content: "a note" }], waitMs: 10_000 }), [["capture", owner]]);
+    assert.deepEqual(await during("memory.recall", { caller, agentId, query: "a note" }), [["recall", owner]]);
+    // What the terminal's own key holds from before stays within reach of the commands that look for a card.
+    assert.deepEqual(await during("memory.list", { caller, agentId, since: 0 }), [["list", owner], ["list", userPrincipalHash(caller)]]);
+    assert.deepEqual(await during("memory.share", { caller, agentId, id, target: "user" }), [["share", owner]]);
+    assert.deepEqual(await during("memory.forget", { caller, agentId, id }), [["forget", owner]]);
+    // One recall for each turn: nothing of theirs is filed under a second key.
+    assert.deepEqual(await terminal(), [["recall", owner], ["capture", owner]]);
+    assert.deepEqual(await web(), [["recall", owner], ["capture", owner]]);
+    // A terminal that is linked to a human speaks for that human in a chat; the web chat stays the owner's.
+    const human = await client.call<any>("identity.human.create", { caller, displayName: "Ada" });
+    await client.call("identity.link", { caller, humanId: human.id, identity: caller });
+    const ada = deriveUserPrincipal(human.id);
+    assert.deepEqual(await terminal(), [["recall", ada], ["recall", userPrincipalHash(caller)], ["capture", ada]]);
+    assert.deepEqual(await web(), [["recall", owner], ["capture", owner]]);
+  } finally { await client?.close(); await core.stop(); await server.close(); logger.close(); }
 });

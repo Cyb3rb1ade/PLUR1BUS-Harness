@@ -8,7 +8,8 @@ import { connect } from "./helpers/connect.ts";
 import { defaults } from "@plur1bus/config-schema";
 import { validateParams } from "@plur1bus/rpc-schema";
 import { createCore, type Core } from "../src/core.ts";
-import { MEMORY_OP_METHODS } from "../src/memory-ops.ts";
+import { MEMORY_OP_METHODS, buildMemoryOpMethods } from "../src/memory-ops.ts";
+import { userPrincipalHash } from "../src/principal.ts";
 import { layout } from "../src/paths.ts";
 import { flatTestInternals } from "./helpers/flat-embedder.ts";
 import { tempDir } from "./helpers/temp-dir.ts";
@@ -245,5 +246,52 @@ describe("memory ops (in-process core)", () => {
   it("core.auth features include memory.ops and memory.proposals", () => {
     const f = c.hello.capabilities?.features ?? [];
     assert.ok(f.includes("memory.ops") && f.includes("memory.proposals"), f.join(","));
+  });
+});
+
+describe("a person whose cards lie under more than one key", () => {
+  const V2 = `user:v2:${"a".repeat(64)}` as const, OWN = userPrincipalHash(caller);
+  const card = (id: string, createdAt: number, score?: number) => ({ id, text: id, summary: id, scope: "user", createdAt, origin: null, epistemicStatus: null, ...(score !== undefined ? { score } : {}) });
+  /** An engine that has `cards[key]` for each key and writes down what it is asked, by key. */
+  function rig(cards: Record<string, ReturnType<typeof card>[]>, keysOf?: () => Promise<readonly (typeof V2)[] | null>) {
+    const asked: string[] = [], ws = tempDir("p1b-memops-keys-");
+    const find = (op: string, id: string, user: string) => {
+      asked.push(`${op} ${user === OWN ? "own" : "v2"}`);
+      const c = cards[user]?.find(x => x.id === id);
+      if (!c) throw Object.assign(new Error("no such card"), { name: "MemoryOpError", code: "not-found" });
+      return c;
+    };
+    const memory = {
+      list: async (q: any, p: any) => { asked.push(`list ${p.user === OWN ? "own" : "v2"}`); const all = cards[p.user] ?? [], n = q.limit ?? 20; return { agentId: "bernd", items: all.slice(0, n), truncated: all.length > n }; },
+      show: async (id: string, p: any) => find("show", id, p.user),
+      forget: async (id: string, p: any) => { find("forget", id, p.user); return { id, archived: true, tombstoneId: "t", alreadyForgotten: false }; },
+      state: async (p: any) => { asked.push(`state ${p.user === OWN ? "own" : "v2"}`); return { agentId: "bernd", cards: { agentPrivate: 0, workspace: null, user: 0 }, tombstones: 0, archiveDir: "" }; },
+    };
+    const methods = buildMemoryOpMethods({ engine: { memory } as never, agents: { workspaceOf: () => ws } as never, logger: { debug() {}, warn() {} } as never, isStopping: () => false, ...(keysOf ? { keysOf } : {}) });
+    return { asked, call: (m: "memory.list" | "memory.show" | "memory.forget" | "memory.state", p: object) => methods[m]({ caller, agentId: "bernd", ...p }, {} as never) as Promise<any> };
+  }
+  const both = async () => [V2] as const;
+
+  it("lists them together, newest first and each once, and says when there are more", async () => {
+    const r = rig({ [V2]: [card("c", 30), card("a", 10)], [OWN]: [card("c", 30), card("b", 20)] }, both);
+    assert.deepEqual((await r.call("memory.list", { since: 0 })).items.map((i: any) => i.id), ["c", "b", "a"]); assert.deepEqual(r.asked, ["list v2", "list own"]);
+    const two = await r.call("memory.list", { since: 0, limit: 2 });
+    assert.deepEqual(two.items.map((i: any) => i.id), ["c", "b"]); assert.equal(two.truncated, true);
+    const best = rig({ [V2]: [card("x", 1, 0.5)], [OWN]: [card("y", 2, 0.9)] }, both);
+    assert.deepEqual((await best.call("memory.list", { topic: "t" })).items.map((i: any) => i.id), ["y", "x"]);
+  });
+  it("finds and forgets a card under the key that has it; the caller's own comes last", async () => {
+    const r = rig({ [V2]: [card("new", 2)], [OWN]: [card("old", 1)] }, both);
+    assert.equal((await r.call("memory.show", { id: "new" })).card.id, "new"); assert.deepEqual(r.asked.splice(0), ["show v2"]);
+    assert.equal((await r.call("memory.forget", { id: "old" })).archived, true); assert.deepEqual(r.asked.splice(0), ["forget v2", "forget own"]);
+    await assert.rejects(r.call("memory.show", { id: "none" }), rejectsWith("E_NOT_FOUND", "not-found")); assert.deepEqual(r.asked.splice(0), ["show v2", "show own"]);
+    await r.call("memory.state", {}); assert.deepEqual(r.asked, ["state v2"]);
+  });
+  it("asks under the caller's own key alone when nobody names another (the Node engine)", async () => {
+    for (const keysOf of [undefined, async () => null]) {
+      const r = rig({ [OWN]: [card("a", 1)] }, keysOf);
+      await r.call("memory.list", { since: 0 }); await r.call("memory.show", { id: "a" }); await r.call("memory.state", {});
+      assert.deepEqual(r.asked, ["list own", "show own", "state own"]);
+    }
   });
 });

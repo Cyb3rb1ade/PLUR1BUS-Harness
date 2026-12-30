@@ -10,7 +10,7 @@ use super::engine_rebind::{
     Operator,
 };
 use super::error::{IdentityError, IdentityErrorCode};
-use super::recall::{create_recall_scope_provider, RecallScopeProvider};
+use super::recall::{create_recall_scope_provider, with_installation_owner, RecallScopeProvider};
 use super::service::{Actor, ChannelIdentity};
 use super::service_impl::{
     AuditEvent, BackfillState, IdentityFailure, IdentityOptions, IdentityService,
@@ -787,6 +787,50 @@ fn the_recall_scope_provider_reads_the_union_from_the_service() {
             .code
             .as_str(),
         "not-found"
+    );
+}
+
+#[test]
+fn the_installation_owner_is_known_without_a_row_and_nobody_else_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut svc = service(dir.path(), None);
+    let ada = svc
+        .create_human("Ada", &person("o", Role::Owner))
+        .unwrap()
+        .id;
+    let v2 = |id: &str| super::principals::derive_user_principal(id).unwrap();
+    let (owner, ada) = (v2("local-owner"), v2(&ada));
+    let terminal = format!("user:v1:{}", "c".repeat(64));
+    let key = std::cell::RefCell::new(Some(terminal.clone()));
+    let provider =
+        with_installation_owner(create_recall_scope_provider(svc), "local-owner", || {
+            key.borrow().clone()
+        })
+        .unwrap();
+    assert_eq!(
+        provider.resolve_principals(&owner).unwrap(),
+        [owner.clone(), terminal.clone()]
+    );
+    assert_eq!(provider.capture_principal(&owner).unwrap(), owner);
+    *key.borrow_mut() = None;
+    assert_eq!(provider.resolve_principals(&owner).unwrap(), [owner]);
+    assert_eq!(provider.resolve_principals(&ada).unwrap(), [ada.clone()]);
+    assert_eq!(provider.capture_principal(&ada).unwrap(), ada);
+    for id in ["nobody", "owner", "Local-owner", "local-owner "] {
+        for refused in [
+            provider.resolve_principals(&v2(id)).unwrap_err(),
+            provider.capture_principal(&v2(id)).unwrap_err(),
+        ] {
+            assert_eq!(refused.code.as_str(), "not-found", "{id}");
+        }
+    }
+    assert_eq!(
+        provider
+            .capture_principal(&terminal)
+            .unwrap_err()
+            .code
+            .as_str(),
+        "invalid-params"
     );
 }
 

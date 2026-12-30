@@ -24,7 +24,9 @@ import { deriveUserPrincipal } from "../identity/principals.ts";
 /** The store, runner and compactor that serve one session: the durable ones, or the memory-only set of an incognito session. */
 export interface SessionRuntime { store: SessionStore; runner: TurnRunner; compactor?: import("./compaction.ts").Compactor; rewind?: RewindService }
 export interface SessionMethodDeps { /** The runtime holding the given session (the in-memory incognito one for ephemeral sessions, the durable one otherwise). Falls back to `store`/`runner`/`storeFor`. */ runtimeFor?: (sessionId: string) => SessionRuntime; /** The memory-only runtime where an incognito session is created, so nothing of it reaches disk. Absent: everything is durable. */ ephemeral?: () => SessionRuntime; modelProfiles?: () => readonly string[]; modelContextWindow?: (profile: string) => number | undefined; defaultProfile?: (agentId: string) => string | undefined; /** Store that holds the given session: the in-memory incognito store for ephemeral sessions, the durable store otherwise. */ storeFor?: (sessionId: string) => SessionStore;  compactor?: import("./compaction.ts").Compactor; store: SessionStore; runner: TurnRunner; agents: AgentRegistry; isStopping: () => boolean; /** Resolves the submitting connection's approver; never refuses (a non-person is refused only when a tool needs approval). */
-  approver?: (ctx: CallContext, params: unknown) => Promise<import("./provider.ts").TurnApprover>; rewind?: RewindService }
+  approver?: (ctx: CallContext, params: unknown) => Promise<import("./provider.ts").TurnApprover>; rewind?: RewindService;
+  /** Whether this caller is linked to a human. Absent (isolated tests): a turn keeps the caller's own key. */
+  linked?: (caller: CallerIdentity) => boolean }
 
 /** The session owner: the engine's own user-principal hash of the caller. An identity that would not give the engine a
  *  proved user (G8) owns nothing: sessions are principal-scoped, so every session.* call fails closed. */
@@ -172,7 +174,11 @@ export function buildSessionMethods(d: SessionMethodDeps): Record<string, Handle
       const { store, runner } = rt(p.sessionId);
       const s = store.getOwned(p.sessionId, owner);
       requireAgent(d.agents, s.agentId);
-      const h = runner.submit({ session: s, caller: p.caller, text: p.text, ...(d.approver ? { approver: await d.approver(ctx, p) } : {}) });
+      const approver = d.approver ? await d.approver(ctx, p) : undefined;
+      // As in chat.submit, the turn is the person's the connection proves, whatever name `caller` gives the terminal. Only a caller
+      // that is linked to a human acts as that human (memory-port.ts).
+      const person = approver?.person && d.linked && !d.linked(p.caller) ? approver.person : undefined;
+      const h = runner.submit({ session: s, caller: p.caller, text: p.text, ...(person ? { authenticatedPerson: person } : {}), ...(approver ? { approver } : {}) });
       if (p.wait !== true) return { sessionId: s.id, turnId: h.turnId, messageId: h.messageId, state: "running" as const };
       // The turn is the core's, not the connection's: a client that hangs up does not cancel it (it is replayable by session.events).
       const out = await Promise.race([h.done, new Promise<never>((_, rej) => signal.addEventListener("abort", () => rej(signal.reason), { once: true }))]);

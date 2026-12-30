@@ -5,7 +5,7 @@ import { runWithAgentScope, scopeFor } from "../agents/scope.ts";
 // at once; the turn then runs in the background, every step persisted as an ordered per-session event and relayed to
 // subscribers. recall once before, capture once after (acceptance 4); no memory loop of its own.
 import { voiceTurnContext, waitForVoiceConfirmation, type TurnProfile } from "../voice/turn-profile.ts";
-import { stage } from "../composition/trace.ts";
+import { errorCode, stage } from "../composition/trace.ts";
 import { currentTrace, newTrace, withTrace } from "../logs/trace.ts";
 import type { CallerIdentity } from "@plur1bus/rpc-schema";
 import type { Compactor } from "./compaction.ts";
@@ -38,6 +38,8 @@ export interface TurnRunnerDeps {
     telemetry: TurnTelemetry, context: { sessionId: string; turnId: string; agentId: string },
   ) => void;
   onProvedTurn?: (agentId: string, person: string) => Promise<void>;
+  /** A turn went on without its recall, or ended without being stored. `reason` is a code, never a text of the turn. */
+  onMemoryFailure?: (what: "recall" | "capture", reason: string) => void;
   /** B1: when set, a provider `tool.call` is executed through the dispatcher (policy gate, limits, provenance). Absent: nothing executes. */
   toolCalls?: { dispatcher: ToolDispatcher; context: (a: { session: SessionRecord; caller: CallerIdentity }) => Omit<DispatchContext, "signal"> };
   /** The core's shutdown signal: aborts running turns, which then end `failed` (reason `aborted`). */
@@ -101,6 +103,10 @@ export class TurnRunner {
   }
   #event(turnId: string, type: Parameters<SessionStore["appendEvent"]>[1], data: Record<string, unknown>, session: SessionRecord): void {
     this.#emit(this.#d.store.appendEvent(turnId, type, data), session);
+  }
+
+  #memoryFailed(what: "recall" | "capture", reason: string): void {
+    try { this.#d.onMemoryFailure?.(what, reason); } catch (err) { this.#d.logger?.warn("turn memory observer failed", { err }); }
   }
 
   #observeTelemetry(telemetry: TurnTelemetry, session: SessionRecord, turnId: string): void {
@@ -171,7 +177,7 @@ export class TurnRunner {
       let recalled: { text: string; degraded: unknown } = { text: "", degraded: null };
       try { const recall = (signal: AbortSignal) => stage("recall", signal, trace, () => memory.recall({ agentId: session.agentId, caller, query: text, signal, ...((authenticatedPerson ?? recurring?.runAs) ? { authenticatedPerson: authenticatedPerson ?? recurring!.runAs } : {}), ...(turnProfile ? { turnProfile } : {}) }));
         recalled = turnProfile?.privacyPin ? recalled : turnProfile ? await turnProfile.run("autoRecall", recall, recalled, signal) : await recall(signal); }
-      catch (e) { recalled = { text: "", degraded: { reason: "recall-error", detail: e instanceof Error ? e.message : String(e) } }; this.#d.logger?.warn("session recall failed", { sessionId: session.id, turnId, err: e }); }
+      catch (e) { recalled = { text: "", degraded: { reason: "recall-error", detail: e instanceof Error ? e.message : String(e) } }; this.#d.logger?.warn("session recall failed", { sessionId: session.id, turnId, err: e }); if (!signal.aborted) this.#memoryFailed("recall", errorCode(e)); }
       signal.throwIfAborted();
 
       // 2. context within the L14 bound (a swap is preceded by the `compaction` checkpoint, never for an incognito session).
@@ -317,8 +323,13 @@ export class TurnRunner {
     }
     if (!incognito) {
       // RULING: incognito (D92 §3.3) means no capture call at all, not a capture flagged incognito; the flag is still passed, derived here from the session.
-      try { await stage("capture", this.#d.signal ?? new AbortController().signal, r => this.#d.logger?.info("turn.stage", { ...r }), () => this.#d.memory.capture(capture)); }
-      catch (e) { this.#d.logger?.warn("session capture failed", { sessionId: session.id, turnId, err: e }); }
+      try {
+        const out = await stage("capture", this.#d.signal ?? new AbortController().signal, r => this.#d.logger?.info("turn.stage", { ...r }), () => this.#d.memory.capture(capture));
+        if (out?.submitted && out.lost) this.#memoryFailed("capture", out.lost);
+      } catch (e) {
+        this.#d.logger?.warn("session capture failed", { sessionId: session.id, turnId, err: e });
+        if (!this.#d.signal?.aborted) this.#memoryFailed("capture", errorCode(e));
+      }
     }
     // A macrotask after completion, owned/drained by the runner. Never await model/decision work in h.done.
     if (this.#d.signal?.aborted) return;
