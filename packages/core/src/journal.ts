@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Engine } from "@cyb3rb1ade/plur1bus-memory/types/engine.js";
 import { validateJournalLine, type JournalLine } from "@plur1bus/rpc-schema";
 import type { AgentRegistry } from "./agents.ts";
+import { appendLine, endsTorn } from "./append-line.ts";
 import type { HarnessLogger } from "./logger.ts";
 import { AGENT_CONTEXT_CLI, callerToPrincipal } from "./principal.ts";
 
@@ -15,12 +16,7 @@ export function appendJournalLine(dir: string, line: JournalLine): void {
   if (typeof line.agentId !== "string" || !AGENT_ID.test(line.agentId)) throw new Error("journal: invalid agentId in journal line");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const fd = openSync(join(dir, `${line.agentId}.jsonl`), "a+", 0o600);
-  try {
-    const size = fstatSync(fd).size;
-    const last = Buffer.alloc(1);
-    const gluing = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== NL;
-    writeSync(fd, `${gluing ? "\n" : ""}${JSON.stringify(line)}\n`); // one write on an O_APPEND handle
-  } finally { closeSync(fd); }
+  try { appendLine(fd, JSON.stringify(line)); } finally { closeSync(fd); }
 }
 
 const REPLAYING_SUFFIX = /\.jsonl\.replaying-\d+$/;
@@ -295,11 +291,12 @@ function writeAll(fd: number, buf: Buffer): void {
 }
 
 /** Appends the kept lines to `agentPath`, each followed by its own `\n`, in their order: text in one write per run,
- *  ranges copied from `replayingPath` in 1 MiB pieces. */
+ *  ranges copied from `replayingPath` in 1 MiB pieces. The file may end in a torn line: of a CLI, or of a core killed here. */
 function appendKept(agentPath: string, replayingPath: string, kept: KeptLine[]): void {
-  const out = openSync(agentPath, "a", 0o600);
+  const out = openSync(agentPath, "a+", 0o600);
   let src: number | null = null;
   try {
+    if (endsTorn(out)) writeAll(out, Buffer.from("\n"));
     let texts: string[] = [];
     const flush = (): void => { if (texts.length) { writeAll(out, Buffer.from(`${texts.join("\n")}\n`)); texts = []; } };
     for (const k of kept) {

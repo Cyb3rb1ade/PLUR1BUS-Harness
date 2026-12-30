@@ -1,6 +1,7 @@
 import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, futimesSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import path from "node:path";
 import { acquireExclusiveLock, createSecurePath, type ExclusiveLock, type SecurePath } from "@plur1bus/module-api";
+import { endsTorn } from "../append-line.ts";
 const DAY = 86400000;
 /** No persistent descriptors: rotation/pruning also work on Windows. All writers of a role share the native lock. */
 export function createSink(o: { dir: string; role: string; now: () => number; maxBytes?: number; keep?: number; retentionDays?: number; securePath?: SecurePath; acquireLock?: (lockPath: string) => ExclusiveLock | null }) {
@@ -68,17 +69,17 @@ export function createSink(o: { dir: string; role: string; now: () => number; ma
       let chunk: string[] = []; let chunkBytes = 0;
       const write = () => {
         if (!chunk.length) return;
-        const fd = openSync(file, "a", 0o600);
+        const fd = openSync(file, "a+", 0o600);
         try {
           const identity = identityOf(fd);
           if (identity !== securedIdentity) {
             if (process.platform !== "win32") chmodSync(file, 0o600);
             secure(file, 0o600); securedIdentity = identity;
           }
-          const buf = Buffer.from(chunk.join("")); let at = 0;
+          const buf = Buffer.from(`${endsTorn(fd) ? "\n" : ""}${chunk.join("")}`); let at = 0;
           while (at < buf.length) { const n = writeSync(fd, buf, at); if (n <= 0) throw new Error("short log write"); at += n; }
           dirty = true;
-          const count = chunk.length; size += chunkBytes; chunk = []; chunkBytes = 0;
+          const count = chunk.length; size += buf.length; chunk = []; chunkBytes = 0;
           written?.(count);
           const now = new Date(o.now()); futimesSync(fd, now, now);
           // APFS may lower birthtime with earlier timestamps; cache the identity after our own update.

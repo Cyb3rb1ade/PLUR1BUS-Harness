@@ -1,6 +1,7 @@
-import { appendFileSync, closeSync, mkdirSync, openSync } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 import path from "node:path";
 import type { AuditEvent } from "./service.ts";
+import { appendLine } from "../append-line.ts";
 import { redactAuditDetail } from "../audit/redact-detail.ts";
 
 /**
@@ -19,6 +20,7 @@ export function createAuditWriter(o: { file: string; securePath: (p: string) => 
       secured = true;
     }
     const line = JSON.stringify({ at: o.clock(), actor: e.actor ?? { user: "core", host: "core" }, action: e.action, target: e.target, detail: redactAuditDetail(e.detail) });
-    appendFileSync(o.file, line + "\n", { mode: 0o600 });
+    const fd = openSync(o.file, "a+", 0o600);
+    try { appendLine(fd, line); } finally { closeSync(fd); }
   };
 }

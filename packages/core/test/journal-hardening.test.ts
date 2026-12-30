@@ -38,6 +38,18 @@ describe("journal hardening (c02)", () => {
     assert.deepEqual(r, { replayed: 1, kept: 1 });
   });
 
+  it("a line that goes back starts a line of its own behind a torn one, so the next start finds it", async () => {
+    const { l, agents, logger, engine, captured } = setup();
+    // The Core was killed while it put lines back, or a CLI while it wrote one.
+    writeFileSync(join(l.journal, "bernd.jsonl"), '{"v":1,"id":"33333333-3333-4333-8333-3');
+    writeFileSync(join(l.journal, "bernd.jsonl.replaying-1"), `${JSON.stringify(line(1, "kept"))}\n`);
+    const busy = { capture: () => ({ id: "x", acceptedAt: 1, done: Promise.reject(new Error("busy")), abort() {} }) } as any;
+    await replayJournal({ dir: l.journal, agents, engine: busy, logger, clock: () => 1 });
+    const r = await replayJournal({ dir: l.journal, agents, engine, logger, clock: () => 1 });
+    assert.deepEqual(captured, ["kept"]);
+    assert.deepEqual(r, { replayed: 1, kept: 1 });
+  });
+
   it("appendJournalLine refuses an agentId that is not a plain agent id (no path traversal out of the journal)", () => {
     const l = layout(tempDir("p1b-journal-hard-"));
     for (const bad of ["../escape", "a/b", "..", "", "A"]) {

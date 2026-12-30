@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../src/logger.ts";
 import { tempDir } from "./helpers/temp-dir.ts";
@@ -32,6 +32,17 @@ describe("logger", () => {
     assert.equal(lines.length, 2);
     assert.deepEqual({ level: lines[0].level, role: lines[0].role, msg: lines[0].msg, agentId: lines[0].agentId }, { level: "info", role: "core", msg: "hello", agentId: "bernd" });
     assert.equal(lines[1].requestId, "r1"); assert.match(lines[1].at, /^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it("a line that was never finished takes no record along", async () => {
+    const file = join(tempDir("p1b-log-"), "core.log");
+    writeFileSync(file, '{"at":"half of a li'); // what a crash or a full disk leaves
+    const log = createLogger({ file, level: "info", role: "core" });
+    log.info("first"); log.info("second");
+    await log.close();
+    const [half, ...lines] = readFileSync(file, "utf8").split("\n");
+    assert.equal(half, '{"at":"half of a li');
+    assert.deepEqual(lines.map((l) => (l ? JSON.parse(l).msg : l)), ["first", "second", ""]);
   });
 
   it("rotates at maxBytes and keeps at most keep files", async () => {

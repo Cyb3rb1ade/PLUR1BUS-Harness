@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeSync, type WriteStream } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeSync, type WriteStream } from "node:fs";
 import { dirname } from "node:path";
 import { createSecurePath } from "./secure-path.ts";
 
@@ -29,7 +29,13 @@ export function serializeError(v: unknown): unknown {
 function rotatingSink(file: string, maxBytes: number, keep: number): { write(line: string): void; close(): void; setLimits(maxBytes: number, keep: number): void } {
   let closed = false;
   let fd: number | null = null; let size = 0;
-  const open = () => { fd = openSync(file, "a", 0o600); size = fstatSync(fd).size; };
+  // A crash or a full disk leaves half a line. What is written right behind it is lost with it, so it gets its end first.
+  let torn = false;
+  const open = () => {
+    fd = openSync(file, "a+", 0o600); size = fstatSync(fd).size;
+    const last = Buffer.alloc(1);
+    torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+  };
   function rotate(): void {
     if (fd !== null) { closeSync(fd); fd = null; }
     try {
@@ -47,9 +53,9 @@ function rotatingSink(file: string, maxBytes: number, keep: number): { write(lin
       if (closed) return;
       try {
         if (fd === null) open();
-        const buf = Buffer.from(line, "utf8");
-        if (size > 0 && size + buf.length > maxBytes) rotate();
-        writeSync(fd!, buf); size += buf.length;
+        if (size > 0 && size + Number(torn) + Buffer.byteLength(line) > maxBytes) rotate();
+        const buf = Buffer.from(torn ? `\n${line}` : line, "utf8");
+        torn = writeSync(fd!, buf) < buf.length; size += buf.length;
       } catch { /* dropped */ }
     },
     close() { closed = true; if (fd !== null) { try { closeSync(fd); } catch { /* already gone */ } fd = null; } },

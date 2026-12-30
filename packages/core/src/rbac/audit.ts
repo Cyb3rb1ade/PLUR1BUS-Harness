@@ -1,7 +1,8 @@
 // Audit sink for RBAC events. The line shape is the five-key one `crates/plur1bus/src/audit.rs` writes to
 // `logs/audit.log`: `{ at, actor: { user, host }, action, target, detail }`, append-only, private to the user.
-import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
+import { appendLine } from "../append-line.ts";
 import { redactAuditDetail } from "../audit/redact-detail.ts";
 
 export interface AuditEvent {
@@ -30,13 +31,13 @@ export interface JsonlAuditOptions {
 export function createJsonlAuditSink(path: string, o: JsonlAuditOptions = {}): AuditSink {
   return {
     append(e) {
-      const line = `${JSON.stringify({ at: e.at, actor: e.actor, action: e.action, target: e.target, detail: redactAuditDetail(e.detail) })}\n`;
+      const line = JSON.stringify({ at: e.at, actor: e.actor, action: e.action, target: e.target, detail: redactAuditDetail(e.detail) });
       mkdirSync(dirname(path), { recursive: true });
-      const fd = openSync(path, "a", 0o600);
+      const fd = openSync(path, "a+", 0o600);
       try {
         if (process.platform !== "win32") chmodSync(path, 0o600); // an existing file may be looser
         o.securePath?.(path);
-        writeSync(fd, line); // one write on an O_APPEND handle: a crash never leaves half a line in the middle
+        appendLine(fd, line);
         fsyncSync(fd);
       } finally { closeSync(fd); }
     },

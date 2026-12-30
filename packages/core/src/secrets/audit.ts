@@ -1,7 +1,8 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import path from "node:path";
 import type { SecurePath } from "@plur1bus/module-api";
+import { appendLine } from "../append-line.ts";
 import { createAuditChain, teeAuditSinks, type ChainRecord } from "../audit/chain.ts";
 import { createSecretRedaction } from "./redaction.ts";
 import { SecretError, type SecretPrincipal } from "./types.ts";
@@ -48,8 +49,8 @@ export function createFileAuditSink(o: {
   const redactor = redaction.redactor();
   const legacy = { append(rec: ChainRecord) {
     mkdirSync(path.dirname(o.file), { recursive: true, mode: 0o700 });
-    const fd = openSync(o.file, "a", 0o600);
-    try { o.secure(o.file); writeSync(fd, `${JSON.stringify(rec)}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+    const fd = openSync(o.file, "a+", 0o600);
+    try { o.secure(o.file); appendLine(fd, JSON.stringify(rec)); fsyncSync(fd); } finally { closeSync(fd); }
   } };
   const sink = teeAuditSinks(createAuditChain({ dir: path.dirname(o.file), securePath: p => { o.secure(p); } }), legacy);
   return {
