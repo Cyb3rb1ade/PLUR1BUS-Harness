@@ -1422,7 +1422,7 @@ impl CapturePipeline {
             .map(String::as_str)
             .collect();
         admission.check(cancel)?;
-        let mut persisted = store.get_many(&ids)?;
+        let mut persisted = store.get_stored(&ids)?;
         let mut rows = Vec::with_capacity(ids.len());
         for id in ids {
             let expected = admission.record.rows.get(id).ok_or(StoreError::Corrupt)?;

@@ -49,6 +49,8 @@ pub mod fragment_optimize;
 mod lexical;
 #[path = "memory_read.rs"]
 mod memory_read;
+#[path = "new_cards.rs"]
+mod new_cards;
 #[path = "origin_step.rs"]
 pub(crate) mod origin_step;
 #[cfg(test)]
@@ -1243,13 +1245,12 @@ impl Store {
         row: &MemoryRow,
         stamp: &super::origin_stamp::OriginStamp,
     ) -> Result<(), StoreError> {
-        let columns = stamp.columns();
-        if self.origin_columns() != OriginColumns::Own {
-            return self.upsert_with(row, &columns);
+        let values = self.values_with(row, &stamp.columns())?;
+        // A new card has no earlier row to take values from, so none is read.
+        match self.origin_columns() {
+            OriginColumns::Plugin => self.insert_beside_plugin_columns(row, values),
+            OriginColumns::Own | OriginColumns::Absent => self.insert_new(row, &values),
         }
-        // A new card in a table of the Harness has no earlier row to take values from, so none is read.
-        let values = self.values_with(row, &columns)?;
-        self.insert_new(row, &values)
     }
 
     fn upsert_with(&self, next: &MemoryRow, columns: &[(&str, &str)]) -> Result<(), StoreError> {

@@ -362,6 +362,48 @@ pub(super) async fn delete_capture(
     Ok(())
 }
 
+/// Insert one new card, unless the table has a row with its ID: then nothing is written, and the answer is
+/// false. The ID is looked up in its column alone. Through the index that a plugin puts on it Lance would
+/// read every column of every row added since that index was built.
+pub(super) async fn insert_new(
+    table: lancedb::Table,
+    schema: SchemaRef,
+    batch: arrow_array::RecordBatch,
+) -> Result<bool, StoreError> {
+    let handle = table.dataset().ok_or(StoreError::Unavailable)?;
+    for _ in 0..PATCH_ATTEMPTS {
+        let mut current = handle
+            .get_mut()
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
+        same_layout(&current, &schema)?;
+        let mut merge = MergeInsertBuilder::try_new(Arc::new(current.clone()), vec!["id".into()])
+            .map_err(|error| lance_error(&error))?;
+        let job = merge
+            .when_matched(WhenMatched::Fail)
+            .when_not_matched(WhenNotMatched::InsertAll)
+            .use_index(false)
+            .conflict_retries(0)
+            .try_build()
+            .map_err(|error| lance_error(&error))?;
+        let batches = RecordBatchIterator::new([Ok(batch.clone())], schema.clone());
+        match job
+            .execute_reader(Box::new(batches))
+            .await
+            .map_err(|error| lance_error(&error))
+        {
+            Ok((next, _)) => {
+                *current = next.as_ref().clone();
+                return Ok(true);
+            }
+            Err(StoreError::Busy) => continue,
+            // A row with this ID, or a failure that the ordinary write meets again and reports.
+            Err(_) => return Ok(false),
+        }
+    }
+    Err(StoreError::Busy)
+}
+
 pub(super) async fn merge_preserving(
     table: lancedb::Table,
     schema: SchemaRef,
