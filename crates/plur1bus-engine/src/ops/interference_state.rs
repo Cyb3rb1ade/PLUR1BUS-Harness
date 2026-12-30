@@ -97,7 +97,7 @@ pub(super) fn inventory(
             return Err(StoreError::Unavailable.into());
         }
     }
-    dir.assert_unchanged()?;
+    dir.assert_in_step()?;
     Ok((count, total))
 }
 pub(super) fn save(
@@ -208,7 +208,7 @@ pub(crate) fn receipts(
         }
         result.push((name.to_owned(), receipt, bytes.len()));
     }
-    dir.assert_unchanged()?;
+    dir.assert_in_step()?;
     Ok(result)
 }
 

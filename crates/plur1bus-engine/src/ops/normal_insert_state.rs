@@ -118,7 +118,7 @@ pub(crate) fn receipts(
         }
         result.push((name.into(), receipt, bytes));
     }
-    dir.assert_unchanged()?;
+    dir.assert_in_step()?;
     Ok(result)
 }
 pub(crate) fn save(

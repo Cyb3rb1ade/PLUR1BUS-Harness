@@ -59,9 +59,10 @@ pub(crate) fn acquire(
     let file = lease_file(directory, &name)?;
     loop {
         cancel.check()?;
-        directory.assert_unchanged()?;
+        directory.assert_in_step()?;
         match file.try_lock() {
             Ok(()) => {
+                directory.assert_unchanged()?;
                 let lease = KernelLease { file, name };
                 lease.check(directory)?;
                 return Ok(lease);
