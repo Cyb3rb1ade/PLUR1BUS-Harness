@@ -35,8 +35,13 @@ use crate::{
         service::{Service, ServiceOptions},
     },
     ops::{
-        import::Importer, import_ledger::ImportLedger, memory::MemoryReader, rebind::Rebinder,
-        sharing::ShareServices, write::MemoryWriter,
+        import::Importer,
+        import_ledger::ImportLedger,
+        memory::MemoryReader,
+        rebind::Rebinder,
+        reembedding::activation::{Activation, Selected},
+        sharing::ShareServices,
+        write::MemoryWriter,
     },
 };
 use engine_stores::EngineStores;
@@ -344,14 +349,34 @@ impl ProcessEngine {
             "sharedMemory":{"supported":false,"mode":"unavailable"}
         }))?;
         let closed = Arc::new(AtomicBool::new(false));
-        let live_stores = Arc::new(EngineStores::new(
-            config,
-            base.clone(),
-            space,
-            fingerprint_id,
-            store_clock,
-            store_cancel.clone(),
-        ));
+        let hold = super::seams::reembedding_hold(seam);
+        let activation = base.clone().map(|base| {
+            Activation::new(Selected {
+                base,
+                config: config.clone(),
+                identity: space.clone(),
+                embedder: embedding.pipeline_embedder(),
+                clock: store_clock.clone(),
+                cancel: store_cancel.clone(),
+                step: Box::new(move |step, cancel| {
+                    if let Some(directory) = &hold {
+                        let (hold, held) = (format!("hold-{step}"), format!("held-{step}"));
+                        let _ = super::seams::hold(directory, &hold, &held, cancel);
+                    }
+                }),
+            })
+        });
+        let live_stores = Arc::new(
+            EngineStores::new(
+                config,
+                base.clone(),
+                space,
+                fingerprint_id,
+                store_clock,
+                store_cancel.clone(),
+            )
+            .with_activation(activation),
+        );
         // Capture's classifier resolves the effective block; recall shares its engines.
         let effective_emotion = crate::config::effective_config(&raw).map_or_else(
             |_| raw["emotion"].clone(),
@@ -656,6 +681,12 @@ impl ProcessEngine {
             ],
             closed_degradation: degradation("closed", "engine")?,
         })
+    }
+
+    /// Begin to bring another generation than the last one into use, if one is selected (Ü78). The
+    /// process does it at its start, so that the first request finds the store open.
+    pub(super) fn begin_activation(&self) {
+        let _ = self.live_stores.ready(Duration::ZERO);
     }
 
     /// Invalidate the outbound policy cache after a reverse-host policy notification.

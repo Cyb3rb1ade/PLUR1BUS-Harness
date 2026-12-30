@@ -8,7 +8,7 @@
 use crate::rpc::{
     engine::host_normalized_embedding,
     methods::{reembedding_text, REEMBEDDING_FIELD},
-    seams::Seam,
+    seams::{self, Seam},
 };
 use crate::{
     contract::{
@@ -19,10 +19,11 @@ use crate::{
     ops::{
         migrate::MaintenanceAudit,
         reembedding::{
+            activation,
             backend::{self, BackendConfig, BackendError, GenerationBackend},
             coordinator::{CoordinatorError, MigrationLimits, ReembeddingCoordinator},
             coordinator_ports::{CopyBackend, MigrationProvider, MigrationRuntime},
-            id_valid, projection,
+            id_valid, notice, projection,
             runtime::NativeRuntime,
             state::MigrationStateStore,
         },
@@ -38,18 +39,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Private process hook for the re-embedding process tests: while `<dir>/hold` exists, a
-/// seam target batch waits (bounded, cancellable) after writing `<dir>/held`.
-pub(super) const HOLD_VARIABLE: &str = "PLUR1BUS_TEST_REEMBEDDING_HOLD";
-const HOLD_LIMIT: Duration = Duration::from_secs(60);
+/// How long a maintenance call waits for a generation that is being brought into use.
+const SETTLE_PATIENCE: Duration = Duration::from_secs(10);
 
 pub(super) struct Reembedding {
     host: Arc<dyn HostServices>,
     base: PathBuf,
     audit: Arc<dyn MaintenanceAudit>,
     seam: Option<SeamTarget>,
-    coordinator: Mutex<Option<Arc<ReembeddingCoordinator>>>,
+    coordinator: Mutex<Option<Composed>>,
     checkpoint: super::checkpoint::CheckpointStore,
+}
+
+#[derive(Clone)]
+struct Composed {
+    coordinator: Arc<ReembeddingCoordinator>,
+    /// The generation that this process was configured with.
+    generation: String,
 }
 
 #[derive(Clone)]
@@ -86,22 +92,53 @@ impl Reembedding {
         cancel: &Cancel,
     ) -> Result<Arc<ReembeddingCoordinator>, EngineError> {
         grant.check(cancel)?;
+        let coordinator = self.composed().and_then(|composed| {
+            self.assert_settled(grant, method, &composed.generation, cancel)?;
+            Ok(composed.coordinator)
+        });
+        coordinator.or_else(|error| {
+            self.audit_request(grant, method, id)?;
+            Err(error)
+        })
+    }
+
+    fn composed(&self) -> Result<Composed, EngineError> {
         let mut slot = self
             .coordinator
             .lock()
             .map_err(|_| EngineError::from(StoreError::Unavailable))?;
-        if let Some(coordinator) = slot.as_ref() {
-            return Ok(coordinator.clone());
+        if let Some(composed) = slot.as_ref() {
+            return Ok(composed.clone());
         }
-        match self.compose() {
-            Ok(coordinator) => {
-                *slot = Some(coordinator.clone());
-                Ok(coordinator)
+        Ok(slot.insert(self.compose()?).clone())
+    }
+
+    /// A migration copies a generation that is in use, so it waits until the selected one has all
+    /// that the last one had; the start of the process may still be at that. Before it makes a copy,
+    /// the generation in use is noted: the start that opens another one learns from the note where to
+    /// look for what came after the copy.
+    fn assert_settled(
+        &self,
+        grant: &MaintenanceGrant,
+        method: MaintenanceMethod,
+        generation: &str,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        let until = Instant::now() + SETTLE_PATIENCE;
+        loop {
+            let settled = match method {
+                MaintenanceMethod::Status => Ok(()),
+                MaintenanceMethod::Plan | MaintenanceMethod::Rollback => {
+                    activation::assert_in_use(&self.base, generation)
+                }
+                _ => activation::note_in_use(&self.base, generation, self.host.now_ms()),
+            };
+            let waits = matches!(settled, Err(EngineError::NotAvailable { .. }));
+            if !waits || Instant::now() >= until {
+                return settled;
             }
-            Err(error) => {
-                self.audit_request(grant, method, id)?;
-                Err(error)
-            }
+            grant.check(cancel)?;
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -118,10 +155,17 @@ impl Reembedding {
         self.audit.append(&json!({"kind":"engine-maintenance","method":method.wire_name(),"actor":"core-maintenance","coreLink":grant.origin(),"target":target,"at":self.host.now_ms()}))
     }
 
-    fn compose(&self) -> Result<Arc<ReembeddingCoordinator>, EngineError> {
+    fn compose(&self) -> Result<Composed, EngineError> {
         let config = backend_config(self.host.as_ref(), &self.base)?;
         let root = config.active_root.clone();
-        let backend = Arc::new(GenerationBackend::new(config).map_err(backend_error)?);
+        let generation = config.active_generation.clone();
+        let others = crate::recall::namespace_routes::other_read_namespaces(
+            &self.base,
+            &self.host.config(),
+            &config.active_shared_base,
+        )?;
+        let backend = GenerationBackend::new(config).map_err(backend_error)?;
+        let backend = Arc::new(backend.with_unmoved(others));
         let state = Arc::new(MigrationStateStore::new(&self.base).map_err(|_| storage())?);
         let native = NativeRuntime::new(self.host.clone(), backend.clone(), &self.base)
             .map_err(|_| EngineError::from(HostError::Unavailable))?;
@@ -133,16 +177,17 @@ impl Reembedding {
             None => Arc::new(native),
         };
         let backend: Arc<dyn CopyBackend> = backend;
-        Ok(Arc::new(
-            ReembeddingCoordinator::new(
-                state,
-                backend,
-                runtime,
-                self.audit.clone(),
-                MigrationLimits::default(),
-            )
-            .with_compaction_root(root),
-        ))
+        let coordinator = ReembeddingCoordinator::new(
+            state,
+            backend,
+            runtime,
+            self.audit.clone(),
+            MigrationLimits::default(),
+        );
+        Ok(Composed {
+            coordinator: Arc::new(coordinator.with_compaction_root(root)),
+            generation,
+        })
     }
 
     pub(super) fn plan(
@@ -281,8 +326,9 @@ impl Reembedding {
     }
 }
 
-/// The pin's backend roots: the store base is the state root, the active data root and shared
-/// base follow the namespace layout, inside the selected generation when one is configured.
+/// The pin's backend roots: the active data root and shared base follow the namespace layout, inside
+/// the selected generation when one is configured. Generations are made where the layout looks for
+/// them, which is above the store base when that names the active namespace itself.
 fn backend_config(host: &dyn HostServices, base: &Path) -> Result<BackendConfig, EngineError> {
     let config = host.config();
     let raw = serde_json::to_value(&config).map_err(|_| invalid())?;
@@ -292,6 +338,7 @@ fn backend_config(host: &dyn HostServices, base: &Path) -> Result<BackendConfig,
     let fingerprint_id = crate::embedding::fingerprint::fingerprint_record_id(&fingerprint)
         .map_err(|_| invalid())?;
     let (layout_base, writer) = crate::recall::namespaces::writer_layout(base, &config)?;
+    let state_root = layout_base.clone();
     let (selection, selection_text, generation, data_root) = match &config.reembedding {
         None => (
             json!({"mode":"legacy"}),
@@ -344,7 +391,7 @@ fn backend_config(host: &dyn HostServices, base: &Path) -> Result<BackendConfig,
         serde_json::to_string(&writer).map_err(|_| invalid())?,
     );
     Ok(BackendConfig {
-        state_root: base.to_owned(),
+        state_root,
         active_root,
         active_shared_base: data_root,
         namespace: writer,
@@ -379,6 +426,7 @@ fn backend_error(error: BackendError) -> EngineError {
         BackendError::Exists | BackendError::Conflict | BackendError::Drift => {
             code(MemoryOpErrorCode::Conflict)
         }
+        BackendError::Duplicate => classified(notice::DUPLICATE_IDS),
         BackendError::UnsafePath => StoreError::UntrustedPath.into(),
         BackendError::Busy => code(MemoryOpErrorCode::LockBusy),
         BackendError::Cancelled => EngineError::Cancelled(Cancelled {
@@ -405,6 +453,10 @@ fn classified(category: &str) -> EngineError {
 /// an unchanged fingerprint and another active migration keep the pin's own text (R1).
 fn failure(error: CoordinatorError, grant: &MaintenanceGrant, cancel: &Cancel) -> EngineError {
     match error {
+        // The storage library does not tell a call that was cancelled from one that failed.
+        CoordinatorError::Backend(BackendError::Storage) if grant.check(cancel).is_err() => {
+            cancelled(grant, cancel)
+        }
         CoordinatorError::Invalid(category) if reembedding_text(category).is_some() => {
             classified(category)
         }
@@ -419,6 +471,10 @@ fn failure(error: CoordinatorError, grant: &MaintenanceGrant, cancel: &Cancel) -
             "reembedding migration not found" => code(MemoryOpErrorCode::NotFound),
             _ => invalid(),
         },
+        // A full disk and a file that cannot be written end one call, and the next one goes on.
+        CoordinatorError::State("storage") | CoordinatorError::Backend(BackendError::Storage) => {
+            classified(notice::STORAGE)
+        }
         CoordinatorError::State(category) => match category {
             "reembedding_revision_conflict" => code(MemoryOpErrorCode::Conflict),
             "busy" => code(MemoryOpErrorCode::LockBusy),
@@ -430,6 +486,7 @@ fn failure(error: CoordinatorError, grant: &MaintenanceGrant, cancel: &Cancel) -
             cancelled(grant, cancel)
         }
         CoordinatorError::Backend(error) => backend_error(error),
+        CoordinatorError::Outage => classified(notice::PROVIDER),
         CoordinatorError::Provider => EmbedError::Unavailable.into(),
         CoordinatorError::Host => HostError::Unavailable.into(),
         CoordinatorError::Cleanup { .. } | CoordinatorError::Audit => storage(),
@@ -496,6 +553,18 @@ impl MigrationRuntime for SeamRuntime {
     ) -> Result<Json, CoordinatorError> {
         self.inner.validate_probes(record, provider, cancel)
     }
+    fn step(&self, name: &'static str, cancel: &Cancel) -> Result<(), CoordinatorError> {
+        let Some(directory) = &self.seam.hold else {
+            return Ok(());
+        };
+        seams::hold(
+            directory,
+            &format!("hold-{name}"),
+            &format!("held-{name}"),
+            cancel,
+        )
+        .map_err(|_| CoordinatorError::Cancelled)
+    }
 }
 
 impl SeamRuntime {
@@ -539,25 +608,13 @@ impl FlatTarget {
         let Some(directory) = &self.hold else {
             return Ok(());
         };
-        let hold = directory.join("hold");
-        if !hold.exists() {
-            return Ok(());
-        }
-        std::fs::write(directory.join("held"), b"").map_err(|_| CoordinatorError::Provider)?;
-        let until = Instant::now() + HOLD_LIMIT;
-        while hold.exists() {
-            if cancel.check().is_err() {
-                // Proof for the process tests that the revoked grant, not the process end,
-                // ended the batch.
-                let _ = std::fs::write(directory.join("cancelled"), b"");
-                return Err(CoordinatorError::Cancelled);
+        seams::hold(directory, "hold", "held", cancel).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                CoordinatorError::Cancelled
+            } else {
+                CoordinatorError::Provider
             }
-            if Instant::now() >= until {
-                return Err(CoordinatorError::Provider);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        Ok(())
+        })
     }
 }
 

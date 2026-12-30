@@ -152,6 +152,49 @@ pub(crate) fn pause_fixture_step(
     Ok(())
 }
 
+/// The directory of [`hold`] for the re-embedding process tests: while `<dir>/hold` exists, a seam
+/// target batch waits (bounded, cancellable) after writing `<dir>/held`. In the same way
+/// `<dir>/hold-<step>` stops the migration, or the start of another generation, behind that durable
+/// step. The variable is read only under an explicitly authorized seam.
+pub(super) fn reembedding_hold(seam: Option<Seam>) -> Option<std::path::PathBuf> {
+    seam.and_then(|_| env::var_os("PLUR1BUS_TEST_REEMBEDDING_HOLD"))
+        .map(Into::into)
+}
+
+/// Let a test stop the process between two durable steps of a re-embedding: while
+/// `<directory>/<hold>` is there, wait after writing `<directory>/<held>`. The wait ends with the
+/// caller's cancellation, noted in `<directory>/cancelled`, or after a minute.
+pub(super) fn hold(
+    directory: &std::path::Path,
+    hold: &str,
+    held: &str,
+    cancel: &crate::contract::Cancel,
+) -> std::io::Result<()> {
+    use std::{
+        fs,
+        io::{Error, ErrorKind},
+        time::{Duration, Instant},
+    };
+    let hold = directory.join(hold);
+    if !hold.exists() {
+        return Ok(());
+    }
+    fs::write(directory.join(held), b"")?;
+    let until = Instant::now() + Duration::from_secs(60);
+    while hold.exists() {
+        if cancel.is_cancelled() {
+            // Proof for the process tests that the revoked grant, not the process end, ended it.
+            let _ = fs::write(directory.join("cancelled"), b"");
+            return Err(Error::from(ErrorKind::Interrupted));
+        }
+        if Instant::now() >= until {
+            return Err(Error::from(ErrorKind::TimedOut));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

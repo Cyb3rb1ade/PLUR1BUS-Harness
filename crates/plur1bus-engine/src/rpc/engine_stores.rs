@@ -11,6 +11,7 @@ use crate::{
         memory::{ReadSource, ReadStores},
         private_routes::PrivateMemoryStores,
         rebind::RebindStores,
+        reembedding::activation::Activation,
         routes::MemoryStores,
         sharing::SharedStores,
         unimport::UnimportStores,
@@ -29,9 +30,14 @@ use std::{
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex,
     },
+    time::Duration,
 };
 
 const IDLE_STORES_PER_ROUTE: usize = 8;
+/// How long a request waits for a generation that is being brought into use.
+const ACTIVATION_PATIENCE: Duration = Duration::from_secs(2);
+/// How long closing waits for that work to end. It looks for a cancellation between two steps.
+const ACTIVATION_STOP: Duration = Duration::from_secs(10);
 
 /// The pools a context-level look of the read lock uses (R-Ü9-5b). Recall and
 /// comparison hand over the pools they read instead (R-Ü9-5d).
@@ -91,6 +97,8 @@ pub(super) struct EngineStores {
     count: AtomicUsize,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     cancel: Cancel,
+    /// Another generation than the last one has to get what it lacks before it is opened (Ü78).
+    activation: Option<Activation>,
     /// The shared-pool support the last share decision found (RE-D165): 0 not decided yet,
     /// 1 supported, 2 confirmed unsafe root. Status reads it without any lock.
     shared: AtomicU8,
@@ -113,7 +121,20 @@ impl EngineStores {
             count: AtomicUsize::new(0),
             clock,
             cancel,
+            activation: None,
             shared: AtomicU8::new(0),
+        }
+    }
+    pub(super) fn with_activation(mut self, activation: Option<Activation>) -> Self {
+        self.activation = activation;
+        self
+    }
+    /// Whether the selected generation has all that the last one had. Every way to its tables asks
+    /// this first, and before it locks the state, as the answer may take a moment.
+    pub(super) fn ready(&self, limit: Duration) -> Result<(), EngineError> {
+        match &self.activation {
+            Some(activation) => activation.ready(limit),
+            None => Ok(()),
         }
     }
     pub(super) fn open(self: &Arc<Self>, agent: &AgentId) -> Result<AgentStoreHandle, EngineError> {
@@ -124,6 +145,7 @@ impl EngineStores {
                 message: "invalid store agent ID".into(),
             }
         })?;
+        self.ready(ACTIVATION_PATIENCE)?;
         let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
         let pools = self
             .namespaces(&mut state, true)?
@@ -210,6 +232,7 @@ impl EngineStores {
     }
 
     fn memory_routes(&self) -> Result<Option<Arc<MemoryStores>>, StoreError> {
+        self.ready(ACTIVATION_PATIENCE).map_err(store_failure)?;
         let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
         let Some(pools) = self.namespaces(&mut state, false).map_err(store_failure)? else {
             return Ok(None);
@@ -234,6 +257,7 @@ impl EngineStores {
 
     /// The write-capable process pools after S5 recovery, as the pin's recall leases its writer.
     pub(super) fn recall_pools(&self) -> Result<Arc<NamespaceStores>, EngineError> {
+        self.ready(ACTIVATION_PATIENCE)?;
         let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
         self.namespaces(&mut state, true)?
             .ok_or_else(|| StoreError::Unavailable.into())
@@ -242,6 +266,7 @@ impl EngineStores {
     /// The process pools after S5 recovery, without establishing a missing store root
     /// (RE-D170 reapply): `None` when the configured layout does not exist yet.
     pub(super) fn existing_pools(&self) -> Result<Option<Arc<NamespaceStores>>, EngineError> {
+        self.ready(ACTIVATION_PATIENCE)?;
         let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
         self.namespaces(&mut state, false)
     }
@@ -253,7 +278,7 @@ impl EngineStores {
     /// Bind fresh, read-only routes without writer recovery or a process-wide lease cache.
     pub(super) fn diagnostic_routes(&self) -> Result<Option<NamespaceStores>, StoreError> {
         let base = self.base.as_deref().ok_or(StoreError::Unavailable)?;
-        if self.cancel.is_cancelled() {
+        if self.cancel.is_cancelled() || self.ready(ACTIVATION_PATIENCE).is_err() {
             return Err(StoreError::Unavailable);
         }
         NamespaceStores::open_for_warm(
@@ -268,7 +293,8 @@ impl EngineStores {
     /// The read-only pools of warm-up and comparison. They deliberately do not invoke
     /// write-capable S5 recovery. `None` when the configured layout does not exist yet.
     fn warm_pools(&self, state: &mut State) -> Result<Option<Arc<NamespaceStores>>, StoreError> {
-        if state.closed || self.cancel.is_cancelled() {
+        // Without waiting: a warm-up that comes too early is repeated.
+        if state.closed || self.cancel.is_cancelled() || self.ready(Duration::ZERO).is_err() {
             return Err(StoreError::Unavailable);
         }
         if state.warm_pools.is_none() {
@@ -444,11 +470,15 @@ impl EngineStores {
         reads: Reads,
     ) -> Result<bool, StoreError> {
         let warm = reads == Reads::Warm;
+        if self.base.is_none() {
+            return Ok(false);
+        }
+        if !warm {
+            // Never taken for a store without sources: the read behind this gate may find it open.
+            self.ready(ACTIVATION_PATIENCE).map_err(store_failure)?;
+        }
         let pools = {
             let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
-            if self.base.is_none() {
-                return Ok(false);
-            }
             if reads != Reads::Journals && (state.closed || self.cancel.is_cancelled()) {
                 return Ok(false);
             }
@@ -495,6 +525,7 @@ impl EngineStores {
     }
 
     fn writable_private(&self, context: &RequestContext) -> Result<Arc<Store>, StoreError> {
+        self.ready(ACTIVATION_PATIENCE).map_err(store_failure)?;
         let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
         let pools = self
             .namespaces(&mut state, true)
@@ -504,6 +535,9 @@ impl EngineStores {
     }
 
     pub(super) fn close(&self) -> Result<(), EngineError> {
+        if let Some(activation) = &self.activation {
+            activation.stop(ACTIVATION_STOP);
+        }
         let mut state = self.state.lock().map_err(|_| StoreError::Unavailable)?;
         state.closed = true;
         state.agents.clear();

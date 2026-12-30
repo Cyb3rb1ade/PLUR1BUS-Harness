@@ -30,11 +30,7 @@ impl ProcessMaintenance {
     /// As `new`; an authorized process seam also selects the pin's flat re-embedding target
     /// provider (`reembeddingTargetProvider`), so no target model is loaded or called.
     pub fn with_seam(host: Arc<dyn HostServices>, seam: Option<Seam>) -> Self {
-        // The hook is read only under an explicitly authorized seam.
-        let hold = seam
-            .and_then(|_| std::env::var_os(reembedding::HOLD_VARIABLE))
-            .map(PathBuf::from);
-        Self::compose(host, seam, hold)
+        Self::compose(host, seam, super::seams::reembedding_hold(seam))
     }
 
     fn compose(host: Arc<dyn HostServices>, seam: Option<Seam>, hold: Option<PathBuf>) -> Self {

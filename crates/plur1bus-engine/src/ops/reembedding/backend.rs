@@ -1,4 +1,7 @@
 //! Isolated Lance generation copying. The coordinator owns authorization and switching.
+#[path = "delta.rs"]
+pub(crate) mod delta;
+use self::delta::LEGACY;
 use super::state_json::{id_valid, normalize};
 use crate::{
     contract::{Cancel, StoreError},
@@ -38,12 +41,14 @@ pub enum BackendError {
     Invalid,
     /// Existing generation already has a complete manifest.
     Exists,
-    /// A persisted target row conflicts with the resumed input.
+    /// A persisted target row conflicts with the resumed input, or a table belongs to another model.
     Conflict,
     /// Source schema/version/metadata or target validation differs.
     Drift,
     /// Source/target path is not trusted.
     UnsafePath,
+    /// Several cards of the source have the same ID.
+    Duplicate,
     /// Another writer owns the target generation.
     Busy,
     /// Caller cancellation or deadline.
@@ -60,6 +65,7 @@ impl fmt::Display for BackendError {
             Self::Exists => "target generation already exists",
             Self::Conflict => "target row conflict",
             Self::Drift => "reembedding source or target drift",
+            Self::Duplicate => "duplicate reembedding source ids",
             Self::UnsafePath => "unsafe reembedding path",
             Self::Busy => "reembedding generation busy",
             Self::Cancelled => "cancelled",
@@ -298,6 +304,12 @@ pub struct GenerationBackend {
     handles: Mutex<BTreeMap<PathBuf, Arc<MigrationTable>>>,
     writer: Mutex<()>,
     closed: AtomicBool,
+    /// The root of the tables without a generation, where they can be a target ([`LEGACY`]).
+    legacy: Option<PathBuf>,
+    /// Namespaces that recall reads and that a migration does not move.
+    unmoved: Vec<PathBuf>,
+    /// This process has the store for itself.
+    owner: bool,
 }
 impl GenerationBackend {
     /// Bind trusted roots without creating source, target or manifest files.
@@ -337,7 +349,23 @@ impl GenerationBackend {
             handles: Mutex::new(BTreeMap::new()),
             writer: Mutex::new(()),
             closed: AtomicBool::new(false),
+            legacy: None,
+            unmoved: Vec::new(),
+            owner: false,
         })
+    }
+    /// Name the namespaces that recall reads beside the one that a migration moves.
+    pub(crate) fn with_unmoved(mut self, roots: Vec<PathBuf>) -> Self {
+        self.unmoved = roots;
+        self
+    }
+    /// For the process that settles the selected generation before anything else opens the store:
+    /// the tables without a generation can be a target as well, and no lock file is needed.
+    pub(crate) fn as_owner(mut self, legacy: PathBuf) -> Result<Self, BackendError> {
+        assert_trusted_path(&legacy)?;
+        self.legacy = Some(legacy);
+        self.owner = true;
+        Ok(self)
     }
     fn check(&self, cancel: &Cancel) -> Result<(), BackendError> {
         if self.closed.load(Ordering::Acquire) {
@@ -349,22 +377,28 @@ impl GenerationBackend {
         generation(id)?;
         Ok(self.config.state_root.join("generations").join(id))
     }
+    /// Where the private tables and the shared pools of one side are; `None` is the source.
+    fn roots(&self, target: Option<&str>) -> Result<(PathBuf, PathBuf), BackendError> {
+        let base = match target {
+            None => {
+                return Ok((
+                    self.config.active_root.clone(),
+                    self.config.active_shared_base.clone(),
+                ))
+            }
+            Some(LEGACY) => self.legacy.clone().ok_or(BackendError::Invalid)?,
+            Some(generation) => self.root(generation)?,
+        };
+        let private = self
+            .config
+            .namespace
+            .as_ref()
+            .map_or_else(|| base.clone(), |n| base.join(n));
+        Ok((private, base))
+    }
     fn path(&self, id: &str, target: Option<&str>) -> Result<PathBuf, BackendError> {
         let part = partition(id)?;
-        let (base, shared) = if let Some(g) = target {
-            let base = self.root(g)?;
-            let private = self
-                .config
-                .namespace
-                .as_ref()
-                .map_or_else(|| base.clone(), |n| base.join(n));
-            (private, base)
-        } else {
-            (
-                self.config.active_root.clone(),
-                self.config.active_shared_base.clone(),
-            )
-        };
+        let (base, shared) = self.roots(target)?;
         Ok(match part {
             Partition::Private(agent) => base.join(agent),
             Partition::Shared(kind, key) => shared.join(".plur1bus-shared").join(kind).join(key),
@@ -379,7 +413,8 @@ impl GenerationBackend {
         self.check(cancel)?;
         let path = self.path(id, target)?;
         let mut handles = self.handles.lock().map_err(|_| BackendError::Storage)?;
-        if let Some(table) = handles.get(&path) {
+        // A directory that was replaced since is opened anew, under the same checks as the first time.
+        if let Some(table) = handles.get(&path).filter(|table| table.is_current()) {
             return Ok(table.clone());
         }
         let table = Arc::new(self.access.open(
@@ -514,6 +549,9 @@ impl GenerationBackend {
         cancel: &Cancel,
     ) -> Result<Value, BackendError> {
         self.check(cancel)?;
+        if id == LEGACY {
+            return Err(BackendError::Invalid);
+        }
         let _serial = self.writer.lock().map_err(|_| BackendError::Storage)?;
         let parent = self.config.state_root.join("generations");
         let lease = JobLock::acquire(&parent, "reembedding-generation", Duration::from_secs(30))
@@ -584,7 +622,7 @@ impl GenerationBackend {
             let source = self.table(table_id, None, cancel)?;
             let schema = target_schema(source.schema(cancel)?.as_ref(), dim)?;
             let leaf = path.join("memories.lance");
-            assert_trusted_path(&leaf)?;
+            delta::clear_unfinished(&leaf)?;
             let target = if leaf.try_exists().map_err(io)? {
                 let t = self
                     .access
@@ -601,31 +639,7 @@ impl GenerationBackend {
                 .map_err(|_| BackendError::Storage)?
                 .insert(path.clone(), Arc::new(target));
             if let Some((_, raw, key)) = &canonical {
-                let identity_leaf = path.join("_embedding_identity.lance");
-                assert_trusted_path(&identity_leaf)?;
-                if identity_leaf.try_exists().map_err(io)? {
-                    let table = self.access.open(
-                        &path,
-                        "_embedding_identity",
-                        OpenMode::ReadOnly,
-                        cancel,
-                    )?;
-                    let rows = table.read(0, 2, None, cancel)?;
-                    if rows.len() != 1
-                        || rows[0]["identity"] != *raw
-                        || rows[0]["identityId"] != *key
-                    {
-                        return Err(BackendError::Drift);
-                    }
-                } else {
-                    let schema = Arc::new(Schema::new(vec![
-                        Field::new("identity", DataType::Utf8, false),
-                        Field::new("identityId", DataType::Utf8, false),
-                    ]));
-                    self.access
-                        .create(&path, "_embedding_identity", schema, cancel)?
-                        .add(vec![json!({"identity":raw,"identityId":key})], cancel)?;
-                }
+                self.ensure_identity(&path, raw, key, cancel)?;
             }
         }
         self.check(cancel)?;
@@ -764,10 +778,15 @@ impl GenerationBackend {
             self.check(cancel)?;
             let target = self.table(id, Some(generation), cancel)?;
             let source = self.table(id, None, cancel)?;
+            // What was written to the source since is carried over before the switch.
+            let version = descriptor["sourceVersion"]
+                .as_str()
+                .and_then(|version| version.parse().ok())
+                .ok_or(BackendError::Drift)?;
             if dimensions(target.schema(cancel)?.as_ref())? != dim
                 || target.count(cancel)? as u64
                     != integer(&descriptor["sourceRows"]).ok_or(BackendError::Invalid)?
-                || json!(source.version(cancel)?.to_string()) != descriptor["sourceVersion"]
+                || !source.has_version(version, cancel)?
             {
                 return Err(BackendError::Drift);
             }
@@ -790,7 +809,9 @@ impl GenerationBackend {
                     vector(row, dim)?;
                     ids.push(id.to_owned());
                 }
-                let source_rows = source.read(0, ids.len() + 1, Some(id_filter(&ids)?), cancel)?;
+                let filter = Some(id_filter(&ids)?);
+                let source_rows =
+                    source.read_at(Some(version), 0, ids.len() + 1, filter, cancel)?;
                 let mut originals = BTreeMap::new();
                 for row in &source_rows {
                     let key = row["id"].as_str().ok_or(BackendError::Drift)?;
@@ -811,10 +832,7 @@ impl GenerationBackend {
                     break;
                 }
             }
-            if json!(source.version(cancel)?.to_string()) != descriptor["sourceVersion"]
-                || offset as u64
-                    != integer(&descriptor["sourceRows"]).ok_or(BackendError::Invalid)?
-            {
+            if offset as u64 != integer(&descriptor["sourceRows"]).ok_or(BackendError::Invalid)? {
                 return Err(BackendError::Drift);
             }
             total += offset as u64;
@@ -915,7 +933,12 @@ fn entries(path: &Path, cancel: &Cancel) -> Result<Vec<(String, PathBuf, bool)>,
 fn directory_bytes(path: &Path, cancel: &Cancel) -> Result<u64, BackendError> {
     check(cancel)?;
     assert_trusted_path(path)?;
-    let m = fs::symlink_metadata(path).map_err(io)?;
+    let m = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        // The store goes on meanwhile: what it cleared away takes no room.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(io(e)),
+    };
     if m.is_file() {
         return Ok(m.len());
     }

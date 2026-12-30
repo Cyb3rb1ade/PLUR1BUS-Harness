@@ -27,27 +27,34 @@ pub fn validate(
     let Json::Array(tables) = field(source, "tables").ok_or_else(invalid)? else {
         return Err(invalid());
     };
+    let legible = |row: &&Value| {
+        let text = row["text"].as_str().unwrap_or_default();
+        !crate::text::js::js_trim(text).is_empty()
+    };
     let mut selected = None;
     for table in tables {
         let count = field(table, "rowCount")
             .and_then(integer)
             .ok_or_else(invalid)?;
-        if count > 0 {
-            selected = Some(table);
+        if count == 0 {
+            continue;
+        }
+        let table_id = get_text(table, "tableId").ok_or_else(invalid)?;
+        // A card of the copied version, as one that was written since is not in the copy yet, and none
+        // that was forgotten.
+        let version = get_text(table, "version").ok_or_else(invalid)?;
+        let rows = backend.sample(&table_id, &version, cancel)?;
+        if let Some(row) = rows.iter().find(legible).or(rows.first()) {
+            selected = Some((table_id, row.clone()));
             break;
         }
     }
-    let Some(table) = selected else {
+    let Some((table_id, row)) = selected else {
         return Ok(json!({"semanticRecall":true,"validationMemoryId":null,"validationTable":null}));
     };
-    let table_id = get_text(table, "tableId").ok_or_else(invalid)?;
-    let rows = backend.read_source(&table_id, 0, 1, cancel)?;
-    let row = rows.first().ok_or(CoordinatorError::Invalid(
-        "reembedding semantic validation source memory is invalid",
-    ))?;
     let text = row["text"]
         .as_str()
-        .filter(|s| !crate::text::js::js_trim(s).is_empty())
+        .filter(|_| legible(&&row))
         .ok_or(CoordinatorError::Invalid(
             "reembedding semantic validation source memory is invalid",
         ))?;

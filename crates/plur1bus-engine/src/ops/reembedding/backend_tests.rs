@@ -371,7 +371,7 @@ fn namespace_and_shared_partitions_keep_identity_and_empty_schemas() {
     );
 }
 #[test]
-fn interrupted_empty_creation_resumes_but_wrong_schema_and_source_drift_fail() {
+fn interrupted_empty_creation_resumes_but_wrong_schema_and_another_copy_fail() {
     let root = root();
     let config = config(root.path());
     let cancel = Cancel::never();
@@ -414,7 +414,18 @@ fn interrupted_empty_creation_resumes_but_wrong_schema_and_source_drift_fail() {
         .path()
         .join("state/generations/wrong/generation.json")
         .exists());
-    source.add(vec![json!({"id":"11111111-1111-4111-8111-111111111111","vector":[0.1,0.2,0.3],"opaque":null})],&cancel).unwrap();
+    // Ü78: what comes to the source later is carried over by the coordinator. The copy is still what
+    // the source was at the version that the manifest names.
+    let row = |vector: Value| json!({"id":"11111111-1111-4111-8111-111111111111","vector":vector,"opaque":null});
+    source
+        .add(vec![row(json!([0.1, 0.2, 0.3]))], &cancel)
+        .unwrap();
+    assert_eq!(backend.validate("target", &cancel).unwrap()["rows"], 0);
+    // A copy that has something else than that version is refused as before.
+    let copy = backend
+        .table("agent-a/memories", Some("target"), &cancel)
+        .unwrap();
+    copy.add(vec![row(json!([0.1, 0.2]))], &cancel).unwrap();
     assert_eq!(
         backend.validate("target", &cancel).unwrap_err(),
         BackendError::Drift

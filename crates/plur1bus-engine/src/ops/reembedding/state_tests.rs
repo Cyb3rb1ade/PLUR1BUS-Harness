@@ -52,19 +52,34 @@ fn apply(store: &MigrationStateStore, op: &Json) -> Result<Json, StateError> {
         _ => unreachable!("unknown fixture action"),
     }
 }
+/// Ü78: the pin refuses these three. A copy that the validation finds different is repaired by another
+/// run, and a way back that never took effect leaves the switched generation in use.
+const NATIVE_TRANSITIONS: [(&str, &str); 3] = [
+    ("transition-validating-running", "running"),
+    ("transition-rollback_planned-completed", "completed"),
+    ("transition-rolling_back-completed", "completed"),
+];
 #[test]
 fn actual_node_state_cases_and_all_121_transition_pairs_match() {
     let fixture = fixture();
     let cases = array(f(&fixture, "cases"));
     assert_eq!(cases.len(), 164);
+    let mut native = 0;
     for case in cases {
         let name = s(case, "name");
+        let own = NATIVE_TRANSITIONS.iter().find(|(case, _)| *case == name);
         let root = root();
         initial(root.path(), case);
         let store = MigrationStateStore::new(root.path()).unwrap();
         for (op, expected) in array(f(case, "ops")).iter().zip(array(f(case, "results"))) {
             let before = fs::read(&store.path).ok();
             let actual = apply(&store, op);
+            if let Some((_, state)) = own {
+                assert!(s(expected, "error").starts_with("invalid migration transition"));
+                assert_eq!(s(&actual.unwrap(), "state"), *state, "{name}");
+                native += 1;
+                continue;
+            }
             if field(case, "rustException").is_some() {
                 assert!(
                     matches!(actual, Err(StateError::RevisionOverflow)),
@@ -104,6 +119,7 @@ fn actual_node_state_cases_and_all_121_transition_pairs_match() {
             );
         }
     }
+    assert_eq!(native, NATIVE_TRANSITIONS.len());
 }
 fn candidate() -> Json {
     let fixture = fixture();

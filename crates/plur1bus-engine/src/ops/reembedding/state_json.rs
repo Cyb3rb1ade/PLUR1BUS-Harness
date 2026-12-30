@@ -213,12 +213,14 @@ pub(super) fn transition_valid(from: &str, to: &str) -> bool {
                 "failed"
             )
             | ("running", "validating")
-            | ("validating", "ready_to_switch")
+            // Ü78: a copy that the validation finds different is repaired and not given up.
+            | ("validating", "ready_to_switch" | "running")
             | ("ready_to_switch", "switching")
             | ("switching", "completed")
             | ("completed", "rollback_planned")
-            | ("rollback_planned", "rolling_back")
-            | ("rolling_back", "rolled_back")
+            // Ü78: a way back that never took effect leaves the switched generation in use.
+            | ("rollback_planned", "rolling_back" | "completed")
+            | ("rolling_back", "rolled_back" | "completed")
     )
 }
 fn date_valid(value: &str) -> bool {

@@ -6,7 +6,7 @@ use super::{
     projection, validation,
 };
 use crate::{
-    contract::{Cancel, EmbedKind, EngineConfig, HostServices, VectorSpaceIdentity},
+    contract::{Cancel, EmbedError, EmbedKind, EngineConfig, HostServices, VectorSpaceIdentity},
     embedding::{self, EmbeddingProvider},
     ops::{
         models::{inspect_artifacts, ArtifactStatus},
@@ -50,9 +50,11 @@ impl MigrationProvider for ProviderLease {
         check(c)?;
         let lease = self.provider.lock().map_err(|_| Error::Provider)?;
         let provider = lease.as_ref().ok_or(Error::Closed)?;
-        let result = provider.embed(texts, kind, c).map_err(|_| {
+        let result = provider.embed(texts, kind, c).map_err(|error| {
             if c.is_cancelled() {
                 Error::Cancelled
+            } else if passes(&error) {
+                Error::Outage
             } else {
                 Error::Provider
             }
@@ -68,6 +70,16 @@ impl MigrationProvider for ProviderLease {
         drop(provider.take());
         Ok(())
     }
+}
+/// A rate limit or an error on the provider's side: the same request can succeed soon. Without a
+/// status it can be a missing key as well as a missing connection, so nothing is promised then.
+fn passes(error: &EmbedError) -> bool {
+    matches!(
+        error,
+        EmbedError::ProviderFailed {
+            status: Some(408 | 429 | 500..=599)
+        }
+    )
 }
 /// Actual coordinator dependencies over the owning host, selected generation and policy store.
 /// Construction is read-only; every provider uses the existing guarded production factory.

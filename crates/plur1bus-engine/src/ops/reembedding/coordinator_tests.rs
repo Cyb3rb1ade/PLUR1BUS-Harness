@@ -56,7 +56,7 @@ struct JsonBox(Option<Json>);
 struct Boundary {
     case: Json,
     live: Arc<Mutex<Live>>,
-    real_backend: Option<Arc<super::super::backend::GenerationBackend>>,
+    real_backend: Option<Arc<GenerationBackend>>,
 }
 fn f<'a>(v: &'a Json, k: &str) -> &'a Json {
     field(v, k).unwrap()
@@ -698,7 +698,7 @@ fn shutdown_waits_for_the_active_operation_before_releasing_resources() {
 
 /// Fault at the real durable-write boundary, before coordinator readback/cursor commit.
 struct InterruptedBackend {
-    backend: Arc<super::super::backend::GenerationBackend>,
+    backend: Arc<GenerationBackend>,
     interrupt: AtomicBool,
 }
 impl CopyBackend for InterruptedBackend {

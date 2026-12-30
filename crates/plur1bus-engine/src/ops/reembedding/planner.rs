@@ -48,6 +48,10 @@ pub trait PlanSource: Send + Sync {
     ) -> Result<bool, PlanError>;
     /// One target embedding probe. Secret references are resolved only inside the host provider.
     fn probe_target(&self, target: &Json, cancel: &Cancel) -> Result<Vec<f64>, PlanError>;
+    /// Refuse a source that would lose cards in the copy, before the provider is asked for anything.
+    fn assert_movable(&self, _cancel: &Cancel) -> Result<(), PlanError> {
+        Ok(())
+    }
 }
 /// Hash-bound plan plus its separately exposed operator proof. No blanket serialization or Debug.
 pub struct ReembeddingPlan {
@@ -252,7 +256,8 @@ fn build(
         128,
         "invalid reembedding source generation",
     )?;
-    if source_generation == target_generation {
+    if source_generation == target_generation || target_generation == super::backend::delta::LEGACY
+    {
         return Err(invalid(
             "target generation must differ from the active generation",
         ));
@@ -273,6 +278,8 @@ fn build(
         required(&active, "tables")?,
         required(source_fingerprint, "dimensions")?,
     )?;
+    source.assert_movable(cancel)?;
+    check(cancel)?;
     let rows = tables
         .iter()
         .filter_map(|t| field(t, "rowCount").and_then(integer))

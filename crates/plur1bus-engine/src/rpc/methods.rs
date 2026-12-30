@@ -5,7 +5,7 @@ use crate::contract::{
     MaintenanceGrant, MaintenanceMethod, MaintenanceOps, MemoryCurationAction, MemoryOpErrorCode,
     Principal, RunOptions, SnapshotFailure, SnapshotGrant, SnapshotMethod, SnapshotOps, StoreError,
 };
-use crate::ops::snapshot::SnapshotError;
+use crate::ops::{reembedding::notice, snapshot::SnapshotError};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -404,10 +404,27 @@ pub(crate) const REEMBEDDING_ERRORS: [(&str, &str, &str); 7] = [
     ),
 ];
 
+/// Ü78, Ü117: the engine's own texts for a migration that stopped and goes on with the next call, or
+/// that cannot be planned as the store is. The Core's driver shows them and takes none of them for
+/// final; it repeats a batch by itself when it reads `temporarily unavailable`. The pin has none of them.
+pub(crate) const REEMBEDDING_NOTICES: [(&str, &str, &str); 7] = [
+    (notice::DUPLICATE_IDS, "E_CONFLICT", "conflict"),
+    (notice::OTHER_NAMESPACES, "E_CONFLICT", "conflict"),
+    (notice::COPY_DIFFERS, "E_CONFLICT", "conflict"),
+    (notice::SWITCH_AGAIN, "E_CONFLICT", "conflict"),
+    (notice::DISK, "E_STORAGE", "storage"),
+    (notice::STORAGE, "E_STORAGE", "storage"),
+    (notice::PROVIDER, "E_NOT_AVAILABLE", "embedding-unavailable"),
+];
+
+fn reembedding_texts() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)>
+{
+    REEMBEDDING_ERRORS.iter().chain(&REEMBEDDING_NOTICES)
+}
+
 /// The allowlisted static text for a re-embedding failure category, if any.
 pub(crate) fn reembedding_text(category: &str) -> Option<&'static str> {
-    REEMBEDDING_ERRORS
-        .iter()
+    reembedding_texts()
         .find(|(text, _, _)| *text == category)
         .map(|(text, _, _)| *text)
 }
@@ -428,9 +445,8 @@ fn maintenance_error(error: EngineError) -> WireError {
             );
         }
         if field == REEMBEDDING_FIELD {
-            if let Some((text, code, reason)) = REEMBEDDING_ERRORS
-                .iter()
-                .find(|(text, _, _)| *text == message.as_str())
+            if let Some((text, code, reason)) =
+                reembedding_texts().find(|(text, _, _)| *text == message.as_str())
             {
                 let mut wire = WireError::application(code, reason, text);
                 if *code == "E_INVALID_PARAMS" {
@@ -1229,5 +1245,36 @@ mod reembedding_wire_tests {
             );
         }
         assert_eq!(reembedding_text("free caller text"), None);
+    }
+
+    /// Ü117: none of the engine's own texts ends a migration for the Core's driver, which goes by
+    /// these words (`packages/core/src/embedding-migrate/driver.ts`, `classify` and `retryable`).
+    #[test]
+    fn the_engines_own_texts_are_not_final_for_the_core() {
+        for (text, code, reason) in REEMBEDDING_NOTICES {
+            for end in [
+                "source generation drift",
+                "source config revision drift",
+                "source version drift",
+                "workspace policy changed",
+                "invalid or expired reembedding confirmation",
+                "does not change the embedding fingerprint",
+                "another reembedding migration is active",
+            ] {
+                assert!(!text.contains(end), "{text}");
+            }
+            assert_eq!(
+                text.contains("temporarily unavailable"),
+                text == notice::PROVIDER
+            );
+            let wire = maintenance_error(EngineError::Invalid {
+                field: REEMBEDDING_FIELD.into(),
+                message: text.into(),
+            });
+            assert_eq!(
+                (wire.code, wire.error, wire.reason, wire.message),
+                (-32000, code, reason, text)
+            );
+        }
     }
 }

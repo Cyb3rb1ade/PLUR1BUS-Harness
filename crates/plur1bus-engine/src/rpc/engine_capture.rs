@@ -36,6 +36,9 @@ use std::{
 
 /// The pin's close budget when the caller supplies none (`closeEngine`).
 const DEFAULT_CLOSE_BUDGET: Duration = Duration::from_secs(30);
+/// How long a turn waits for a generation that is being brought into use. The Core does not send it
+/// a second time.
+const ACTIVATION_PATIENCE: Duration = Duration::from_secs(20);
 /// Status reason while retained capture input cannot be completed (or composition failed).
 const RECOVERY_INCOMPLETE: &str = "startup-recovery-incomplete";
 /// Status reason for a configuration the capture composition rejects; nothing to recover.
@@ -427,6 +430,7 @@ fn compose(
     let raw = serde_json::to_value(host.config()).map_err(|_| super::composition_invalid())?;
     let config = crate::config::effective_config(&raw).map_err(|_| super::composition_invalid())?;
     // S5 tombstone reconciliation and the one active writer route shared with forget/import.
+    engine.live_stores.ready(ACTIVATION_PATIENCE)?;
     let pools = engine.live_stores.recall_pools()?;
     shutdown.check()?;
     let writer = pools.writer_pool();

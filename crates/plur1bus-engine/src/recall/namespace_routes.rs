@@ -253,6 +253,21 @@ pub(crate) fn writer_layout(
     Ok((layout.base, layout.writer))
 }
 
+/// Where the namespaces below `root` are that recall reads beside the writer's own. A re-embedding
+/// moves only the latter.
+pub(crate) fn other_read_namespaces(
+    base: &Path,
+    config: &EngineConfig,
+    root: &Path,
+) -> Result<Vec<PathBuf>, StoreError> {
+    let layout = Layout::from_config(base, config)?;
+    let others = layout.read.iter().filter(|name| **name != layout.writer);
+    others
+        .flatten()
+        .map(|name| namespace_path(root, name))
+        .collect()
+}
+
 fn find_route(routes: &[StoreRoute], namespace: &Option<String>) -> Result<StoreRoute, StoreError> {
     routes
         .iter()

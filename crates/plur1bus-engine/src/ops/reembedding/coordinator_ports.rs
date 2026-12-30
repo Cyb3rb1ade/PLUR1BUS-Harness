@@ -45,6 +45,11 @@ pub trait CopyBackend: Send + Sync {
     fn validate(&self, generation: &str, cancel: &Cancel) -> Result<Json, BackendError>;
     /// Release handles after the active operation ends.
     fn close(&self) -> Result<(), BackendError>;
+    /// The backend itself, if it can compare both sides and carry over what came after the copied
+    /// version. Without it a source that changes ends the migration.
+    fn catch_up(&self) -> Option<&GenerationBackend> {
+        None
+    }
 }
 /// An owned target provider lease. Identity is verified before it can copy any rows.
 pub trait MigrationProvider: Send + Sync {
@@ -90,11 +95,15 @@ pub trait MigrationRuntime: Send + Sync {
         provider: &dyn MigrationProvider,
         cancel: &Cancel,
     ) -> Result<Json, CoordinatorError>;
+    /// Called between two durable steps. An authorized test process stops there.
+    fn step(&self, _name: &'static str, _cancel: &Cancel) -> Result<(), CoordinatorError> {
+        Ok(())
+    }
 }
 fn value(v: &Json) -> Result<Value, BackendError> {
     serde_json::from_str(&write_json(v)).map_err(|_| BackendError::Invalid)
 }
-fn raw(v: &Value) -> Result<Json, BackendError> {
+pub(super) fn raw(v: &Value) -> Result<Json, BackendError> {
     parse_json(&v.to_string()).map_err(|_| BackendError::Invalid)
 }
 impl CopyBackend for GenerationBackend {
@@ -172,5 +181,8 @@ impl CopyBackend for GenerationBackend {
     }
     fn close(&self) -> Result<(), BackendError> {
         GenerationBackend::close(self)
+    }
+    fn catch_up(&self) -> Option<&GenerationBackend> {
+        Some(self)
     }
 }

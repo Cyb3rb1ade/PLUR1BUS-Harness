@@ -1759,6 +1759,9 @@ pub(super) fn serve_with_options(
             .recover_restore()
             .inspect_err(|error| diagnostics::failure(Stage::Startup, error))?;
     }
+    if let Some(process) = &options.process {
+        process.begin_activation();
+    }
     let validators = validators()?;
     let listener = ServerListener {
         inner: Listener::bind(&layout.address)
