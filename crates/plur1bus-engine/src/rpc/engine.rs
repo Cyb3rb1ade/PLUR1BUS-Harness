@@ -658,6 +658,13 @@ impl ProcessEngine {
         })
     }
 
+    /// Go on with captures and Neo plans that an earlier process left behind, if there are any.
+    pub(super) fn resume_left_behind(&self) {
+        if let Some(base) = self.live_stores.configured_base() {
+            engine_capture::ProcessCapture::resume(self, base);
+        }
+    }
+
     /// Invalidate the outbound policy cache after a reverse-host policy notification.
     pub fn invalidate_egress(&self) {
         self.embedding.invalidate_egress();
@@ -1106,7 +1113,15 @@ impl MemoryOps for ProcessEngine {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<MemoryForgetResult, EngineError> {
-        self.memory_ports()?.writer.forget(id, principal, agent)
+        let forgotten = self.memory_ports()?.writer.forget(id, principal, agent)?;
+        // A capture that was set aside may still hold the message.
+        if let Some(base) = self.live_stores.configured_base() {
+            let now = self.operations.host_handle().now_ms();
+            if crate::capture::sweep_set_aside(base, now, &Cancel::never()).is_err() {
+                super::diagnostics::degraded("capture", "set-aside-not-swept");
+            }
+        }
+        Ok(forgotten)
     }
 
     fn link(

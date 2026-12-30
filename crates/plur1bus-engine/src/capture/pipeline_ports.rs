@@ -2,7 +2,9 @@
 
 use crate::capture::retained::Bounds;
 use crate::context::RequestContext;
-use crate::contract::{Cancel, CaptureOptions, EngineError, MemoryRow, TurnRecord};
+use crate::contract::{
+    AgentContext, Cancel, CaptureOptions, EngineError, MemoryRow, Principal, TurnRecord,
+};
 use crate::neo::turn_batch::MessageMetadata;
 use crate::store::origin_stamp::OriginStamp;
 use crate::text::js::JsString;
@@ -276,9 +278,24 @@ pub trait NeoCaptureHook: Send + Sync {
         false
     }
 
+    /// Who has queue entries that no plan and no drain stands for: what a process left that ended
+    /// between an answer and its drain. Files only; no host is asked.
+    fn waiting_callers(
+        &self,
+        _cancel: &Cancel,
+    ) -> Result<Vec<(Principal, AgentContext)>, EngineError> {
+        Ok(Vec::new())
+    }
+
     /// One pass over the waiting bindings, one after the other, each under its own budget;
     /// the end of all recovery ends it.
     fn recover_retained(&self, _bounds: &Bounds) {}
+
+    /// Only the waiting bindings once more, without what else a pass does.
+    fn retry_retained(&self, _bounds: &Bounds) {}
+
+    /// Have `wake` called when a plan is left behind while the engine runs. It does not wait.
+    fn on_left_behind(&self, _wake: std::sync::Arc<dyn Fn() + Send + Sync>) {}
 
     /// Discard prepared plans that are past their age bound and what interrupted writes
     /// left behind; nothing is resumed.

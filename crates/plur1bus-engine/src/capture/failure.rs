@@ -7,7 +7,9 @@
 //! reason. The matches are exhaustive without wildcard arms, so a new error variant must
 //! be classified deliberately.
 
-use crate::contract::{EmbedError, EngineError, HostError, MemoryOpErrorCode, StoreError};
+use crate::contract::{
+    CancelReason, Cancelled, EmbedError, EngineError, HostError, MemoryOpErrorCode, StoreError,
+};
 
 /// Recovery attempts per retained entry, counted durably across restarts.
 pub const MAX_RECOVERY_ATTEMPTS: u32 = 5;
@@ -83,6 +85,26 @@ pub fn interrupted(error: &EngineError, cancelled: bool) -> bool {
     }
 }
 
+/// Whether an attempt that failed with `error` failed for something else than the work itself: it
+/// waited for a lease or another plan, its host was gone, or it was stopped. That is no attempt
+/// and is not counted. A deadline that ran out is one: the work may be what took too long.
+#[must_use]
+pub fn held_up(error: &EngineError) -> bool {
+    let stopped = |cancelled: &Cancelled| cancelled.reason == CancelReason::Caller;
+    match error {
+        EngineError::Cancelled(cancelled)
+        | EngineError::Embedding(EmbedError::Cancelled(cancelled))
+        | EngineError::Host(HostError::Cancelled(cancelled)) => stopped(cancelled),
+        EngineError::Store(StoreError::Busy) | EngineError::Host(HostError::Unavailable) => true,
+        EngineError::MemoryOp(error) => matches!(
+            error.code,
+            MemoryOpErrorCode::LockBusy | MemoryOpErrorCode::LockLost
+        ),
+        EngineError::NotAvailable { reason } => TRANSIENT_REASONS.contains(&reason.as_str()),
+        _ => false,
+    }
+}
+
 /// Classify a failure of retained capture work.
 #[must_use]
 pub fn classify(error: &EngineError) -> FailureClass {
@@ -152,7 +174,7 @@ pub fn classify(error: &EngineError) -> FailureClass {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify, interrupted, is_step_reason, FailureClass, STEP_REASONS};
+    use super::{classify, held_up, interrupted, is_step_reason, FailureClass, STEP_REASONS};
     use crate::contract::{
         CancelReason, Cancelled, EmbedError, EngineError, HostError, MemoryOpError,
         MemoryOpErrorCode, StoreError,
@@ -177,6 +199,44 @@ mod tests {
             // Any other failure is part of the abort only once the attempt was cancelled.
             let host = EngineError::Host(HostError::Unavailable);
             assert_eq!(interrupted(&host, attempt_cancelled), attempt_cancelled);
+        }
+    }
+
+    /// Only what lies outside the work is no attempt of it.
+    #[test]
+    fn waiting_a_missing_host_and_a_stop_are_no_attempts() {
+        let deadline = Cancelled {
+            reason: CancelReason::Deadline,
+        };
+        let not_available = |reason: &str| EngineError::NotAvailable {
+            reason: reason.into(),
+        };
+        for error in [
+            StoreError::Busy.into(),
+            EngineError::Host(HostError::Unavailable),
+            EngineError::Cancelled(cancelled()),
+            EngineError::Host(HostError::Cancelled(cancelled())),
+            EngineError::Embedding(EmbedError::Cancelled(cancelled())),
+            not_available("engine-closed"),
+            not_available("workspace-maintenance"),
+        ] {
+            assert!(held_up(&error), "{error}");
+            assert_eq!(classify(&error), Transient, "{error}");
+        }
+        for error in [
+            StoreError::Unavailable.into(),
+            StoreError::Corrupt.into(),
+            EngineError::Store(StoreError::Io {
+                kind: std::io::ErrorKind::Other,
+            }),
+            EngineError::Host(HostError::Failed),
+            EngineError::Host(HostError::Denied),
+            EngineError::Cancelled(deadline),
+            EngineError::Host(HostError::Cancelled(deadline)),
+            EngineError::Embedding(EmbedError::Unavailable),
+            not_available("workspace-policy-disabled"),
+        ] {
+            assert!(!held_up(&error), "{error}");
         }
     }
 

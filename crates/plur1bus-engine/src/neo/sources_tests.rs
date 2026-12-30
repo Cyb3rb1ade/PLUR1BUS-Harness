@@ -306,7 +306,7 @@ fn every_raw_read_of_the_journals_has_a_reason() {
     // written a second time, or lost.
     const WRITER: &str = "a writer needs every row";
     const EPISODES: &str = "asks the deletions before a turn is told, and again after that";
-    let expected: [(&str, Option<usize>, &str); 33] = [
+    let expected: [(&str, Option<usize>, &str); 34] = [
         (
             "capture/shared_scope.rs",
             Some(2),
@@ -328,6 +328,11 @@ fn every_raw_read_of_the_journals_has_a_reason() {
             "defines the raw access",
         ),
         (
+            "neo/check.rs",
+            None,
+            "counts rows and names the agent for `1staid check`",
+        ),
+        (
             "neo/correction_effects.rs",
             Some(3),
             "correction events and graph edges",
@@ -345,8 +350,8 @@ fn every_raw_read_of_the_journals_has_a_reason() {
         ),
         (
             "neo/embedding_plan.rs",
-            Some(5),
-            "asks the deletions for each target",
+            Some(6),
+            "asks the deletions for each target; one place only tells whose entries wait",
         ),
         ("neo/embedding_publication.rs", None, WRITER),
         ("neo/embedding_vectors.rs", None, WRITER),

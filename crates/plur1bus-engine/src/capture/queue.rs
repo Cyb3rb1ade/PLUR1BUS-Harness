@@ -35,6 +35,8 @@ pub struct QueueMeta {
     pub timeout_ms: Option<u64>,
     /// Caller cancellation, independent of the scheduler's timeout signal.
     pub cancel: Cancel,
+    /// Work of a retained record: recovery itself reports what holds it up.
+    pub recovery: bool,
 }
 
 impl Default for QueueMeta {
@@ -44,6 +46,7 @@ impl Default for QueueMeta {
             priority: None,
             timeout_ms: None,
             cancel: Cancel::never(),
+            recovery: false,
         }
     }
 }
@@ -193,6 +196,7 @@ struct Job {
     id: u64,
     agent: String,
     background: bool,
+    recovery: bool,
     priority: Priority,
     timeout_ms: u64,
     enqueued: Instant,
@@ -204,6 +208,7 @@ struct Job {
 struct Active {
     agent: String,
     background: bool,
+    recovery: bool,
     receipt: Option<mpsc::Sender<QueueOutcome>>,
     caller: Cancel,
     cancel: Cancel,
@@ -315,6 +320,7 @@ impl CaptureQueue {
             id: self.shared.next.fetch_add(1, Ordering::Relaxed),
             agent: if agent.is_empty() { "default" } else { agent }.into(),
             background: meta.background,
+            recovery: meta.recovery,
             priority,
             timeout_ms: meta
                 .timeout_ms
@@ -535,6 +541,7 @@ fn start_ready(
             let worker = Active {
                 agent: agent.clone(),
                 background: job.background,
+                recovery: job.recovery,
                 receipt: Some(job.receipt),
                 caller: job.caller,
                 cancel,
@@ -600,11 +607,14 @@ fn settle(
             }
             Err(error) => {
                 lock(&shared.status).failed += 1;
-                lock(&shared.log).record(SafeCaptureLog::from_error(
-                    CaptureLogStage::CaptureWorker,
-                    &error,
-                    1,
-                ));
+                // Recovery itself tells what holds a record up, once.
+                if !(worker.recovery && super::failure::held_up(&error)) {
+                    lock(&shared.log).record(SafeCaptureLog::from_error(
+                        CaptureLogStage::CaptureWorker,
+                        &error,
+                        1,
+                    ));
+                }
                 outcome.error = Some(error);
             }
         }
