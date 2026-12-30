@@ -4835,8 +4835,11 @@ fn rs2_0a_the_scheduled_promotion_admits_the_sources_it_leased() {
         engine_capture::workspace_capture_policy(&f.base),
     )
     .unwrap();
-    let result = NativePromotion::new(reader, Arc::new(journal))
-        .run_for_job(&f.grant(JobName::KnowledgeUpdate), &Cancel::never());
+    let result = NativePromotion::new(reader, Arc::new(journal)).run_for_job(
+        &f.grant(JobName::KnowledgeUpdate),
+        &mut Default::default(),
+        &Cancel::never(),
+    );
     assert!(
         matches!(&result, Err(EngineError::NotAvailable { reason }) if reason == "native-recall-origin-unverified"),
         "{:?}",

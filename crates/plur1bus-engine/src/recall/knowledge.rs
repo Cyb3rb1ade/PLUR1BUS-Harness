@@ -17,6 +17,7 @@ use crate::{
     context::RequestContext,
     contract::StoreError,
     embedding::{Cancel, EmbedKind, EmbeddingProvider},
+    ops::condensed,
     store::{directory::TrustedDirectory, Store},
 };
 use std::io::Read;
@@ -280,20 +281,22 @@ pub(crate) fn search_private(
         {
             return None;
         }
-        Some((text, mtime))
+        Some((text, mtime, condensed::kept(&root)))
     };
-    let Some((text, mtime)) = document() else {
+    let Some((text, mtime, kept)) = document() else {
         return vec![];
     };
-    let sections = parse_knowledge_md(&text)
+    let readable = |id: &str| private_source_live(store, id, context, now, mask, origin);
+    let agent = context.agent_id.as_str();
+    let (text, shorter) = condensed::shown(text, kept.as_deref(), agent, &readable);
+    let mut sections = parse_knowledge_md(&text)
         .into_iter()
         .filter(|section| {
-            section
-                .heading
-                .split_once(" · ")
-                .is_some_and(|(_, id)| private_source_live(store, id, context, now, mask, origin))
+            let card = section.heading.split_once(" · ");
+            card.is_some_and(|(_, id)| readable(id))
         })
         .collect::<Vec<_>>();
+    sections.extend(shorter);
     rank(
         embed_sections(&sections, mtime, embedder, cancel),
         query_vector,

@@ -10,6 +10,7 @@ pub(crate) mod dream_memory;
 pub(crate) mod emotion_refine;
 pub(crate) mod feedback_report;
 pub(crate) mod garbage_collection;
+pub(crate) mod knowledge_condense;
 pub(crate) mod knowledge_update;
 pub(crate) mod lance_scope;
 pub mod ledger;

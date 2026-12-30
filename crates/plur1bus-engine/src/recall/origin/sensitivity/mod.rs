@@ -308,7 +308,7 @@ fn rule_level(card: &Card<'_>) -> Level {
 }
 
 /// The level of the plugin's rules for a card text as the `sensitivity` column holds it.
-pub(super) fn rule_word(text: &str) -> &'static str {
+pub(crate) fn rule_word(text: &str) -> &'static str {
     match rules::classify_by_rules(text).level {
         Level::Banal => "banal",
         Level::Personal => "personal",

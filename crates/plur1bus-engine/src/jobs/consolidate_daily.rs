@@ -2,19 +2,26 @@
 mod dynamics;
 mod proposals;
 use super::{
+    knowledge_update::{promote, Promoted},
     lance_scope::LanceScope,
     registry::{JobBody, JobContext, JobReport},
 };
 use crate::{
     contract::{Cancel, EngineError, JobName, JobOutcome, StoreError},
     neo::{capture_journal::CaptureJournal, graph_prune, retention},
-    ops::memory::MemoryReader,
+    ops::{knowledge_promotion::NativePromotion, memory::MemoryReader},
 };
 use std::{
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
+
+/// No further cards are promoted after that.
+const PROMOTING: Duration = Duration::from_secs(60);
+
+/// Why the ledger has a daily run that did nothing: the owner switched it off.
+pub(crate) const SWITCHED_OFF: &str = "dailyConsolidation_disabled";
 
 pub(crate) struct ConsolidateDaily {
     pub scope: Arc<LanceScope>,
@@ -36,7 +43,7 @@ impl JobBody for ConsolidateDaily {
         if cfg["dailyConsolidation"]["enabled"] == false {
             return Ok(JobReport {
                 outcome: JobOutcome::Skipped,
-                reason: Some("dailyConsolidation_disabled".into()),
+                reason: Some(SWITCHED_OFF.into()),
             });
         }
         let authority = context.authority()?;
@@ -129,14 +136,11 @@ impl JobBody for ConsolidateDaily {
             return Ok(withheld);
         }
         if !context.partitioned() && config["schicht15"]["enabled"] != false {
-            let (promoted, skipped) = super::knowledge_update::promote(
-                self.reader.clone(),
-                Arc::new(journal),
-                authority,
-                &cancel,
-            )?;
-            context.note_count("knowledgePromoted", promoted)?;
-            context.note_count("knowledgeSkipped", skipped)?;
+            let promotion = NativePromotion::new(self.reader.clone(), Arc::new(journal));
+            let (until, mut done) = (Instant::now() + PROMOTING, Promoted::default());
+            promote(&promotion, authority, until, &mut done, &cancel)?;
+            context.note_count("knowledgePromoted", done.promoted)?;
+            context.note_count("knowledgeSkipped", done.skipped)?;
         }
         Ok(JobReport::completed())
     }

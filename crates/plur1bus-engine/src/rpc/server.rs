@@ -776,9 +776,7 @@ impl Shared {
                     (first, second.map(|task| task.join()))
                 });
                 if first_batch {
-                    owner_completed = first
-                        .as_ref()
-                        .is_ok_and(|run| run.outcome == crate::contract::JobOutcome::Completed);
+                    owner_completed = first.as_ref().is_ok_and(promotes_after);
                     first_batch = false;
                 }
                 for result in
@@ -1191,6 +1189,17 @@ fn encode<T: serde::Serialize>(value: T) -> Result<Value, WireError> {
     serde_json::to_value(value).map_err(|_| WireError::internal())
 }
 /// `authority`, which asks the host again before every step whether it still holds for `principal`.
+/// Whether the cards that wait are promoted after the owner's part of a daily run. The promotion has a
+/// switch of its own, so it does not wait for a consolidation that is switched off.
+fn promotes_after(owner: &crate::contract::JobRun) -> bool {
+    use crate::{contract::JobOutcome, jobs::consolidate_daily::SWITCHED_OFF};
+    match owner.outcome {
+        JobOutcome::Completed => true,
+        JobOutcome::Skipped => owner.reason.as_deref() == Some(SWITCHED_OFF),
+        _ => false,
+    }
+}
+
 fn rechecked(
     authority: crate::jobs::authority::JobAuthority,
     host: &Arc<super::host_client::RpcHost>,
@@ -1311,6 +1320,40 @@ fn collect_parameter_definitions(
             .iter()
             .all(|item| collect_parameter_definitions(item, definitions, reachable)),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a run that cannot be built stops the test"
+)]
+fn what_waits_is_promoted_also_where_the_daily_consolidation_is_switched_off() {
+    let run = |outcome: &str, reason: Option<&str>| {
+        decode::<crate::contract::JobRun>(&json!({
+            "runId":"run","job":"consolidate-daily","phase":"deep","agentId":"main","trigger":"cron",
+            "startedAt":1,"finishedAt":2,"durationMs":1,"outcome":outcome,"reason":reason,"attempt":1,
+            "cost":{"ms":1},"counts":{}
+        }))
+        .unwrap()
+    };
+    assert!(promotes_after(&run("completed", None)));
+    assert!(promotes_after(&run(
+        "skipped",
+        Some("dailyConsolidation_disabled")
+    )));
+    for (outcome, reason) in [
+        ("skipped", Some("already_running")),
+        ("skipped", Some("workspace-policy-disabled")),
+        ("skipped", None),
+        ("failed", Some("dailyConsolidation_disabled")),
+        ("incomplete", None),
+    ] {
+        assert!(
+            !promotes_after(&run(outcome, reason)),
+            "{outcome} {reason:?}"
+        );
     }
 }
 

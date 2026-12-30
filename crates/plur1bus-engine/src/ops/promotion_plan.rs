@@ -55,6 +55,15 @@ fn result(agent: &str, items: &[Value]) -> Result<MemoryPromotionResult, EngineE
     serde_json::from_value(json!({"agentId":agent,"items":items}))
         .map_err(|_| StoreError::Corrupt.into())
 }
+/// Whether a text stands below this marker. One that somebody left behind alone does not say that the card
+/// is in the file.
+fn stands(content: &str, marker: &str) -> bool {
+    content.split(marker).skip(1).any(|below| {
+        let own = below.split("<!-- plur1bus-promotion:").next();
+        let mut lines = own.unwrap_or_default().lines().map(str::trim);
+        lines.any(|line| !line.is_empty() && !line.starts_with('#'))
+    })
+}
 /// Apply the actual A1 selection, eligibility, marker and evidence rules without filesystem effects.
 /// The final open check precedes all returned write intents, as in the actual helper.
 pub fn plan<F, C>(
@@ -239,7 +248,7 @@ where
             hash.update(row.text.as_bytes());
             let digest = format!("{:x}", hash.finalize());
             let marker = format!("<!-- plur1bus-promotion:{digest} -->");
-            if reason.is_none() && content.contains(&marker) {
+            if reason.is_none() && stands(&content, &marker) {
                 reason = Some("already-promoted");
             }
             if reason.is_none() && (cap > 0. && promoted as f64 >= cap || !allow(&digest)) {

@@ -423,6 +423,8 @@ impl ProcessEngine {
                     scope: scope.clone(),
                     reader: promotion_reader.clone(),
                     root: engine_warm::neo_root(&raw["neo"], base),
+                    base: base.clone(),
+                    completion: completion.cloned(),
                 }),
                 Arc::new(crate::jobs::semantic_discovery::SemanticDiscovery {
                     scope: scope.clone(),
@@ -1822,6 +1824,9 @@ mod capture_tests;
 #[cfg(test)]
 #[path = "engine_jobs_tests.rs"]
 mod jobs_tests;
+#[cfg(test)]
+#[path = "engine_knowledge_tests.rs"]
+mod knowledge_tests;
 
 #[cfg(test)]
 #[path = "engine_effective_tests.rs"]

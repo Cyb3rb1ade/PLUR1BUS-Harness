@@ -1,5 +1,10 @@
 //! The queue nominates IDs. Actual sources and the entry point grant publication authority.
 use super::*;
+use std::collections::HashSet;
+
+/// So many cards of the queue go into the file at once. All of them are read again before and after every
+/// step, so a long queue as a whole would take longer than a job may.
+const AT_ONCE: usize = 20;
 
 /// How many cards of this agent wait to be promoted. The queue does not say whose they are, nor what
 /// they wait for.
@@ -42,13 +47,16 @@ impl NativePromotion {
         self.pending(principal, agent, cancel, None)
     }
 
+    /// Publish the next few cards of the queue. `tried` holds those that were looked at before, and gets
+    /// these too. Once the result names no card, none is left.
     pub(crate) fn run_for_job(
         &self,
         authority: &JobAuthority,
+        tried: &mut HashSet<String>,
         cancel: &Cancel,
     ) -> Result<MemoryPromotionResult, EngineError> {
         let (principal, agent) = authority.caller();
-        self.pending(principal, agent, cancel, Some(authority))
+        self.pending(principal, agent, cancel, Some((authority, tried)))
     }
 
     fn pending(
@@ -56,9 +64,10 @@ impl NativePromotion {
         principal: &Principal,
         agent: &AgentContext,
         cancel: &Cancel,
-        scheduled: Option<&JobAuthority>,
+        scheduled: Option<(&JobAuthority, &mut HashSet<String>)>,
     ) -> Result<MemoryPromotionResult, EngineError> {
         cancel.check()?;
+        let (scheduled, mut tried) = scheduled.unzip();
         let operation = self.reader.context.enter(principal, agent)?;
         let ctx = &operation.context;
         check_authority(ctx, scheduled)?;
@@ -121,6 +130,14 @@ impl NativePromotion {
         let mut bytes = 0usize;
         for item in candidates.result.items {
             cancel.check()?;
+            if let Some(tried) = &mut tried {
+                if selected.len() == AT_ONCE {
+                    break;
+                }
+                if !tried.insert(item.id.clone()) {
+                    continue;
+                }
+            }
             let snapshot = self.snapshot(&sources, &item.id, ctx);
             let snapshot = named(scheduled, UNREAD_SOURCES, snapshot)?;
             if snapshot.visible
