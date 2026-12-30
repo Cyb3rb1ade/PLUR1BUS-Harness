@@ -1382,9 +1382,10 @@ impl CapturePipeline {
             .collect::<Result<_, StoreError>>()?;
         let Record { rows, stamps, .. } = &mut admission.record;
         stamps.retain(|id, _| rows.contains_key(id));
-        // The classifier is the next step. Said here, its start needs no write of its own. After a crash
-        // before it began it is resumed instead of started, which a classifier has to stand anyway.
+        // The classifier and Neo are the next steps. Said here, their start needs no write of its own. After a
+        // crash before one began it is resumed instead of started, which each has to stand anyway.
         admission.record.classifier_started = true;
+        admission.record.neo_started = true;
         // Without a card there is nothing to classify; only Neo is left to do.
         admission.record.classifier_done = bare;
         admission.save(cancel)?;
@@ -1465,18 +1466,27 @@ impl CapturePipeline {
                     }
                 }
             }
-            // Otherwise the next save can publish both the classifier's outcome and the
-            // Neo start marker, before any Neo effect. A crash before that save leaves
-            // the same durable reminder plans for classifier recovery as before.
+            // Otherwise what the classifier did is kept before any effect of Neo, see below. A
+            // crash before that leaves the same durable reminder plans for classifier recovery
+            // as before.
             if admission.record.classifier_done && admission.record.neo_done {
                 admission.save(cancel)?;
             }
         }
         if !admission.record.neo_done {
             admission.check(cancel)?;
-            let resuming = admission.record.neo_started;
-            admission.record.neo_started = true;
-            admission.save(cancel)?;
+            let resuming = retained && admission.record.neo_started;
+            // Only a record from before the starts were one write does not say so yet. A classifier that
+            // left nothing in the record may find that once more: it then does as little again.
+            let outcome = admission.record.classifier_done
+                && !(admission.record.reminders.is_empty()
+                    && admission.record.post_skipped.is_empty());
+            if !admission.record.neo_started || outcome {
+                admission.record.neo_started = true;
+                admission.save(cancel)?;
+            }
+            #[cfg(test)]
+            post_point(self.host.state_dir(), PostPoint::Neo, cancel);
             let waited = admission.record.recovery_attempts > 0;
             let metadata = admission.record.message_metadata.as_deref();
             match self.neo.as_ref().map_or(Ok(()), |neo| {
@@ -1489,7 +1499,11 @@ impl CapturePipeline {
                 Ok(()) => {
                     admission.record.neo_done = true;
                     admission.record.neo_journaled = true;
-                    admission.save(cancel)?;
+                    // With nothing else left the record goes now. Cut off before that, Neo finds what it
+                    // has when it is resumed, as it does after a crash right before this write.
+                    if !admission.record.classifier_done {
+                        admission.save(cancel)?;
+                    }
                 }
                 Err(error) => {
                     admission.held_up |= failure::held_up(&error);
@@ -1590,6 +1604,8 @@ pub(crate) enum PostPoint {
     Unacknowledged,
     /// The turn is acknowledged, the post-store steps are still to run.
     Acknowledged,
+    /// The classifier is done, Neo is next.
+    Neo,
     /// Nothing is left that could be cut off.
     Answering,
 }

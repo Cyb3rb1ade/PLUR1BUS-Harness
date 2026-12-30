@@ -125,11 +125,10 @@ fn capture_reports_its_explicit_durability_barriers() {
     );
 }
 
-/// The record of a turn is written once when it is admitted, once for each of its two cards, once when they
-/// are stored and the classifier begins, once when Neo begins and once when Neo is done. That the
-/// classifier begins stands there before it does.
+/// The record of a turn is written once when it is admitted, once for each of its two cards, and once when they
+/// are stored. That the classifier and Neo begin stands there before they do. When both are done it goes.
 #[test]
-fn a_turn_with_two_cards_writes_its_record_six_times() {
+fn a_turn_with_two_cards_writes_its_record_four_times() {
     let scratch = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let root = scratch.path();
     let engine = ProcessEngine::new(neo_host(root), Some(Seam::FlatEmbedder)).unwrap();
@@ -149,15 +148,16 @@ fn a_turn_with_two_cards_writes_its_record_six_times() {
                 .find(|text| text.starts_with('{'))
                 .unwrap();
             let record: Value = serde_json::from_str(&record).unwrap();
-            let started = record["record"]["classifierStarted"].clone();
+            let started =
+                ["classifierStarted", "neoStarted"].map(|key| record["record"][key].clone());
             said.lock().unwrap().send(started).unwrap();
         }
     });
     let probe = crate::store::durability_probe::Probe::start(&records);
     let result = capture(&engine, user_turn(root, "owner-a", "record-writes"));
-    assert_eq!(says.try_recv().unwrap(), true);
+    assert_eq!(says.try_recv().unwrap(), [json!(true), json!(true)]);
     assert_eq!(result["stored"], 2, "{result}");
-    assert_eq!(probe.counts().get("ordered-file"), Some(&6));
+    assert_eq!(probe.counts().get("ordered-file"), Some(&4));
 }
 
 /// RS1b (R-CAP-1): the first capture of a new owner creates its source journals; their

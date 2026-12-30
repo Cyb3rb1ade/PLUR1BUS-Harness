@@ -1588,19 +1588,19 @@ fn changed_config(root: &Path) -> Arc<FakeHost> {
 fn rows_answered_as_stored_stay_when_their_record_is_closed() {
     let scratch = scratch();
     let root = scratch.path();
-    // The Core goes during the Neo step: past the two host calls of the check that ends the
-    // save announcing it.
-    let calls = AtomicUsize::new(0);
-    let plan = second_row_fails(move |root| {
-        admission_files(root)
-            .iter()
-            .any(|file| fs::read_to_string(file).is_ok_and(|r| r.contains("\"neoStarted\":true")))
-            && calls.fetch_add(1, Ordering::SeqCst) >= 2
+    // The Core goes during the Neo step.
+    let neo = Arc::new(AtomicBool::new(false));
+    let begins = neo.clone();
+    at_post_points(root.join("state"), move |point, _| {
+        begins.fetch_or(point == PostPoint::Neo, Ordering::SeqCst);
     });
+    let plan = second_row_fails(move |_| neo.load(Ordering::SeqCst));
     let (engine, _, first) = cut_off_on(neo_host(root), root, &live(root), plan, false, None);
     assert_eq!(first["reason"], "capture-incomplete", "{first}");
     assert_eq!(first["stored"], 1, "{first}");
     assert_eq!(pending_admissions(root), 1);
+    let record = fs::read_to_string(admission_files(root).remove(0)).unwrap();
+    assert!(record.contains("\"neoStarted\":true"), "{record}");
     engine.close(None).unwrap();
     drop(engine);
     let answered = snapshot(root);
