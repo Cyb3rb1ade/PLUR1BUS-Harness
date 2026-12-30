@@ -235,6 +235,11 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `knowledge`: `changed-copies-kept` (somebody changed the copy of a forgotten card in a `KNOWLEDGE.md`, so it stays
     there and can be read with the file tools), `copies-not-taken-out` (a file or the key file could not be read or
     written, or a promotion was writing; the other files are done, and it is tried again every hour).
+    `entries-waiting` (three cards or more wait to be promoted), `file-full` (the file of a person would grow beyond
+    what recall reads, so nothing was added). When a model is asked for shorter texts: `over-capacity` (there is nothing
+    left to shorten), `condense-needs-one-model` (the configuration names no single model), `condense-no-answer`,
+    `condense-refused` (the model declined), `condense-discarded` (the answer was not good enough) and
+    `condensed-unreadable` (the file with the shorter texts is damaged). The copies stay readable each time.
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
     written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and

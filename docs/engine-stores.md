@@ -3857,7 +3857,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `emotion-refine` | Scoped staged emotional facts and conditional row state | Importance verdict and publication through the existing staging writer |
 | `gc-run` | Owned Lance candidates and protection flags | Private archive first, then conditional archived status |
 | `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates | TTL, decay, retained journal archives, graph prune and workspace-budgeted private promotion |
-| `knowledge-update` | Owned Neo candidates, exact private source cards, tombstones and workspace promotion timestamps | Existing knowledge publication transaction, workspace-wide 24-hour reservations and pending-queue state |
+| `knowledge-update` | Owned Neo candidates, exact private source cards, tombstones and workspace promotion timestamps. A model gets the texts of promoted cards once the file has grown too large | Existing knowledge publication transaction, workspace-wide daily reservations and pending-queue state. Shorter texts beside the file of the person |
 | `discover-semantic-links` | Live owned Lance source vectors and tombstones | Private `_semantic/<binding>/link-index.json` |
 | `reminder-dispatch` | Live owned reminders and scoped delivery receipts; the number of open reminders without a person | Idempotency-keyed egress and durable acknowledgement/retry state |
 | `skill-miner`, `skill-benefit-backfill` | Owned live Lance evidence and scoped proposal history | Private `_skills/<binding>` proposal history and terminal decision memo. Benefit backfill changes the benefit field |
@@ -4133,6 +4133,32 @@ The old files are kept first in `_knowledge-backup/<time>/` below the store base
 | `proposalsWithoutChat`, `remindersWithoutPerson` | as the commands of that name count them |
 
 A card is judged as its own person would be answered. It takes all tables below the store base, also those of namespaces and generations the configuration does not read. Of the cards from `everyDirectChat` at most five come up in one answer. The workspace of a card is the directory its key names. If the workspace has moved since, its `KNOWLEDGE.md` is not found there and not counted, which `promotedInWorkspace.files` shows.
+
+### The knowledge file of a person, and when a model shortens it
+
+`knowledge-update` copies the cards that wait in `<workspace>/.adaptive-learning/knowledge-pending.json` into `_knowledge/<person>/KNOWLEDGE.md` below the store base. It takes at most 20 cards at a time, and each time is a write of its own. A card leaves the queue only once its text is in the file, so the next run makes up for one that was cut off. The job follows the owner's part of `consolidate-daily`, also where `dailyConsolidation.enabled` is off: `schicht15.enabled` is its own switch. `schicht15.maxPromotionsPerRun` counts a day less 90 minutes, so the run of the next night has a limit of its own even if it begins a little earlier.
+
+A run that does not get through says why in its ledger, and leaves the file and the queue as they are:
+
+| Reason | Outcome | Meaning |
+|---|---|---|
+| `sources_unavailable` | failed | the cards cannot be read |
+| `knowledge_queue_unreadable`, `knowledge_file_unreadable` | failed | the queue or the file is there and cannot be read |
+| `knowledge_file_full` | failed | the file would grow beyond 2 MiB, more than recall reads |
+| `knowledge_not_written`, `knowledge_timeout` | failed | something changed while it was writing, or a minute was not enough |
+| `knowledge_busy` | skipped | somebody else is writing |
+
+`counts.waiting` says how many cards of the agent still wait, and from three on `knowledge:entries-waiting` is on record.
+
+**Shorter texts.** What recall reads of the file should stay below 50,000 characters of card text. From 85 % of that on, the job asks a model for shorter texts in place of the oldest copies, at most eight cards or 2,000 characters at a time, until 60 % are reached. Nothing new is begun after 15 seconds, and the next run goes on. The file keeps every copy. The texts lie beside it in `condensed.json`, with the cards and the markers they stand for. Recall shows such a text only while each of its copies is as it was promoted and may be read in the asking chat, and shows the copies otherwise. Once a card is forgotten, the texts made of it go together with its copy.
+
+An answer is kept as a whole or not at all. Each card has to be in exactly one text. A text has to hold every number, every negation, every product and two of three words of its cards, and no number or negation they do not have. It has at most 55 words, so recall shows all of it. An answer that was cut off or used up its room is not kept, nor one in which the model declines. No card is part of more than two such answers. Cards longer than 600 characters stay as they are. A card that the rules or its stored level call confidential is not sent.
+
+The model is `llmRouter.agentModels.<agent>.schicht15` or `schicht15.model`, named as `provider/model`, or the endpoint of the feature itself. With the name of a profile the host would take the next model after a timeout, so then nobody is asked. If access is refused, or the model fails or does not answer in time, the cards go to no other model, and none is asked for an hour. The ledger names the model, the tokens and `condense:<why>`. Of the question and the answer it holds nothing:
+
+- `no-single-model`, `waiting` (within that hour), `unfinished`, `nothing-left` (still above 85 %), `unreadable` (`condensed.json` is damaged or from a newer engine; it stays as it is, and may be deleted), `not-written` (a card or its copy changed in the meantime)
+- no answer: `denied`, `unavailable`, `timeout`, `cancelled`, `failed`, `invalid-response`
+- an answer that was not kept, followed by the reason the endpoint gave for its end if that says more: `refusal`, `length`, `unreadable-answer`, `note-missing`, `fact-missing`, `fact-added`, `too-long`, `not-shorter`
 
 ### Origin and confidentiality of recalled cards (RS2-3)
 
