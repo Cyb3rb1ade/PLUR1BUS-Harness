@@ -33,11 +33,14 @@ export function ForgottenNote({ k, r, agents, rights, onAlso }: ForgottenProps):
     r.archived ? t("simpleMemories.forget.archive") : null,
     r.checked ? null : t("simpleMemories.rest.unchecked"),
   ].filter((s) => s !== null).join(" ");
+  // The number is the one that is true right now; when every question is answered, the sum takes its place.
+  const left = r.rest.length - gone;
+  const same = askable.length > 0 && next === undefined ? t("simpleMemories.rest.sum", { gone, left }) : left === 1 ? t("simpleMemories.rest.one") : t("simpleMemories.rest.many", { n: left });
   const quote = (x: Known): string => t("simpleMemories.rest.detail", { text: short(x.card.text, QUOTE), from: fromWhom(x, agents) });
 
   return h("li", { class: "memories-item" }, h("div", { ref: box, class: "memories-forgotten", tabIndex: -1 },
     h(Sentence, { tone: r.how === "unconfirmed" ? "warn" : "good", text: t(`simpleMemories.forget.${r.how}`), ...(detail === "" ? {} : { detail }) }),
-    r.rest.length === 0 ? null : h("p", { class: "memories-same" }, r.rest.length === 1 ? t("simpleMemories.rest.one") : t("simpleMemories.rest.many", { n: r.rest.length })),
+    r.rest.length === 0 ? null : h("p", { class: "memories-same", role: "status" }, same),
     next === undefined ? null : h(Ask, {
       key: next.card.id, question: t("simpleMemories.rest.question"), detail: quote(next), yes: t("simpleMemories.rest.yes"), no: t("simpleMemories.forget.keep"), danger: true,
       onNo: () => { setAt(at + 1); },
@@ -49,6 +52,5 @@ export function ForgottenNote({ k, r, agents, rights, onAlso }: ForgottenProps):
         return { ok: false, message: t(FORGET_FAILED[also.why]) };
       },
     }),
-    askable.length > 0 && next === undefined ? h("p", { class: "memories-same", role: "status" }, t("simpleMemories.rest.gone", { gone, kept: askable.length - gone })) : null,
     locked.length === 0 ? null : h("div", { class: "memories-locked" }, h("p", null, t("simpleMemories.rest.locked")), h("ul", null, locked.map((x) => h("li", { key: x.card.id }, quote(x)))))));
 }

@@ -43,6 +43,7 @@
 .memories-question { display: flex; flex-direction: column; align-items: center; gap: 22px; width: 100%; text-align: center; }
 .memories-review .memories-question h2 { max-width: 800px; font-size: 36px; line-height: 1.14; letter-spacing: -0.016em; text-wrap: balance; }
 .memories-review:focus, .memories-review h2:focus { outline: none; }
+.memories-review > .s-state { flex: none; }
 .memories-why { max-width: 640px; margin-top: -10px; font-size: 18px; line-height: 1.45; color: var(--ink-2); }
 .memories-statement { display: flex; flex-direction: column; gap: 16px; width: min(560px, 100%); padding: 26px 28px; border: 1px solid var(--s-edge); border-radius: 28px; background: var(--surface); box-shadow: var(--s-raise); text-align: left; }
 .memories-statement-text { font-size: 22px; font-weight: 700; line-height: 1.3; white-space: pre-line; overflow-wrap: anywhere; }
@@ -53,6 +54,7 @@
 .memories-past { max-width: 640px; font-size: 15px; color: var(--ink-2); text-align: center; overflow-wrap: anywhere; }
 
 /* Dreams: dark in both themes, like the live map */
+.memories-dreams { flex: 1; display: flex; flex-direction: column; gap: 14px; }
 .memories-stage { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 330px; border-radius: 30px; overflow: hidden; color: var(--s-stage-ink); background: radial-gradient(circle at 78% 20%, color-mix(in srgb, var(--s-duo-violet) 34%, var(--s-stage)) 0%, color-mix(in srgb, var(--s-duo-violet) 14%, var(--s-stage)) 40%, var(--s-stage) 78%); }
 .memories-stage[data-single="true"] { grid-template-columns: minmax(0, 1fr); }
 .memories-stage :focus-visible { outline-color: var(--s-stage-focus); }
@@ -73,6 +75,9 @@
 .memories-nights .s-btn { margin-top: 8px; border-color: var(--s-dark-outline); background: transparent; color: var(--s-stage-ink); }
 
 @media (max-width: 767.98px) {
+  /* What opens or gets the focus stops above the bar at the bottom, a button with room for a message below it. */
+  .memories-item, .memories-forgotten { scroll-margin-bottom: 96px; }
+  .memories-known .s-btn { scroll-margin-bottom: 170px; }
   .memories-views .memories-tab { padding: 0 12px; font-size: 16px; }
   .memories-tab { gap: 6px; }
   .memories-search { height: 54px; padding: 0 18px; gap: 10px; }

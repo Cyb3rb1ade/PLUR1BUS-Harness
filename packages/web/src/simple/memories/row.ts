@@ -29,11 +29,14 @@ export type RowProps = {
 
 export function MemoryRow({ k, agents, rights, timed, open, onToggle, onForgotten }: RowProps): View {
   const id = useId();
+  const item = useRef<HTMLLIElement>(null);
   const row = useRef<HTMLButtonElement>(null);
+  // At the lower edge of the screen it would open out of sight, on a phone behind the bar.
+  useLayoutEffect(() => { if (open) item.current?.scrollIntoView({ block: "nearest" }); }, [open]);
   const { card } = k;
   const owner = card.sharedBy ?? k.agent.id;
   const from = fromWhom(k, agents);
-  return h("li", { class: "memories-item" },
+  return h("li", { ref: item, class: "memories-item" },
     h("button", { ref: row, type: "button", class: "memories-row", "aria-expanded": open, "aria-controls": id, onClick: onToggle },
       h(Avatar, { id: owner, name: nameOf(owner, agents), size: "xs" }),
       h("span", { class: "memories-words" },

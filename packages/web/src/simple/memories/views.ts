@@ -20,11 +20,13 @@ export function Views({ label, views, selected, onSelect }: { label: string; vie
   const at = Math.max(0, views.findIndex((v) => v.id === selected));
   const onKeyDown = (e: KeyboardEvent): void => {
     if (e.altKey || e.ctrlKey || e.metaKey) return; // Alt+Left/Right is the browser's history
-    const n = views.length;
-    const to = ({ ArrowRight: (at + 1) % n, ArrowLeft: (at - 1 + n) % n, Home: 0, End: n - 1 } as Partial<Record<string, number>>)[e.key];
-    if (to === undefined) return;
+    // From the tab with the focus: the address, and with it `selected`, follows a moment later.
+    const tabs = Array.from(list.current?.querySelectorAll<HTMLElement>("[role=tab]") ?? []);
+    const from = tabs.findIndex((x) => x === document.activeElement), n = tabs.length;
+    const to = ({ ArrowRight: (from + 1) % n, ArrowLeft: (from - 1 + n) % n, Home: 0, End: n - 1 } as Partial<Record<string, number>>)[e.key];
+    if (from < 0 || to === undefined) return;
     e.preventDefault();
-    list.current?.querySelectorAll<HTMLElement>("[role=tab]")[to]?.focus();
+    tabs[to]?.focus();
     onSelect(views[to]!.id);
   };
   return h("div", { class: "s-tabs memories-views" },

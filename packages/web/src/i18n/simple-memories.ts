@@ -16,8 +16,10 @@ export const en = {
   "simpleMemories.empty.title": "Nobody has remembered anything yet.",
   "simpleMemories.empty.text": "What your agents remember from your chats will appear here.",
   "simpleMemories.empty.go": "Start a chat",
-  "simpleMemories.missing.one": "{who} didn’t answer. Something may be missing here.",
-  "simpleMemories.missing.many": "{who} didn’t answer. Something may be missing here.",
+  "simpleMemories.missing.one": "{who} didn’t answer.",
+  "simpleMemories.missing.many": "{who} didn’t answer.",
+  "simpleMemories.missing.gap": "Something may be missing here.",
+  "simpleMemories.missing.nothing": "There is nothing here from the others.",
 
   "simpleMemories.search.label": "What would you like to know?",
   "simpleMemories.search.busy": "Searching …",
@@ -73,7 +75,7 @@ export const en = {
   "simpleMemories.rest.yes": "Forget it too",
   "simpleMemories.rest.locked": "The same is written here, and you can’t forget it:",
   "simpleMemories.rest.unchecked": "Not every agent could be asked whether the same is written elsewhere.",
-  "simpleMemories.rest.gone": "Of these, {gone} forgotten and {kept} kept.",
+  "simpleMemories.rest.sum": "Also forgotten: {gone}. Still there: {left}.",
 
   "simpleMemories.review.candidate": "Should {who} remember this?",
   "simpleMemories.review.candidate.why": "{who} picked it up in conversations.",
@@ -109,7 +111,8 @@ export const en = {
   "simpleMemories.dreams.older": "Look further back",
   "simpleMemories.dreams.none": "No dreams yet.",
   "simpleMemories.dreams.noneText": "Your agents dream while they tidy up their memory. You can read here what comes of it.",
-  "simpleMemories.dreams.noneSince": "There was no dream since {date}.",
+  "simpleMemories.dreams.notFound": "No dream found.",
+  "simpleMemories.dreams.noneSince": "There has been none since {date}.",
 } as const;
 
 export const de: Record<keyof typeof en, string> = {
@@ -127,8 +130,10 @@ export const de: Record<keyof typeof en, string> = {
   "simpleMemories.empty.title": "Noch hat sich niemand etwas gemerkt.",
   "simpleMemories.empty.text": "Was sich deine Agenten aus euren Chats merken, steht dann hier.",
   "simpleMemories.empty.go": "Chat beginnen",
-  "simpleMemories.missing.one": "{who} hat nicht geantwortet. Hier kann etwas fehlen.",
-  "simpleMemories.missing.many": "{who} haben nicht geantwortet. Hier kann etwas fehlen.",
+  "simpleMemories.missing.one": "{who} hat nicht geantwortet.",
+  "simpleMemories.missing.many": "{who} haben nicht geantwortet.",
+  "simpleMemories.missing.gap": "Hier kann etwas fehlen.",
+  "simpleMemories.missing.nothing": "Von den anderen gibt es hier nichts.",
 
   "simpleMemories.search.label": "Was willst du wissen?",
   "simpleMemories.search.busy": "Ich suche …",
@@ -184,7 +189,7 @@ export const de: Record<keyof typeof en, string> = {
   "simpleMemories.rest.yes": "Auch vergessen",
   "simpleMemories.rest.locked": "Dasselbe steht auch hier, und das kannst du nicht vergessen:",
   "simpleMemories.rest.unchecked": "Nicht jeder Agent ließ sich fragen, ob dasselbe noch woanders steht.",
-  "simpleMemories.rest.gone": "Davon sind {gone} vergessen und {kept} geblieben.",
+  "simpleMemories.rest.sum": "Auch vergessen: {gone}. Noch da: {left}.",
 
   "simpleMemories.review.candidate": "Soll {who} sich das merken?",
   "simpleMemories.review.candidate.why": "{who} hat es aus Gesprächen herausgehört.",
@@ -220,5 +225,6 @@ export const de: Record<keyof typeof en, string> = {
   "simpleMemories.dreams.older": "Weiter zurück suchen",
   "simpleMemories.dreams.none": "Noch keine Träume.",
   "simpleMemories.dreams.noneText": "Deine Agenten träumen, während sie ihr Gedächtnis aufräumen. Was dabei herauskommt, kannst du hier lesen.",
-  "simpleMemories.dreams.noneSince": "Seit dem {date} war kein Traum dabei.",
+  "simpleMemories.dreams.notFound": "Kein Traum gefunden.",
+  "simpleMemories.dreams.noneSince": "Seit dem {date} war keiner dabei.",
 };

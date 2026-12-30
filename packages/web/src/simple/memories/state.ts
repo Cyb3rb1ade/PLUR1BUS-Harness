@@ -1,5 +1,5 @@
 // What the views of the page share while it is open: the list as far as it is loaded, and what has been forgotten in the meantime.
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRef } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Failure } from "../../pages/common/load.ts";
 import { Feed, type Agent, type Forgotten, type Known, type Rights, type Trouble } from "./model.ts";
 
@@ -12,7 +12,8 @@ export type FeedState = {
   /** Fetches parts until `enough` holds, the beginning is reached, or `rounds` parts were asked for. A call while another runs does nothing. */
   load: (enough: () => boolean, step?: number, rounds?: number) => Promise<void>;
   /** Whether the dreams view has already gone back through the list on its own. */
-  looked: MutableRef<boolean>;
+  looked: boolean;
+  look: () => void;
   /** The last memory that was forgotten keeps its place in the list with a note; the ones before it are left out. */
   last: { k: Known; r: Extract<Forgotten, { ok: true }> } | null;
   shown: (items: readonly Known[]) => Known[];
@@ -33,7 +34,7 @@ export function useFeed(agents: readonly Agent[], rights: Rights): FeedState {
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [last, setLast] = useState<FeedState["last"]>(null);
   const running = useRef<AbortController | null>(null);
-  const looked = useRef(false);
+  const [looked, setLooked] = useState(false);
   const stale = useRef(false);
 
   const load = useCallback(async (enough: () => boolean, step?: number, rounds = 5): Promise<void> => {
@@ -59,15 +60,15 @@ export function useFeed(agents: readonly Agent[], rights: Rights): FeedState {
 
   const forget = (id: string): void => { stale.current = true; setGone((s) => new Set([...s, id])); };
   return {
-    feed, busy, load, looked, last,
+    feed, busy, load, looked, look: () => { setLooked(true); }, last,
     shown: (items) => items.filter((k) => !gone.has(k.card.id) || k.card.id === last?.k.card.id),
     forgot: (k, r) => { forget(k.card.id); setLast({ k, r }); },
     also: forget,
     settle: () => { setLast(null); },
     refresh: () => {
       if (!stale.current) return false;
-      stale.current = looked.current = false;
-      setBusy(true); setRound((n) => n + 1);
+      stale.current = false;
+      setLooked(false); setBusy(true); setRound((n) => n + 1);
       return true;
     },
   };

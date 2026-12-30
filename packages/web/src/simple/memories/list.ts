@@ -1,12 +1,13 @@
 // The view "Memories": search, and all memories by day.
 import { h } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { lang, t } from "../../i18n.ts";
+import { t } from "../../i18n.ts";
 import type { View } from "../../view.ts";
 import { simplePath } from "../nav.ts";
-import { Button, Empty, Failed, glyph, Panel, Sentence, Waiting } from "../ui/index.ts";
+import { Button, Empty, Failed, glyph, Panel, Waiting } from "../ui/index.ts";
 import { ForgottenNote } from "./forgotten.ts";
-import { DEEP_LOOK, FIRST_LOOK, search, type Agent, type Found, type Known, type Rights, type Trouble } from "./model.ts";
+import { Missing, unanswered } from "./missing.ts";
+import { DEEP_LOOK, FIRST_LOOK, search, type Agent, type Found, type Known, type Rights } from "./model.ts";
 import { MemoryRow } from "./row.ts";
 import { byDay } from "./say.ts";
 import { reasonFor, type FeedState } from "./state.ts";
@@ -42,17 +43,6 @@ function useSearch(agents: readonly Agent[], rights: Rights, typed: string): Sea
   }, [agents, query, rush, limit]);
   const again = (): void => { setRush((n) => n + 1); };
   return { active, busy: active && (answer?.query !== query || answer.found.limit !== limit), answer, now: again, deeper: () => { setDeep(query); again(); } };
-}
-
-/** The agents that did not answer. One that the person may not read is not mentioned: nothing is missing that would be theirs to see. */
-function Missing({ troubles, onRetry }: { troubles: readonly Trouble[]; onRetry: () => void }): View | null {
-  const silent = troubles.filter((x) => x.failure.kind !== "forbidden");
-  if (silent.length === 0) return null;
-  const who = new Intl.ListFormat(lang.value, { type: "conjunction" }).format(silent.map((x) => x.agent.name));
-  return h(Sentence, {
-    tone: "warn", live: true, text: t(silent.length === 1 ? "simpleMemories.missing.one" : "simpleMemories.missing.many", { who }),
-    ...(silent.some((x) => x.failure.kind === "error") ? { actions: h(Button, { size: "s", onClick: onRetry }, t("simple.retry")) } : {}),
-  });
 }
 
 export type ListProps = { agents: readonly Agent[]; rights: Rights; state: FeedState; typed: string; onType: (s: string) => void };
@@ -93,8 +83,9 @@ function Results({ s, state, agents, rows }: { s: Search; state: FeedState; agen
   const { found } = s.answer;
   const hits = state.shown(found.hits), near = state.shown(found.near);
   if (hits.length + near.length === 0) {
-    return found.troubles.length === agents.length ? h(Failed, { failure: reasonFor(found.troubles), onRetry: s.now })
-      : h("div", { class: "memories-known" }, h(Missing, { troubles: found.troubles, onRetry: s.now }), h(Empty, { title: t("simpleMemories.search.none"), text: t("simpleMemories.search.noneText"), icon: "search" }));
+    if (found.troubles.length === agents.length) return h(Failed, { failure: reasonFor(found.troubles), onRetry: s.now });
+    return unanswered(found.troubles).length > 0 ? h(Missing, { troubles: found.troubles, nothing: true, onRetry: s.now })
+      : h(Empty, { title: t("simpleMemories.search.none"), text: t("simpleMemories.search.noneText"), icon: "search" });
   }
   const some = HITS * (round + 1), few = (hits.length === 0 ? 2 * NEAR : NEAR) + HITS * round;
   const deeper = found.truncated && found.limit < DEEP_LOOK;
@@ -120,8 +111,8 @@ function Days({ state, rows, box }: { state: FeedState; rows: Rows; box: { curre
     if (busy) return h(Waiting, {});
     if (feed.allFailed) return h(Failed, { failure: reasonFor(feed.troubles), onRetry: again });
     if (!feed.more) {
-      return h("div", { class: "memories-known" }, h(Missing, { troubles: feed.troubles, onRetry: again }),
-        h(Empty, { title: t("simpleMemories.empty.title"), text: t("simpleMemories.empty.text") }, h(Button, { kind: "primary", href: simplePath("chat") }, t("simpleMemories.empty.go"))));
+      return unanswered(feed.troubles).length > 0 ? h(Missing, { troubles: feed.troubles, nothing: true, onRetry: again })
+        : h(Empty, { title: t("simpleMemories.empty.title"), text: t("simpleMemories.empty.text") }, h(Button, { kind: "primary", href: simplePath("chat") }, t("simpleMemories.empty.go")));
     }
   }
   const older = async (): Promise<void> => {

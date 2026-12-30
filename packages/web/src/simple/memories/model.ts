@@ -56,6 +56,9 @@ async function each<T>(items: readonly T[], fn: (item: T) => Promise<void>): Pro
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, queue.length) }, async () => { for (let x = queue.shift(); x !== undefined; x = queue.shift()) await fn(x); }));
 }
 
+/** What an agent is called when its name is not known here. */
+export const nameFromId = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
+
 /** The agents this person may read (`agent.list`), with the names from the settings for those who may read these. An archived agent is one of
  *  them: what it knows is still there. */
 export async function loadAgents(role: string | undefined, signal: AbortSignal): Promise<Agent[]> {
@@ -67,7 +70,7 @@ export async function loadAgents(role: string | undefined, signal: AbortSignal):
   return listed.flatMap((a) => {
     if (typeof a?.agentId !== "string" || a.agentId === "" || a.lifecycle?.deleted === true) return [];
     const name = names.get(a.agentId) ?? a.agentId;
-    return [{ id: a.agentId, name: name === a.agentId ? name.charAt(0).toUpperCase() + name.slice(1) : name }];
+    return [{ id: a.agentId, name: name === a.agentId ? nameFromId(name) : name }];
   });
 }
 

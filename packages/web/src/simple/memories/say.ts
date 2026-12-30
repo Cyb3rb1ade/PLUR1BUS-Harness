@@ -1,7 +1,7 @@
 // Everyday words for a memory: what it says, whose it is, and since when.
 import { lang, t } from "../../i18n.ts";
 import type { MemoryCard } from "../../pages/memory/rpc-types.ts";
-import { isDream, type Agent, type Known } from "./model.ts";
+import { isDream, nameFromId, type Agent, type Known } from "./model.ts";
 
 /** The sentence of a memory: its short form when it has one. A dream's short form starts with a label (dream_memory.rs) that the page says itself. */
 export function sentenceOf(card: MemoryCard): string {
@@ -19,7 +19,7 @@ export function short(s: string, max: number): string {
 }
 
 /** The name of the agent `id`, also of one this person cannot see (a copy that somebody else's agent shared). */
-export const nameOf = (id: string, agents: readonly Agent[]): string => agents.find((a) => a.id === id)?.name ?? id;
+export const nameOf = (id: string, agents: readonly Agent[]): string => agents.find((a) => a.id === id)?.name ?? nameFromId(id);
 
 export function fromWhom(k: Known, agents: readonly Agent[]): string {
   if (isDream(k)) return t("simpleMemories.from.dream", { who: k.agent.name });

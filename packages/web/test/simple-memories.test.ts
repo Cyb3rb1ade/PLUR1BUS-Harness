@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Page } from "playwright";
 import type { Api } from "../src/api/client.ts";
-import { ForbiddenError, HttpError, RpcError, UnavailableError } from "../src/api/errors.ts";
+import { asErrorCode, ForbiddenError, HttpError, RpcError, UnavailableError } from "../src/api/errors.ts";
 import { setApiForTests } from "../src/api/shared.ts";
 import * as texts from "../src/i18n/simple-memories.ts";
 import { registerArea } from "../src/i18n/index.ts";
@@ -33,7 +33,7 @@ function offline(w: World): { calls: Call[]; handle: (method: string, fn: Handle
         if (!(e instanceof MockRpcError)) throw e;
         if (e.code === "E_DENIED") throw new ForbiddenError(e.message, e.reason);
         if (e.code === "E_NOT_AVAILABLE" || e.code === "E_CORE_UNAVAILABLE") throw new UnavailableError(e.message, e.reason ?? "core-unavailable", { errorCode: e.code });
-        throw new RpcError(-32000, e.message, undefined, e.code, e.reason);
+        throw new RpcError(-32000, e.message, undefined, asErrorCode(e.code), e.reason);
       }
     },
   } as unknown as Api);
@@ -175,9 +175,9 @@ describe("memories: what is asked", () => {
     assert.equal(kind(new UnavailableError("bad gateway", "http-502", { status: 502 })), "error");
     assert.equal(kind(new UnavailableError("not here", "http-404", { status: 404 })), "unavailable");
     assert.equal(kind(new UnavailableError("off", "engine", { errorCode: "E_NOT_AVAILABLE" })), "unavailable");
-    assert.equal(kind(new RpcError(-32601, "method not found", undefined)), "unavailable");
-    assert.equal(kind(new RpcError(-32000, "caller", undefined, "E_INVALID_PARAMS")), "unavailable");
-    assert.equal(kind(new RpcError(-32000, "gone", undefined, "E_NOT_FOUND")), "not-found");
+    assert.equal(kind(new RpcError(-32601, "method not found", undefined, null, undefined)), "unavailable");
+    assert.equal(kind(new RpcError(-32000, "caller", undefined, "E_INVALID_PARAMS", undefined)), "unavailable");
+    assert.equal(kind(new RpcError(-32000, "gone", undefined, "E_NOT_FOUND", undefined)), "not-found");
     assert.equal(kind(new ForbiddenError("no")), "forbidden");
     assert.equal(kind(null), "error");
   });
@@ -587,12 +587,13 @@ describe("simple: memories", { skip: browserSkip }, () => {
       const first = await also.innerText();
       await focusOn(page, "Behalten");
       await page.getByText("Dasselbe steht auch hier, und das kannst du nicht vergessen:").waitFor();
-      assert.equal(await page.locator(".memories-locked li").innerText(), `„${JONAS}“ Geteilt von sven.`);
+      assert.equal(await page.locator(".memories-locked li").innerText(), `„${JONAS}“ Geteilt von Sven.`);
       await expectSimplePage(app, H1);
       await also.getByRole("button", { name: "Auch vergessen" }).click();
       await page.waitForFunction((x) => { const e = document.querySelector<HTMLElement>(".s-ask"); return e !== null && e.innerText !== x && !e.innerText.includes("Einen Moment"); }, first);
       await also.getByRole("button", { name: "Behalten" }).click();
-      await page.getByText("Davon sind 1 vergessen und 1 geblieben.").waitFor();
+      await page.getByText("Auch vergessen: 1. Noch da: 2.").waitFor();
+      assert.equal(await page.getByText("Dasselbe steht noch in").count(), 0);
       assert.equal(await page.evaluate(() => document.activeElement?.className), "memories-forgotten");
       const gone = params(app, "memory.forget").map((p) => p.id);
       assert.equal(gone.length, 2);
@@ -682,7 +683,8 @@ describe("simple: memories", { skip: browserSkip }, () => {
     let silent = true;
     await memories("memories", { set: ({ server }, w) => { server.rpc.handle("memory.list", (p) => { if (silent && (p as { agentId: string }).agentId === "quill") throw rpcError("E_STORAGE"); return listed(w, p); }, { write: false }); } }, async (app) => {
       const { page } = app;
-      await page.getByText("Quill hat nicht geantwortet. Hier kann etwas fehlen.").waitFor();
+      await page.getByText("Quill hat nicht geantwortet.").waitFor();
+      await page.getByText("Hier kann etwas fehlen.").waitFor();
       await row(page, "Zahnarzt").waitFor();
       await expectSimplePage(app, H1);
       silent = false;
@@ -842,7 +844,7 @@ describe("simple: memories, to sort out and dreams", { skip: browserSkip }, () =
     const w: World = { names: {}, cards: { bernd: [...many("bernd", 700), card("d9", "nur ein Bild ohne Satz", NOW - 720 * HOUR, { origin: "dream" })] }, questions: {} };
     await memories("memories/dreams", { w }, async (app) => {
       const { page } = app;
-      await page.getByText(/^Seit dem \d+\. Dezember 2026 war kein Traum dabei\.$/).waitFor();
+      await page.getByText(/^Seit dem \d+\. Dezember 2026 war keiner dabei\.$/).waitFor();
       await expectSimplePage(app, H1);
       await button(page, "Weiter zurück suchen").click();
       await page.getByRole("heading", { name: "Ein Traum", exact: true }).waitFor();
@@ -891,9 +893,86 @@ describe("simple: memories, to sort out and dreams", { skip: browserSkip }, () =
       await page.keyboard.press("End"); await at("#/simple/memories/dreams", "Träume");
       await page.keyboard.press("ArrowRight"); await at("#/simple/memories", "Erinnerungen");
       assert.equal(await page.locator('[role=tab][tabindex="0"]').count(), 1);
+      // Two presses before the page has drawn the first one.
+      await page.evaluate(() => { for (let i = 0; i < 2; i++) document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })); });
+      await at("#/simple/memories/dreams", "Träume");
+      await page.keyboard.press("Home"); await at("#/simple/memories", "Erinnerungen");
       await page.goBack();
       await page.getByRole("article").waitFor();
       assert.equal(await page.getByRole("tab", { name: "Träume" }).getAttribute("aria-selected"), "true");
+    });
+  });
+
+  test("an agent that does not answer leaves a gap that every view names; nothing then claims to be empty or done", async () => {
+    let silent = true;
+    const set: Opts["set"] = ({ server }, w) => {
+      const answers = (p: unknown): boolean => { if (silent && (p as { agentId: string }).agentId === "quill") throw rpcError("E_STORAGE"); return true; };
+      server.rpc.handle("memory.list", (p) => answers(p) && listed(w, p), { write: false });
+      server.rpc.handle("memory.curation.list", (p) => { answers(p); const { agentId } = p as { agentId: string }; return { agentId, items: w.questions[agentId] ?? [], truncated: false }; }, { write: false });
+    };
+    const w = world();
+    w.cards = { bernd: [], quill: [...w.cards.quill!] };
+    w.questions.bernd = [];
+    await memories("memories", { w, set }, async (app) => {
+      const { page } = app;
+      const gap = page.locator(".s-sentence").getByText("Quill hat nicht geantwortet.");
+      const nothing = async (): Promise<void> => {
+        await gap.waitFor();
+        await page.getByText("Von den anderen gibt es hier nichts.").waitFor();
+        assert.doesNotMatch(await visibleText(page), /Noch hat sich niemand|Dazu weiß niemand|Alles klar|Noch keine Träume/);
+        await expectSimplePage(app, H1);
+      };
+      await nothing();
+      await box(page).fill("Anleitung");
+      await page.waitForFunction(() => document.querySelector(".s-dots") === null);
+      await nothing();
+      await page.getByRole("tab", { name: "Zu klären" }).click();
+      await nothing();
+      await page.getByRole("tab", { name: "Träume" }).click();
+      await nothing();
+      silent = false;
+      await button(page, "Noch einmal versuchen").click();
+      await page.getByRole("heading", { name: "Zwei Projekte, eine Idee" }).waitFor();
+      assert.equal(await gap.count(), 0);
+      await page.getByRole("tab", { name: "Zu klären" }).click();
+      await button(page, "Noch einmal versuchen").click();
+      await title(page).waitFor();
+    });
+    // With something from the others the gap is named beside it.
+    silent = true;
+    await memories("memories/dreams", { set }, async (app) => {
+      const { page } = app;
+      await page.getByRole("heading", { name: "Du brauchst abends mehr Ruhe" }).waitFor();
+      await page.getByText("Hier kann etwas fehlen.").waitFor();
+      await expectSimplePage(app, H1);
+      await page.getByRole("tab", { name: /^Zu klären/ }).click();
+      await title(page).waitFor();
+      await page.getByText("Hier kann etwas fehlen.").waitFor();
+      await expectSimplePage(app, H1);
+    });
+  });
+
+  test("on a phone nothing that opens or asks is hidden behind the bar at the bottom", async () => {
+    await memories("memories", { ...PHONE, set: ({ server }) => { server.rpc.scenario("memory.forget", "error", { code: "E_STORAGE" }); } }, async (app) => {
+      const { page } = app;
+      const free = (what: ReturnType<Page["locator"]>): Promise<boolean> => what.evaluate((el: HTMLElement) => {
+        const r = el.getBoundingClientRect(), top = document.elementFromPoint(r.x + r.width / 2, r.bottom - 2);
+        return top !== null && el.contains(top);
+      });
+      const last = row(page, "Kaffee");
+      await last.waitFor();
+      assert.ok((await last.boundingBox())!.y + (await last.boundingBox())!.height > 700, "it stands at the lower edge");
+      await last.click();
+      assert.equal(await free(button(page, "Vergessen")), true);
+      assert.equal(await free(page.getByText("Stimmt etwas nicht ganz?")), true);
+      // The person scrolls until the button stands right above the bar: the question then opens below it.
+      await button(page, "Vergessen").evaluate((b: HTMLElement) => { window.scrollBy(0, b.getBoundingClientRect().bottom - 755); });
+      await button(page, "Vergessen").click();
+      await focusOn(page, "Behalten");
+      assert.equal(await free(ask(page).getByRole("button", { name: "Vergessen" })), true);
+      await ask(page).getByRole("button", { name: "Vergessen" }).click();
+      await ask(page).getByRole("alert").waitFor();
+      assert.equal(await free(ask(page).getByRole("alert")), true);
     });
   });
 

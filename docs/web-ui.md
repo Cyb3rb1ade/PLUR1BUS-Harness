@@ -103,7 +103,7 @@ The web UI has two looks (owner decision D143). The **simple view** (`src/simple
 | `#/simple/chat` | Chat | Placeholder |
 | `#/simple/projects` | Projects | Placeholder |
 | `#/simple/agents` | Agents | Placeholder |
-| `#/simple/memories` | Memories | Placeholder |
+| `#/simple/memories`, `.../review`, `.../dreams` | Memories: search and forget; one question at a time; dreams as text | Built; correcting a memory is not open to a browser |
 | `#/simple/library` | Library | Placeholder |
 | `#/simple/settings` | Settings | Language, appearance, sign-out |
 | `#/simple/more` | More (phone) | Built |

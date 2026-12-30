@@ -6,7 +6,8 @@ import { t } from "../../i18n.ts";
 import { useLoad, type Failure } from "../../pages/common/load.ts";
 import type { View } from "../../view.ts";
 import { AllDone, Avatar, Button, Empty, Failed, Waiting } from "../ui/index.ts";
-import { answer, loadQuestions, mayReview, type Agent, type Question, type Questions } from "./model.ts";
+import { Missing, unanswered } from "./missing.ts";
+import { answer, loadQuestions, mayReview, type Agent, type Question, type Questions, type Trouble } from "./model.ts";
 import { short } from "./say.ts";
 import { reasonFor } from "./state.ts";
 
@@ -17,6 +18,8 @@ export type ReviewState = {
   there: boolean;
   loading: boolean;
   failure: Failure | null;
+  /** The agents that did not answer while others did. */
+  troubles: readonly Trouble[];
   /** Everything that is still open, the skipped ones included. */
   open: readonly Question[];
   /** More are waiting than one answer holds. */
@@ -45,7 +48,7 @@ export function useReview(agents: readonly Agent[], role: string | undefined): R
     // A Member may have the right for some agents only; the tab appears once one of them has answered.
     there: asks && !(silent && q.troubles.every((x) => x.failure.kind === "forbidden" || x.failure.kind === "unavailable")) && (role !== "member" || q !== null),
     loading: state.status === "loading" || next, failure: state.status === "fail" ? state.failure : silent ? reasonFor(q.troubles) : null,
-    open, more: q?.more ?? false, current,
+    troubles: q?.troubles ?? [], open, more: q?.more ?? false, current,
     settle: (x) => { setSettled((s) => new Set([...s, keyOf(x)])); },
     skip: (x) => { setSkipped((s) => new Set([...s, keyOf(x)])); },
     again: () => { setSkipped(new Set()); },
@@ -63,16 +66,17 @@ export function ReviewView({ s }: { s: ReviewState }): View {
   if (s.loading && s.current === undefined) return h(Waiting, {});
   if (s.failure !== null) return h(Failed, { failure: s.failure, onRetry: s.reload });
   const past = note === "" ? null : h("p", { class: "memories-past", role: "status" }, note);
+  const gap = h(Missing, { troubles: s.troubles, nothing: s.open.length === 0, onRetry: s.reload });
   if (s.current === undefined) {
     const n = s.open.length;
-    return h("div", { ref: end, class: "memories-review", tabIndex: -1 },
-      n === 0 ? h(AllDone, { title: t("simpleMemories.review.clear"), text: t("simpleMemories.review.clearText") })
+    return h("div", { ref: end, class: "memories-review", tabIndex: -1 }, gap,
+      n === 0 ? unanswered(s.troubles).length > 0 ? null : h(AllDone, { title: t("simpleMemories.review.clear"), text: t("simpleMemories.review.clearText") })
         : h(Empty, { title: t("simpleMemories.review.paused"), text: t(n === 1 ? "simpleMemories.review.pausedOne" : "simpleMemories.review.pausedMany", { n }), icon: "check" },
           h(Button, { onClick: () => { setNote(""); s.again(); } }, t("simpleMemories.review.again"))),
       past);
   }
   const q = s.current;
-  return h("div", { class: "memories-review" },
+  return h("div", { class: "memories-review" }, gap,
     h(OneQuestion, {
       key: keyOf(q), q, focus: moved.current,
       onDone: (what) => { moved.current = true; setNote(t(`simpleMemories.review.${what}`, { text: short(q.text, 80) })); s.settle(q); },
