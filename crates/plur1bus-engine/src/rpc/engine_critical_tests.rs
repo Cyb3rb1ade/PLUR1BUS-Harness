@@ -71,23 +71,26 @@ impl World {
     /// With these settings in `criticalPush`.
     fn new(settings: Value) -> Self {
         // Every card has the same vector and almost the same words.
-        Self::with(settings, json!({"dedup":false}))
+        Self::with(settings, json!({"recall":{"dedup":false}}))
     }
 
-    fn with(settings: Value, recall: Value) -> Self {
+    /// With more settings of the engine.
+    fn with(settings: Value, more: Value) -> Self {
         let temp = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let base = temp.path().join("db");
+        let mut config = json!({
+            "baseDbPath":base,"neo":{"enabled":true},
+            "criticalPush":settings,
+            "schicht15":{"enabled":true,"maxPromotionsPerRun":10},
+            "dailyConsolidation":{"enabled":true},
+            "obsidianBridge":{"enabled":true,"graphLinks":{"semanticDiscovery":{"enabled":true}}},
+        });
+        for (key, value) in more.as_object().unwrap() {
+            config[key] = value.clone();
+        }
         let host = Arc::new(FakeHost::new(
             temp.path().join("state"),
-            serde_json::from_value(json!({
-                "baseDbPath":base,"neo":{"enabled":true},
-                "criticalPush":settings,
-                "schicht15":{"enabled":true,"maxPromotionsPerRun":10},
-                "dailyConsolidation":{"enabled":true},
-                "recall":recall,
-                "obsidianBridge":{"enabled":true,"graphLinks":{"semanticDiscovery":{"enabled":true}}},
-            }))
-            .unwrap(),
+            serde_json::from_value(config).unwrap(),
         ));
         host.set_now_ms(NOW);
         host.set_workspace(&alpha(), temp.path().to_owned());
@@ -725,7 +728,7 @@ fn no_merge_is_proposed_with_a_card_that_waits_or_is_disputed() {
     assert_eq!(proposed(), Some(1), "the pair whose card had its day");
 }
 
-/// What waits is not for others, and what a person has to confirm needs their word to be shared.
+/// A plugin that gave a card its type kept no time that is known here.
 #[test]
 fn an_imported_card_without_a_time_counts_from_its_making() {
     let world = World::new(json!({}));
@@ -750,7 +753,8 @@ fn an_imported_card_without_a_time_counts_from_its_making() {
 #[test]
 fn cards_that_wait_take_no_place_in_any_search() {
     for hybrid in [false, true] {
-        let world = World::with(json!({}), json!({"dedup":false,"hybridEnabled":hybrid}));
+        let recall = json!({"dedup":false,"hybridEnabled":hybrid});
+        let world = World::with(json!({}), json!({"recall":recall}));
         let mut cards = (100..145)
             .map(|number| world.typed(number, 1, "person"))
             .collect::<Vec<_>>();
@@ -820,6 +824,66 @@ fn knowledge_from_a_card_goes_with_the_card() {
     };
     world.store.patch(&cards[1].id, &critical).unwrap();
     assert_eq!(read(), [3]);
+}
+
+/// A pattern and a copy in the knowledge file of the workspace name a card by its ID. Made before anybody
+/// knew its type, they wait with it and come back with it. What somebody wrote below the copy stays.
+#[test]
+fn what_was_made_from_a_card_waits_with_it() {
+    let world = World::new(json!({}));
+    let mut cards = [1, 2, 3, 4].map(|number| world.card(number, 5, "fakt"));
+    cards[3] = world.card(4, 5, "person");
+    world.put(&cards.each_ref());
+    let members = cards.each_ref().map(|card| &card.id);
+    let pattern = json!({"id":"pattern","scope":"agent_private","agentId":"alpha",
+        "workspaceKey":world.workspace(),"ownerUserId":harness_user_principal("person"),
+        "patternName":"ArchivePattern","description":"What the four have in common",
+        "patternKey":"archive","relatedTopics":["archive"],"participants":[],"memberCount":4,
+        "memberIds":members,"confidence":1,"trend":"neu","previousPatternId":null,
+        "createdAt":"2026-01-13T12:00:00Z"});
+    let layout = crate::neo::merged::Layout::for_key(&world.workspace());
+    let neo = world.base().join("_neo/workspaces").join(layout.canonical);
+    crate::store::paths::secure_dir(&neo).unwrap();
+    fs::write(neo.join("pattern-analysis.jsonl"), format!("{pattern}\n")).unwrap();
+    let memory = world.temp.path().join("memory");
+    fs::create_dir(&memory).unwrap();
+    let section = format!(
+        "## 2026-01-13 · {}\n\n> PromotedCopy of the fourth\n\nHandwritten remark below it\n",
+        members[3]
+    );
+    fs::write(memory.join("KNOWLEDGE.md"), section).unwrap();
+    let shown = || {
+        let text = world.recall();
+        ["ArchivePattern", "PromotedCopy", "Handwritten"].map(|part| text.contains(part))
+    };
+    assert_eq!(shown(), [true; 3], "no type yet");
+    world.classify();
+    assert_eq!(world.recalled(), [1, 2, 3]);
+    assert_eq!(shown(), [false, false, true]);
+    world.host.set_now_ms(NOW + DAY);
+    assert_eq!(shown(), [true; 3]);
+}
+
+/// Recall can read an older table as well. The copy of a card there does not know that its person is asked.
+#[test]
+fn an_older_copy_in_another_table_waits_with_the_card() {
+    let world = World::with(
+        json!({}),
+        json!({"recall":{"dedup":false},"namespaces":{"activeWriteNamespace":"current",
+            "legacyReadOnlyNamespaces":["older"],"crossNamespaceRecall":true}}),
+    );
+    let cards = [world.card(1, 5, "fakt"), world.card(2, 5, "person")];
+    world.put(&cards.each_ref());
+    let space = world.engine.embedding().identities().remove(0);
+    let older = world.base().join("older/alpha");
+    let older = Store::create(&older, &space.space.unwrap(), 384).unwrap();
+    older.upsert(&cards).unwrap();
+    assert_eq!(world.recalled(), [1, 2], "no type yet");
+    world.classify();
+    assert_eq!(older.get(&cards[1].id).unwrap().unwrap().type_, "memory");
+    assert_eq!(world.recalled(), [1]);
+    world.decide(&cards[1], true).unwrap();
+    assert_eq!(world.recalled(), [1, 2]);
 }
 
 /// Nobody else is shown what its person has not confirmed. Afterwards it takes their word for each card.

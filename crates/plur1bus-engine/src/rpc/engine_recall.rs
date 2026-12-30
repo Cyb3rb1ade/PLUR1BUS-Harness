@@ -91,7 +91,7 @@ enum RecallAccess<'a> {
         origin: Box<OriginFilter>,
     },
     Diagnostic {
-        routes: &'a dyn StoreRoutes,
+        routes: &'a NamespaceStores,
         sources: &'a RequestTables,
         candidate_pool: usize,
         selection: &'a mut DiagnosticSelection,
@@ -624,7 +624,7 @@ fn retrieve(
     let pools;
     // RS2-3: one check for the block, the private knowledge and the comparison. A person's own reminders
     // are not asked about.
-    let (origin, routes, reminders, diagnostic): (_, &dyn StoreRoutes, _, _) = match access {
+    let (origin, routes, reminders, diagnostic): (_, &NamespaceStores, _, _) = match access {
         RecallAccess::Foreground {
             pools: checked,
             reminders,
@@ -650,7 +650,9 @@ fn retrieve(
     let graph = optional(BoundGraphSource::open(&neo, context))?;
     let patterns = optional(BoundPatternSource::open(&neo, context))?;
     // The same registry the memory readers consult (RE-D153).
-    let tombstones = TombstoneMask::for_recall(base, now);
+    let settled = routes.existing_write_store(context.agent_id.as_str())?;
+    let copies = routes.read_routes()?.len() > 1;
+    let tombstones = TombstoneMask::for_recall(base, now).settled_in(settled, copies);
     let recall = &raw["recall"];
     let continuity = raw["continuityEngine"]["enabled"] != false;
     let top_n = engine_warm::bounded(&recall["maxPromptMemories"], 12, 1, 100);

@@ -3909,7 +3909,7 @@ when it runs. Despite its name it never accepts anything.
 | Who asks | What happens |
 |---|---|
 | `classify-recent` | Current cards without a type (empty or `memory`) get one, but no dream and no disputed card. A critical type sets `confirmed` to false, whatever a writer put there. A message and its parts get one type in one write: with another type a part would tell in recall what its message may not. |
-| Recall and warm-up | A card that waits is left out of every source: vector, exact and word search, the graph and the private knowledge file. A search does not even bring those made less than a day ago, so they take no place. The decision trace says `waits for an answer`. |
+| Recall and warm-up | A card that waits is left out of every source: vector, exact and word search and the graph. A search does not even bring those made less than a day ago, so they take no place. The decision trace says `waits for an answer`. What was made from the card before anybody knew its type waits with it in recall: its copy in the `KNOWLEDGE.md` of the person and of the workspace, a pattern that rests on it, and an older copy in another table that recall reads. What somebody wrote below a copy stays. |
 | List and decision (`ops/critical.rs`) | `critical_reviews` names the cards that wait, `decide_critical` takes the answer, both only for the person in their own proved private chat. With a yes the card keeps its type and is recalled, with a no it becomes a note. A second answer and one that comes too late are `not-found`. What access data says is never shown, nor what the types in `criticalPush.hideTypes` say. No method and no command calls the two yet (RE-13). |
 | Merges, semantic links, REM, skill miner, `KNOWLEDGE.md` | Nothing is made from a card that waits, and nothing from one with `epistemicStatus: disputed`. Promotion skips both as `importance-pending` and keeps them in its queue. The conflict resolver goes on reading disputed cards, because that is what it is for. |
 | Sharing | Refused while the card waits. After that all these types need `allowSensitive`. |
@@ -3929,9 +3929,10 @@ new question. The rest is counted as `deferred` and comes with the next run, as 
 Only the Rust engine has these two keys. The Node engine does not start with them.
 
 **Not covered.** Nothing in the harness starts `classify-recent` on its own yet, so cards get a critical type only when
-the job is run or when they come from a plugin. A section that was promoted into the workspace's `KNOWLEDGE.md` before
-its card got a critical type stays readable there. The harness sends no messages about critical cards; there is no
-counter for a day, and `criticalPush.maxPerDay` has no effect.
+the job is run or when they come from a plugin. Recall knows which cards of the asking agent wait. A copy of another
+agent's card in the `KNOWLEDGE.md` of a shared workspace is still read, and the file itself stays as it is for whoever may
+open it. The harness sends no messages about critical cards; there is no counter for a day, and
+`criticalPush.maxPerDay` has no effect.
 
 ## Foreground recall latency (2026-11-15)
 

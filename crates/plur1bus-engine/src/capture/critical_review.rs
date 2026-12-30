@@ -30,7 +30,7 @@ pub const ANSWER_MS: i64 = 24 * HOUR_MS;
 pub const MAX_LOOKBACK_HOURS: i64 = 168;
 /// No card waits longer than this after it was made, whatever the kept times say: the largest window, an
 /// hour for the run that gave it its type, and the day.
-const LONGEST_MS: i64 = (MAX_LOOKBACK_HOURS + 1) * HOUR_MS + ANSWER_MS;
+pub(crate) const LONGEST_MS: i64 = (MAX_LOOKBACK_HOURS + 1) * HOUR_MS + ANSWER_MS;
 
 /// Where the times of the classifications are kept, one file per agent.
 const DIRECTORY: &str = "_critical-review";
