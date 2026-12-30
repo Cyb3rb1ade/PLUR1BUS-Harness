@@ -25,12 +25,17 @@ use super::{
     row::RowPatch,
 };
 
+#[path = "deletion.rs"]
+pub(crate) mod deletion;
+
 /// Persisted registry schema version; unknown versions remain corrupt, never silently migrated.
 pub const TOMBSTONE_SCHEMA_VERSION: u32 = 1;
 const LOCK_STALE: Duration = Duration::from_secs(10);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCK_RETRY: Duration = Duration::from_millis(25);
 const REGISTRY_CACHE_CAPACITY: usize = 50;
+/// What follows the agent in the name of its registry.
+const REGISTRY: &str = ".jsonl";
 
 fn io_error(error: std::io::Error) -> StoreError {
     StoreError::from(error)
@@ -62,6 +67,11 @@ fn value_or(value: &TolerantJsonValue, key: &str, fallback: &str) -> String {
 
 /// The agents with a registry beside this store base.
 pub(crate) fn registry_owners(base: &Path) -> Result<Vec<String>, StoreError> {
+    owners(base, REGISTRY)
+}
+
+/// The agents with a file that ends like this beside this store base.
+pub(super) fn owners(base: &Path, suffix: &str) -> Result<Vec<String>, StoreError> {
     let directory = base.parent().unwrap_or(Path::new(".")).join("_tombstones");
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -70,18 +80,10 @@ pub(crate) fn registry_owners(base: &Path) -> Result<Vec<String>, StoreError> {
     };
     let mut owners = Vec::new();
     for entry in entries {
-        let path = entry.map_err(|_| StoreError::Unavailable)?.path();
+        let name = entry.map_err(|_| StoreError::Unavailable)?.file_name();
         // Lock files and names that no writer can produce are not registries.
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "jsonl")
-        {
-            if let Some(owner) = path.file_stem().and_then(|stem| stem.to_str()) {
-                if safe_agent(owner) {
-                    owners.push(owner.to_owned());
-                }
-            }
-        }
+        let owner = name.to_str().and_then(|name| name.strip_suffix(suffix));
+        owners.extend(owner.filter(|owner| safe_agent(owner)).map(str::to_owned));
     }
     Ok(owners)
 }
@@ -257,7 +259,10 @@ fn registry_cache() -> &'static Mutex<Vec<CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn classify(text: &str, agent: &str) -> Classified {
+/// What a line of a file has to be: a record of this agent.
+type Valid = fn(&TolerantJsonValue, Option<&str>) -> bool;
+
+fn classify(text: &str, agent: &str, valid: Valid) -> Classified {
     let ends_with_newline = text.ends_with('\n');
     let mut lines = text.split('\n').collect::<Vec<_>>();
     if ends_with_newline {
@@ -278,7 +283,7 @@ fn classify(text: &str, agent: &str) -> Classified {
             continue;
         }
         match parse_json(line) {
-            Ok(row) if is_valid_tombstone(&row, Some(agent)) => result.rows.tombstones.push(row),
+            Ok(row) if valid(&row, Some(agent)) => result.rows.tombstones.push(row),
             Ok(_) => {
                 result.rows.corrupt_lines += 1;
                 result.rows.invalid += 1;
@@ -307,11 +312,23 @@ fn classify(text: &str, agent: &str) -> Classified {
 pub struct TombstoneRegistry {
     file: PathBuf,
     agent: String,
+    valid: Valid,
 }
 
 impl TombstoneRegistry {
     /// Resolve `<parent(base)>/_tombstones/<agent>.jsonl` without creating anything.
     pub fn new(base: &Path, agent: &str) -> Result<Self, StoreError> {
+        Self::beside(base, agent, REGISTRY, is_valid_tombstone)
+    }
+
+    /// Another file of records that lies beside the registry and is kept with the same care: locked,
+    /// repaired after a torn write, and an error where it is damaged (`store/withdrawals.rs`).
+    pub(super) fn beside(
+        base: &Path,
+        agent: &str,
+        suffix: &str,
+        valid: Valid,
+    ) -> Result<Self, StoreError> {
         if !safe_agent(agent) {
             return Err(StoreError::InvalidInput);
         }
@@ -319,10 +336,11 @@ impl TombstoneRegistry {
             .parent()
             .unwrap_or(Path::new("."))
             .join("_tombstones")
-            .join(format!("{agent}.jsonl"));
+            .join(format!("{agent}{suffix}"));
         let registry = Self {
             file,
             agent: agent.to_owned(),
+            valid,
         };
         if let Err(error) = assert_trusted_path(&registry.file) {
             registry.report(Some("untrusted-path"));
@@ -336,13 +354,20 @@ impl TombstoneRegistry {
         &self.file
     }
 
+    /// Whose records these are.
+    pub(super) fn agent(&self) -> &str {
+        &self.agent
+    }
+
+    fn classify(&self, text: &str) -> Classified {
+        classify(text, &self.agent, self.valid)
+    }
+
     fn classify_file_uncached(&self) -> Result<Classified, StoreError> {
         assert_trusted_path(&self.file)?;
         match fs::read(&self.file) {
-            Ok(bytes) => Ok(classify(&String::from_utf8_lossy(&bytes), &self.agent)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(classify("", &self.agent))
-            }
+            Ok(bytes) => Ok(self.classify(&String::from_utf8_lossy(&bytes))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(self.classify("")),
             Err(error) => Err(io_error(error)),
         }
     }
@@ -352,7 +377,7 @@ impl TombstoneRegistry {
         let metadata = match fs::metadata(&self.file) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(classify("", &self.agent))
+                return Ok(self.classify(""))
             }
             Err(error) => return Err(io_error(error)),
         };
@@ -389,7 +414,9 @@ impl TombstoneRegistry {
     }
 
     fn acquire(&self) -> Result<LockGuard, StoreError> {
-        let path = self.file.with_extension("jsonl.lock");
+        let mut path = self.file.clone().into_os_string();
+        path.push(".lock");
+        let path = PathBuf::from(path);
         let deadline = Instant::now() + LOCK_TIMEOUT;
         loop {
             if let Some(guard) = Lock::try_acquire(&path, LOCK_STALE, None)? {
@@ -543,8 +570,9 @@ impl TombstoneRegistry {
         }))
     }
 
-    /// Whether a reader may not see this card: it is forgotten, or it told of what is. The
-    /// deletion of a card itself is [`Self::find_by_origin`]. Never repairs the registry.
+    /// Whether a reader may not see this card: it is forgotten, it told of what is, or it is what became
+    /// of the forgotten one ([`deletion`]). The deletion of a card itself is [`Self::find_by_origin`].
+    /// Never repairs the registry.
     pub(crate) fn hides(&self, id: &str) -> Result<bool, StoreError> {
         let rows = self.valid_rows(false)?;
         Ok(rows.iter().any(|row| {
@@ -553,7 +581,19 @@ impl TombstoneRegistry {
                     || string(row, "memoryId").as_deref() == Some(id))
         }) || blocking(&rows)
             .iter()
-            .any(|(_, row)| dreams(row).any(|dream| dream == id)))
+            .any(|(_, row)| deletion::along(row).any(|card| card == id)))
+    }
+
+    /// Whether a reader may not see a shared copy of this card. `scope` and `owner` are those of the copy:
+    /// the one that another person shared stays ([`deletion`]). Never repairs the registry.
+    pub(crate) fn hides_copy(
+        &self,
+        source: &str,
+        scope: &str,
+        owner: &str,
+    ) -> Result<bool, StoreError> {
+        let rows = self.valid_rows(false)?;
+        Ok(deletion::hides_copy(&rows, source, scope, owner))
     }
 
     /// Read-only outbound eligibility check: a warm call never repairs the registry.
@@ -580,12 +620,12 @@ impl TombstoneRegistry {
                     .filter_map(|key| string(row, key))
                     .filter(|id| !id.is_empty()),
             );
-            blocked.extend(dreams(row));
+            blocked.extend(deletion::along(row));
         }
         Ok(blocked)
     }
 
-    /// The cards of every deletion that is done, with the dreams that go with it.
+    /// The cards of every deletion that is done, with the ones that go with it.
     pub(crate) fn gone(&self) -> Result<std::collections::HashSet<String>, StoreError> {
         let rows = self.valid_rows(false)?;
         let blocking = blocking(&rows);
@@ -598,7 +638,11 @@ impl TombstoneRegistry {
             .iter()
             .filter(|(deletion, _)| done.contains(deletion));
         Ok(rows
-            .flat_map(|(_, row)| string(row, "memoryId").into_iter().chain(dreams(row)))
+            .flat_map(|(_, row)| {
+                string(row, "memoryId")
+                    .into_iter()
+                    .chain(deletion::along(row))
+            })
             .collect())
     }
 
@@ -800,12 +844,12 @@ pub fn assert_patch_write_allowed(
 
 #[cfg(test)]
 mod tests {
-    use super::classify;
+    use super::{classify, is_valid_tombstone};
 
     #[test]
     fn an_unterminated_final_record_beyond_the_depth_limit_is_corrupt_not_a_torn_tail() {
         let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
-        let classified = classify(&deep, "a1");
+        let classified = classify(&deep, "a1", is_valid_tombstone);
         assert!(classified.tail.is_none());
         assert_eq!(classified.rows.corrupt_lines, 1);
         assert_eq!(classified.rows.unparseable, 1);
@@ -813,7 +857,7 @@ mod tests {
 
     #[test]
     fn an_unterminated_final_record_cut_mid_json_is_still_a_torn_tail() {
-        let classified = classify("{\"schemaVersion\":", "a1");
+        let classified = classify("{\"schemaVersion\":", "a1", is_valid_tombstone);
         assert!(classified.tail.is_some());
         assert_eq!(classified.rows.corrupt_lines, 0);
     }

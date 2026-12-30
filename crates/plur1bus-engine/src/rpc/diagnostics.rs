@@ -198,6 +198,17 @@ pub(crate) fn deletions_unreadable(path: &std::path::Path, cause: &'static str) 
     write(deletions_line(path, cause));
 }
 
+/// Say that a store knew of more deletions than there are records, and where these belong. The store stays
+/// closed until they are back.
+pub(crate) fn deletions_missing(directory: &std::path::Path) {
+    write(render(
+        "engine.deletions.missing",
+        "error",
+        "engine deletion records are missing; the store stays closed until they are back",
+        json!({"path":directory.to_string_lossy()}),
+    ));
+}
+
 fn lifecycle_line(state: Lifecycle, reason: Reason) -> Option<String> {
     render(
         "engine.process.lifecycle",
@@ -1004,6 +1015,16 @@ mod tests {
             ("neo-revision", &["given-up"]),
             ("memory", &["export-incomplete", "break-glass-incomplete"]),
             ("knowledge", &["card-without-proved-person"]),
+            (
+                "store",
+                &[
+                    "deletions-not-counted",
+                    "deletions-wait-in-other-generation",
+                    "deletions-wait-in-unreadable-table",
+                    "shared-copies-not-closed",
+                    "withdrawal-not-written",
+                ],
+            ),
             ("engine", &["panic"]),
             ("dependency", &["panic"]),
         ] {

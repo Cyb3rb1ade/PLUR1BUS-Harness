@@ -37,7 +37,7 @@ fn refs(n: u32, how: &str, turns: &[&str], dreams: Option<&[&str]>) -> String {
 }
 fn record(lines: &[String]) -> Record {
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    Record::read(text.as_bytes(), "bernd").expect("a whole record")
+    Record::read(text.as_bytes(), "bernd", What::Forgotten).expect("a whole record")
 }
 /// The lines of the home after the backup was added, once and again.
 fn added(home: &[String], backup: &[String]) -> Vec<String> {
@@ -145,10 +145,16 @@ fn what_two_homes_found_out_is_put_together() {
 #[test]
 fn a_line_is_read_or_refused_as_the_engine_does_it() {
     let cases = include_str!("../../../plur1bus-engine/tests/fixtures/tombstones/lines.jsonl");
+    read_as_the_engine_does(cases, What::Forgotten);
+    let cases = include_str!("../../../plur1bus-engine/tests/fixtures/tombstones/withdrawn.jsonl");
+    read_as_the_engine_does(cases, What::TakenBack);
+}
+
+fn read_as_the_engine_does(cases: &str, what: What) {
     for case in cases.lines() {
         let case: Value = serde_json::from_str(case).unwrap();
         let text = case["text"].as_str().unwrap();
-        let read = Record::read(text.as_bytes(), "agent");
+        let read = Record::read(text.as_bytes(), "agent", what);
         let seen = match &read {
             Ok(record) if record.whole < text.len() => "interrupted",
             Ok(_) => "whole",
@@ -161,8 +167,12 @@ fn a_line_is_read_or_refused_as_the_engine_does_it() {
 
 #[test]
 fn only_names_that_a_writer_can_make_are_registries() {
-    for name in ["a.jsonl", "A-b_9.jsonl"] {
-        assert!(agent_of(name).is_some(), "{name}");
+    for (name, record) in [
+        ("a.jsonl", ("a", What::Forgotten)),
+        ("A-b_9.jsonl", ("A-b_9", What::Forgotten)),
+        ("a.withdrawn.log", ("a", What::TakenBack)),
+    ] {
+        assert_eq!(record_of(name), Some(record), "{name}");
     }
     let long = format!("{}.jsonl", "a".repeat(65));
     for name in [
@@ -170,10 +180,14 @@ fn only_names_that_a_writer_can_make_are_registries() {
         "a.b.jsonl",
         "a.jsonl.lock",
         "a.corrupt.log",
+        "a.withdrawn.log.lock",
+        "a.withdrawn.corrupt.log",
+        "a.b.withdrawn.log",
+        "a.removals.log",
         "._a.jsonl",
         &long,
     ] {
-        assert_eq!(agent_of(name), None, "{name}");
+        assert_eq!(record_of(name), None, "{name}");
     }
 }
 
@@ -499,5 +513,136 @@ fn the_record_is_copied_after_the_data() {
 fn verify_reads_the_records() {
     let homes = Homes::new();
     write(&homes.old, BERND, &lines(&[of(1, "committed")]));
-    assert!(verify(&homes.backup().unwrap()).unwrap().has_registry());
+    let manifest = verify(&homes.backup().unwrap()).unwrap();
+    assert!(manifest.has_registry());
+    assert_eq!(manifest.schema, super::super::manifest::SCHEMA);
+}
+
+const TAKEN_BACK: &str = "state/_tombstones/bernd.withdrawn.log";
+
+/// A line about the card `n` that was taken back.
+fn taken_back(n: u32, status: &str) -> String {
+    json!({"schemaVersion": 1, "withdrawalId": format!("{n:08}-0000-4000-8000-0000000000aa"), "agentId": "bernd",
+        "status": status, "memoryId": format!("{n:08}-0000-4000-8000-000000000000"), "place": "shared",
+        "at": "2026-12-24T00:00:00.000Z", "source": "MemoryOps.forget"})
+    .to_string()
+}
+
+/// What was taken back counts as much as what was forgotten: the backup has it, and a restore puts the record of the
+/// home and the one of the archive together, whichever is older.
+#[test]
+fn what_was_taken_back_is_put_together_as_well() {
+    let (first, second) = (taken_back(1, "withdrawn"), taken_back(2, "withdrawn"));
+    let returned = taken_back(1, "returned");
+    for (theirs, mine) in [
+        (vec![&first], vec![&first, &second]),
+        (vec![&first, &returned], vec![&second, &first]),
+        (vec![&second], vec![]),
+        (vec![], vec![&first]),
+    ] {
+        let text_of =
+            |of: &[&String]| lines(&of.iter().map(|it| (*it).clone()).collect::<Vec<_>>());
+        let homes = Homes::new();
+        write(&homes.old, BERND, "");
+        if !theirs.is_empty() {
+            write(&homes.old, TAKEN_BACK, &text_of(&theirs));
+        }
+        if !mine.is_empty() {
+            write(&homes.new, TAKEN_BACK, &text_of(&mine));
+        }
+        let out = homes.backup().unwrap();
+        let format = if theirs.is_empty() { 2 } else { 5 };
+        let schema = format!("plur1bus.backup/{format}");
+        assert_eq!(verify(&out).unwrap().schema, schema);
+        let mut all = mine.clone();
+        all.extend(theirs.iter().filter(|line| !mine.contains(line)));
+        for _ in 0..2 {
+            homes.restore(&out, None).unwrap();
+            assert_eq!(text(&homes.new, TAKEN_BACK), Some(text_of(&all)));
+        }
+    }
+}
+
+#[test]
+fn a_damaged_record_of_what_was_taken_back_refuses_the_backup_and_the_restore() {
+    let homes = Homes::new();
+    let good = lines(&[taken_back(1, "withdrawn")]);
+    let bad = format!("{good}no line\n{good}");
+    let refused = |error: Option<BackupError>| {
+        let error = error.unwrap();
+        assert_eq!(error.reason, "tombstones-damaged");
+        assert!(error.detail.contains("bernd.withdrawn.log"), "{error}");
+        assert!(error.detail.contains("line 2"), "{error}");
+    };
+    write(&homes.old, TAKEN_BACK, &bad);
+    refused(homes.backup().err());
+    write(&homes.old, TAKEN_BACK, &good);
+    let out = homes.backup().unwrap();
+    write(&homes.new, TAKEN_BACK, &bad);
+    refused(homes.restore(&out, None).err());
+    assert_eq!(text(&homes.new, TAKEN_BACK), Some(bad));
+}
+
+/// A binary that does not know the file would refuse the archive as malformed. So the format says that it is newer.
+#[test]
+fn the_record_of_what_was_taken_back_needs_format_5() {
+    let homes = Homes::new();
+    write(&homes.old, BERND, "");
+    write(
+        &homes.old,
+        TAKEN_BACK,
+        &lines(&[taken_back(1, "withdrawn")]),
+    );
+    let mut manifest = verify(&homes.backup().unwrap()).unwrap();
+    manifest.validate().unwrap();
+    for format in 2..5 {
+        manifest.schema = format!("plur1bus.backup/{format}");
+        let error = manifest.validate().unwrap_err();
+        assert!(error.detail.contains("is not in format"), "{error}");
+    }
+}
+
+/// Plain text that a plugin copied out of a vault, inside one of its tables. No record speaks of it.
+#[test]
+fn copies_of_a_vault_are_neither_backed_up_nor_restored() {
+    use super::super::manifest::is_left_out;
+    const EXPORT: &str = "bernd/.plur1bus-authority/legacy-exports/note.md";
+    for (path, left_out) in [
+        ("store/bernd/.plur1bus-authority/legacy-exports", true),
+        (
+            "store/bernd/.plur1bus-authority/legacy-exports/a/b.md",
+            true,
+        ),
+        (
+            "store/generations/g/bernd/.plur1bus-authority/legacy-exports/b.md",
+            true,
+        ),
+        ("store/.plur1bus-authority/legacy-exports/b.md", true),
+        ("store/bernd/.plur1bus-authority/inventory.json", false),
+        (
+            "store/bernd/.plur1bus-authority/other/legacy-exports/b.md",
+            false,
+        ),
+        ("store/bernd/legacy-exports/b.md", false),
+        (
+            "agents/bernd/.plur1bus-authority/legacy-exports/b.md",
+            false,
+        ),
+    ] {
+        assert_eq!(is_left_out(path), left_out, "{path}");
+    }
+    let homes = Homes::new();
+    let error = homes.backup_of(&[(EXPORT, "a forgotten text")]);
+    let out = error.unwrap();
+    let manifest = verify(&out).unwrap();
+    assert!(manifest
+        .files
+        .iter()
+        .all(|file| !file.path.contains("legacy-exports")));
+    assert!(manifest
+        .dirs
+        .iter()
+        .all(|dir| !dir.contains("legacy-exports")));
+    homes.restore(&out, None).unwrap();
+    assert!(!homes.new.state().join("lancedb").join(EXPORT).exists());
 }

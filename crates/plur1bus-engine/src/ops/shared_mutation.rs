@@ -1,5 +1,5 @@
 //! Shared-copy changes reuse private correction and sharing under one operation guard.
-use super::{archive, context::error, memory::valid_id, write::MemoryWriter};
+use super::{archive, catch_up, context::error, memory::valid_id, write::MemoryWriter};
 use crate::{
     context::RequestContext,
     contract::{
@@ -7,7 +7,12 @@ use crate::{
         MemoryShareTarget, ShareOptions,
     },
     recall::{acl, lifecycle::is_recall_entry_live, origin::OriginFilter},
-    store::{shared_row::MemoryRecord, tombstone::TombstoneRegistry, RowPatch},
+    store::{
+        shared_row::MemoryRecord,
+        tombstone::TombstoneRegistry,
+        withdrawals::{Place, Withdrawal, Withdrawals},
+        RowPatch,
+    },
 };
 use serde_json::json;
 
@@ -75,6 +80,18 @@ impl MemoryWriter {
         now: i64,
         reason: &str,
     ) -> Result<MemoryForgetResult, EngineError> {
+        self.retract(card, ctx, now, reason, None)
+    }
+    /// Take a copy back, or with `newer` replace it by that one. It is written down before, so that no older
+    /// state of the pool brings the copy back ([`catch_up`]).
+    fn retract(
+        &self,
+        card: &MemoryRecord,
+        ctx: &RequestContext,
+        now: i64,
+        reason: &str,
+        newer: Option<&str>,
+    ) -> Result<MemoryForgetResult, EngineError> {
         let scope = target(card)?;
         let workspace = self.context.destructive_workspace(ctx)?;
         self.context.assert_open()?;
@@ -95,18 +112,43 @@ impl MemoryWriter {
             return Err(error(MemoryOpErrorCode::NotFound));
         }
         let already = current.row.status == "deleted";
+        self.context.assert_open()?;
+        let agent = ctx.agent_id.as_str();
+        let withdrawals = Withdrawals::new(&self.base, agent).map_err(|_| storage())?;
+        let (held, _) = withdrawals.held(true).map_err(|_| storage())?;
+        let on_record = held.iter().any(|it| {
+            it.place == Place::Shared
+                && it.memory_id == card.row.id
+                && (it.replaced_by.is_none() || newer.is_some())
+        });
+        // One that was taken back by an earlier version is written down as well.
+        let mut note = Vec::new();
+        if !on_record && !(already && newer.is_some()) {
+            let at = archive::iso(now)?;
+            let mut copy = Withdrawal::new(agent, &card.row.id, Place::Shared, reason, at);
+            copy.replaced_by = newer.map(str::to_owned);
+            note.push(copy);
+            withdrawals.note(&note).map_err(|_| storage())?;
+            catch_up::remember(&self.base, &self.context.host().config(), agent);
+        }
         if !already {
             self.context.assert_open()?;
-            store
-                .patch(
-                    &card.row.id,
-                    &RowPatch {
-                        status: Some("deleted".into()),
-                        epistemic_status: Some("invalidated".into()),
-                        ..Default::default()
-                    },
-                )
-                .map_err(|_| storage())?;
+            let patched = store.patch(
+                &card.row.id,
+                &RowPatch {
+                    status: Some("deleted".into()),
+                    epistemic_status: Some("invalidated".into()),
+                    ..Default::default()
+                },
+            );
+            if patched.is_err() {
+                // The copy is still there, and so is the note no more. If nobody can tell, the note holds, and
+                // the next start closes the copy.
+                if matches!(store.get(&card.row.id), Ok(Some(row)) if row.status != "deleted") {
+                    let _ = withdrawals.give_back(&note, &archive::iso(now)?);
+                }
+                return Err(storage());
+            }
             let source = card
                 .sharing
                 .as_ref()
@@ -173,7 +215,7 @@ impl MemoryWriter {
         let shared = self
             .share_locked(&corrected.id, target(card)?, ctx, &options, now, None)
             .map_err(|_| recovery(&corrected.id, &card.row.id, None))?;
-        self.retract_locked(card, ctx, now, reason)
+        self.retract(card, ctx, now, reason, Some(&shared.shared_id))
             .map_err(|_| recovery(&corrected.id, &shared.shared_id, Some(&card.row.id)))?;
         Ok(Refreshed {
             source_id: corrected.id,

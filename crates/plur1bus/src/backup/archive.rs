@@ -311,16 +311,16 @@ pub fn verify_and_read(path: &Path) -> Result<Contents, BackupError> {
             }
             extensions = Some(bytes);
         }
-        if let Some(agent) = registry_of(&f.path) {
+        if let Some((agent, what)) = registry_of(&f.path) {
             let mut bytes = Vec::new();
             r.read_to_end(&mut bytes).map_err(classify)?;
-            records.push((f.path.clone(), agent.to_owned(), bytes));
+            records.push((f.path.clone(), agent.to_owned(), what, bytes));
         }
         Ok(())
     })?;
     // Only now is it known that these are the bytes the manifest lists.
-    for (path, agent, bytes) in &records {
-        super::tombstones::read(bytes, agent, &format!("{path} in the archive"))?;
+    for (path, agent, what, bytes) in &records {
+        super::tombstones::read(bytes, agent, *what, &format!("{path} in the archive"))?;
     }
     Ok(Contents {
         manifest,

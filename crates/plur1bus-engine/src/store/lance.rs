@@ -40,6 +40,9 @@ mod plugin_column_tests;
 mod capture_compare;
 #[path = "chat_evidence.rs"]
 pub(crate) mod chat_evidence;
+#[path = "closing.rs"]
+mod closing;
+pub(crate) use closing::Closable;
 #[path = "daily_decay.rs"]
 mod daily_decay;
 /// Bounded fragment statistics and compaction (RE-D161).

@@ -366,17 +366,17 @@ impl ProcessEngine {
                 }),
             })
         });
-        let live_stores = Arc::new(
-            EngineStores::new(
-                config,
-                base.clone(),
-                space,
-                fingerprint_id,
-                store_clock,
-                store_cancel.clone(),
-            )
-            .with_activation(activation),
+        let restore_marker = host.state_dir().join(super::snapshot::RESTORE_MARKER);
+        let live_stores = EngineStores::new(
+            config,
+            base.clone(),
+            space,
+            fingerprint_id,
+            store_clock,
+            store_cancel.clone(),
         );
+        let live_stores = live_stores.with_restore_marker(restore_marker);
+        let live_stores = Arc::new(live_stores.with_activation(activation));
         // Capture's classifier resolves the effective block; recall shares its engines.
         let effective_emotion = crate::config::effective_config(&raw).map_or_else(
             |_| raw["emotion"].clone(),
@@ -748,6 +748,12 @@ impl super::snapshot::ReapplyRoutes for SnapshotRoutes {
                 self.operations.clone(),
             )
         }))
+    }
+    fn closed_on_opening(&self) -> Vec<(String, String)> {
+        self.stores.closed_on_opening()
+    }
+    fn waits_for_generation(&self) -> bool {
+        self.stores.ready(Duration::ZERO).is_err()
     }
     fn stopped(&self) -> bool {
         self.closed.load(Ordering::Acquire)
@@ -1873,3 +1879,7 @@ mod snapshot_tests;
 #[cfg(test)]
 #[path = "engine_forget_tests.rs"]
 mod forget_tests;
+
+#[cfg(test)]
+#[path = "engine_restore_tests.rs"]
+mod restore_tests;

@@ -1,5 +1,6 @@
 //! Finished-card import: classify read-only, embed outside the lock, recheck/store/receipt under it.
 use super::{
+    archive, catch_up,
     context::{error, OperationContext},
     import_ledger::{ImportIndex, ImportLedger},
     import_lock,
@@ -20,6 +21,7 @@ use crate::{
         identity::identity_id,
         paths::secure_dir,
         tombstone::{TombstoneContext, TombstoneRegistry},
+        withdrawals::{Place, Withdrawal, Withdrawals},
         Store,
     },
     text::{
@@ -274,6 +276,35 @@ impl Importer {
             receipts,
             base,
             encoding,
+        }
+    }
+    /// Give back what an undone import took away, because the card is to be there again. Returns it.
+    fn wanted_again(
+        &self,
+        agent: &str,
+        id: &str,
+        now: i64,
+    ) -> Result<Vec<Withdrawal>, EngineError> {
+        let withdrawals = Withdrawals::new(&self.base, agent).map_err(storage)?;
+        let (mut held, _) = withdrawals.held(true).map_err(storage)?;
+        held.retain(|it| it.place == Place::Private && it.memory_id == id);
+        if !held.is_empty() {
+            withdrawals
+                .give_back(&held, &archive::iso(now)?)
+                .map_err(storage)?;
+            catch_up::remember(&self.base, &self.context.host().config(), agent);
+        }
+        Ok(held)
+    }
+    /// The card could not be written after all, so it stays taken back.
+    fn taken_back_again(&self, agent: &str, returned: &[Withdrawal], now: i64) {
+        let done = archive::iso(now).and_then(|at| {
+            let again: Vec<_> = returned.iter().map(|it| it.again(at.clone())).collect();
+            let withdrawals = Withdrawals::new(&self.base, agent).map_err(storage)?;
+            withdrawals.note(&again).map_err(storage)
+        });
+        if done.is_err() {
+            crate::rpc::diagnostics::degraded("store", "withdrawal-not-written");
         }
     }
     /// Import at the host's operation time.
@@ -597,11 +628,22 @@ impl Importer {
                 entry.reject("aborted");
                 continue;
             }
+            // A card that was taken back once is wanted again. Its ID is the same, so this is written down
+            // first: otherwise the next start could close the new card.
+            let Ok(returned) = self.wanted_again(ctx.agent_id.as_str(), &plan.id, now) else {
+                entry.reject("storage");
+                continue;
+            };
+            let undo = |returned: &[Withdrawal]| {
+                self.taken_back_again(ctx.agent_id.as_str(), returned, now);
+            };
             if replace && self.stores.delete(&store, &plan.id).is_err() {
+                undo(&returned);
                 entry.reject("storage");
                 continue;
             }
             if let Err(err) = store.upsert(&[row]) {
+                undo(&returned);
                 entry.reject(if err == StoreError::TombstoneBlocked {
                     "tombstone-blocked"
                 } else {
@@ -636,6 +678,7 @@ impl Importer {
                 .is_err()
             {
                 let _ = self.stores.delete(&store, &plan.id);
+                undo(&returned);
                 entry.reject("storage");
                 continue;
             }

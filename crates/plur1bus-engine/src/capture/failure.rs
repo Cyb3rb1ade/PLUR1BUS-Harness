@@ -22,7 +22,7 @@ pub enum FailureClass {
 }
 
 /// `NotAvailable` reasons that describe a temporary state rather than a refusal.
-const TRANSIENT_REASONS: [&str; 10] = [
+const TRANSIENT_REASONS: [&str; 11] = [
     "closed",
     "engine-closed",
     "workspace-maintenance",
@@ -35,6 +35,8 @@ const TRANSIENT_REASONS: [&str; 10] = [
     // So does the ID of a root.
     crate::store::root_id::MISSING,
     crate::store::root_id::DAMAGED,
+    // And so do the records of what was deleted.
+    crate::ops::catch_up::UNVERIFIED,
 ];
 
 /// Named terminal `NotAvailable` reasons recorded as themselves.

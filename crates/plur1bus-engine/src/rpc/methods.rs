@@ -133,6 +133,16 @@ impl From<EngineError> for WireError {
                     "a plugin wrote a memory table of this agent; only recall in a person's own direct chat reads it, and only where `imported` is set",
                 )
             }
+            // A record of what was deleted is damaged or missing (`ops/catch_up.rs`).
+            EngineError::NotAvailable { reason }
+                if reason == crate::ops::catch_up::UNVERIFIED =>
+            {
+                Self::application(
+                    "E_NOT_AVAILABLE",
+                    crate::ops::catch_up::UNVERIFIED,
+                    "a record of what was deleted is damaged or missing; nothing is read until it is back, the engine log names the file",
+                )
+            }
             // What was forgotten in the plugin is not known here (RS2-11a).
             EngineError::NotAvailable { reason }
                 if reason == crate::store::imported_deletions::UNVERIFIED =>

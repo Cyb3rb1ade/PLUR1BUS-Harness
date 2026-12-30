@@ -13,6 +13,7 @@ use crate::{
         SnapshotOps,
     },
     ops::{
+        catch_up,
         migrate::{FileMaintenanceAudit, MaintenanceAudit},
         snapshot::{
             snapshot_create::{prepare, CreateRequest, SnapshotRoots},
@@ -23,6 +24,7 @@ use crate::{
         },
         tombstones::TombstoneLookup,
     },
+    store::Store,
 };
 use serde_json::{json, Value};
 use std::{
@@ -40,6 +42,8 @@ use std::{
 pub const HOLD_VARIABLE: &str = "PLUR1BUS_TEST_SNAPSHOT_HOLD";
 /// Private process hook: the free bytes the disk check sees. Read only under an authorized seam.
 pub const FREE_VARIABLE: &str = "PLUR1BUS_TEST_SNAPSHOT_FREE_BYTES";
+/// What `plur1bus backup restore` leaves in the state directory for the next start.
+pub(super) const RESTORE_MARKER: &str = ".restore-reapply-tombstones";
 const HOLD_LIMIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(5);
 /// JavaScript's `Number.MAX_SAFE_INTEGER`.
@@ -50,6 +54,12 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 pub trait ReapplyRoutes: Send + Sync {
     /// The active writer routes, or `None` when the configured store root does not exist.
     fn reapply_target(&self) -> Result<Option<NamespaceReapplyTarget>, EngineError>;
+    /// The cards that were closed when the store was opened, by agent, each time once.
+    fn closed_on_opening(&self) -> Vec<(String, String)>;
+    /// Whether another generation than the last one is still being brought into use.
+    fn waits_for_generation(&self) -> bool {
+        false
+    }
     /// Whether the engine has begun to close.
     fn stopped(&self) -> bool;
 }
@@ -176,16 +186,24 @@ impl ProcessSnapshots {
         base: &Path,
         cancel: &Cancel,
     ) -> Result<ReapplyReport, SnapshotFailure> {
-        match self.routes.reapply_target()? {
-            Some(target) => Ok(reapply(base, &target, true, cancel)?),
-            None => Ok(reapply(base, &NoStores, true, cancel)?),
+        let Some(target) = self.routes.reapply_target()? else {
+            return Ok(reapply(base, &NoStores, true, cancel)?);
+        };
+        let mut report = reapply(base, &target, true, cancel)?;
+        report.add_closed(self.routes.closed_on_opening());
+        if !report.failed() {
+            // The other tables, and what the registry does not name.
+            let close = |store: &Store, ids: &[String]| target.close(store, ids);
+            let config = self.host.config();
+            report.add_closed(catch_up::everywhere(base, &config, &close, cancel)?);
         }
+        Ok(report)
     }
 
     /// Run before publishing the Engine endpoint, with the home writer lock held.
     pub(super) fn recover_restore(&self) -> std::io::Result<()> {
         use std::{fs, io};
-        let marker = self.host.state_dir().join(".restore-reapply-tombstones");
+        let marker = self.host.state_dir().join(RESTORE_MARKER);
         match fs::symlink_metadata(&marker) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Ok(meta) if meta.is_file() => {}
@@ -196,15 +214,25 @@ impl ProcessSnapshots {
             .base
             .as_deref()
             .ok_or_else(|| io::Error::other("restore store unavailable"))?;
+        // That can take longer than a start may. The store opens only behind it, and because of the
+        // marker it applies every deletion then. The marker goes with the next start.
+        if self.routes.waits_for_generation() {
+            return Ok(());
+        }
         self.audit
             .append(
                 &json!({"kind":"engine-snapshot", "method":SnapshotMethod::Reapply.wire_name(),
             "actor":"engine-restore-startup", "target":{}, "at":self.host.now_ms()}),
             )
             .map_err(|_| io::Error::other("restore reapply audit unavailable"))?;
-        let report = self
-            .apply_tombstones(base, &Cancel::never())
-            .map_err(|_| io::Error::other("restore tombstones could not be reapplied"))?;
+        let report = match self.apply_tombstones(base, &Cancel::never()) {
+            // The log names the file. The store stays closed, every request says why, and the marker waits
+            // until the records are back.
+            Err(SnapshotFailure::Engine(error)) if catch_up::is_refusal(&error) => return Ok(()),
+            report => {
+                report.map_err(|_| io::Error::other("restore tombstones could not be reapplied"))?
+            }
+        };
         if report.failed() {
             return Err(io::Error::other("restore tombstone verification failed"));
         }
