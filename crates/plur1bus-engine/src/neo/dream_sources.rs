@@ -1,12 +1,17 @@
 //! S2b source binding for a deferred Light Dream.
+//!
+//! Every message belongs to one light dream. The record of that dream names it and is written in
+//! one line with the dream: a message without a record has no dream yet, and one with a record is
+//! never told again. So it does not matter whether the journal was cut since, its row was written
+//! anew, the person talks elsewhere now or the process has ended in between.
 use super::{
     acl,
     capture_journal::CaptureJournal,
     derived_fields::text,
     journal_io,
     merged::RecordKind,
-    merged_order::{date, field},
-    sources::{Raw, Sources},
+    merged_order::{date, field, string},
+    sources::{list, Raw, Sources},
 };
 use crate::{
     context::RequestContext,
@@ -19,97 +24,235 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const DREAMS: &str = "dream-diary.jsonl";
 const PATTERNS: &str = "pattern-analysis.jsonl";
+/// The messages of one dream.
 const MAX_TURNS: usize = 20;
-const MAX_AGE_MS: f64 = 86_400_000.;
+/// So long a message waits for its dream, while the engine is off or the model does not answer.
+const MAX_AGE_MS: f64 = 7. * 86_400_000.;
 
+/// Messages of one conversation that have no dream yet.
 pub(crate) struct LightSource {
     pub(crate) key: String,
     pub(crate) turns: Vec<(&'static str, JsString)>,
     /// The IDs of `turns`, for the record of the dream.
     pub(crate) turn_ids: Vec<String>,
-    pub(crate) visibility: acl::Visibility,
-    at_ms: i64,
+    /// When the first of them was said.
+    pub(crate) from_ms: i64,
 }
 
+/// What there is to do for the light dreams of a person.
+#[derive(Default)]
+pub(crate) struct LightWork {
+    /// The records of dreams that a run wrote and did not finish.
+    pub(crate) written: Vec<serde_json::Value>,
+    /// Such records that tell of a message that was forgotten since. The dream is lost, and its
+    /// other messages are open again.
+    pub(crate) lost: Vec<serde_json::Value>,
+    /// The messages without a dream, the oldest first.
+    pub(crate) open: Vec<LightSource>,
+    /// Messages have had their dream.
+    pub(crate) told: bool,
+    /// Messages were given up.
+    pub(crate) given_up: bool,
+}
+
+/// `settled` knows the dreams that are finished and the messages that were given up, by their key.
 pub(crate) fn light(
     journal: &CaptureJournal,
     authority: &JobAuthority,
     now: i64,
     cancel: &Cancel,
     check: &dyn Fn() -> Result<(), EngineError>,
-) -> Result<Option<LightSource>, EngineError> {
+    settled: &dyn Fn(&str) -> Result<bool, EngineError>,
+) -> Result<LightWork, EngineError> {
     if authority.job() != JobName::LightDream {
         return Err(crate::jobs::authority::unbound());
     }
     let (principal, agent) = authority.caller();
     let ctx = authority.request();
     journal.with_sources(principal, agent, ctx, cancel, check, |sources, _| {
-        select(sources, ctx, now, cancel)
+        let since = now as f64 - MAX_AGE_MS;
+        let dir = sources.raw(Raw::Publication);
+        let (mut work, mut told) = (LightWork::default(), HashSet::new());
+        for row in journal_io::rows(dir, DREAMS, cancel)? {
+            if field(&row, "type") != Some(&text("light_dream")) || !private(&row, ctx) {
+                continue;
+            }
+            let key = journal_io::id(&row)?.to_utf8_lossy();
+            let recent = field(&row, "atMs").is_some_and(|at| date(at) >= since);
+            if recent && key.starts_with("light-") && !settled(&key)? {
+                let record = decode(&row)?;
+                if !stands(sources, &record)? {
+                    work.lost.push(record);
+                    continue;
+                }
+                work.written.push(record);
+            }
+            told.extend(list(&row, "sourceTurnIds").iter().map(string));
+        }
+        if !work.written.is_empty() {
+            dir.sync_file_durable(DREAMS)?;
+        }
+        let rows = journal_io::latest(sources.rows(RecordKind::Turns)?)?;
+        let mut turns = Vec::new();
+        for turn in rows.iter().filter_map(Turn::of) {
+            cancel.check()?;
+            if turn.at < since || turn.at > now as f64 {
+                continue;
+            }
+            if told.contains(turn.id) {
+                work.told = true;
+            } else {
+                turns.push(turn);
+            }
+        }
+        turns.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut talks: Vec<Vec<Turn<'_>>> = Vec::new();
+        let mut places = HashMap::new();
+        for turn in turns {
+            let place = *places.entry(turn.talk).or_insert(talks.len());
+            match talks.get_mut(place) {
+                Some(talk) => talk.push(turn),
+                None => talks.push(vec![turn]),
+            }
+        }
+        for part in talks.iter().flat_map(|talk| talk.chunks(MAX_TURNS)) {
+            // What only the agent said is no conversation.
+            if !part.iter().any(|turn| turn.role == "user") {
+                continue;
+            }
+            let source = LightSource::of(part, ctx);
+            if settled(&source.key)? {
+                work.given_up = true;
+            } else {
+                work.open.push(source);
+            }
+        }
+        work.open.sort_by_key(|source| source.from_ms);
+        Ok(work)
     })
 }
 
-pub(crate) fn with_light_result<T>(
+/// A message that may be told.
+struct Turn<'a> {
+    at: f64,
+    id: &'a JsString,
+    /// The session, and the chat as the host proved it.
+    talk: (&'a JsString, Option<&'a JsString>),
+    role: &'static str,
+    content: &'a JsString,
+}
+impl<'a> Turn<'a> {
+    fn of(row: &'a Json) -> Option<Self> {
+        let nested = |outer, inner| field(row, outer).and_then(|value| field(value, inner));
+        if nested("quality", "promptInjectionSuspected") == Some(&Json::Bool(true))
+            || nested("visibility", "recallable") == Some(&Json::Bool(false))
+        {
+            return None;
+        }
+        let filled = |value: Option<&'a Json>| match value {
+            Some(Json::String(value)) if !value.is_empty() => Some(value),
+            _ => None,
+        };
+        let at = date(field(row, "createdAt")?);
+        let role = match field(row, "role")? {
+            role if role == &text("user") => "user",
+            role if role == &text("assistant") => "assistant",
+            _ => return None,
+        };
+        at.is_finite().then_some(Self {
+            at,
+            id: filled(field(row, "id"))?,
+            talk: (
+                filled(field(row, "sessionId"))?,
+                filled(nested("captureContext", "chatKey")),
+            ),
+            role,
+            content: filled(field(row, "content"))?,
+        })
+    }
+}
+
+impl LightSource {
+    fn of(turns: &[Turn<'_>], ctx: &RequestContext) -> Self {
+        let turn_ids: Vec<_> = turns.iter().map(|turn| turn.id.to_utf8_lossy()).collect();
+        // Only the IDs: a row that is written anew holds the same message.
+        let mut digest = Sha256::new();
+        let binding = [
+            ctx.agent_id.as_str(),
+            &ctx.owner_user_id,
+            &ctx.workspace_key,
+        ];
+        for part in binding
+            .into_iter()
+            .chain(turn_ids.iter().map(String::as_str))
+        {
+            digest.update((part.len() as u64).to_le_bytes());
+            digest.update(part.as_bytes());
+        }
+        Self {
+            key: format!("light-{:x}", digest.finalize()),
+            turns: turns
+                .iter()
+                .map(|turn| (turn.role, turn.content.utf16_slice(0, 300)))
+                .collect(),
+            turn_ids,
+            from_ms: turns.first().map_or(0, |turn| turn.at as i64),
+        }
+    }
+}
+
+/// Publish a light dream while the journal is held, so that no deletion comes in between; a new
+/// one is written into it first. If a message in it is forgotten nothing is told.
+pub(crate) fn with_light<T>(
     journal: &CaptureJournal,
     authority: &JobAuthority,
-    source: &LightSource,
+    record: &serde_json::Value,
+    new: bool,
     cancel: &Cancel,
     check: &dyn Fn() -> Result<(), EngineError>,
-    record: Option<&serde_json::Value>,
-    publish: impl FnOnce(&serde_json::Value) -> Result<T, EngineError>,
-) -> Result<Option<T>, EngineError> {
+    publish: impl FnOnce() -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
     if authority.job() != JobName::LightDream {
         return Err(crate::jobs::authority::unbound());
     }
     let (principal, agent) = authority.caller();
     let ctx = authority.request();
     journal.with_sources(principal, agent, ctx, cancel, check, |sources, check| {
-        let current = select(sources, ctx, source.at_ms, cancel)?;
-        if current.is_none_or(|current| current.key != source.key) {
+        if !stands(sources, record)? {
             return Err(StoreError::Unavailable.into());
         }
-        let dir = sources.raw(Raw::Publication);
-        let bytes = journal_io::bytes(dir, DREAMS, cancel)?.unwrap_or_default();
-        let mut prior = None;
-        for row in journal_io::parse_rows(&bytes, cancel)? {
-            if field(&row, "id") == Some(&text(&source.key)) {
-                if prior.is_some() || !private(&row, ctx) {
+        if new {
+            let row = parse_json(&record.to_string()).map_err(|_| StoreError::Corrupt)?;
+            if !private(&row, ctx) {
+                return Err(StoreError::InvalidInput.into());
+            }
+            let dir = sources.raw(Raw::Publication);
+            let bytes = journal_io::bytes(dir, DREAMS, cancel)?.unwrap_or_default();
+            for other in journal_io::parse_rows(&bytes, cancel)? {
+                if field(&other, "id") == field(&row, "id") {
                     return Err(StoreError::Corrupt.into());
                 }
-                prior =
-                    Some(serde_json::from_str(&write_json(&row)).map_err(|_| StoreError::Corrupt)?);
             }
-        }
-        check()?;
-        if let Some(prior) = prior {
-            dir.sync_file_durable(DREAMS)?;
-            return publish(&prior).map(Some);
-        }
-        let Some(record) = record else {
-            return Ok(None);
-        };
-        let record_json = parse_json(&record.to_string()).map_err(|_| StoreError::Corrupt)?;
-        if !private(&record_json, ctx) || field(&record_json, "id") != Some(&text(&source.key)) {
-            return Err(StoreError::InvalidInput.into());
-        }
-        let committed = bytes
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |index| index + 1);
-        if committed < bytes.len() {
+            let committed = bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |index| index + 1);
             check()?;
-            dir.truncate_jsonl_tail(DREAMS, bytes.len() as u64, committed as u64)?;
+            if committed < bytes.len() {
+                dir.truncate_jsonl_tail(DREAMS, bytes.len() as u64, committed as u64)?;
+            }
+            dir.append_jsonl_durable(DREAMS, &row, 32 * 1024)?;
         }
-        dir.append_jsonl_durable(DREAMS, &record_json, 32 * 1024)?;
         check()?;
-        publish(record).map(Some)
+        publish()
     })
 }
 
-/// Whether every message that a light dream names is still there for its person.
+/// Whether every message that a light dream names may still be told to its person.
 pub(crate) fn light_stands(
     journal: &CaptureJournal,
     authority: &JobAuthority,
@@ -120,14 +263,22 @@ pub(crate) fn light_stands(
     let (principal, agent) = authority.caller();
     let ctx = authority.request();
     journal.with_sources(principal, agent, ctx, cancel, check, |sources, _| {
-        let there: std::collections::HashSet<_> = sources
-            .rows(RecordKind::Turns)?
-            .iter()
-            .map(|row| Ok(journal_io::id(row)?.to_utf8_lossy()))
-            .collect::<Result<_, StoreError>>()?;
-        let mut names = record["sourceTurnIds"].as_array().into_iter().flatten();
-        Ok(names.all(|id| id.as_str().is_some_and(|id| there.contains(id))))
+        stands(sources, record)
     })
+}
+
+fn stands(sources: &Sources<'_>, record: &serde_json::Value) -> Result<bool, EngineError> {
+    let named = record["sourceTurnIds"].as_array().into_iter().flatten();
+    let mut named: HashSet<_> = named
+        .filter_map(|id| id.as_str().map(JsString::from))
+        .collect();
+    for row in journal_io::latest(sources.rows(RecordKind::Turns)?)? {
+        if named.remove(&journal_io::id(&row)?) && Turn::of(&row).is_none() {
+            return Ok(false);
+        }
+    }
+    // The others are forgotten, or the journal was cut since.
+    Ok(named.is_empty() || !sources.forgot(&named)?)
 }
 
 pub(crate) fn with_rem_store<T>(
@@ -247,106 +398,6 @@ impl RemStore<'_> {
 
 fn decode(row: &Json) -> Result<serde_json::Value, EngineError> {
     serde_json::from_str(&write_json(row)).map_err(|_| StoreError::Corrupt.into())
-}
-
-fn select(
-    sources: &Sources<'_>,
-    ctx: &RequestContext,
-    now: i64,
-    cancel: &Cancel,
-) -> Result<Option<LightSource>, EngineError> {
-    let mut latest = HashMap::new();
-    for (index, row) in sources.rows(RecordKind::Turns)?.into_iter().enumerate() {
-        cancel.check()?;
-        let id = journal_io::id(&row)?;
-        let timestamp = super::merged_order::time(&row, true);
-        match latest.entry(id) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert((index, timestamp, row));
-            }
-            std::collections::hash_map::Entry::Occupied(mut entry)
-                if (timestamp, index) >= (entry.get().1, entry.get().0) =>
-            {
-                entry.insert((index, timestamp, row));
-            }
-            std::collections::hash_map::Entry::Occupied(_) => {}
-        }
-    }
-    let mut visible: Vec<_> = latest
-        .into_values()
-        .filter_map(|(index, _, row)| {
-            if field(&row, "quality").and_then(|v| field(v, "promptInjectionSuspected"))
-                == Some(&Json::Bool(true))
-                || field(&row, "visibility").and_then(|v| field(v, "recallable"))
-                    == Some(&Json::Bool(false))
-            {
-                return None;
-            }
-            let created = date(field(&row, "createdAt")?);
-            if !created.is_finite() || created > now as f64 || created < now as f64 - MAX_AGE_MS {
-                return None;
-            }
-            let role = match field(&row, "role")? {
-                value if value == &text("user") => "user",
-                value if value == &text("assistant") => "assistant",
-                _ => return None,
-            };
-            let Json::String(session) = field(&row, "sessionId")? else {
-                return None;
-            };
-            let Json::String(content) = field(&row, "content")? else {
-                return None;
-            };
-            if session.is_empty() || content.is_empty() {
-                return None;
-            }
-            Some((created, index, session.clone(), role, content.clone(), row))
-        })
-        .collect();
-    visible.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let Some((_, _, session, _, _, _)) = visible.last() else {
-        return Ok(None);
-    };
-    let mut chosen: Vec<_> = visible
-        .iter()
-        .rev()
-        .filter(|row| &row.2 == session)
-        .take(MAX_TURNS)
-        .collect();
-    chosen.reverse();
-    if !chosen.iter().any(|row| row.3 == "user") {
-        return Ok(None);
-    }
-    let mut digest = Sha256::new();
-    for part in [
-        ctx.agent_id.as_str(),
-        &ctx.owner_user_id,
-        &ctx.workspace_key,
-    ] {
-        digest.update((part.len() as u64).to_le_bytes());
-        digest.update(part.as_bytes());
-    }
-    let (mut turns, mut turn_ids) = (Vec::new(), Vec::new());
-    for (_, _, _, role, content, row) in chosen {
-        cancel.check()?;
-        let bytes = write_json(row);
-        digest.update((bytes.len() as u64).to_le_bytes());
-        digest.update(bytes.as_bytes());
-        turns.push((*role, content.utf16_slice(0, 300)));
-        turn_ids.push(journal_io::id(row)?.to_utf8_lossy());
-    }
-    Ok(Some(LightSource {
-        key: format!("light-{:x}", digest.finalize()),
-        turns,
-        turn_ids,
-        at_ms: now,
-        visibility: acl::Visibility {
-            scope: "agent_private".into(),
-            agent_id: ctx.agent_id.to_string(),
-            workspace_identity: ctx.workspace_key.clone(),
-            owner_user_id: ctx.owner_user_id.clone(),
-        },
-    }))
 }
 
 pub(super) fn private(row: &Json, ctx: &RequestContext) -> bool {

@@ -11,6 +11,15 @@ use crate::{
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// Why a run left work open that it did not try: no model answered, or it was more than one run
+/// can do. That is no attempt, so nothing is ever given up for it.
+const UNTRIED: [&str; 4] = [
+    "insights_unavailable",
+    "narrative_unavailable",
+    "patterns_unavailable",
+    "more_to_dream",
+];
+
 pub(super) struct Draft {
     job: JobName,
     agent: AgentId,
@@ -94,6 +103,8 @@ impl Draft {
             for row in snapshot.iter().rev() {
                 if property(row, "job") != Some(&Json::String(self.job.to_string().as_str().into()))
                     || property(row, "outcome") == Some(&Json::String("skipped".into()))
+                    || matches!(property(row, "reason"), Some(Json::String(reason))
+                        if UNTRIED.contains(&reason.to_utf8_lossy().as_str()))
                 {
                     continue;
                 }
@@ -114,7 +125,11 @@ impl Draft {
                 attempt += 1;
             }
         }
-        let diary = if report.outcome == JobOutcome::Incomplete && attempt >= 3 {
+        let tried = |reason: &str| !UNTRIED.contains(&reason);
+        let diary = if report.outcome == JobOutcome::Incomplete
+            && attempt >= 3
+            && report.reason.as_deref().is_none_or(tried)
+        {
             report.outcome = JobOutcome::Abandoned;
             report.reason = Some(format!(
                 "abandoned_after_retries:{}",

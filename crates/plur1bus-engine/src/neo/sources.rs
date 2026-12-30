@@ -470,11 +470,31 @@ pub(crate) struct Sources<'a> {
 impl<'a> Sources<'a> {
     /// The person's private rows of a journal, every revision in file order.
     pub(crate) fn rows(&self, kind: RecordKind) -> Result<Vec<Json>, EngineError> {
+        let mut rows = self.with_forgotten(kind)?;
+        without_forgotten(&self.forgotten, kind, &mut rows)?;
+        Ok(rows)
+    }
+    fn with_forgotten(&self, kind: RecordKind) -> Result<Vec<Json>, EngineError> {
         let mut rows = journal_io::rows(self.dir, kind.file_name(), self.cancel)?;
         rows.retain(|row| private(row, self.ctx));
         self.cancel.check()?;
-        without_forgotten(&self.forgotten, kind, &mut rows)?;
         Ok(rows)
+    }
+    /// Whether one of these messages of the person is forgotten. [`Self::rows`] does not have it
+    /// then, but neither does it have one that was cut from the journal. Of that one only a
+    /// deletion that names it knows.
+    pub(super) fn forgot(&self, ids: &HashSet<JsString>) -> Result<bool, EngineError> {
+        let rows = self.with_forgotten(RecordKind::Turns)?;
+        let there = journal_io::latest_refs(&rows)?;
+        let hides = |row: &Json| self.forgotten.hides(RecordKind::Turns, row);
+        Ok(ids.iter().any(|id| match there.get(id) {
+            Some(row) => hides(row),
+            None => hides(&super::derived_fields::object(vec![
+                ("id", Json::String(id.clone())),
+                ("agentId", text(self.ctx.agent_id.as_str())),
+                ("ownerUserId", text(&self.ctx.owner_user_id)),
+            ])),
+        }))
     }
     pub(crate) fn raw(&self, _why: Raw) -> &'a TrustedDirectory {
         self.dir

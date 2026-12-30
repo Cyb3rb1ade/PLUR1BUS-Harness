@@ -109,7 +109,21 @@ fn a_dream_goes_by_the_sources_it_names() {
     assert!(journal.with(&[card("carried", 1)], &[]).is_empty());
 }
 
-/// A light dream uses the messages of the 24 hours before it. Without their names it goes if
+/// A message can wait for days until it is dreamt, and the journal can be cut after that. When only
+/// the card is known, the dream goes by the time of its first message, not by a day.
+#[test]
+fn a_light_dream_that_waited_goes_by_its_first_message() {
+    let mut waited = light(1, &json!(["gone"]));
+    waited["sourceFromMs"] = json!(NIGHT - 72 * HOUR);
+    let journal = journal(&[], &[waited, light(2, &json!(["gone, too"]))]);
+    let with = |hours: i64| journal.with(&[card("x", NIGHT - hours * HOUR)], &[]);
+    assert_eq!(with(73), BTreeSet::new());
+    assert_eq!(with(72), BTreeSet::from([of("light", 1)]));
+    let both = BTreeSet::from([of("light", 1), of("light", 2)]);
+    assert_eq!(with(24), both);
+}
+
+/// A light dream that does not name its messages used those of the 24 hours before it. It goes if
 /// a forgotten one is among these, whoever else's dream stays.
 #[test]
 fn a_light_dream_without_names_goes_by_its_time() {
@@ -219,6 +233,7 @@ fn what_was_made_of_a_dream_goes_over_any_number_of_steps() {
 fn a_record_is_read_whatever_its_notation() {
     let mut row = light(1, &json!(["a"]));
     row["narrative"] = json!("Glas \u{1f319}");
+    row["sourceFromMs"] = json!(NIGHT - 72 * HOUR);
     let plain = row.to_string();
     let same = [
         plain.replace("light-1", "light\\u002d1"),
@@ -234,7 +249,8 @@ fn a_record_is_read_whatever_its_notation() {
         let dreams = Dreams::read(&turns, &Cancel::never()).unwrap();
         assert_eq!(dreams.all.len(), 1, "{line}");
         assert_eq!(dreams.all[0].card, of("light", 1), "{line}");
-        assert_eq!(dreams.all[0].at, NIGHT as f64, "{line}");
+        let time = ((NIGHT - 72 * HOUR) as f64, NIGHT as f64);
+        assert_eq!(dreams.all[0].time, time, "{line}");
         assert!(dreams.by_source.contains_key("a"), "{line}");
         // A whole line that is no record: nobody knows what it was.
         fs::write(temp.path().join(DREAMS), "{\"id\":\n").unwrap();

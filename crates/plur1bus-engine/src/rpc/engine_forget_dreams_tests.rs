@@ -311,6 +311,8 @@ fn a_dream_of_a_repetition_goes_only_with_the_wider_rule() {
         let marker = "Berberitzenspeicher";
         let mut world = world(marker, false);
         let whole = card(world.root(), "owner-a", |row| row.text == message(marker));
+        // The first conversation has its own dream, or it would wait for the next one.
+        world.dream(JobName::LightDream);
         world.later(2 * DAY);
         let said = [
             ("user", "Sag es bitte noch einmal.".to_owned()),
@@ -433,3 +435,6 @@ fn a_forgotten_dream_takes_only_what_was_made_of_it() {
 
 #[path = "engine_forget_diary_tests.rs"]
 mod diary;
+
+#[path = "engine_dream_once_tests.rs"]
+mod once;

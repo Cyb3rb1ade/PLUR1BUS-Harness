@@ -10,7 +10,8 @@
 //! card that was merged from it, and the next REM dream that used that card.
 //!
 //! Light dreams did not always name their messages. One that does not can only have used those
-//! of the 24 hours before it (`dream_sources.rs`), so it goes if a forgotten one is among them.
+//! of the 24 hours before it, so it goes if a forgotten one is among them. One that does also
+//! says when the first of them was said: messages wait for their dream (`dream_sources.rs`).
 use super::{
     forgotten_source::Turns,
     journal_io,
@@ -32,14 +33,16 @@ use std::{
 };
 
 const DREAMS: &str = "dream-diary.jsonl";
-/// How far back a light dream looks, and how much later than its message a card can be made.
+/// How far back a light dream looks that does not say it, and how much later than its message a
+/// card can be made.
 const DAY_MS: f64 = 86_400_000.;
 
 struct Dream {
     card: String,
     agent: String,
     owner: String,
-    at: f64,
+    /// From its first message until it was made.
+    time: (f64, f64),
     /// It names its messages, although not all of them are in the journal any more.
     names: bool,
 }
@@ -80,6 +83,7 @@ impl Dreams {
             agent_id,
             owner_user_id,
             at_ms,
+            source_from_ms,
             source_turn_ids,
             patterns,
             ..
@@ -95,12 +99,15 @@ impl Dreams {
         {
             self.loose.push(at);
         }
+        let (made, names) = (at_ms.unwrap_or(f64::NEG_INFINITY), !sources.is_empty());
+        let day = made - DAY_MS;
+        let from = source_from_ms.filter(|_| names);
         self.all.push(Dream {
             card,
             agent: agent_id.0.into_owned(),
             owner: owner_user_id.0.into_owned(),
-            at: at_ms.unwrap_or(f64::NEG_INFINITY),
-            names: !sources.is_empty(),
+            time: (from.map_or(day, |from| from.min(day)), made),
+            names,
         });
         for source in sources {
             if let Some(dreams) = self.by_source.get_mut(&*source) {
@@ -184,6 +191,7 @@ struct Record<'a> {
     #[serde(borrow)]
     workspace_key: Text<'a>,
     at_ms: Option<f64>,
+    source_from_ms: Option<f64>,
     #[serde(borrow)]
     source_turn_ids: Option<Vec<Text<'a>>>,
     #[serde(borrow)]
@@ -246,10 +254,10 @@ fn plain_record(row: &Json) -> String {
         .iter()
         .map(|pattern| json!({"id":name(pattern, "id"),"memberIds":texts(pattern, "memberIds")}))
         .collect();
-    let at = field(row, "atMs").map(date).filter(|at| at.is_finite());
+    let time = |key: &str| field(row, key).map(date).filter(|at| at.is_finite());
     json!({"id":name(row, "id"),"type":name(row, "type"),"agentId":name(row, "agentId"),
         "ownerUserId":name(row, "ownerUserId"),"workspaceKey":name(row, "workspaceKey"),
-        "atMs":at,"sourceTurnIds":texts(row, "sourceTurnIds"),"patterns":patterns})
+        "atMs":time("atMs"),"sourceFromMs":time("sourceFromMs"),"sourceTurnIds":texts(row, "sourceTurnIds"),"patterns":patterns})
     .to_string()
 }
 
@@ -263,13 +271,11 @@ enum When {
 }
 impl When {
     fn may_be_in(&self, dream: &Dream) -> bool {
-        let from = dream.at - DAY_MS;
+        let (from, made) = dream.time;
         match self {
-            Self::Messages(times) => times.iter().any(|at| (from..=dream.at).contains(at)),
-            Self::Cards(times) => times
-                .iter()
-                .any(|at| (from..=dream.at + DAY_MS).contains(at)),
-            Self::Before(at) => dream.at <= *at,
+            Self::Messages(times) => times.iter().any(|at| (from..=made).contains(at)),
+            Self::Cards(times) => times.iter().any(|at| (from..=made + DAY_MS).contains(at)),
+            Self::Before(at) => made <= *at,
         }
     }
 }

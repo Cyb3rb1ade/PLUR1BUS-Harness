@@ -1343,11 +1343,13 @@ fn light_dream(forgotten: Option<bool>) {
     };
     let foreign = harness_user_principal("dream-foreign");
     let rows = [
+        // Without a message of the person it has no dream of its own (`engine_dream_once_tests.rs`
+        // has the conversations that do).
         turn(
             "other",
             &owner,
             "prior",
-            "user",
+            "assistant",
             "agent_private",
             "Other session",
             NOW - 2000,

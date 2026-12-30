@@ -340,8 +340,8 @@ fn every_raw_read_of_the_journals_has_a_reason() {
         ("neo/derived_seal.rs", None, WRITER),
         (
             "neo/dream_sources.rs",
-            Some(8),
-            "dreams and patterns by their key",
+            Some(10),
+            "dreams and patterns by their key, and which messages the dreams name",
         ),
         (
             "neo/embedding_plan.rs",
