@@ -98,7 +98,7 @@ The web UI has two looks (owner decision D143). The **simple view** (`src/simple
 
 | Address | Page | State |
 |---|---|---|
-| `#/simple/today` | Today | Placeholder |
+| `#/simple/today` | Today | Built: the situation in one sentence, the question that waits longest to answer right there (`approval.decide` with the narrowest scope; what needs more than a tap leads to the question), a live map of channels, agents and the one memory (follows `agent.activity`), up to three pieces of news. "Everything is running" is only said when `core.status`, `channel.list` and `doctor.report` have answered and are well; what a person may not see is left out |
 | `#/simple/approvals` | Questions, one after the other | Placeholder |
 | `#/simple/chat` | Chat | Placeholder |
 | `#/simple/projects` | Projects | Placeholder |
