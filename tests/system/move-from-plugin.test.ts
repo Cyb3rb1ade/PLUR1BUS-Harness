@@ -1,4 +1,4 @@
-// The whole move from the plugin 7.29.3 as somebody does it who has two people on one agent: the commands of the docs in their
+// The whole move from the plugin 7.29.7 as somebody does it who has two people on one agent: the commands of the docs in their
 // order, the real CLI and Rust engine, the real core with its Telegram adapter in front of a fake Bot API. What reaches a chat is
 // what the provider is given as memory.
 import assert from "node:assert/strict";
@@ -24,12 +24,15 @@ const CARDS = [
   card(3, "The surprise party for the neighbour is in the barn.", ANN),
   card(4, "The violin lesson starts at seven.", BEN),
   card(5, "The bicycle is at the repair shop.", BEN),
+  card(6, "The plumber comes at noon.", BEN),
+  card(7, "The violin case is under the stairs.", BEN),
 ];
-const FORGOTTEN = CARDS[2]!;
-const of = (peer: number) => CARDS.filter((c) => c !== FORGOTTEN && c.sessionKey.endsWith(`:${peer}`)).map((c) => c.id);
+/** The one a person forgot, and the one the model did, of which the plugin only keeps a note. */
+const FORGOTTEN = CARDS[2]!, REMOVED = CARDS[5]!;
+const of = (peer: number) => CARDS.filter((c) => c !== FORGOTTEN && c !== REMOVED && c.sessionKey.endsWith(`:${peer}`)).map((c) => c.id);
 const CLOSED = "native-recall-origin-unverified";
 
-test("a move from the plugin 7.29.3 gives each person their own cards back", { skip: ENGINE_IMPL !== "rust", timeout: 110_000 }, async (t) => {
+test("a move from the plugin 7.29.7 gives each person their own cards back", { skip: ENGINE_IMPL !== "rust", timeout: 110_000 }, async (t) => {
   const env = coreEnv({ PLUR1BUS_SECRETS_KEYRING: "off", PLUR1BUS_IMPORT_JS: resolve("tests/system/fixtures/import-flat.mjs"), NODE_OPTIONS: "--conditions=source" });
   Object.assign(process.env, { PLUR1BUS_ALLOW_TEST_INTERNALS: "1", PLUR1BUS_SECRETS_KEYRING: "off" }); // the core runs in this process
   const [h, other, source] = [0, 1, 2].map(() => realpathSync(home({ modelCache: false }))) as [string, string, string];
@@ -124,7 +127,7 @@ test("a move from the plugin 7.29.3 gives each person their own cards back", { s
   };
 
   // The commands in the order of docs/import.md 10.8, with nothing running.
-  const command = await pluginInstallation(join(source, "plugin"), AGENT, CARDS, [FORGOTTEN.id]);
+  const command = await pluginInstallation(join(source, "plugin"), AGENT, CARDS, [FORGOTTEN.id], [REMOVED.id]);
   const said = await call(h, [...command, "--apply"]);
   assert.equal(said.code, 0, said.stdout + said.stderr);
   assert.match(said.stdout, /import deletions --apply[^]*chat-account set[^]*contextWeighting\.recall imported/, "the next steps");
@@ -132,6 +135,7 @@ test("a move from the plugin 7.29.3 gives each person their own cards back", { s
   assert.match(await verify(), /NOT taken over[^]*import deletions --apply[^]*NOT take over:\n    tombstones/);
   const deletions = await run(h, "import", "deletions", "--apply");
   assert.equal(deletions.forgotten, 1, JSON.stringify(deletions));
+  assert.equal(deletions.removed.cards, 1, JSON.stringify(deletions));
   const verified = await verify();
   assert.match(verified, /: taken over[^]*contextWeighting\.recall imported[^]*NOT take over:\n    proposals/);
   assert.doesNotMatch(verified, /import deletions/);
