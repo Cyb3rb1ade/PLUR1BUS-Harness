@@ -1,12 +1,15 @@
 //! Version traversal stays on the selected physical source and rechecks every linked row.
 use super::{
     context::error,
-    memory::{reachable, valid_id, MemoryReader},
+    memory::{reachable, tables, valid_id, MemoryReader},
 };
 use crate::{
     context::RequestContext,
     contract::{AgentContext, Cancel, EngineError, MemoryOpErrorCode, MemoryRow, Principal},
-    recall::acl,
+    recall::{
+        acl,
+        origin::{OriginFilter, Surface},
+    },
     store::{shared_row::MemoryRecord, Store},
 };
 use serde::Serialize;
@@ -61,7 +64,9 @@ impl From<MemoryRow> for HistoryEntry {
     }
 }
 impl MemoryReader {
-    /// Walk backwards newest-to-oldest, stopping at missing/hidden rows, cycles or depth.
+    /// Walk backwards newest-to-oldest, stopping at missing/hidden rows, cycles or depth. An earlier version
+    /// has a text and a judgment of its own, so each is asked about like a card that is shown; one that is
+    /// held back ends the walk like one that is gone.
     /// `None` uses Node's default 50; this native API does not change MemoryOps/RPC.
     pub fn history(
         &self,
@@ -118,12 +123,14 @@ impl MemoryReader {
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
         self.context.admit_sources(&sources)?;
         sources.sort_by_key(|source| source.kind);
+        let filter = self.origin_filter(ctx, Surface::Show)?;
+        filter.attach(Some(tables(&sources)));
         for source in sources {
             cancel.check()?;
             if !reachable(source.kind, ctx) {
                 continue;
             }
-            let first = match self.history_row(&source.store, id, ctx) {
+            let first = match self.history_row(&source.store, id, ctx, &filter) {
                 Ok(row) => row,
                 Err(_) if source.optional => continue,
                 Err(error) => return Err(error),
@@ -150,14 +157,16 @@ impl MemoryReader {
                 if !valid_id(&next) {
                     break;
                 }
-                let Some(next_row) = self.history_row(&source.store, &next, ctx)? else {
+                let Some(next_row) = self.history_row(&source.store, &next, ctx, &filter)? else {
                     break;
                 };
                 row = next_row;
             }
             cancel.check()?;
+            filter.settle_judged();
             return Ok(result);
         }
+        filter.settle_judged();
         Ok(Vec::new())
     }
     fn history_row(
@@ -165,6 +174,7 @@ impl MemoryReader {
         store: &Store,
         id: &str,
         ctx: &RequestContext,
+        filter: &OriginFilter,
     ) -> Result<Option<MemoryRow>, EngineError> {
         let Some(record) = store
             .get_record(id)
@@ -178,7 +188,10 @@ impl MemoryReader {
         {
             return Ok(None);
         }
-        Ok(Some(record.row))
+        let keeps = filter
+            .keeps(store, &record.row)
+            .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        Ok(keeps.then_some(record.row))
     }
 }
 fn explicit_bindings(record: &MemoryRecord, ctx: &RequestContext) -> bool {

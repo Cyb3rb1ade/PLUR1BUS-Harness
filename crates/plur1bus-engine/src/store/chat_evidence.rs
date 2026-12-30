@@ -21,6 +21,13 @@ const COLUMNS: [&str; 5] = [
     "sensitivitySource",
     "sourceMemoryId",
 ];
+/// Which message a card holds, whole or a part of it.
+const MESSAGE: [&str; 4] = [
+    "sourceTurnId",
+    "sourceMessageId",
+    "chunkGroupId",
+    "sourceMessageRole",
+];
 /// Identifiers per `IN` list, as for [`Store::get_many`].
 const CHUNK: usize = 200;
 
@@ -130,8 +137,29 @@ impl Store {
     pub(crate) fn versions(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
         let names = ["id", "text", "summary", "previousVersion"]
             .into_iter()
+            .chain(MESSAGE)
             .chain(COLUMNS);
         self.read_by("id", ids, names)
+    }
+
+    /// The cards that hold a part of a message, in whatever state they are, as [`Self::versions`]. `turns` and
+    /// `messages` are the turns the messages were stored in and the ids their channel gave them.
+    pub(crate) fn parts_of(
+        &self,
+        turns: &[String],
+        messages: &[String],
+    ) -> Result<Vec<Value>, StoreError> {
+        let mut parts = Vec::new();
+        for (column, ids) in [("sourceTurnId", turns), ("sourceMessageId", messages)] {
+            let names = ["id", "text", "summary", "previousVersion"]
+                .into_iter()
+                .chain(MESSAGE)
+                .chain(COLUMNS);
+            let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+            parts.extend(self.read_by(column, &ids, names)?);
+        }
+        parts.retain(|row| !row["chunkGroupId"].as_str().unwrap_or_default().is_empty());
+        Ok(parts)
     }
 
     /// What a copy of this card says about its chat and its level: what the card says, as the copy has
@@ -374,6 +402,7 @@ impl Store {
         let columns = CARD
             .into_iter()
             .chain(["scope", "memoryClass"])
+            .chain(MESSAGE)
             .chain(COLUMNS)
             .filter(|name| schema.index_of(name).is_ok())
             .map(str::to_owned)

@@ -2894,3 +2894,6 @@ fn a_forgotten_or_expired_card_is_no_anchor() {
         }
     }
 }
+
+#[path = "engine_message_parts_tests.rs"]
+mod message_parts;

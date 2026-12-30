@@ -38,10 +38,14 @@
 //! has plugin columns, and over the judgments of its shared copies. An imported verdict holds for everything made from the card it names, along the
 //! predecessors and originals of all these rows.
 //!
+//! A message that is stored as a whole leaves its chat only if each of its parts may ([`super::parts`]).
+//!
 //! The log line holds the surface, the mode and counts. No id, no text, no chat.
 
 use super::sensitivity::{self, Card, ImportedVerdicts, Origins, SensitivityColumns};
-use super::{accounts::ChatAccounts, relation, ChatKind, Relation, RequestChat, RowOrigin};
+use super::{
+    accounts::ChatAccounts, parts::Message, relation, ChatKind, Relation, RequestChat, RowOrigin,
+};
 use crate::{
     capture::row_defaults::schema_defaults,
     context::RequestContext,
@@ -812,6 +816,14 @@ impl OriginFilter {
             }
             verdicts.push(verdict);
         }
+        for (at, outcome) in self.held_back_in_part(tables, versions, rows, &chains)? {
+            let part = Verdict {
+                outcome,
+                ..verdicts[at]
+            };
+            verdicts[at] = verdicts[at].stricter(part);
+        }
+        chains.retain(|chain| verdicts[chain.card].outcome == Outcome::Released);
         let family = |chain: &Chain| {
             let mut family = chain.next.clone();
             family.push(rows[chain.card].id.clone());
@@ -843,6 +855,45 @@ impl OriginFilter {
             verdicts[at].outcome = Outcome::Private;
         }
         Ok(verdicts)
+    }
+
+    /// The cards that hold a whole message of which a part is held back, each with why. `released` are those
+    /// that would leave their chat so far. A part is asked about like a card of its own.
+    fn held_back_in_part(
+        &self,
+        tables: &[(&Store, OriginColumns)],
+        versions: &Versions,
+        rows: &[&MemoryRow],
+        released: &[Chain],
+    ) -> Result<Vec<(usize, Outcome)>, StoreError> {
+        let mut wholes = Vec::new();
+        for card in released.iter().map(|chain| chain.card) {
+            let copies = versions.get(&rows[card].id).into_iter().flatten();
+            let originals = copies
+                .clone()
+                .filter_map(|copy| versions.get(copy.row["sourceMemoryId"].as_str()?))
+                .flatten();
+            let messages = copies.chain(originals);
+            wholes.extend(messages.filter_map(|copy| Some((card, Message::whole(&copy.row)?))));
+        }
+        if wholes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let messages = || wholes.iter().map(|(_, message)| message);
+        let known = |id: &&str| !id.is_empty();
+        let turns = distinct(messages().map(|message| &*message.turn).filter(known));
+        let messages = distinct(messages().map(|message| &*message.id).filter(known));
+        let mut held = Vec::new();
+        for (table, _) in tables {
+            for part in table.parts_of(&turns, &messages)? {
+                let outcome = self.release(&super::forecast::card(&part), &part);
+                if outcome != Outcome::Released {
+                    let of = wholes.iter().filter(|(_, message)| message.has(&part));
+                    held.extend(of.map(|(card, _)| (*card, outcome)));
+                }
+            }
+        }
+        Ok(held)
     }
 
     /// The chains in which an imported verdict about anything the card was made from keeps it back,

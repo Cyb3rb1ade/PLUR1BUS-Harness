@@ -174,7 +174,8 @@ impl MemoryReader {
                 let mut visible = Vec::new();
                 let mut origins = seen.clone();
                 for ((row, score), verdict) in allowed.into_iter().zip(verdicts) {
-                    if row.origin().is_none_or(|origin| origins.insert(origin)) {
+                    // A card that is held back is as good as absent. It does not stand for another copy.
+                    if verdict.keeps() && row.origin().is_none_or(|origin| origins.insert(origin)) {
                         visible.push(Ranked {
                             item: row,
                             score,
@@ -485,7 +486,7 @@ fn operator_list(ctx: &RequestContext) -> Option<&'static str> {
     }
 }
 /// The private and shared tables, in which one card may lie more than once.
-fn tables(sources: &[ReadSource]) -> Vec<Arc<Store>> {
+pub(super) fn tables(sources: &[ReadSource]) -> Vec<Arc<Store>> {
     sources.iter().map(|source| source.store.clone()).collect()
 }
 pub(super) fn reachable(kind: SourceKind, ctx: &RequestContext) -> bool {

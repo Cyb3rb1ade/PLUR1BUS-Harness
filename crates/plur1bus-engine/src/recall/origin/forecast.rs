@@ -162,7 +162,7 @@ impl Table {
 }
 
 /// What the check, the lifecycle and the ACL read of a card. A column the table lacks has its default.
-fn card(value: &Value) -> MemoryRow {
+pub(super) fn card(value: &Value) -> MemoryRow {
     let text = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
     let mut row = schema_defaults(Vec::new());
     row.id = text("id");
