@@ -1,7 +1,7 @@
 //! Deterministic A1 proposal only: callers retain current source authority and atomic publication.
 use super::{context::error, memory::valid_id};
 use crate::{
-    capture::knowledge_pending,
+    capture::{critical_review::is_disputed, knowledge_pending},
     contract::{
         Cancel, EngineError, MemoryOpErrorCode, MemoryPromotionResult, MemoryRow, StoreError,
     },
@@ -67,7 +67,14 @@ where
     F: FnMut(&str) -> Result<Option<MemoryRow>, EngineError>,
     C: FnMut() -> Result<(), EngineError>,
 {
-    plan_with_budget(input, cancel, read, assert_open, &mut |_| true)
+    plan_with_budget(
+        input,
+        cancel,
+        read,
+        assert_open,
+        &mut |_| true,
+        &is_disputed,
+    )
 }
 
 pub(super) fn plan_with_budget<F, C>(
@@ -76,6 +83,7 @@ pub(super) fn plan_with_budget<F, C>(
     mut read: F,
     mut assert_open: C,
     allow: &mut dyn FnMut(&str) -> bool,
+    withheld: &dyn Fn(&MemoryRow) -> bool,
 ) -> Result<PromotionPlan, EngineError>
 where
     F: FnMut(&str) -> Result<Option<MemoryRow>, EngineError>,
@@ -218,6 +226,9 @@ where
             {
                 Some("importance-pending")
             }
+            // What waits for an answer, or stands against another card, is not knowledge yet. It stays in
+            // the queue until that is settled.
+            Some(row) if withheld(row) => Some("importance-pending"),
             Some(row)
                 if pending.iter().any(|p| {
                     p["memoryId"] == id.as_str() && p["reason"] == "importance-refinement"

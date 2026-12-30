@@ -93,7 +93,7 @@ impl JobBody for BenefitBackfill {
                 if !(1..=12).contains(&ids.len()) {
                     return Ok(false);
                 }
-                let mask = TombstoneMask::new(&self.base);
+                let mask = TombstoneMask::for_further_work(&self.base, context.now_ms);
                 for id in ids {
                     cancel.check()?;
                     let id = id.as_str().ok_or(StoreError::Corrupt)?;

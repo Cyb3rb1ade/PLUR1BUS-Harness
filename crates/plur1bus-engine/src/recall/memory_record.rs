@@ -148,6 +148,9 @@ fn status_attributes(fields: &Value) -> String {
     let epistemic =
         super::score::normalize_epistemic_status(fields["epistemicStatus"].as_str().unwrap_or(""));
     attrs += &format!(" epistemic=\"{epistemic}\"");
+    if epistemic == "disputed" {
+        attrs += crate::neo::format::REVIEW_REQUIRED;
+    }
     attrs
 }
 

@@ -77,6 +77,8 @@ fn wrap(lines: &[JsString], options: &Options) -> JsString {
     append(&mut out, "\n</plur1bus-recall>");
     JsString::from_utf16_units(out)
 }
+/// What a record says for itself while it stands against another one.
+pub(crate) const REVIEW_REQUIRED: &str = " action=\"review_required\"";
 /// Format authorized lane hits without writing hook counters, injection marks or store state.
 /// Rechecks caller visibility so a caller cannot bypass ACL with a hand-built lane reference.
 /// Unknown record indices and non-finite scores are explicit invalid inputs.
@@ -127,7 +129,11 @@ pub fn format(
                 _ => "untrusted",
             };
             let mut line = Vec::new();
-            append(&mut line,&format!("  <memory-record lane=\"{}\" category=\"{}\" trust=\"{}\" status=\"{}\" epistemic=\"{}\" id=\"{}\" score=\"{}\"><quoted-evidence>",
+            // Uncertain evidence stays visible and says so. Nothing is to be done on its word alone.
+            let disputed = epistemic == "disputed"
+                || matches!(field(item, "status"), Some(Json::String(s)) if s.to_utf8_lossy() == "conflict");
+            let action = if disputed { REVIEW_REQUIRED } else { "" };
+            append(&mut line,&format!("  <memory-record lane=\"{}\" category=\"{}\" trust=\"{}\" status=\"{}\" epistemic=\"{}\" id=\"{}\" score=\"{}\"{action}><quoted-evidence>",
             sanitize_path_part(lane.name),identifier(field(item,"category"),"category"),identifier(field(origin,"trustLevel"),"untrusted"),identifier(field(item,"status"),"active"),epistemic,identifier(field(item,"id"),"id"),fixed(hit.score,2)));
             line.extend_from_slice(text.as_utf16_units());
             append(&mut line, "</quoted-evidence></memory-record>");

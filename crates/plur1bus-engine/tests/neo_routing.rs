@@ -219,3 +219,33 @@ fn global_dedupe_subset_preserves_opaque_utf16_ids() {
     assert_eq!(lanes[0].hits.len(), 1);
     assert_eq!(lanes[0].hits[0].index, 1);
 }
+
+/// What waits for a review, was replaced or was taken out is in no lane. What stands against another record
+/// is, further back.
+#[test]
+fn records_that_wait_or_are_gone_are_in_no_lane() {
+    let of = |status: &str| {
+        let record = Record {
+            metadata: parse_json(
+                &json!({"id":"one","agentId":"alpha","statement":"the green gate","status":status})
+                    .to_string(),
+            )
+            .unwrap(),
+            embedding: None,
+        };
+        routing::score(&record, "the green gate", "workspace_facts", None)
+    };
+    for status in [
+        "pending_review",
+        "demoted",
+        "invalidated",
+        "pruned",
+        "tombstoned",
+        "deleted",
+        "archived",
+        "superseded",
+    ] {
+        assert_eq!(of(status), f64::NEG_INFINITY, "{status}");
+    }
+    assert!(of("conflict").is_finite() && of("conflict") < of("active"));
+}

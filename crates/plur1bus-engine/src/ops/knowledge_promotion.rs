@@ -18,7 +18,7 @@ use crate::{
         MemoryPromotionResultItemsItemOutcome, Principal, StoreError,
     },
     neo::capture_journal::CaptureJournal,
-    recall::acl::AclSubject,
+    recall::{acl::AclSubject, tombstone_mask::TombstoneMask},
     store::{directory::TrustedDirectory, lock::Lock, shared_row::MemoryRecord},
     text::json::parse_json,
 };
@@ -250,6 +250,7 @@ impl NativePromotion {
                             .map(|budget| (key, budget))
                     })
                     .transpose()?;
+                let withheld = TombstoneMask::for_further_work(&self.reader.base, now);
                 let mut planned = promotion_plan::plan_with_budget(
                     &PromotionInput {
                         context: &subject,
@@ -280,6 +281,7 @@ impl NativePromotion {
                             .as_mut()
                             .is_none_or(|(key, budget)| budget.allow(key, digest))
                     },
+                    &|row| withheld.withholds(row),
                 )?;
                 if scheduled.is_some() {
                     for (item, snapshot) in planned.result.items.iter_mut().zip(&snapshots) {
@@ -330,6 +332,7 @@ impl NativePromotion {
                     if bindings(&sources)? != source_bindings {
                         return Err(StoreError::UntrustedPath.into());
                     }
+                    let withheld = withheld.refreshed();
                     for old in &snapshots {
                         let new = self.snapshot(&sources, &old.id, ctx)?;
                         if promoted.contains(old.id.as_str())
@@ -338,7 +341,7 @@ impl NativePromotion {
                                     &r.row,
                                     self.reader.context.host().now_ms(),
                                     None,
-                                )
+                                ) || withheld.withholds(&r.row)
                             })
                         {
                             return Err(StoreError::Unavailable.into());

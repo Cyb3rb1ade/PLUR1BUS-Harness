@@ -113,7 +113,7 @@ impl JobBody for RemDream {
             owner_user_id: request.owner_user_id.clone(),
         };
         let settings = &config["dreaming"]["narrative"];
-        let tombstones = TombstoneMask::new(&self.base);
+        let tombstones = TombstoneMask::for_further_work(&self.base, context.now_ms);
         let publish =
             |neo: &dream_sources::RemStore<'_>, record: &Value| -> Result<Value, EngineError> {
                 let rows = record["patterns"].as_array().ok_or(StoreError::Corrupt)?;

@@ -110,7 +110,7 @@ impl JobBody for SkillMiner {
         filter.status = Some("active".into());
         filter.since = Some(context.now_ms.saturating_sub(LOOKBACK_MS));
         filter.until = Some(context.now_ms);
-        let tombstones = TombstoneMask::new(&self.base);
+        let tombstones = TombstoneMask::for_further_work(&self.base, context.now_ms);
         let mut memories = BTreeMap::new();
         for row in store.skill_evidence(&filter, MAX_ROWS)? {
             cancel.check()?;
@@ -173,7 +173,7 @@ impl JobBody for SkillMiner {
             let (params, evidence_ids, related) = prompt(group, &rows, &catalogue);
             let recheck = || -> Result<(), EngineError> {
                 check()?;
-                let mask = TombstoneMask::new(&self.base);
+                let mask = TombstoneMask::for_further_work(&self.base, context.now_ms);
                 for &i in &group.rows {
                     cancel.check()?;
                     let old = &rows[i];

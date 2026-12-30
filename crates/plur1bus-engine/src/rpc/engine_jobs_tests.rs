@@ -1029,6 +1029,8 @@ fn rem_dream_prefilters_neighbors_and_retries_without_repeating_its_pattern_publ
         assert!(prompt.contains("Owned cluster 1") && prompt.contains("Owned cluster 2"));
         assert!(!prompt.contains("Foreign evidence"));
         assert!(!prompt.contains("Dream excluded"));
+        assert!(!prompt.contains("Undecided evidence"));
+        assert!(!prompt.contains("Disputed evidence"));
         let call = used.fetch_add(1, Ordering::SeqCst);
         let tokens = params
             .max_tokens
@@ -1104,6 +1106,15 @@ fn rem_dream_prefilters_neighbors_and_retries_without_repeating_its_pattern_publ
     rows.push(dream);
     let foreign = harness_user_principal("rem-foreign");
     rows.extend((6..30).map(|i| row(i, &foreign, "Foreign evidence")));
+    let mut undecided = row(31, &owner, "Undecided evidence");
+    undecided.type_ = "person".into();
+    let mut disputed = row(32, &owner, "Disputed evidence");
+    disputed.epistemic_status = "disputed".into();
+    // It got its type today, so it waits through all runs below.
+    crate::capture::critical_review::Reviews::new(&base)
+        .begin(&[&undecided], "person", NOW + 3_600_000, &Cancel::never())
+        .unwrap();
+    rows.extend([undecided, disputed]);
     store.upsert(&rows).unwrap();
     let partition = base
         .join("_neo/workspaces")
@@ -3138,7 +3149,18 @@ fn skill_miner_retries_transport_and_memoizes_only_a_terminal_scoped_decision() 
         &other,
         "Foreign signed checksum workflow publishes release artifacts.",
     );
-    store.upsert(&[a, b, c]).unwrap();
+    // Evidence like the others, but nobody has confirmed it, and its time runs through all runs below.
+    let mut undecided = row(
+        4,
+        &owner,
+        "Foreign to the workflow until confirmed: signed checksum for release artifacts.",
+    );
+    undecided.type_ = "person".into();
+    let late = NOW + 7 * 86_400_000 - 3_600_000;
+    crate::capture::critical_review::Reviews::new(&base)
+        .begin(&[&undecided], "person", late, &Cancel::never())
+        .unwrap();
+    store.upsert(&[a, b, c, undecided]).unwrap();
     let run = || {
         engine
             .run_authorized_job(grant(), options("harness"), &Cancel::never())
@@ -3179,6 +3201,21 @@ fn skill_miner_retries_transport_and_memoizes_only_a_terminal_scoped_decision() 
             .run_authorized_job(authority, options("manual"), &Cancel::never())
             .unwrap()
     };
+    // A source that got a critical type meanwhile has to wait for its person first.
+    let kind = |id: u128, kind: &str| {
+        let patch = crate::store::RowPatch {
+            type_: Some(kind.into()),
+            ..Default::default()
+        };
+        let id = uuid::Uuid::from_u128(id).to_string();
+        store.patch(&id, &patch).unwrap();
+        store.get(&id).unwrap().unwrap()
+    };
+    crate::capture::critical_review::Reviews::new(&base)
+        .begin(&[&kind(1, "person")], "person", late, &Cancel::never())
+        .unwrap();
+    assert_eq!(backfill().counts["filled"].as_u64(), Some(0));
+    kind(1, "memory");
     assert_eq!(backfill().counts["filled"].as_u64(), Some(1));
     assert_eq!(backfill().counts["filled"].as_u64(), Some(0));
     let contents = fs::read_to_string(path).unwrap();

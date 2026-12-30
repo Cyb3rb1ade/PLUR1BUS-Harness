@@ -297,3 +297,31 @@ fn rs2_7d_only_a_card_of_this_chat_is_proposed_for_a_merge() {
         }
     }
 }
+
+/// Plugin 7.28.0: what stands against another card, and what its person has not confirmed yet, takes in no
+/// fact. A card whose time for an answer has passed is a note like any other.
+#[test]
+fn a_disputed_card_and_one_that_waits_are_not_proposed_for_a_merge() {
+    use plur1bus_engine::{ops::durable_merge::NormalCandidateKind, store::RowPatch};
+    const NOW: f64 = 1_735_689_600_000.;
+    const DAY: f64 = 86_400_000.;
+    for (kind, status, age, merges) in [
+        ("memory", "observed", 0., true),
+        ("memory", "disputed", 0., false),
+        ("person", "observed", DAY - 1., false),
+        ("person", "observed", DAY, true),
+    ] {
+        let (f, store, _dir) = on(Table::Own, &[("sessionKey", HERE)]);
+        *f.embed.vector.lock().unwrap() = vec![0.8, 0.6, 0., 0.];
+        let patch = RowPatch {
+            type_: Some(kind.into()),
+            epistemic_status: Some(status.into()),
+            created_at: Some(NOW - age),
+            ..RowPatch::default()
+        };
+        store.patch(SOURCE, &patch).unwrap();
+        let plan = selected(&f, "What was decided today");
+        let found = matches!(plan.kind(), NormalCandidateKind::Merge { id, .. } if id == SOURCE);
+        assert_eq!(found, merges, "{kind} {status} {age}: {:?}", plan.kind());
+    }
+}

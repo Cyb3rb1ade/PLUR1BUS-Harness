@@ -100,10 +100,15 @@ pub(super) fn run(
         context,
         cancel,
         check,
-        mask: TombstoneMask::new(&job.base),
+        mask: TombstoneMask::for_further_work(&job.base, context.now_ms),
     };
     let count = compact(&run)?;
     context.note_count("compactionProposals", count)?;
+    // A disputed card is what the resolver is there for.
+    let run = Run {
+        mask: TombstoneMask::for_recall(&job.base, context.now_ms),
+        ..run
+    };
     let resolved = resolver::run(&run)?;
     context.note_count("conflictProposals", resolved)
 }

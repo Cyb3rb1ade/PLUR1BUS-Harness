@@ -318,6 +318,8 @@ fn private_source_live(
             && row.workspace_id == ctx.workspace_key
             && row.scope == "agent-private"
             && super::lifecycle::is_recall_entry_live(&row, now, None)
+            // The card itself is shown with a word on that. The section has none.
+            && !crate::capture::critical_review::is_disputed(&row)
             && mask.masks(&row).is_ok_and(|masked| !masked)
             // RS2-3: a section made from a card of another chat is that card's text.
             && origin.is_none_or(|filter| filter.keeps(store, &row).unwrap_or(false))

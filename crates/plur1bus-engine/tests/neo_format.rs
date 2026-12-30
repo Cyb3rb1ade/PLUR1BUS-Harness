@@ -178,3 +178,48 @@ fn actual_files_flow_through_authorized_lanes_to_an_escaped_prompt_block() {
     assert_eq!(text.matches("<memory-record ").count(), 1);
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
 }
+
+/// Plugin 7.28.0: what stands against another memory stays visible and says that nobody has settled it.
+#[test]
+fn a_record_that_stands_against_another_asks_for_a_review() {
+    let root = support::canonical_tempdir();
+    let host = support::TestHost::new(root.path().join("state"));
+    let ctx = context(&host);
+    let line = |fields: &str| {
+        let records = [Record {
+            metadata: parse_json(&format!(
+                r#"{{"id":"own","agentId":"alpha","statement":"The gate is green"{fields}}}"#
+            ))
+            .unwrap(),
+            embedding: None,
+        }];
+        let lanes = [Lane {
+            name: "workspace_facts",
+            hits: vec![Hit {
+                index: 0,
+                score: 1.,
+            }],
+        }];
+        let text = format::format(&records, &lanes, &ctx, &Options::default()).unwrap();
+        text.to_utf8_lossy()
+    };
+    for fields in [
+        r#","status":"conflict""#,
+        r#","epistemicStatus":"disputed""#,
+        r#","status":"promoted","epistemicStatus":"disputed""#,
+    ] {
+        let text = line(fields);
+        assert!(
+            text.contains(r#" score="1.00" action="review_required"><quoted-evidence>"#),
+            "{text}"
+        );
+    }
+    for fields in [
+        "",
+        r#","status":"active""#,
+        r#","epistemicStatus":"untrusted""#,
+    ] {
+        let text = line(fields);
+        assert!(!text.contains("action="), "{text}");
+    }
+}

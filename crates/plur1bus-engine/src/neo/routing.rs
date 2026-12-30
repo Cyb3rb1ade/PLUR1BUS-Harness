@@ -157,13 +157,22 @@ fn cosine(a: Option<&[f64]>, b: Option<&[f64]>) -> f64 {
     }
 }
 /// Pure score computation. Call `route` to perform latest-revision and caller authorization.
-/// Hard-deleted, pruned, tombstoned, demoted and invalidated records return negative infinity.
+/// Records that were taken out, replaced or refuted, or that wait for a review, return negative infinity.
 pub fn score(record: &Record, query: &str, lane: &str, query_vector: Option<&[f64]>) -> f64 {
     let row = &record.metadata;
     let status = label(row, "status");
     let epistemic = raw(row, "epistemicStatus");
-    if matches!(status.as_str(), "pruned" | "tombstoned" | "demoted")
-        || field(row, "hardDeleted") == Some(&Json::Bool(true))
+    if matches!(
+        status.as_str(),
+        "pruned"
+            | "tombstoned"
+            | "demoted"
+            | "invalidated"
+            | "pending_review"
+            | "deleted"
+            | "archived"
+            | "superseded"
+    ) || field(row, "hardDeleted") == Some(&Json::Bool(true))
         || label(row, "epistemicStatus") == "invalidated"
     {
         return f64::NEG_INFINITY;

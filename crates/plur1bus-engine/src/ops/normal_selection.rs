@@ -5,6 +5,7 @@ use crate::{
         known_text::KnownText,
         normal_candidates::{self, Thresholds},
     },
+    recall::tombstone_mask::TombstoneMask,
     store::tombstone::{TombstoneContext, TombstoneRegistry},
 };
 /// Only caller-visible outcome identifiers; no raw query diagnostics or foreign row counts.
@@ -259,6 +260,7 @@ impl NativeMerge {
         }
         let sources = Some(self.reader.stores.as_ref());
         let known = KnownText::new(ctx, host, &self.reader.base, sources);
+        let withheld = TombstoneMask::for_further_work(&self.reader.base, host.now_ms());
         let maximum = (64 * 1024 * 1024 / (plan.vector.len() * 4 + 128)).min(50_000);
         let mut limit = 10usize;
         let selected = loop {
@@ -308,7 +310,8 @@ impl NativeMerge {
                 if !known.counts(&plan.store, row, card.map_or("", |card| &card.session_key)) {
                     continue;
                 }
-                let merges = card.is_none_or(|card| merge_binding::takes_fact(card, ctx));
+                let merges = card.is_none_or(|card| merge_binding::takes_fact(card, ctx))
+                    && !withheld.withholds(row);
                 selected_bytes += serde_json::to_vec(&actual.row)
                     .map_err(|_| StoreError::InvalidInput)?
                     .len();

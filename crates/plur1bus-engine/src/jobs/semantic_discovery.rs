@@ -94,7 +94,7 @@ impl JobBody for SemanticDiscovery {
             return Err(StoreError::Corrupt.into());
         }
         let load = || {
-            let tombstones = TombstoneMask::new(&self.base);
+            let tombstones = TombstoneMask::for_further_work(&self.base, context.now_ms);
             let mut rows = BTreeMap::new();
             for row in store.scan(&filter, MAX_SOURCE_ROWS)? {
                 cancel.check()?;
