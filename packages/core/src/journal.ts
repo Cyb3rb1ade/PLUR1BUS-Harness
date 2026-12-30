@@ -1,8 +1,10 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import type { Engine } from "@cyb3rb1ade/plur1bus-memory/types/engine.js";
+import { checkRunDir } from "@plur1bus/module-api";
 import { validateJournalLine, type JournalLine } from "@plur1bus/rpc-schema";
 import type { AgentRegistry } from "./agents.ts";
+import { deriveUserPrincipal } from "./identity/principals.ts";
 import type { HarnessLogger } from "./logger.ts";
 import { AGENT_CONTEXT_CLI, callerToPrincipal } from "./principal.ts";
 
@@ -104,8 +106,10 @@ export type ReplayEngine = Pick<Engine, "capture">;
 export interface ReplayHooks { lineReplayed(file: string): void; fileDone(file: string): void; cut(): void; abandoned(): boolean }
 /** `signal` (B2): once aborted, the replay stops between lines — the capture in flight runs to its end under its own
  *  timeout, the rest of the current file is kept without a capture call, no further file is renamed and no further
- *  pass runs. */
-export type JournalOpts = { dir: string; agents: AgentRegistry; engine: ReplayEngine; logger: HarnessLogger; clock: () => number; signal?: AbortSignal; hooks?: ReplayHooks; maxLineBytes?: number; parallelAgents?: boolean };
+ *  pass runs.
+ *  `personOf` (ADR-012 §7): the person a direct call of this caller acts as; null leaves the caller's own key. Asked only for
+ *  a line that nobody but this OS user can have written (`onlyOurs`). When it rejects, the line is kept. Absent with the Node engine. */
+export type JournalOpts = { dir: string; agents: AgentRegistry; engine: ReplayEngine; logger: HarnessLogger; clock: () => number; signal?: AbortSignal; hooks?: ReplayHooks; maxLineBytes?: number; parallelAgents?: boolean; personOf?: (caller: JournalLine["caller"]) => Promise<string | null> };
 
 /** Replays state/journal/<agentId>.jsonl at core start (in the background since B2; `o.signal` stops it between
  *  lines, the capture in flight keeps its own 60 s timeout: H3B-R2).
@@ -321,6 +325,15 @@ function appendKept(agentPath: string, replayingPath: string, kept: KeptLine[]):
   }
 }
 
+/** Whether nobody but this OS user can have written the open journal file: file and directory belong to it, and neither group
+ *  nor others may write them. A client asks the same of `run/` before the token in it counts (trust.ts). On Windows the ACL of
+ *  the home decides, as for the stores beside the journal. */
+function onlyOurs(dir: string, fd: number): boolean {
+  if (process.platform === "win32") return true;
+  const { uid, mode } = fstatSync(fd);
+  return checkRunDir(dir).ok && uid === process.geteuid?.() && (mode & 0o022) === 0;
+}
+
 async function processReplayingFile(o: JournalOpts, replayingPath: string, agentFile: string): Promise<{ replayed: number; kept: number }> {
   let replayed = 0;
   let nonEmpty = 0; // physical lines with any byte in them (blank ones too): what an abandoned file reports
@@ -337,6 +350,7 @@ async function processReplayingFile(o: JournalOpts, replayingPath: string, agent
 
   const fd = openSync(replayingPath, "r");
   try {
+    const personOf = o.personOf && onlyOurs(o.dir, fd) ? o.personOf : null;
     for (const raw of readLines(fd, maxLineBytes)) {
       if (raw.end > raw.start) nonEmpty += 1;
       if (raw.blank) continue; // blank (a bare CR from CRLF tooling too): nothing to replay, nothing to keep
@@ -367,9 +381,11 @@ async function processReplayingFile(o: JournalOpts, replayingPath: string, agent
       const ws = o.agents.workspaceOf(line.agentId);
       if (!ws) { o.logger.warn("journal: agent not registered, line kept", { file: agentFile, agentId: line.agentId }); keepText(text); continue; }
 
-      const { principal } = callerToPrincipal(line.caller, line.agentId, ws);
+      const { principal, degraded } = callerToPrincipal(line.caller, line.agentId, ws);
       let handled = false;
       try {
+        const person = personOf && !degraded ? await personOf(line.caller) : null;
+        if (person) principal.user = deriveUserPrincipal(person);
         // Diagnostic, paired with "journal: replayed" below: which line a replay is capturing, and by which core pid.
         o.logger.info("journal: replay start", { id: line.id, pid: process.pid });
         const handle = o.engine.capture({ agentId: line.agentId, principal, agent: AGENT_CONTEXT_CLI, messages: line.messages, incognito: false, signal: AbortSignal.timeout(60_000), ...(line.sessionKey ? { sessionKey: line.sessionKey } : {}), runId: `journal:${line.id}` });

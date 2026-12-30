@@ -1657,6 +1657,14 @@ export function createCore(o: CoreOptions): Core {
       const runReplay = () => startJournalReplay({
         dir: l.journal, agents: executionRegistry, engine: eng, logger, clock, signal: shutdown.signal,
         parallelAgents: selectedEngine instanceof EngineClient,
+        // ADR-012 §7: with the Rust engine a direct call acts as the person its connection proves (rpc/methods.ts, `identity`).
+        // A line has no connection. Only this OS user can have written it (journal.ts) and only this OS user can read
+        // run/core.token, so it is the person of a local connection, unless the line itself names another OS user.
+        ...(selectedEngine instanceof EngineClient ? { personOf: async (caller) => {
+          if (caller.userId !== cliCaller().userId) return null;
+          const who = await resolvePrincipal({ requestId: "journal", connectionId: "journal", signal: shutdown.signal }, "memory.capture", {});
+          return who?.kind === "person" ? who.userId : null;
+        } } : {}),
         // The cached engine status predates the replay (its journal count included the lines just replayed).
         onDone: (r) => { journalBacklog = r.kept; refreshEngineStatus(); },
       });

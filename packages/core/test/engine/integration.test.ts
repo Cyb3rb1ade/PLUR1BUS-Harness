@@ -192,3 +192,72 @@ test("the Core Dreams scheduler reads A1 recall statistics only with the adverti
     }
   }
 });
+
+test("with the Rust engine a journaled memory add is the same person's as a direct one (ADR-012 §7)", async t => {
+  const { createRpcServer, createLogger, engineAddress, engineRunFiles, RpcError } = await import("@plur1bus/module-api");
+  const { buildCapabilities, RPC_VERSION } = await import("@plur1bus/rpc-schema");
+  const { mkdirSync } = await import("node:fs");
+  const { hostname, userInfo } = await import("node:os");
+  const { join } = await import("node:path");
+  const { appendJournalLine } = await import("../../src/journal.ts");
+  const { userPrincipalHash } = await import("../../src/principal.ts");
+  const { until } = await import("../helpers/until.ts");
+  // What the CLI sends (crates/plur1bus/src/identity.rs). The host name of a laptop changes with its network.
+  const here = { channel: "cli" as const, accountId: hostname() || "localhost", userId: userInfo().username };
+  const elsewhere = { ...here, accountId: "laptop.elsewhere.example" };
+  const somebody = { ...here, userId: `${here.userId}-2` };
+  const callers = [here, elsewhere, somebody];
+  const lineId = (n: number) => `${String(n).padStart(8, "0")}-1111-4111-8111-111111111111`;
+
+  for (const [who, resolve] of [["the local owner", undefined], ["nobody", () => null]] as const) {
+    await t.test(`the local connection is ${who}`, async () => {
+      const home = tempDir("rust-engine-journal-core-"), l = layout(home), token = "c".repeat(64);
+      mkdirSync(l.run, { recursive: true, mode: 0o700 });
+      const run = engineRunFiles(home);
+      writeFileSync(run.token, token, { mode: 0o600 });
+      writeFileSync(run.pid, `${process.pid} fixture\n`, { mode: 0o600 });
+      const cfg = defaults(); cfg.agents.alpha = {}; cfg.engine = { implementation: "rust" };
+      writeFileSync(l.configPath, JSON.stringify(cfg));
+      const logger = createLogger({ file: join(home, "engine.log"), level: "error", role: "engine" });
+      const identity = { fingerprintId: "fixture", provider: "fixture", model: "fixture", dimensions: 3 };
+      // The engine records whom it is asked to capture for and stores nothing.
+      const captured = new Map<string, any>();
+      const engine = createRpcServer({ server: "engine", address: engineAddress(home), token, logger,
+        hello: () => ({ contract: "1.17.0", rpc: RPC_VERSION, instanceId: "fixture", pid: process.pid, capabilities: buildCapabilities([], "engine") }),
+        methods: {
+          "engine.status": async () => ({ ready: true, degraded: null, agents: 0, contract: "1.17.0", storeSchema: { current: "1", expected: "1" }, jobs: { ledger: "ok", agents: [] },
+            models: { embedder: { state: "ready", warming: false, checkedAt: 1, identity }, reranker: { state: "disabled", warming: false, checkedAt: null, provider: null } }, journal: null, sharedMemory: { supported: false, mode: "unavailable" } }),
+          "engine.channels.register": async ({ names }) => ({ names }), "engine.jobs.list": async () => [], "engine.embedding.identities": async () => [], "engine.systemSupplement": async () => [],
+          "engine.capture": async ({ turn }) => { captured.set(turn.runId, turn.principal); throw new RpcError("E_NOT_AVAILABLE", "the fixture stores nothing"); },
+        },
+      });
+      callers.forEach((caller, n) => appendJournalLine(l.journal, { v: 1, id: lineId(n), at: 1, agentId: "alpha", caller, messages: [{ role: "user", content: "a note" }] }));
+      const core = createCore({ home, testInternals: flatTestInternals(), dreams: { scheduler: false }, discovery: { scheduler: false }, ...(resolve ? { rbac: { resolve } } : {}) });
+      let client: Awaited<ReturnType<typeof connect>> | undefined;
+      try {
+        await engine.listen(); await core.start();
+        await until(() => core.status().journalReplay?.state === "done", "the journal replay");
+        const replayed = callers.map((_, n) => captured.get(`journal:${lineId(n)}`));
+        captured.clear();
+        client = await connect({ address: core.address, token: core.token });
+        const direct = [];
+        for (const [n, caller] of callers.entries()) {
+          await assert.rejects(client.call("memory.capture", { caller, agentId: "alpha", runId: `direct:${n}`, messages: [{ role: "user", content: "a note" }], waitMs: 10_000 }));
+          direct.push(captured.get(`direct:${n}`));
+        }
+        if (resolve) {
+          // A person who may not act any more: the direct call is refused, a line keeps the key of its caller.
+          assert.deepEqual(direct, [undefined, undefined, undefined]);
+          assert.deepEqual(replayed.map(p => p.user), callers.map(userPrincipalHash));
+          return;
+        }
+        assert.match(direct[0].user, /^user:v2:/);
+        assert.deepEqual(replayed[0], direct[0], "the note is the local owner's, in every field");
+        assert.deepEqual(replayed[1], direct[1], "whatever the host was called when it was written");
+        // The connection proves whose a direct call is, whoever it names. A line that names another OS user proves nothing.
+        assert.equal(direct[2].user, direct[0].user);
+        assert.deepEqual(replayed[2], { ...direct[2], user: userPrincipalHash(somebody) });
+      } finally { await client?.close(); await core.stop(); await engine.close(); logger.close(); }
+    });
+  }
+});
