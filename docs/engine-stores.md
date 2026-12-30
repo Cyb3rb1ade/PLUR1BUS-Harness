@@ -3975,6 +3975,25 @@ sessions keep their own pool of half the processors (`media/session.rs`); they w
 and the two pools were not measured together.
 
 
+### Searches by vector and compressed indexes (Ü111)
+
+The engine builds no vector index, but a table that came from the plugin can bring one (HNSW_PQ or IVF_PQ). Such an
+index keeps each vector only roughly, and where it covers all rows a search answers with the distances to those rough
+vectors. No search of the engine uses it: each compares the stored vectors of all rows, as in the engine's own tables.
+`store/nearest.rs` is the one place that says so. The index stays in the table and is not opened, so one that cannot be
+read does no harm either.
+
+Measured with 10,000 synthetic cards of 1024 and 3072 values, 24 questions, release build, medians on a busy machine:
+
+| | With the index | Without it |
+| --- | --- | --- |
+| Recall, the 40 nearest cards | 23 to 45 ms | 29 to 42 ms |
+| Is a text stored already | 4 to 10 ms | 6 to 10 ms |
+| Near-duplicates that reach the threshold of 0.95 | 0 of 24 | 24 of 24 |
+| The right ones among the 40 nearest cards | 67 to 80 % | all |
+
+The time grows with the number of cards, as it does in the engine's own tables.
+
 ### Exact and lexical recall (RE-D12 and RE-D15)
 
 Native `recall.hybridEnabled` opts into exact ID and metadata lookup, BM25 over German and English terms, and vector retrieval. The physical `memories` table supplies every returned row. The query's validity window, lifecycle, row authorization and committed tombstones apply before reranking or display. Each source contributes at most one reciprocal rank per ID, with denominator offset 60. Equal totals retain source discovery order.

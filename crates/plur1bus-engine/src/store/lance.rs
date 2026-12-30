@@ -49,6 +49,8 @@ pub mod fragment_optimize;
 mod lexical;
 #[path = "memory_read.rs"]
 mod memory_read;
+#[path = "nearest.rs"]
+mod nearest;
 #[path = "origin_step.rs"]
 pub(crate) mod origin_step;
 #[cfg(test)]
@@ -56,6 +58,9 @@ pub(crate) mod origin_step;
 mod origin_step_tests;
 #[path = "shared_store.rs"]
 mod shared_store;
+#[cfg(test)]
+#[path = "vector_index_tests.rs"]
+mod vector_index_tests;
 
 #[path = "filed_rows.rs"]
 mod filed_rows;
@@ -1058,9 +1063,7 @@ impl Store {
         let table = self.table.clone();
         let vector = vector.to_vec();
         self.executor.run(async move {
-            let batches = table
-                .vector_search(vector)
-                .map_err(backend_error)?
+            let batches = nearest::nearest(&table, vector)?
                 .only_if(filter)
                 .limit(limit)
                 .execute()

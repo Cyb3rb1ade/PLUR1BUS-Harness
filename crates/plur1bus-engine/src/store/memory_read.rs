@@ -1,5 +1,5 @@
 //! Bounded card acquisition for foreground list operations, matching the Node SQL plan.
-use super::{backend_error, Store};
+use super::{backend_error, nearest::nearest, Store};
 use crate::{
     contract::{MemoryRow, StoreError},
     store::{row, shared_row::MemoryRecord},
@@ -43,9 +43,7 @@ impl Store {
             self.validate_vector(vector)?;
             let vector = vector.to_vec();
             return self.executor.run(async move {
-                let batches = table
-                    .vector_search(vector)
-                    .map_err(backend_error)?
+                let batches = nearest(&table, vector)?
                     .only_if(lifecycle)
                     .limit(limit)
                     .execute()

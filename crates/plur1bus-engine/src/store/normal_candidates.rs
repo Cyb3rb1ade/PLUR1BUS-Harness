@@ -31,9 +31,7 @@ impl Store {
         let table = self.table.clone();
         let vector = vector.to_vec();
         self.executor.run(async move {
-            let batches = table
-                .vector_search(vector)
-                .map_err(backend_error)?
+            let batches = nearest::nearest(&table, vector)?
                 .only_if(filter)
                 .select(Select::columns(&["id", "vector"]))
                 .limit(limit)

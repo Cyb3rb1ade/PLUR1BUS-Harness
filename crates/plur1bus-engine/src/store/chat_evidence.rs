@@ -2,7 +2,7 @@
 //!
 //! The read paths decode a `MemoryRow`, which does not carry the plugin columns. This is the one place
 //! that reads them back, for rows a read path already holds and the request ACL already let through.
-use super::{backend_error, Store};
+use super::{backend_error, nearest::nearest, Store};
 use crate::{
     contract::{MemoryRow, StoreError},
     store::{origin_stamp::OriginStamp, plugin_columns::OriginColumns, row, RowFilter},
@@ -244,9 +244,7 @@ impl Store {
                 .chain(["_distance"])
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            let batches = table
-                .vector_search(vector)
-                .map_err(backend_error)?
+            let batches = nearest(&table, vector)?
                 .distance_range(None, Some(distance))
                 .select(Select::columns(&columns))
                 .only_if(super::super::filter::CAPTURE_DUPLICATE_FILTER)
