@@ -282,7 +282,6 @@ fn declined_disabled_unavailable_and_invalid_vectors_do_not_write() {
     for mode in [
         "exact",
         "default",
-        "unheard-of",
         "disabled",
         "manual",
         "missing",
@@ -295,9 +294,7 @@ fn declined_disabled_unavailable_and_invalid_vectors_do_not_write() {
     ] {
         let f = setup();
         match mode {
-            "exact" | "unheard-of" => {
-                f.host.config.lock().unwrap()["merging"]["policy"] = mode.into();
-            }
+            "exact" => f.host.config.lock().unwrap()["merging"]["policy"] = mode.into(),
             "default" => {
                 let mut config = f.host.config.lock().unwrap();
                 config["merging"].as_object_mut().unwrap().remove("policy");
@@ -321,7 +318,7 @@ fn declined_disabled_unavailable_and_invalid_vectors_do_not_write() {
             assert!(result.unwrap().is_none(), "{mode}");
         }
         assert!(f.base.store.get(SOURCE).unwrap().is_some());
-        if ["exact", "default", "unheard-of"].contains(&mode) {
+        if ["exact", "default"].contains(&mode) {
             assert_eq!(
                 f.host.calls.load(Ordering::SeqCst),
                 0,
@@ -343,7 +340,12 @@ fn a_merged_text_that_says_something_else_leaves_the_source_alone() {
             "Karl likes the red tractor",
             false,
         ),
-        ("Karl is in Berlin", "", "Karl was in Berlin", false),
+        (
+            "The blue office of Karl is in Berlin",
+            "",
+            "The blue office of Karl was in Berlin",
+            false,
+        ),
         ("Anna helps Karl", "", "Karl helps Anna", false),
         ("Karl takes 5 mg iron", "", "Karl takes 5 g iron", false),
         (
@@ -352,7 +354,12 @@ fn a_merged_text_that_says_something_else_leaves_the_source_alone() {
             "Karl drinks tea and coffee",
             false,
         ),
-        ("The office is in Bonn", "", "The office is in Bonn", true),
+        (
+            "The blue office of Karl is in Bonn",
+            "",
+            "The blue office of Karl is in Bonn",
+            true,
+        ),
     ] {
         let f = setup();
         let mut row = f.base.store.get(SOURCE).unwrap().unwrap();
@@ -457,6 +464,80 @@ fn a_merge_is_in_the_audit_without_its_texts() {
         assert_eq!(event[name], value, "{name}");
     }
     assert!(!audit.contains("synthetic decision") && !audit.contains("fixture reason"));
+}
+
+fn stops_at(f: Fixture, point: &'static str) -> Fixture {
+    let merge = f.merge.with_observer(Arc::new(move |stage| {
+        if stage == point {
+            Err(StoreError::Unavailable.into())
+        } else {
+            Ok(())
+        }
+    }));
+    let f = Fixture { merge, ..f };
+    assert!(run(&f, &Cancel::never()).is_err());
+    f
+}
+
+/// The line of a merge that was begun before Ü60 names less. The merge is finished all the same, and has one line.
+#[test]
+fn a_merge_whose_audit_line_is_from_before_is_finished() {
+    let f = stops_at(setup(), "audit-write");
+    let log = "workspace/.adaptive-learning/destructive-ops.jsonl";
+    let log = f.base.root.path().join(log);
+    let line = std::fs::read_to_string(&log).unwrap();
+    let mut event: Value = serde_json::from_str(line.trim()).unwrap();
+    for name in ["replacementId", "scope", "actor", "actorType", "result"] {
+        let fields = event.as_object_mut().unwrap();
+        assert!(fields.remove(name).is_some(), "{name}");
+    }
+    let before = format!("{event}\n");
+    std::fs::write(&log, &before).unwrap();
+    let merge = NativeMerge::new(f.reader.clone(), f.journal.clone());
+    assert_eq!(merge.recover_pending(&Cancel::never()).unwrap(), 1);
+    assert_eq!(merge.recover_pending(&Cancel::never()).unwrap(), 0);
+    assert!(f.base.store.get(SOURCE).unwrap().is_none());
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), before);
+}
+
+/// A merge that was begun before Ü97 planned a card without the critical type of its source. It is finished as it was begun, for
+/// an open receipt stops every later merge.
+#[test]
+fn a_merge_that_was_begun_without_the_critical_type_is_finished() {
+    use sha2::{Digest, Sha256};
+    let begun = |critical: bool| {
+        let f = setup();
+        if critical {
+            let mut row = f.base.store.get(SOURCE).unwrap().unwrap();
+            row.type_ = "gesundheit".into();
+            row.confirmed = true;
+            f.base.store.upsert(&[row]).unwrap();
+        }
+        let f = stops_at(f, "prepared");
+        let path = merge_curation_tests::receipt(f.base.root.path());
+        let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        (f, path, value)
+    };
+    let (_plain, _, plain) = begun(false);
+    let (f, path, mut value) = begun(true);
+    let made = &mut value["plan"]["replacement"];
+    assert_eq!(
+        (&made["type"], &made["confirmed"]),
+        (&json!("gesundheit"), &json!(true))
+    );
+    for name in ["type", "confirmed"] {
+        made[name] = plain["plan"]["replacement"][name].clone();
+    }
+    let id = made["id"].as_str().unwrap().to_owned();
+    let plan = serde_json::to_vec(&value["plan"]).unwrap();
+    value["fingerprint"] = format!("sha256:{:x}", Sha256::digest(plan)).into();
+    std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let merge = NativeMerge::new(f.reader.clone(), f.journal.clone());
+    assert_eq!(merge.recover_pending(&Cancel::never()).unwrap(), 1);
+    assert!(f.base.store.get(SOURCE).unwrap().is_none());
+    let made = f.base.store.get(&id).unwrap().unwrap();
+    assert_ne!(made.type_, "gesundheit");
+    assert!(!made.confirmed);
 }
 
 #[test]

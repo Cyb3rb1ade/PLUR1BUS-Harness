@@ -30,7 +30,7 @@ impl NormalMergeOrigin {
         registry: &TrustedDirectory,
     ) -> Result<Self, EngineError> {
         Ok(Self {
-            version: 3,
+            version: 2,
             params: write_json(params),
             assessed_at,
             decision: write_json(decision),
@@ -77,7 +77,7 @@ impl NormalMergeOrigin {
         store: &Store,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
-        if !matches!(self.version, 1..=3)
+        if !matches!(self.version, 1 | 2)
             || self.config_hash != digest(config)?
             || self.workspace != binding(dirs.0)
             || self.registry != binding(dirs.1)
@@ -119,21 +119,20 @@ impl NormalMergeOrigin {
         {
             return Err(StoreError::Corrupt.into());
         }
-        let mut expected = expected.into_row()?;
-        // Before, the merged card lost the critical type of its source (Ü97).
-        if self.version >= 3 {
-            keep_type(&request.source.row, &mut expected);
-        }
-        let expected = Record {
-            row: crate::store::row::persisted_projection(&store.fitted(expected)?)?,
-            sharing: None,
+        let stored = |row: MemoryRow| -> Result<MemoryRecord, EngineError> {
+            Ok(MemoryRecord {
+                row: crate::store::row::persisted_projection(&store.fitted(row)?)?,
+                sharing: None,
+            })
         };
-        if !expected.same(&MemoryRecord {
-            row: crate::store::row::persisted_projection(
-                &store.fitted(request.replacement.clone())?,
-            )?,
-            sharing: None,
-        })? {
+        let expected = expected.into_row()?;
+        let mut typed = expected.clone();
+        keep_type(&request.source.row, &mut typed);
+        let planned = stored(request.replacement.clone())?;
+        // A merge begun before Ü97 lost the critical type of its source. It is finished as it was begun.
+        if !Record::from(stored(typed)?).same(&planned)?
+            && !Record::from(stored(expected)?).same(&planned)?
+        {
             return Err(StoreError::Corrupt.into());
         }
         self.event(request, ctx, config, request.now_ms, cancel)?;

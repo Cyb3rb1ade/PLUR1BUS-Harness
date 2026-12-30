@@ -286,6 +286,7 @@ fn drift_after_selection_refuses_before_an_intent_is_created() {
                 let mut row = f.base.request.source.row.clone();
                 row.text = "A synthetic decision".into();
                 row.vector = vec![1., 0., 0., 0.];
+                row.expires_at = SESSION.into();
                 f.base.store.upsert(&[row]).unwrap();
             }
         }
@@ -562,7 +563,16 @@ fn actual_sigkill_reopens_the_original_primary_row_without_provider_work() {
 #[test]
 fn fresh_duplicate_selection_replays_only_the_original_input_and_id() {
     let f = fixture();
-    let selected = select(&f);
+    // Without an end: a fact of one session that is told again later lasts longer, and is another card.
+    let input = parse_json(r#"{"text":"A synthetic decision","category":"decision"}"#).unwrap();
+    let told = || {
+        let (principal, agent) = (&f.base.principal, &f.base.agent);
+        let selected = f
+            .merge
+            .select_normal(&input, principal, agent, &Cancel::never());
+        selected.unwrap()
+    };
+    let selected = told();
     f.merge
         .store_selected(
             &selected,
@@ -573,7 +583,7 @@ fn fresh_duplicate_selection_replays_only_the_original_input_and_id() {
         )
         .unwrap();
     f.host.inner.time.store(1735689610000, Ordering::SeqCst);
-    let duplicate = select(&f);
+    let duplicate = told();
     assert!(matches!(
         duplicate.kind(),
         plur1bus_engine::ops::durable_merge::NormalCandidateKind::Duplicate { .. }

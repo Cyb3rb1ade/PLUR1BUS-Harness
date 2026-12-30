@@ -1,5 +1,7 @@
 //! Held archive/audit directories; exact collision checks and bounded atomic publications.
 use super::*;
+/// What a line of the audit names since Ü60.
+const NAMED: [&str; 5] = ["replacementId", "scope", "actor", "actorType", "result"];
 pub(super) struct Files {
     archive: TrustedDirectory,
     audit: TrustedDirectory,
@@ -55,6 +57,14 @@ impl Files {
             event,
         })
     }
+    /// Whether a line is the one of this merge. A merge that was begun before Ü60 may have written its line then.
+    fn is_ours(&self, line: &Value) -> bool {
+        let mut before = self.event.clone();
+        if let Some(fields) = before.as_object_mut() {
+            fields.retain(|name, _| !NAMED.contains(&name.as_str()));
+        }
+        *line == self.event || *line == before
+    }
     pub(super) fn archive_path(&self) -> PathBuf {
         self.archive.path().join(&self.name)
     }
@@ -88,7 +98,7 @@ impl Files {
         let mut matches = 0;
         for (r, _) in &rows {
             if &r["idempotencyKey"] == key {
-                if r != expected {
+                if !self.is_ours(r) {
                     return Err(StoreError::Corrupt.into());
                 }
                 matches += 1;
@@ -144,7 +154,7 @@ impl Files {
             .filter(|(r, _)| &r["idempotencyKey"] == key)
             .collect::<Vec<_>>();
         if !matching.is_empty() {
-            if matching.len() != 1 || &matching[0].0 != expected {
+            if matching.len() != 1 || !self.is_ours(&matching[0].0) {
                 return Err(StoreError::Corrupt.into());
             }
             return Ok(());

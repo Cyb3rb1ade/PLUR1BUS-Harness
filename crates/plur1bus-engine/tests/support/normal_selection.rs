@@ -12,6 +12,10 @@ pub(super) fn setup_selection(merge: bool) -> Fixture {
         row.vector = vec![0.5, 0., 0., 0.];
         row.text = "A synthetic decision with context".into();
         f.base.store.upsert(&[row]).unwrap();
+        *f.host.answer.lock().unwrap() = Ok(
+            r#"{"merge":true,"reason":"fixture","mergedText":"A synthetic decision with context"}"#
+                .into(),
+        );
     }
     f
 }
