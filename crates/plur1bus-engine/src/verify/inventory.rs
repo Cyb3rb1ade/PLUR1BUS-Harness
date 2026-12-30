@@ -2,6 +2,7 @@
 //! no companion file is opened except to count records, and no symlink is followed.
 
 use super::store::{self, safe_name, Facts};
+use crate::ops::linked_persons::Open;
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -71,6 +72,10 @@ pub(super) struct Inventory {
     /// belong to the plugin tables here. Not asked of a source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deletions_taken_over: Option<Deletions>,
+    /// The persons of an old installation for whom something waits here, and those of them of whom nobody
+    /// has said whose they are. Not asked of a source, and not said if a table cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persons: Option<Open>,
     /// Entries at the top of the tree that this command does not know.
     pub unrecognised: Vec<String>,
     /// `_schema.json` of the tree names a schema this version does not know.
@@ -452,6 +457,7 @@ pub(super) fn take(root: &Path, workspaces: &[PathBuf]) -> Inventory {
     let (state, tables) = crate::ops::import_deletions::state(root, &plugin_tables);
     Inventory {
         deletions_taken_over: Some(Deletions { state, tables }),
+        persons: None,
         root: root.display().to_string(),
         not_carried_by_import: companions(root, workspaces, &tombstones),
         unrecognised: unrecognised(root, &stores),

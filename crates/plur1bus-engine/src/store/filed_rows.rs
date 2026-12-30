@@ -11,10 +11,15 @@ pub(crate) struct FiledRow {
     /// The person, empty where none is named.
     pub owner: String,
     pub reminder: bool,
+    /// The narrative of a dream.
+    pub dream: bool,
+    /// What the row says about its chat, empty for nothing.
+    pub session_key: String,
+    pub origin: String,
 }
 
 impl FiledRow {
-    pub(super) const COLUMNS: [&'static str; 8] = [
+    pub(super) const COLUMNS: [&'static str; 11] = [
         "id",
         "agentId",
         "storedBy",
@@ -23,6 +28,9 @@ impl FiledRow {
         "ownerUserId",
         "memoryKind",
         "status",
+        "memoryClass",
+        "sessionKey",
+        "origin",
     ];
 
     /// The rows of `batch` that are neither archived, superseded, deleted nor the seed row.
@@ -44,6 +52,10 @@ impl FiledRow {
                     workspace_id: own("workspaceId"),
                     owner: own("ownerUserId"),
                     reminder: text(batch, "memoryKind", row) == "reminder",
+                    dream: text(batch, "memoryClass", row) == "dream"
+                        && text(batch, "origin", row) == "dream",
+                    session_key: own("sessionKey"),
+                    origin: own("origin"),
                 }
             })
             .collect()

@@ -18,6 +18,7 @@ fn selection_evidence_markers_caps_and_queue_effects_match_actual_node() {
         agent_id: "agent".into(),
         workspace_identity: g["context"]["workspaceIdentity"].as_str().unwrap().into(),
         user_principal: g["context"]["userPrincipal"].as_str().unwrap().into(),
+        former_principals: Vec::new(),
         aliases: Some(Default::default()),
     };
     for case in g["cases"].as_array().unwrap() {
@@ -123,6 +124,7 @@ fn cancellation_during_authoritative_read_never_yields_partial_write_intents() {
         agent_id: "agent".into(),
         workspace_identity: String::new(),
         user_principal: String::new(),
+        former_principals: Vec::new(),
         aliases: Some(Default::default()),
     };
     let config = json!({});

@@ -85,7 +85,8 @@ impl MemoryWriter {
             now,
         )?;
         let services = self.sharing.as_ref().ok_or_else(storage)?;
-        let store = services.stores.target(ctx, scope).map_err(|_| storage())?;
+        let store = services.stores.target_of(ctx, &card.row, scope);
+        let store = store.map_err(|_| storage())?;
         let current = store
             .get_record(&card.row.id)
             .map_err(|_| storage())?

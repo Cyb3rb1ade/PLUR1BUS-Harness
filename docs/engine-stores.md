@@ -3887,7 +3887,9 @@ On a copied physical Lance store, `plur1bus-engine ownerless-inventory --store <
 
 A private card the Node engine wrote names its agent in `storedBy` and nothing else: no `agentId`, no person, no workspace. The plugin writes its automatic captures the same way; its tool names the agent in both columns. This engine writes such a card too when a request brings no proved person. Everybody who may use the agent can read them, as before.
 
-**The run of the agent's owner looks after them**, under his consent to `consolidate-daily` and `gc-run`, as the Node engine did for the whole table. The server takes the first person of a run for the owner only if the Core also names him, and nobody else, for `knowledge-update`. Without that, and in the run of anybody else, they stay as they are.
+**Where the direct chat of a card tells whose it is, the run of that person looks after it**, under the consent of that person: the card names a Telegram user under an account, and `control/linked-persons.json` says who that is ("Persons of an old installation" below). The owner's run leaves it alone. Only cards from 7.21.2 on and those of this engine name their chat; a card of the Node engine of the Harness does not.
+
+**The run of the agent's owner looks after all others**, under his consent to `consolidate-daily` and `gc-run`, as the Node engine did for the whole table. The server takes the first person of a run for the owner only if the Core also names him, and nobody else, for `knowledge-update`. Without that, and in the run of anybody else, they stay as they are.
 
 - `consolidate-daily` deletes those that have expired and lets the strength of the others fade by their half-life. Neither needs Neo.
 - `gc-run` counts them for `maxMemoryCount`, `maxDbSizeMb` and `minMemoryStrength` together with the owner's own cards and archives the weakest of all, each in full before its status changes.
@@ -4212,6 +4214,46 @@ The host of a plugin writes a direct chat as `agent:<agent>:telegram:<account na
 An import replaces the store with its `control/`, so the names have to be set again after it. A backup holds the file.
 
 **Other channels** are not covered. Signal writes the same two things, a name and a person, but a phone number can pass to another person. On Discord, Slack and Matrix the host names the user and the Harness the room, so the account is not the only difference.
+
+### Persons of an old installation (Z4)
+
+A plugin and the Node engine name a person `user:v1:` and the hash of channel, account and user id, this engine `user:v2:` and the hash of the person's id in the Harness. Neither follows from the other. So what was shared with a person is shared with nobody here, and a reminder waits for nobody, until somebody says whose that person is. `<store base>/control/linked-persons.json` holds the answer:
+
+```json
+{"schemaVersion":1,"persons":[
+  {"former":"user:v1:<64 hex>","person":"user:v2:<64 hex>","proof":"identity","recordedAt":1796083200000}]}
+```
+
+**The request is translated, never the card.** `RequestContext::build_bound` reads the file, and the proved request of a person brings along who that person was (`former_persons`). What asks for them besides the person:
+
+- the read check for cards that are shared with the person, wherever they lie, and the folder of the former person in `.plur1bus-shared/users/`. A card there can be forgotten and corrected; the corrected one goes into the person's own folder.
+- reminders, in recall and in `reminder-dispatch`. Those of an old installation name the agent in `storedBy` alone and the bare directory; the directory has to be the workspace of the agent.
+- the upkeep of private cards from the person's direct chat ("Private cards without a person" above).
+
+Everything else asks for the person alone: dreams, private knowledge, skills, merges and Neo. Dream narratives of an old installation stay hidden from everybody. Nothing new is written under the old name. One former person is one person here, never two; one here may have been several.
+
+**It proves no chat.** The origin check judges a card by its chat and not by whose it is, so a link opens no direct chat ("Account names of a plugin" does that).
+
+**A table a plugin wrote stays closed** as long as the engine does not read such tables, and so does the folder of a former person with plugin columns. It is left out by itself and closes no other: who is served without the link is served with it.
+
+**Nothing is guessed.** A hash cannot be traced back, only tried, and that is what the command does (`ops/linked_persons.rs`). It tries
+
+- the identities linked now (`plur1bus user ls`), with their channel, account and user id: `identity`;
+- for Telegram, which gives a user one id for all bots, the same user under the account names that `chat-accounts.json` and the direct chats in the store have, under the ids of the linked bots and under `default`: `same-user`. If one user is linked to two persons here, it proves neither;
+- the terminal of this computer, which the Node engine named by computer and login. It is the owner of the installation: `terminal`.
+
+What none of them gives is open. Whoever runs the command can say whose it is (`stated`), but not against a proof. The file is read as a whole or not at all: if it is damaged, of another version, a link, not this user's or open to others (Unix), or names one former person twice, nobody was anybody, the log says `linked-persons-unusable`, and `consolidate-daily` and `gc-run` leave all private cards without a person alone, because they cannot tell whose consent covers them.
+
+**The command** `plur1bus memory person` works on the store without a Core. The CLI takes the locks of a restore, reads the persons from `state/identity.sqlite` and `state/admin.sqlite`, and hands them to `plur1bus-engine linked-person` over stdin. Whoever can stop the Core and write into the home is its owner; there is no way over a chat, a model or a tool.
+
+- `show` lists them by a short id (`fp-` and 12 hex digits) with their shared cards, reminders, private cards from the direct chat and agents, and the account and the last digits of the user id where a direct chat in the store says them. A link whose proof was taken back is marked; it stands until it is cleared.
+- `set` assigns everybody whom an identity proves, `--former <id>` one of them, `--person <id>` also without a proof. `clear` takes one back or the whole file, also a damaged one. Both only show what would change; `--apply` does it.
+- `import verify` and `1staid check` (`memory.persons`) count those for whom shared cards or reminders wait.
+- The document and the readable text hold no card and no whole user id, and the audit log holds numbers only.
+
+A backup holds the file. As for the account names its place in the order does not matter: without an entry the cards stay back. A restore on another computer keeps it, because the ids of the persons come along. An import replaces the store with its `control/`, so they have to be set again after it. Deleting an agent changes nothing in it: it names persons, not agents. If a person is removed here, `show` says so.
+
+Without a file the cost is one look whether it exists for each request context.
 
 ### Fixed workspace keys (Z1 to Z3)
 

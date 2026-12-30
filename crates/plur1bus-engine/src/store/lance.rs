@@ -62,6 +62,7 @@ mod filed_rows;
 pub(crate) use filed_rows::FiledRow;
 #[path = "ownerless.rs"]
 mod ownerless;
+pub(crate) use ownerless::{OwnerlessCard, OwnerlessCards};
 #[cfg(test)]
 #[path = "ownerless_tests.rs"]
 mod ownerless_tests;
@@ -811,15 +812,12 @@ impl Store {
             ("text", row.text.as_str()),
             ("summary", row.summary.as_str()),
         ]
-        // A card without a person names its agent in one column and leaves the other empty.
-        .map(|(column, value)| format!("COALESCE({column}, '') = {}", sql_string(value)))
+        .map(|(column, value)| format!("{column} = {}", sql_string(value)))
         .join(" AND ");
-        let predicate = format!(
-            "{} AND {binding} AND COALESCE(versionNumber, 1) = {} \
-             AND COALESCE(memoryStrength, 1) = {} AND COALESCE(updatedAt, 0) = {}",
-            gc_predicate(scope)?,
-            number(&row.version_number),
-            row.memory_strength,
+        let predicate =
+            format!(
+            "{} AND {binding} AND versionNumber = {} AND memoryStrength = {} AND updatedAt = {}",
+            gc_predicate(scope)?, number(&row.version_number), row.memory_strength,
             number(&row.updated_at)
         );
         let table = self.table.clone();

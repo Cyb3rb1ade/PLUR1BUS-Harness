@@ -197,6 +197,12 @@ impl RowOrigin {
             && (self.chat.kind() != ChatKind::Direct || self.chat.has_account())
     }
 
+    /// The person of the direct chat the row was certainly made in, by account and user id, on the
+    /// channel that gives a user one id for all accounts.
+    pub(crate) fn direct_user(&self) -> Option<(&str, &str)> {
+        self.certain_chat()?.assignable_user()
+    }
+
     /// Whether the row was certainly made in a direct chat, which one person has with the agent.
     pub(crate) fn certainly_direct(&self) -> bool {
         self.certain() && self.chat.kind() == ChatKind::Direct

@@ -8,6 +8,7 @@ pub(crate) mod inventory;
 mod render;
 mod store;
 
+use crate::ops::linked_persons::Open;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -153,7 +154,7 @@ pub fn verify(request: &Request) -> Result<Outcome, Failure> {
 
     // Workspaces hold the source's files, so they are inventoried with the source when given.
     let none = Vec::new();
-    let target = inventory::take(
+    let mut target = inventory::take(
         &root,
         if source_root.is_some() {
             &none
@@ -161,6 +162,7 @@ pub fn verify(request: &Request) -> Result<Outcome, Failure> {
             &workspaces
         },
     );
+    target.persons = Open::count(&root).ok();
     let source = source_root.map(|path| inventory::Inventory {
         deletions_taken_over: None,
         ..inventory::take(&path, &workspaces)

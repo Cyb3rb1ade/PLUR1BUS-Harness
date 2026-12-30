@@ -89,7 +89,7 @@ pub(super) fn is_account_name(provider: &str, account: &str) -> bool {
 
 /// Whether `peer` is the id the channel gave a person, the same for every bot, and not a name from the
 /// `identityLinks` of the host.
-pub(super) fn is_user(provider: &str, peer: &str) -> bool {
+pub(crate) fn is_user(provider: &str, peer: &str) -> bool {
     provider == "telegram" && digits(peer, 1, 20)
 }
 

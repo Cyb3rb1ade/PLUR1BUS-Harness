@@ -56,6 +56,7 @@ fn setup(enabled: Option<bool>) -> (LensRequest, Rows) {
                 agent_id: "fixture".into(),
                 workspace_identity: String::new(),
                 user_principal: user,
+                former_principals: Vec::new(),
                 aliases: Some(WorkspaceAliases::default()),
             },
         },

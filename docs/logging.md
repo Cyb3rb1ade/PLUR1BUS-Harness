@@ -247,7 +247,9 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
     `patterns-not-checked` (the cards of a pattern could not be judged; that recall shows no pattern).
   - `memory`: `export-incomplete` (an agent export would miss cards that the origin check withholds, and
     the Core refuses it); `break-glass-incomplete` (the same for a list read by break-glass, which says
-    that it is truncated).
+    that it is truncated); `linked-persons-unusable` (the file that says whose the persons of an old
+    installation are cannot be used, so what was shared with them stays back, and private cards that name
+    no person are not looked after).
   - `knowledge`: `card-without-proved-person` (a dream chose a card for promotion that is not certainly the
     card of the agent's owner, or the host named no owner; it was left out).
   - `reminders`: `status-write-failed`; `no-person` (the request proves no person, so no reminder was

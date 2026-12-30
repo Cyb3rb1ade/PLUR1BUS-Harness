@@ -156,11 +156,11 @@ The store import copies the tables unchanged (§2.3). It does not read, link, tr
 
 | Plugin row | Names | After the move: the store's read check allows it | Background jobs maintain it |
 |---|---|---|---|
-| captured automatically, private | the storing agent only | yes | no |
-| saved with the memory tool, private | agent | yes | no |
+| captured automatically, private | the storing agent only | yes | in the run of the agent's owner, or of the person whose direct chat it is from (below) |
+| saved with the memory tool, private | agent | yes | the same |
 | shared in the workspace | agent, old workspace key | no | no |
-| shared with the person | agent, `user:v1:` | only for a request that carries that `user:v1:` (a linked identity) | no |
-| reminder | storing agent, bare directory path, `user:v1:` or nothing | yes as a card; it never falls due as a reminder | no |
+| shared with the person | agent, `user:v1:` | for a request that carries that `user:v1:` (a linked identity), and for the person `plur1bus memory person` assigns it to | no |
+| reminder | storing agent, bare directory path, `user:v1:` or nothing | yes as a card; with a `user:v1:` it falls due for the same two, in the workspace whose directory it names | no |
 | dream narrative | by the dream's partition | no, for none of the three partitions | no |
 
 "Allows" is the access rule alone. The Rust engine today refuses recall, listing and show on every table with plugin columns from 7.21.2 on (`native-recall-origin-unverified`), before that rule is asked. `recall.contextWeighting.recall: "imported"` opens recall alone, in a proved direct chat and for the cards of that chat, once the deletion records were taken over (10.8; `docs/engine-stores.md`, "Recall from tables a plugin wrote"). What the Node engine serves from an imported 7.29.3 table has not been measured. Measured in `crates/plur1bus-engine/src/rpc/engine_moved_workspace_tests.rs` on synthetic data; the job column with the decay of `consolidate-daily`. A shared pool lies in a folder named by the hash of its key, so after the move the old workspace pool is not opened at all.
@@ -169,11 +169,13 @@ The store import copies the tables unchanged (§2.3). It does not read, link, tr
 
 **Telegram direct chats.** The plugin's host writes them under the name of the bot account, not under the bot. `plur1bus memory chat-account show` lists the names, and `set` says which bot of the Harness each stands for (`docs/engine-stores.md`, "Account names of a plugin"). Until then these cards do not come up in the chat of their person.
 
-**Identity links.** `plur1bus identity link` joins a channel identity to a person; recall then asks for the person's `user:v2:` and the linked `user:v1:`. `import backfill` (§10.6) rewrites `user:v1:` to `user:v2:` on active `scope = user` cards in an agent's table. It does not reach the person's shared pool or reminders.
+**Persons.** `plur1bus user link` joins a channel identity to a person; recall then asks for the person's `user:v2:` and the linked `user:v1:`. For Telegram that is not the one in the imported rows as a rule, because the plugin names the account of the bot and the Harness its id. `plur1bus memory person` closes that gap (`docs/engine-stores.md`, "Persons of an old installation"): it compares the persons in the store with the linked identities, assigns whom one proves, and lets the operator name the rest or leave it open. No row is changed. `import backfill` (§10.6) is older and rewrites `user:v1:` to `user:v2:` on active `scope = user` cards in an agent's table; it does not reach the person's shared pool or reminders.
+
+**Private cards** name no person. The run of the agent's owner looks after them (they fade, expire and may be archived), and where one names the direct chat of an assigned person, the run of that person. They go into no dream, skill or knowledge.
 
 **`MEMORY.md` and `USER.md` cards.** `USER.md` content is imported only with a user binding; without one it is reported and not imported.
 
-The Rust engine lets an agent keep an old workspace key if `control/workspace-keys.json` names one (`docs/engine-stores.md`, "Fixed workspace keys"). The import does not write that file, so the table above holds after every import until an operator sets the key (2.4.1). If imported rows name an earlier workspace, the engine does not write down the new one either and reports `earlier-key-found`. There is no step that asks who a channel identity is, and nothing that maintains rows which name no person or workspace.
+The Rust engine lets an agent keep an old workspace key if `control/workspace-keys.json` names one (`docs/engine-stores.md`, "Fixed workspace keys"). The import does not write that file, so the table above holds after every import until an operator sets the key (2.4.1). If imported rows name an earlier workspace, the engine does not write down the new one either and reports `earlier-key-found`. The import asks nobody who a channel identity is; that is the step of `plur1bus memory person` afterwards (10.8).
 
 #### 2.4.1 Keeping the old workspace key
 
@@ -757,6 +759,8 @@ For the tree it reports the deletion records per agent and an inventory of the c
 
 For a store with plugin tables it also says whether the tombstones and the verdicts of the old store are taken over (10.8), as `deletionsTakenOver`: `yes`, `no`, or `incomplete` if they were once and not all of it is here now, with the tables nothing is said about. The readable output then lists the commands with which people find the cards of their own direct chats again.
 
+`persons` counts the persons of the old installation for whom shared cards or reminders wait: how many there are, of how many nobody has said whose they are (`open`), and their cards and reminders. It is no reason for a verdict other than `ok`.
+
 `--report` compares the physical rows of each partition with those recorded by the import run, plus the memory cards the run imported. `report.json` records no active rows, so `--against <source store>` is needed to compare them, and **the active rows are what decides the acceptance**. A partition is a deviation when a count differs, when it is missing, was not taken over (`skipped`, `re-embedding-migration`), or is in the source but not in the report. Run the check right after the import: rows the harness writes later are counted as differences.
 
 A link in the given path is resolved; links inside the tree are not followed. Stop the plugin while the source is checked, so that its counts hold still.
@@ -795,7 +799,17 @@ plur1bus config set engine.implementation rust
 plur1bus config set engine.recall.contextWeighting.recall imported
 ```
 
-The Node engine does not know the last setting and does not start with it. Each person then finds the cards of their own direct chat there again. Groups, `memory list`, `memory show` and the terminal do not show them. After an import that took over a store, the CLI names these steps, and `import verify` names them again. `config set` refuses `imported` while the Node engine is chosen, and any value the engine does not know. A backup holds all of it, but no secrets: a restore on another computer says which to set again, first of all the bot token (`docs/ops/backup-restore.md`). `tests/system/move-from-plugin.test.ts` goes this way from end to end.
+**Whose the old persons are.** What was shared with a person and that person's reminders wait until it is known. Link the channel identities first, with a pairing or `plur1bus user link`, which need the running Core. Then, with the Core stopped:
+
+```bash
+plur1bus memory person show                                              # who is in the store, and whose each is
+plur1bus memory person set --apply                                       # everybody whom a linked identity proves
+plur1bus memory person set --former <id> --person <person id> --apply    # somebody nothing proves, if you know it
+```
+
+Nothing is guessed, everything can be left open and taken back with `clear`, and `import verify` and `1staid check` count those nobody knows. Another import replaces the store, so this has to be done again after it as well.
+
+The Node engine does not know the setting `imported` and does not start with it. Each person then finds the cards of their own direct chat there again. Groups, `memory list`, `memory show` and the terminal do not show them. After an import that took over a store, the CLI names these steps, and `import verify` names them again. `config set` refuses `imported` while the Node engine is chosen, and any value the engine does not know. A backup holds all of it, but no secrets: a restore on another computer says which to set again, first of all the bot token (`docs/ops/backup-restore.md`). `tests/system/move-from-plugin.test.ts` goes this way from end to end.
 
 `plur1bus import verify` says whether it was done. How the engine recognises it: `docs/engine-stores.md`, "Taken over deletions".
 

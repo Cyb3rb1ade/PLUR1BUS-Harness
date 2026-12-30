@@ -204,6 +204,7 @@ fn subject_of(value: &Value) -> Option<AclSubject> {
         agent_id: text(value, "agentId"),
         workspace_identity: text(value, "workspaceIdentity"),
         user_principal: text(value, "userPrincipal"),
+        former_principals: Vec::new(),
         aliases: aliases_of(&value["workspaceAliases"]),
     })
 }

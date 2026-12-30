@@ -33,6 +33,16 @@ pub trait SharedStores: Send + Sync {
         context: &RequestContext,
         scope: MemoryShareTarget,
     ) -> Result<Arc<Store>, StoreError>;
+    /// The same for a change of `card`, which may lie in the pool of someone the person was before.
+    fn target_of(
+        &self,
+        context: &RequestContext,
+        card: &MemoryRow,
+        scope: MemoryShareTarget,
+    ) -> Result<Arc<Store>, StoreError> {
+        let _ = card;
+        self.target(context, scope)
+    }
 }
 /// Explicit share dependencies; no provider is selected by vector width alone.
 pub struct ShareServices {

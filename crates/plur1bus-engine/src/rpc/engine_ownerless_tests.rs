@@ -343,6 +343,86 @@ fn an_id_with_two_rows_is_left_alone() {
     );
 }
 
+/// Where the direct chat of a card tells whose it is, the run of that person looks after it, under the
+/// consent of that person; the owner's run leaves it alone. What names no such chat stays the owner's.
+#[test]
+fn a_card_from_a_direct_chat_is_looked_after_for_its_person() {
+    use crate::{
+        context::{
+            linked_persons::{Link, LinkedPersons, Proof},
+            principal_key,
+        },
+        rpc::diagnostics::reported,
+        store::origin_stamp::OriginStamp,
+    };
+    let home = Home::new(json!({"gc":{"enabled":true, "minMemoryStrength":0.9}}));
+    let store = home.store();
+    let base = home.scratch.path().join("db");
+    for (number, session, origin) in [
+        (1, "agent:alpha:telegram:default:direct:123456789", "dm"),
+        // Another account, another user, a group, no chat, and one that contradicts itself.
+        (2, "telegram:4711:direct:123456789", "dm"),
+        (3, "agent:alpha:telegram:default:direct:987654321", "dm"),
+        (4, "agent:alpha:telegram:group:-123456789", "group"),
+        (5, "", "dm"),
+        (6, "agent:alpha:telegram:default:direct:123456789", "group"),
+    ] {
+        let mut row = home.node_card(number);
+        row.origin = origin.into();
+        let stamp = OriginStamp {
+            session_key: session.into(),
+            ..OriginStamp::default()
+        };
+        store.upsert_stamped(&row, &stamp).unwrap();
+    }
+    let night = std::cell::Cell::new(NOW);
+    let looked_after = |job: JobName, person: &str| {
+        night.set(night.get() + DAY);
+        home.host.set_now_ms(night.get());
+        let before = home.rows();
+        let run = home.run(job, person);
+        assert_eq!(run.outcome, JobOutcome::Completed, "{run:?}");
+        let changed = home.rows().into_iter().filter(|(id, row)| {
+            row.last_dynamics_at != before[id].last_dynamics_at || row.status != before[id].status
+        });
+        let number = |id: String| uuid::Uuid::parse_str(&id).unwrap().as_u128();
+        changed.map(|(id, _)| number(id)).collect::<Vec<_>>()
+    };
+    let daily = |person| looked_after(JobName::ConsolidateDaily, person);
+    assert_eq!(daily(OWNER), [1, 2, 3, 4, 5, 6]);
+    assert!(daily(MEMBER).is_empty());
+
+    let mut links = LinkedPersons::default();
+    let link = Link {
+        person: harness_user_principal(MEMBER),
+        proof: Proof::Stated,
+        recorded_at: 1,
+    };
+    links.set(&principal_key("telegram", "default", "123456789"), link);
+    links.write(&base).unwrap();
+    assert_eq!(daily(OWNER), [2, 3, 4, 5, 6]);
+    assert_eq!(daily(MEMBER), [1]);
+    assert!(daily("somebody-else").is_empty());
+
+    // With a file nobody can use it cannot be told whose they are, so nobody's consent covers them.
+    let file = base.join("control/linked-persons.json");
+    let good = fs::read(&file).unwrap();
+    fs::write(&file, "{").unwrap();
+    reported::take();
+    assert!(daily(OWNER).is_empty());
+    assert!(daily(MEMBER).is_empty());
+    let said = reported::take();
+    assert!(
+        said.contains(&("memory", "linked-persons-unusable")),
+        "{said:?}"
+    );
+    fs::write(&file, good).unwrap();
+
+    let collected = |person| looked_after(JobName::GcRun, person);
+    assert_eq!(collected(MEMBER), [1]);
+    assert_eq!(collected(OWNER), [2, 3, 4, 5, 6]);
+}
+
 /// The collector counts the whole table as the Node engine did and takes the weakest first, whoever they
 /// are or are not from. Each is in the archive before it leaves.
 #[test]

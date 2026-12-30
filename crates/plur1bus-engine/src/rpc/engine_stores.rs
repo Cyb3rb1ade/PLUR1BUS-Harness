@@ -2,7 +2,7 @@
 use crate::{
     context::RequestContext,
     contract::{
-        AgentId, AgentStoreHandle, Cancel, EngineConfig, EngineError, MemoryShareTarget,
+        AgentId, AgentStoreHandle, Cancel, EngineConfig, EngineError, MemoryRow, MemoryShareTarget,
         StoreError, VectorSpaceIdentity,
     },
     ops::{
@@ -633,5 +633,16 @@ impl SharedStores for EngineStores {
         self.memory_routes()?
             .ok_or(StoreError::Unavailable)?
             .target(context, scope)
+    }
+
+    fn target_of(
+        &self,
+        context: &RequestContext,
+        card: &MemoryRow,
+        scope: MemoryShareTarget,
+    ) -> Result<Arc<Store>, StoreError> {
+        self.memory_routes()?
+            .ok_or(StoreError::Unavailable)?
+            .target_of(context, card, scope)
     }
 }

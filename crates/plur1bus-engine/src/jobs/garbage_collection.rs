@@ -2,12 +2,13 @@
 use super::{
     lance_scope::LanceScope,
     ledger::io,
+    ownerless::Ward,
     registry::{JobBody, JobContext, JobReport},
 };
 use crate::{
     contract::{Cancel, EngineError, JobName, JobOutcome, MemoryRow, StoreError},
     recall::acl,
-    store::{directory::TrustedDirectory, Store},
+    store::{directory::TrustedDirectory, lance::OwnerlessCards, Store},
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -66,39 +67,71 @@ impl JobBody for GarbageCollection {
         let Some(store) = self.scope.stores.existing_private(request)? else {
             return Ok(JobReport::completed());
         };
-        let own = LanceScope::filter(authority);
-        // They count for the limits as well, and no other run looks after them.
-        let ownerless = super::ownerless::filter(authority);
+        let filter = LanceScope::filter(authority);
         let size = if policy.max_size.is_some() {
             size_mib(&store, &cancel)?
         } else {
             0.
         };
         let mut candidates = Candidates::default();
-        for filter in std::iter::once(&own).chain(&ownerless) {
-            let mut offset = 0;
-            loop {
-                cancel.check()?;
-                let page = store.gc_rows(filter, offset, PAGE_SIZE)?;
-                let read = page.len();
-                for row in page {
-                    if acl::allowed(&row, request).is_ok() {
-                        candidates.observe(row, &policy, context.now_ms);
-                    }
+        let mut offset = 0;
+        loop {
+            cancel.check()?;
+            let page = store.gc_rows(&filter, offset, PAGE_SIZE)?;
+            let read = page.len();
+            for row in page {
+                if acl::allowed(&row, request).is_ok() {
+                    candidates.observe(row, &policy, context.now_ms);
                 }
-                if read < PAGE_SIZE {
-                    break;
-                }
-                offset = offset.checked_add(read).ok_or(StoreError::Unavailable)?;
+            }
+            if read < PAGE_SIZE {
+                break;
+            }
+            offset = offset.checked_add(read).ok_or(StoreError::Unavailable)?;
+        }
+        // The cards without a person that this run looks after count as well. A table can hold nothing
+        // else, so they are weighed by a few columns, and only the chosen are read as a whole.
+        let ward = Ward::of(authority, &self.base);
+        let read = ward
+            .as_ref()
+            .map(|ward| store.ownerless_cards(&ward.filter, context.now_ms));
+        let read = read.transpose()?;
+        for card in ward.iter().zip(&read).flat_map(|(w, read)| w.cards(read)) {
+            if card.collectable && !card.doubled {
+                let candidate = Candidate {
+                    strength: card.strength,
+                    created: card.created,
+                    id: card.access.id.clone(),
+                    row: None,
+                };
+                candidates.weigh(candidate, &policy);
             }
         }
-        let (rows, remaining) = candidates.select(&policy, size);
-        if rows.is_empty() {
+        let (chosen, remaining) = candidates.select(&policy, size);
+        if chosen.is_empty() {
             return Ok(JobReport::completed());
         }
         let archive = self.archive_directory(request.agent_id.as_str())?;
         let mut archived = 0;
-        for row in rows {
+        let ownerless: Vec<_> = chosen
+            .iter()
+            .filter(|candidate| candidate.row.is_none())
+            .map(|candidate| candidate.id.as_str())
+            .collect();
+        if let (Some(read), false) = (&read, ownerless.is_empty()) {
+            // First, because their change is one of the version they were read from.
+            backup_all(&store, read, &ownerless, &archive, &cancel)?;
+            if let Some(skip) = self.scope.check(authority, &cancel)? {
+                return Ok(skip);
+            }
+            archived += match store.archive_ownerless(read, &ownerless) {
+                // Another process wrote into the table; the next run weighs them again.
+                Err(StoreError::Busy) => 0,
+                written => written?,
+            };
+            store.settle_ownerless()?;
+        }
+        for row in chosen.into_iter().filter_map(|candidate| candidate.row) {
             if let Some(skip) = self.scope.check(authority, &cancel)? {
                 return Ok(skip);
             }
@@ -113,11 +146,7 @@ impl JobBody for GarbageCollection {
             if let Some(skip) = self.scope.check(authority, &cancel)? {
                 return Ok(skip);
             }
-            let filter = match &ownerless {
-                Some(ownerless) if row.owner_user_id.is_empty() => ownerless,
-                _ => &own,
-            };
-            archived += store.archive_gc_row(filter, &row)?;
+            archived += store.archive_gc_row(&filter, &row)?;
         }
         context.note_count("archived", archived)?;
         Ok(if remaining {
@@ -153,7 +182,9 @@ fn strength(row: &MemoryRow) -> f64 {
 struct Candidate {
     strength: f64,
     created: f64,
-    row: MemoryRow,
+    id: String,
+    /// `None` for a card without a person.
+    row: Option<MemoryRow>,
 }
 
 impl Ord for Candidate {
@@ -161,7 +192,7 @@ impl Ord for Candidate {
         self.strength
             .total_cmp(&other.strength)
             .then_with(|| self.created.total_cmp(&other.created))
-            .then_with(|| self.row.id.cmp(&other.row.id))
+            .then_with(|| self.id.cmp(&other.id))
     }
 }
 impl PartialOrd for Candidate {
@@ -191,16 +222,23 @@ impl Candidates {
         {
             return;
         }
+        let candidate = Candidate {
+            strength: strength(&row),
+            created: row.created_at.as_f64().unwrap_or(now as f64),
+            id: row.id.clone(),
+            row: Some(row),
+        };
+        self.weigh(candidate, policy);
+    }
+
+    fn weigh(&mut self, candidate: Candidate, policy: &Policy) {
         self.count += 1;
-        let strength = strength(&row);
-        if policy.min_strength.is_some_and(|min| strength < min) {
+        if policy
+            .min_strength
+            .is_some_and(|min| candidate.strength < min)
+        {
             self.below_threshold += 1;
         }
-        let candidate = Candidate {
-            strength,
-            created: row.created_at.as_f64().unwrap_or(now as f64),
-            row,
-        };
         if self.weakest.len() < MAX_ARCHIVES_PER_RUN {
             self.weakest.push(candidate);
         } else if self
@@ -213,7 +251,7 @@ impl Candidates {
         }
     }
 
-    fn select(self, policy: &Policy, size: f64) -> (Vec<MemoryRow>, bool) {
+    fn select(self, policy: &Policy, size: f64) -> (Vec<Candidate>, bool) {
         if self.count == 0 {
             return (vec![], false);
         }
@@ -230,7 +268,6 @@ impl Candidates {
             .into_sorted_vec()
             .into_iter()
             .take(target)
-            .map(|candidate| candidate.row)
             .collect();
         (rows, target > MAX_ARCHIVES_PER_RUN)
     }
@@ -258,6 +295,21 @@ fn size_mib(store: &Store, cancel: &Cancel) -> Result<f64, EngineError> {
     }
     dir.assert_unchanged()?;
     Ok((bytes as f64 / MIB * 100.).round() / 100.)
+}
+
+/// A copy of each of these cards, as it was read.
+fn backup_all(
+    store: &Store,
+    read: &OwnerlessCards,
+    ids: &[&str],
+    dir: &TrustedDirectory,
+    cancel: &Cancel,
+) -> Result<(), EngineError> {
+    for row in store.ownerless_rows(read, ids)? {
+        let bytes = serde_json::to_vec_pretty(&row).map_err(|_| StoreError::Corrupt)?;
+        backup(dir, &row.id, &bytes, cancel)?;
+    }
+    Ok(())
 }
 
 fn backup(

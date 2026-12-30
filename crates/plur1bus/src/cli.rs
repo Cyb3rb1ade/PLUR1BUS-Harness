@@ -825,6 +825,49 @@ pub enum MemoryCmd {
         #[command(subcommand)]
         sub: ChatAccountCmd,
     },
+    /// [experimental] Whose the persons of an old installation in the store are: show, set, clear (offline)
+    Person {
+        #[command(subcommand)]
+        sub: PersonCmd,
+    },
+}
+
+/// `memory person`: reads and changes one file of the store without a core. No card is changed.
+#[derive(Subcommand, Debug)]
+pub enum PersonCmd {
+    /// [experimental] Show the persons a plugin or the Node engine named and whose each is; changes nothing
+    ///
+    /// Such a person is a hash of channel, account and user id. It is compared with the identities linked in this
+    /// installation (`plur1bus user ls`) and with this terminal; what none of them gives is open. Each has a short id
+    /// (`fp-...`), which `set` takes. No card and no whole user id is shown.
+    Show,
+    /// [experimental] Say whose they are, so that people find what was shared with them and are reminded again
+    ///
+    /// Without `--former` everybody whom a linked identity proves. With it one, and with `--person` also one that nothing
+    /// proves: then only you know that it is right, and whoever you name sees what was shared with the old person. What an
+    /// identity proves cannot be said otherwise. Shows what would change; `--apply` does it and needs a stopped core.
+    Set {
+        /// the person of the old installation, as `show` names it
+        #[arg(long, value_name = "ID")]
+        former: Option<String>,
+        /// the person of this installation: an id of `plur1bus user ls`, or `local-owner`
+        #[arg(long, value_name = "PERSON_ID", requires = "former")]
+        person: Option<String>,
+        /// write it; without this only the preview
+        #[arg(long)]
+        apply: bool,
+    },
+    /// [experimental] Take it back; without `--former` for all of them, also from a damaged file
+    ///
+    /// Shows what would change; `--apply` does it and needs a stopped core.
+    Clear {
+        /// only this person of the old installation, as `show` names it
+        #[arg(long, value_name = "ID")]
+        former: Option<String>,
+        /// write it; without this only the preview
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 /// `memory chat-account`: reads and changes one file of the store without a core. No card is changed.

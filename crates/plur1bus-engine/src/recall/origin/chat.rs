@@ -234,6 +234,12 @@ impl ChatKey {
         .then_some(account)
     }
 
+    /// The person of such a chat: its account and the id the channel gave the user.
+    pub(super) fn assignable_user(&self) -> Option<(&str, &str)> {
+        self.assignable_account()
+            .map(|account| (account, self.place.peer.as_str()))
+    }
+
     /// The kind of chat.
     #[must_use]
     pub fn kind(&self) -> ChatKind {

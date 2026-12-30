@@ -369,8 +369,9 @@ fn process_daily_run_looks_after_ownerless_cards_for_the_confirmed_owner_only() 
     let accepted = peer.call(
         2,
         "engine.capture",
-        json!({"turn":{"agentId":"alpha","principal":{"agentId":"alpha","channel":"telegram",
-                "accountId":"fixture","chat":{"id":"direct","kind":"direct"},"trust":"inferred"},
+        json!({"turn":{"agentId":"alpha","principal":{"agentId":"alpha","workspace":workspace_key,
+                "channel":"telegram","accountId":"fixture","chat":{"id":"direct","kind":"direct"},
+                "trust":"inferred"},
             "agent":{"origin":"user","background":false},"runId":"run","sessionKey":"session",
             "incognito":false,"messages":[{"role":"user",
                 "content":"Please remember that the harbour office opens at seven in the morning."}]}}),

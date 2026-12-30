@@ -52,6 +52,9 @@ pub struct AclSubject {
     pub workspace_identity: String,
     /// User principal as supplied, including surrounding whitespace.
     pub user_principal: String,
+    /// Who that person was to a plugin or to the Node engine. What is shared with one of them is shared
+    /// with the person; a dream narrative asks for the principal itself.
+    pub former_principals: Vec<String>,
     /// Alias snapshot. `None` matches a null Node snapshot.
     pub aliases: Option<WorkspaceAliases>,
 }
@@ -64,6 +67,7 @@ impl AclSubject {
             agent_id: ctx.agent_id.as_str().to_owned(),
             workspace_identity: ctx.workspace_key.clone(),
             user_principal: ctx.owner_user_id.clone(),
+            former_principals: ctx.former_persons().to_vec(),
             aliases: Some(ctx.aliases().clone()),
         }
     }
@@ -161,7 +165,7 @@ pub fn check_access(ctx: Option<&AclSubject>, memory: Option<&AclMemory>) -> Res
     match scope {
         "agent-private" => agent_private(&requester, &bindings.agent_id),
         "workspace" => workspace_rule(&ctx.workspace_identity, &bindings.workspace_identity),
-        _ => user_rule(&ctx.user_principal, &bindings.owner_user_id),
+        _ => user_rule(ctx, &bindings.owner_user_id),
     }
 }
 
@@ -311,15 +315,15 @@ fn workspace_rule(request: &str, memory: &str) -> Result<(), Rule> {
     }
 }
 
-fn user_rule(principal: &str, owner: &str) -> Result<(), Rule> {
-    let request = js::js_trim(principal);
+fn user_rule(ctx: &AclSubject, owner: &str) -> Result<(), Rule> {
+    let request = js::js_trim(&ctx.user_principal);
     if !is_user_principal(request) {
         return deny("acl.user.missing_principal");
     }
     if owner.is_empty() {
         return deny("acl.user.missing_owner");
     }
-    if request == owner {
+    if request == owner || ctx.former_principals.iter().any(|former| former == owner) {
         Ok(())
     } else {
         deny("acl.user.mismatch")

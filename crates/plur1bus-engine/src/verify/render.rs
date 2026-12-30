@@ -6,6 +6,7 @@ use super::{
     inventory::{Deletions, Inventory, StoreEntry},
     Verdict,
 };
+use crate::ops::linked_persons::Open;
 use std::fmt::Write;
 
 fn taken_over(out: &mut String, deletions: &Deletions) {
@@ -20,6 +21,28 @@ fn taken_over(out: &mut String, deletions: &Deletions) {
     }
     if deletions.state != "no" && !deletions.tables.is_empty() {
         let _ = writeln!(out, "      not for: {}", deletions.tables.join(", "));
+    }
+}
+
+/// The persons of the old installation for whom something waits, and what is still to say about them.
+fn persons(out: &mut String, persons: &Open) {
+    if persons.unusable {
+        let _ = writeln!(
+            out,
+            "  control/linked-persons.json cannot be used, so nobody is anybody of the old installation; run `plur1bus memory person clear --apply`, then set them again"
+        );
+    } else if persons.open > 0 {
+        let _ = writeln!(
+            out,
+            "  persons of the old installation: {}, of {} of them nobody has said whose they are ({} shared cards, {} reminders); run `plur1bus memory person show`",
+            persons.persons, persons.open, persons.cards, persons.reminders
+        );
+    } else if persons.persons > 0 {
+        let _ = writeln!(
+            out,
+            "  persons of the old installation: {}, all assigned",
+            persons.persons
+        );
     }
 }
 
@@ -160,6 +183,9 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
     }
     if let Some(deletions) = &tree.deletions_taken_over {
         taken_over(out, deletions);
+    }
+    if let Some(found) = &tree.persons {
+        persons(out, found);
     }
     way_to_recall(out, tree);
     let here = tree.deletions_taken_over.as_ref();

@@ -69,14 +69,12 @@ impl JobBody for ConsolidateDaily {
             }
             Ok(())
         };
-        if let Some(upkeep) = super::ownerless::run(
-            &self.scope,
-            authority,
-            &self.base,
-            context.now_ms,
-            &cancel,
-            &check,
-        )? {
+        if let Some(ward) = super::ownerless::Ward::of(authority, &self.base) {
+            let store = self.scope.stores.existing_private(authority.request())?;
+            let upkeep = store.map_or(Ok(Default::default()), |store| {
+                let (base, now) = (&self.base, context.now_ms);
+                ward.keep(&self.scope, &store, base, now, &cancel, &check)
+            })?;
             context.note_count("ownerlessExpired", upkeep.expired)?;
             context.note_count("ownerlessDecayed", upkeep.faded)?;
             if upkeep.doubled > 0 {

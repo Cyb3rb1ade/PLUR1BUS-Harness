@@ -145,7 +145,11 @@ The memory store was taken over. Next, with the core stopped and in this order:
   plur1bus memory chat-account set --name <name> --bot <bot id> --apply
   plur1bus config set engine.implementation rust --yes
   plur1bus config set engine.recall.contextWeighting.recall imported --yes
-The last one lets people find the cards of their own direct chats again. plur1bus import verify says how far you are";
+The last one lets people find the cards of their own direct chats again. What was shared with a person, and that
+person's reminders, can wait until the people here are linked (a pairing, or plur1bus user link); then
+  plur1bus memory person show                 whose the persons of the old installation are
+  plur1bus memory person set --apply          with the core stopped: everybody whom a link proves
+plur1bus import verify says how far you are";
 
 /// The hint after an import that was carried out: `value` is the importer's report.
 fn next_steps(a: &ImportArgs, value: &Value) -> &'static str {
@@ -339,6 +343,7 @@ mod tests {
         assert!(at("import deletions --apply") < at("memory chat-account set"));
         assert!(at("memory chat-account set") < at("engine.implementation rust"));
         assert!(at("engine.implementation rust") < at("contextWeighting.recall imported"));
+        assert!(at("contextWeighting.recall imported") < at("memory person set --apply"));
         assert_eq!(next_steps(&planned, &taken), "");
         for none in [json!({}), json!({ "stores": [{ "action": "skipped" }] })] {
             assert_eq!(next_steps(&applied, &none), "");

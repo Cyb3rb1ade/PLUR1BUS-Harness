@@ -46,17 +46,31 @@ fn filter(request: &RequestContext) -> RowFilter {
     }
 }
 
+/// The reminders a plugin or the Node engine made for the person who asks. They name the agent in
+/// `storedBy` alone and the bare directory, so [`owned`] has to look at those.
+fn made_before(request: &RequestContext) -> RowFilter {
+    let person = std::iter::once(&request.owner_user_id);
+    RowFilter {
+        status: Some("active".into()),
+        persons: Some(person.chain(request.former_persons()).cloned().collect()),
+        memory_kind: Some("reminder".into()),
+        ..RowFilter::default()
+    }
+}
+
 /// Whether `row` is a reminder of the person who asks. One from before reminders named their person was
-/// looked up by its direct chat, and its bare directory has to be the workspace.
+/// looked up by its direct chat. A bare directory has to be the workspace.
 fn owned(row: &MemoryRow, request: &RequestContext) -> bool {
-    let whose = if row.owner_user_id.is_empty() {
-        let directory = Some(row.workspace_key.as_str());
-        resolve_canonical(None, None, directory, request.aliases())
-            .is_ok_and(|workspace| workspace == request.workspace_key)
-    } else {
-        row.owner_user_id == request.owner_user_id && row.workspace_key == request.workspace_key
+    let whose = row.owner_user_id.is_empty() || request.is_person(&row.owner_user_id);
+    let here = || {
+        row.workspace_key == request.workspace_key
+            || resolve_canonical(None, None, Some(&row.workspace_key), request.aliases())
+                .is_ok_and(|workspace| workspace == request.workspace_key)
     };
-    whose && row.stored_by == request.agent_id.as_str() && acl::allowed(row, request).is_ok()
+    whose
+        && row.stored_by == request.agent_id.as_str()
+        && here()
+        && acl::allowed(row, request).is_ok()
 }
 
 /// The open reminders that name neither a person nor the direct chat they were made in. Whose they are
@@ -145,7 +159,13 @@ pub(crate) fn recall_rows(
         return Ok(reminders);
     };
     let chat = CardOrigin::of(request);
-    let rows = store.reminders_for_recall(&filter(request), chat.whole_chat().as_deref(), now)?;
+    let mut rows =
+        store.reminders_for_recall(&filter(request), chat.whole_chat().as_deref(), now)?;
+    for row in store.reminders_for_recall(&made_before(request), None, now)? {
+        if rows.iter().all(|known| known.id != row.id) {
+            rows.push(row);
+        }
+    }
     let unnamed = rows.iter().any(|row| row.owner_user_id.is_empty());
     let said_here = if unnamed {
         made_in(&store, &RequestChat::from_request(request))?
@@ -220,7 +240,7 @@ impl JobBody for ReminderDispatch {
             return Ok(JobReport::completed());
         };
         context.note_count("withoutPerson", stranded(&store)?.len())?;
-        let filter = filter(request);
+        let filters = [filter(request), made_before(request)];
         let now = context.now_ms;
         let tombstones = TombstoneMask::new(&self.base);
         let mut reserved = 0;
@@ -228,7 +248,15 @@ impl JobBody for ReminderDispatch {
         let mut failed = 0;
         let mut unsettled = 0;
         let mut unconfirmed = 0;
-        for row in store.reminders_for_dispatch(&filter, now)? {
+        let mut due = Vec::<(&RowFilter, MemoryRow)>::new();
+        for filter in &filters {
+            for row in store.reminders_for_dispatch(filter, now)? {
+                if due.iter().all(|(_, known)| known.id != row.id) {
+                    due.push((filter, row));
+                }
+            }
+        }
+        for (filter, row) in due {
             if !owned(&row, request) {
                 continue;
             }
@@ -253,7 +281,7 @@ impl JobBody for ReminderDispatch {
                 if tombstones.refreshed().masks(&row)? {
                     continue;
                 }
-                if store.dispatch_reminder(&filter, &row, &reservation, Some(now))? != 1 {
+                if store.dispatch_reminder(filter, &row, &reservation, Some(now))? != 1 {
                     continue;
                 }
             }
@@ -292,7 +320,7 @@ impl JobBody for ReminderDispatch {
                 if let Some(skip) = scope.check(authority, cancel)? {
                     return Ok(skip);
                 }
-                match store.dispatch_reminder(&filter, &expected, &final_status, None) {
+                match store.dispatch_reminder(filter, &expected, &final_status, None) {
                     Ok(count) => {
                         saved = count == 1;
                         break;

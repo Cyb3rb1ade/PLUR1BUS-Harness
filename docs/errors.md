@@ -275,6 +275,25 @@ Reasons of `plur1bus memory chat-account` ([`engine-stores.md`](engine-stores.md
 | `chat-account-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again. |
 | `config-unusable`, `engine-missing` | `E_CONFIG_INVALID`, `E_NOT_AVAILABLE` | As for `memory workspace-key`. |
 
+## Persons of an old installation (`memory person`)
+
+Reasons of `plur1bus memory person` ([`engine-stores.md`](engine-stores.md), "Persons of an old installation").
+
+| Reason | Error | What to do |
+|---|---|---|
+| `linked-person-not-found` | `E_NOT_FOUND` | The store has no such person, or the id was mistyped. `show` lists them. |
+| `linked-person-unknown` | `E_NOT_FOUND` | This installation has no such person. `plur1bus user ls` lists them; you yourself are `local-owner`. |
+| `linked-person-unnamed` | `E_INVALID_PARAMS` | `--person` needs `--former`. |
+| `linked-person-unproved` | `E_CONFLICT` | No linked identity says whose that is. Link the identity (`plur1bus user link`), or name the person with `--person` if you know it. |
+| `linked-person-proved-otherwise` | `E_CONFLICT` | A linked identity proves that it is somebody else. Take the link back first if it is wrong (`plur1bus user unlink`). |
+| `linked-persons-unusable` | `E_CONFLICT` | The file is damaged. Take it away with `clear --apply`, then set them again. |
+| `linked-persons-not-written` | `E_STORAGE` | Check space and rights, then run the same command again. |
+| `persons-unreadable` | `E_STORAGE` | `state/identity.sqlite` or `state/admin.sqlite` cannot be read. Check the rights; `plur1bus 1staid check` looks at the home. |
+| `store-unreadable` | `E_STORAGE` | `plur1bus import verify` says which part of the store cannot be read. |
+| `core-running` | `E_LOCKED` | `--apply` needs a stopped core (`plur1bus daemon stop`). |
+| `linked-person-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again. |
+| `config-unusable`, `engine-missing` | `E_CONFIG_INVALID`, `E_NOT_AVAILABLE` | As for `memory workspace-key`. |
+
 ## Stopping the daemon (`daemon stop`, `daemon restart`)
 
 | Reason | Error | Exit | Meaning |

@@ -41,6 +41,8 @@ pub struct RowFilter {
     pub emotion: Option<String>,
     /// Minimum persisted memory strength.
     pub min_importance: Option<f64>,
+    /// Any of these persons.
+    pub persons: Option<Vec<String>>,
     /// Only what one chat wrote.
     pub written_in: Option<Arc<WrittenIn>>,
     /// Only the private cards of an agent that name no person.
@@ -191,6 +193,14 @@ impl RowFilter {
                 "false".into()
             } else {
                 format!("id IN ({})", values.join(","))
+            });
+        }
+        if let Some(persons) = &self.persons {
+            let persons: Vec<_> = persons.iter().map(|person| sql_string(person)).collect();
+            clauses.push(if persons.is_empty() {
+                "false".into()
+            } else {
+                format!("ownerUserId IN ({})", persons.join(", "))
             });
         }
         if let Some(chat) = &self.written_in {

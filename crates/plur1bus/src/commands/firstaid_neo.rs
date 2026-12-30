@@ -4,7 +4,7 @@ use super::firstaid::Check;
 use crate::engine_process::selected;
 use crate::paths::Layout;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const NEO: &str = "memory.neo";
@@ -21,15 +21,11 @@ pub(super) fn check(layout: &Layout, deadline: Instant) -> Check {
             "the Node engine is selected or the selection cannot be read",
         );
     };
-    let engine = &config["engine"];
-    let base = ["baseDbPathOverride", "baseDbPath"]
-        .iter()
-        .find_map(|key| engine[key].as_str())
-        .map_or_else(|| layout.state().join("lancedb"), Into::into);
+    let base = store_base(layout, config);
     if !base.is_dir() {
         return Check::ok(NEO, "there is no memory store yet");
     }
-    let neo = engine["neo"]["statePath"]
+    let neo = config["engine"]["neo"]["statePath"]
         .as_str()
         .filter(|path| !path.is_empty());
     let mut args = vec!["neo-check".as_ref(), "--root".as_ref(), base.as_os_str()];
@@ -38,6 +34,14 @@ pub(super) fn check(layout: &Layout, deadline: Instant) -> Check {
     }
     let deadline = deadline.min(Instant::now() + TIMEOUT);
     row(crate::engine_process::one_shot(&args, deadline))
+}
+
+/// Where the memory store of a configuration lies.
+pub(super) fn store_base(layout: &Layout, config: &Value) -> PathBuf {
+    ["baseDbPathOverride", "baseDbPath"]
+        .iter()
+        .find_map(|key| config["engine"][key].as_str())
+        .map_or_else(|| layout.state().join("lancedb"), Into::into)
 }
 
 fn row(state: Option<Value>) -> Check {

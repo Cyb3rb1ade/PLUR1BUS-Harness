@@ -21,6 +21,7 @@ mod relation;
 pub mod sensitivity;
 mod stamp;
 
+pub(crate) use channels::is_user;
 pub use chat::{ChatKey, ChatKind, RequestChat};
 #[cfg(test)]
 pub(crate) use filter::reports;

@@ -80,6 +80,10 @@ This document contains the help content for the `plur1bus` command-line program.
 * [`plur1bus memory chat-account show`↴](#plur1bus-memory-chat-account-show)
 * [`plur1bus memory chat-account set`↴](#plur1bus-memory-chat-account-set)
 * [`plur1bus memory chat-account clear`↴](#plur1bus-memory-chat-account-clear)
+* [`plur1bus memory person`↴](#plur1bus-memory-person)
+* [`plur1bus memory person show`↴](#plur1bus-memory-person-show)
+* [`plur1bus memory person set`↴](#plur1bus-memory-person-set)
+* [`plur1bus memory person clear`↴](#plur1bus-memory-person-clear)
 * [`plur1bus session`↴](#plur1bus-session)
 * [`plur1bus session list`↴](#plur1bus-session-list)
 * [`plur1bus session show`↴](#plur1bus-session-show)
@@ -942,6 +946,7 @@ Memory: add and recall through the core
 * `reembed` — [experimental] Re-embed the store into a new embedding model: plan, run, status, abort (M2)
 * `workspace-key` — [experimental] The workspace key an agent keeps when its directory changes: show, set, clear, repair (offline)
 * `chat-account` — [experimental] Which Telegram bot an account name from an imported store stands for: show, set, clear (offline)
+* `person` — [experimental] Whose the persons of an old installation in the store are: show, set, clear (offline)
 
 
 
@@ -1454,6 +1459,61 @@ Shows what would change; `--apply` does it and needs a stopped core.
 ###### **Options:**
 
 * `--name <NAME>` — only this account name
+* `--apply` — write it; without this only the preview
+
+
+
+## `plur1bus memory person`
+
+[experimental] Whose the persons of an old installation in the store are: show, set, clear (offline)
+
+**Usage:** `plur1bus memory person <COMMAND>`
+
+###### **Subcommands:**
+
+* `show` — [experimental] Show the persons a plugin or the Node engine named and whose each is; changes nothing
+* `set` — [experimental] Say whose they are, so that people find what was shared with them and are reminded again
+* `clear` — [experimental] Take it back; without `--former` for all of them, also from a damaged file
+
+
+
+## `plur1bus memory person show`
+
+[experimental] Show the persons a plugin or the Node engine named and whose each is; changes nothing
+
+Such a person is a hash of channel, account and user id. It is compared with the identities linked in this installation (`plur1bus user ls`) and with this terminal; what none of them gives is open. Each has a short id (`fp-...`), which `set` takes. No card and no whole user id is shown.
+
+**Usage:** `plur1bus memory person show`
+
+
+
+## `plur1bus memory person set`
+
+[experimental] Say whose they are, so that people find what was shared with them and are reminded again
+
+Without `--former` everybody whom a linked identity proves. With it one, and with `--person` also one that nothing proves: then only you know that it is right, and whoever you name sees what was shared with the old person. What an identity proves cannot be said otherwise. Shows what would change; `--apply` does it and needs a stopped core.
+
+**Usage:** `plur1bus memory person set [OPTIONS]`
+
+###### **Options:**
+
+* `--former <ID>` — the person of the old installation, as `show` names it
+* `--person <PERSON_ID>` — the person of this installation: an id of `plur1bus user ls`, or `local-owner`
+* `--apply` — write it; without this only the preview
+
+
+
+## `plur1bus memory person clear`
+
+[experimental] Take it back; without `--former` for all of them, also from a damaged file
+
+Shows what would change; `--apply` does it and needs a stopped core.
+
+**Usage:** `plur1bus memory person clear [OPTIONS]`
+
+###### **Options:**
+
+* `--former <ID>` — only this person of the old installation, as `show` names it
 * `--apply` — write it; without this only the preview
 
 

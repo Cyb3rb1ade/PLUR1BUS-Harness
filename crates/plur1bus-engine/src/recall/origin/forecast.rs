@@ -147,6 +147,7 @@ impl Table {
                 agent_id: agent.unwrap_or(&row.agent_id).to_owned(),
                 workspace_identity: row.workspace_key.clone(),
                 user_principal: row.owner_user_id.clone(),
+                former_principals: Vec::new(),
                 aliases: Some(WorkspaceAliases::default()),
             };
             if is_recall_entry_live(&row, now, None)

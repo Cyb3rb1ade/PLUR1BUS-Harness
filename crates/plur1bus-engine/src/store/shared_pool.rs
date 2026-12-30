@@ -105,19 +105,52 @@ impl SharedPool {
     ) -> Result<Arc<Store>, StoreError> {
         self.lease(ctx, scope, true)?.ok_or(StoreError::Unavailable)
     }
+    /// The pool of someone the person who asks was before. There is one only if a plugin or the Node
+    /// engine made it; `write` is for a change of a card in it, never for a new one.
+    pub(crate) fn formerly(
+        &self,
+        ctx: &RequestContext,
+        former: &str,
+        write: bool,
+    ) -> Result<Option<Arc<Store>>, StoreError> {
+        if !ctx.former_persons().iter().any(|one| one == former) {
+            return Err(StoreError::InvalidInput);
+        }
+        let there = self
+            .base
+            .join(".plur1bus-shared/users")
+            .join(user_pool_key(former))
+            .join("memories.lance");
+        match fs::symlink_metadata(there) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => self.lease_named(MemoryShareTarget::User, former, write),
+        }
+    }
     fn lease(
         &self,
         ctx: &RequestContext,
         scope: MemoryShareTarget,
         write: bool,
     ) -> Result<Option<Arc<Store>>, StoreError> {
+        let binding = match scope {
+            MemoryShareTarget::Workspace => &ctx.workspace_key,
+            MemoryShareTarget::User => &ctx.owner_user_id,
+        };
+        self.lease_named(scope, binding, write)
+    }
+    fn lease_named(
+        &self,
+        scope: MemoryShareTarget,
+        binding: &str,
+        write: bool,
+    ) -> Result<Option<Arc<Store>>, StoreError> {
         if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
             return Err(StoreError::Unavailable);
         }
         self.check_parents()?;
-        let (kind, binding) = match scope {
-            MemoryShareTarget::Workspace => ("workspaces", ctx.workspace_key.as_str()),
-            MemoryShareTarget::User => ("users", ctx.owner_user_id.as_str()),
+        let kind = match scope {
+            MemoryShareTarget::Workspace => "workspaces",
+            MemoryShareTarget::User => "users",
         };
         if binding.is_empty() {
             return if write {

@@ -88,6 +88,7 @@ pub fn subject() -> AclSubject {
         agent_id: AGENT.to_owned(),
         workspace_identity: String::new(),
         user_principal: String::new(),
+        former_principals: Vec::new(),
         aliases: Some(WorkspaceAliases::default()),
     }
 }

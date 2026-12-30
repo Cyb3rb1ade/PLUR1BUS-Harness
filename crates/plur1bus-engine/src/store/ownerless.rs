@@ -6,12 +6,12 @@
 use super::{chat_evidence::ChatTexts, filed_rows::text, Store};
 use crate::{
     capture::dynamics::compute_decayed_strength,
-    contract::StoreError,
+    contract::{MemoryRow, StoreError},
     recall::acl::AclMemory,
     store::{
-        filter::{sql_string, uuid},
+        filter::{sql_string, uuid, MAX_IDS},
         plugin_columns::{lance_error, same_layout},
-        RowFilter,
+        row, RowFilter,
     },
     text::json::parse_json,
 };
@@ -23,7 +23,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Schema};
 use futures::TryStreamExt;
 use lance::{
-    dataset::{DeleteBuilder, MergeInsertBuilder, WhenMatched, WhenNotMatched},
+    dataset::{scanner::Scanner, DeleteBuilder, MergeInsertBuilder, WhenMatched, WhenNotMatched},
     Dataset,
 };
 use std::{collections::HashSet, sync::Arc};
@@ -64,10 +64,16 @@ pub(crate) struct OwnerlessCard {
     /// More than one row has its ID, so nobody can say which one a change means.
     pub doubled: bool,
     pub expired: bool,
-    /// The strength it has by now, where that is another than the one it holds.
+    /// The collector may archive it: it is neither archived nor deleted yet.
+    pub collectable: bool,
+    /// The strength it holds.
+    pub strength: f64,
+    /// The strength it has by now, where that is another one.
     pub faded: Option<f64>,
     /// When the strength it holds was written.
     pub since: f64,
+    /// When it was made, 0 where nobody knows.
+    pub created: f64,
 }
 
 /// The cards as one version of the table holds them. A change is a change of that version: where
@@ -87,12 +93,13 @@ async fn narrow(
     if let Some(filter) = filter {
         scan.filter(filter).map_err(|error| lance_error(&error))?;
     }
-    scan.try_into_stream()
-        .await
-        .map_err(|error| lance_error(&error))?
-        .try_collect()
-        .await
-        .map_err(|error| lance_error(&error))
+    collect(&scan).await
+}
+
+async fn collect(scan: &Scanner) -> Result<Vec<RecordBatch>, StoreError> {
+    let batches = scan.try_into_stream().await;
+    let batches = batches.map_err(|error| lance_error(&error))?.try_collect();
+    batches.await.map_err(|error| lance_error(&error))
 }
 
 /// `None` for a missing column and a NULL. A count or a time is `Int64` where an older version of the
@@ -154,8 +161,11 @@ fn card(
         chat: (text_or_null(CHAT), text_or_null("origin")),
         doubled: doubled.contains(id),
         expired,
+        collectable: matches!(text(batch, "status", row), "" | "active" | "superseded"),
+        strength: held,
         faded: strength.filter(|strength| strength.total_cmp(&held).is_ne()),
         since: count(SINCE),
+        created: count("createdAt"),
     })
 }
 
@@ -226,22 +236,43 @@ impl Store {
         if !strengths.iter().all(sound) {
             return Err(StoreError::InvalidInput);
         }
+        let ids = strengths.iter().map(|card| card.0);
+        let values = strengths.iter().map(|card| card.1);
         let columns: [(&str, ArrayRef); 3] = [
-            (
-                "id",
-                Arc::new(StringArray::from_iter_values(strengths.iter().map(|s| s.0))),
-            ),
-            (
-                STRENGTH,
-                Arc::new(Float64Array::from_iter_values(
-                    strengths.iter().map(|s| s.1),
-                )),
-            ),
+            ("id", Arc::new(StringArray::from_iter_values(ids))),
+            (STRENGTH, Arc::new(Float64Array::from_iter_values(values))),
             (
                 SINCE,
                 Arc::new(Float64Array::from_value(now as f64, strengths.len())),
             ),
         ];
+        self.write_ownerless(read, columns)
+    }
+
+    /// Archive these of the cards that were read. The caller has a copy of each.
+    pub(crate) fn archive_ownerless(
+        &self,
+        read: &OwnerlessCards,
+        ids: &[&str],
+    ) -> Result<usize, StoreError> {
+        self.writable()?;
+        let status = std::iter::repeat_n("archived", ids.len());
+        let columns: [(&str, ArrayRef); 2] = [
+            (
+                "id",
+                Arc::new(StringArray::from_iter_values(ids.iter().copied())),
+            ),
+            ("status", Arc::new(StringArray::from_iter_values(status))),
+        ];
+        self.write_ownerless(read, columns)
+    }
+
+    /// Write these columns of the cards that were read; the first says which.
+    fn write_ownerless(
+        &self,
+        read: &OwnerlessCards,
+        columns: impl IntoIterator<Item = (&'static str, ArrayRef)>,
+    ) -> Result<usize, StoreError> {
         let (mut fields, mut arrays) = (Vec::new(), Vec::new());
         for (name, values) in columns {
             let field = self.schema.field_with_name(name);
@@ -254,7 +285,7 @@ impl Store {
         let batch =
             RecordBatch::try_new(schema.clone(), arrays).map_err(|_| StoreError::Corrupt)?;
         let (table, dataset) = (self.table.clone(), read.dataset.clone());
-        self.maintain_lexical(self.executor.run(async move {
+        self.executor.run(async move {
             // With a part of the columns Lance writes these alone, beside the files that hold the rest.
             let job = MergeInsertBuilder::try_new(dataset, vec!["id".into()])
                 .map_err(|error| lance_error(&error))?
@@ -270,7 +301,27 @@ impl Store {
                 .map_err(|error| lance_error(&error))?;
             publish(&table, &next).await?;
             usize::try_from(written.num_updated_rows).map_err(|_| StoreError::Corrupt)
-        }))
+        })
+    }
+
+    /// The whole rows of these of the cards that were read, as they were then.
+    pub(crate) fn ownerless_rows(
+        &self,
+        read: &OwnerlessCards,
+        ids: &[&str],
+    ) -> Result<Vec<MemoryRow>, StoreError> {
+        self.trusted()?;
+        let mut rows = Vec::with_capacity(ids.len());
+        for ids in ids.chunks(MAX_IDS) {
+            let (dataset, filter) = (read.dataset.clone(), listed(ids)?);
+            let found = self.executor.run(async move {
+                let mut scan = dataset.scan();
+                scan.filter(&filter).map_err(|error| lance_error(&error))?;
+                collect(&scan).await
+            })?;
+            rows.extend(row::from_batches(&found)?);
+        }
+        Ok(rows)
     }
 
     /// Delete these of the cards that were read.
@@ -280,22 +331,32 @@ impl Store {
         ids: &[&str],
     ) -> Result<usize, StoreError> {
         self.writable()?;
-        if !ids.iter().all(|id| uuid(id)) {
-            return Err(StoreError::InvalidInput);
-        }
-        let listed: Vec<_> = ids.iter().map(|id| sql_string(id)).collect();
-        let filter = format!("id IN ({})", listed.join(", "));
+        let filter = listed(ids)?;
         let (table, dataset) = (self.table.clone(), read.dataset.clone());
-        self.maintain_lexical(self.executor.run(async move {
+        self.executor.run(async move {
             let next = DeleteBuilder::new(dataset, filter)
                 .conflict_retries(0)
                 .execute()
                 .await
                 .map_err(|error| lance_error(&error))?;
             publish(&table, &next).await
-        }))?;
+        })?;
         Ok(ids.len())
     }
+
+    /// Let the words of the table keep up, once after all of these changes: they are read as a whole for
+    /// it. Until then the next search does it.
+    pub(crate) fn settle_ownerless(&self) -> Result<(), StoreError> {
+        self.maintain_lexical(Ok(()))
+    }
+}
+
+fn listed(ids: &[&str]) -> Result<String, StoreError> {
+    if !ids.iter().all(|id| uuid(id)) {
+        return Err(StoreError::InvalidInput);
+    }
+    let ids: Vec<_> = ids.iter().map(|id| sql_string(id)).collect();
+    Ok(format!("id IN ({})", ids.join(", ")))
 }
 
 /// Let the handle of the store go on from what was just committed.

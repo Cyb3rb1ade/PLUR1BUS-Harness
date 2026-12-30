@@ -22,6 +22,8 @@ mod json_fields;
 mod ledgers;
 /// Import source links without card mutation.
 pub mod link;
+/// Whose the persons of a plugin and of the Node engine are, as a person says it.
+pub mod linked_persons;
 pub mod memory;
 mod memory_state;
 mod memory_stats;

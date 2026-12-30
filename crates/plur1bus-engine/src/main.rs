@@ -137,6 +137,20 @@ enum Command {
         #[arg(long, global = true)]
         apply: bool,
     },
+    /// Show, set or clear whose the persons of an old installation are, or count those nobody knows (called
+    /// by the CLI, which holds the locks of the home and says on stdin who there is); prints one JSON
+    /// envelope line.
+    #[command(hide = true)]
+    LinkedPerson {
+        #[command(subcommand)]
+        action: PersonAction,
+        /// The Harness home (required).
+        #[arg(long, global = true)]
+        home: Option<PathBuf>,
+        /// Write; otherwise only say what would change.
+        #[arg(long, global = true)]
+        apply: bool,
+    },
     /// Serve the authenticated engine RPC endpoint for one Harness home.
     #[command(hide = true)]
     Serve {
@@ -175,6 +189,26 @@ enum AccountAction {
         #[arg(long)]
         name: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum PersonAction {
+    /// Say who is in the store and whose each is.
+    Show,
+    /// Say whose one is, or assign everybody whom an identity proves.
+    Set {
+        #[arg(long)]
+        former: Option<String>,
+        #[arg(long)]
+        person: Option<String>,
+    },
+    /// Take one back, or all.
+    Clear {
+        #[arg(long)]
+        former: Option<String>,
+    },
+    /// Count those nobody knows. Nothing is read from stdin.
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -224,6 +258,7 @@ fn run(command: Command) -> Result<(), (u8, String)> {
         Command::VerifyStore { .. }
         | Command::WorkspaceKey { .. }
         | Command::ImportDeletions { .. }
+        | Command::LinkedPerson { .. }
         | Command::ChatAccount { .. } => return Err((2, "handled before".into())),
         Command::RemindersWithoutPerson { root } => {
             let count = plur1bus_engine::jobs::stranded_reminders(&root)
@@ -445,6 +480,59 @@ fn chat_account(request: &plur1bus_engine::ops::chat_accounts::Request) -> ExitC
     ExitCode::from(exit)
 }
 
+/// The same envelope for the persons of an old installation.
+fn linked_person(action: PersonAction, home: PathBuf, apply: bool, now_ms: i64) -> ExitCode {
+    use plur1bus_engine::ops::linked_persons::{run, Action, Open, People, Request, SCHEMA};
+    std::panic::set_hook(Box::new(|_| {}));
+    let action = match action {
+        PersonAction::Show => Action::Show,
+        PersonAction::Set { former, person } => Action::Set { former, person },
+        PersonAction::Clear { former } => Action::Clear { former },
+        PersonAction::Check => {
+            let envelope = match Open::count_in(&home) {
+                Ok(open) => serde_json::json!({"ok":true, "value":open}),
+                Err(failure) => serde_json::json!({"ok":false, "reason":failure.reason}),
+            };
+            let written = writeln!(io::stdout().lock(), "{envelope}");
+            return ExitCode::from(u8::from(written.is_err()));
+        }
+    };
+    const MOST: u64 = 16 * 1024 * 1024;
+    let mut text = String::new();
+    let people = io::Read::read_to_string(&mut io::Read::take(io::stdin().lock(), MOST), &mut text)
+        .ok()
+        .and_then(|_| serde_json::from_str::<People>(&text).ok());
+    let Some(people) = people else {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "plur1bus-engine: stdin does not say who there is"
+        );
+        return ExitCode::from(2);
+    };
+    let (envelope, exit) = match run(&Request {
+        home,
+        action,
+        people,
+        apply,
+        now_ms,
+    }) {
+        Ok(outcome) => (
+            serde_json::json!({"ok":true, "schema":SCHEMA, "value":outcome.value,
+                "human":outcome.human, "exit":0}),
+            0,
+        ),
+        Err(failure) => (
+            serde_json::json!({"ok":false, "error":failure.error, "reason":failure.reason,
+                "message":failure.message, "exit":1}),
+            1,
+        ),
+    };
+    if writeln!(io::stdout().lock(), "{envelope}").is_err() {
+        return ExitCode::from(1);
+    }
+    ExitCode::from(exit)
+}
+
 /// The same envelope for the workspace keys.
 fn workspace_key(request: &plur1bus_engine::workspace_key::Request) -> ExitCode {
     std::panic::set_hook(Box::new(|_| {}));
@@ -527,6 +615,20 @@ fn main() -> ExitCode {
                 apply,
                 now_ms,
             });
+        }
+        Command::LinkedPerson {
+            action,
+            home,
+            apply,
+        } => {
+            let (Some(home), Ok(now_ms)) = (home, now_ms()) else {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "plur1bus-engine: --home is missing, or the clock is not set"
+                );
+                return ExitCode::from(2);
+            };
+            return linked_person(action, home, apply, now_ms);
         }
         Command::WorkspaceKey {
             action,

@@ -173,6 +173,7 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
         }
         MemoryCmd::Reembed(args) => super::memory_reembed::run(out, layout, args),
         MemoryCmd::ChatAccount { sub } => super::memory_chat_account::run(out, layout, &sub),
+        MemoryCmd::Person { sub } => super::memory_person::run(out, layout, &sub),
         MemoryCmd::WorkspaceKey { sub } => {
             super::memory_workspace_key::run(out, layout, &config, &sub);
         }

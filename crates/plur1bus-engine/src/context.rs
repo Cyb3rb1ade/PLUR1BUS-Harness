@@ -25,6 +25,8 @@ use crate::{
 #[path = "context_windows_path.rs"]
 mod windows_path;
 
+#[path = "context_linked_persons.rs"]
+pub(crate) mod linked_persons;
 #[path = "context_workspace_keys.rs"]
 pub(crate) mod workspace_keys;
 
@@ -186,6 +188,8 @@ pub struct RequestContext {
     trust: String,
     /// The key of the directory, when a fixed key stands in its place and differs.
     directory_key: Option<String>,
+    /// Who the person was to a plugin or to the Node engine ([`linked_persons`]).
+    former_persons: Vec<String>,
 }
 
 impl RequestContext {
@@ -284,7 +288,7 @@ impl RequestContext {
             None => None,
         };
         let base = base_context(&claim.agent_id, directory.as_deref(), fixed, proved)?;
-        let context = if proved {
+        let mut context = if proved {
             prove_claims(
                 &claim,
                 base,
@@ -301,6 +305,7 @@ impl RequestContext {
             let at_home = directory.is_some_and(|dir| !dir.is_empty());
             keys.require_unclaimed(host, &agent_id, &context.workspace_key, at_home)?;
         }
+        context.former_persons = linked_persons::formerly(host, &context.owner_user_id);
         Ok((context, path, fixed.is_some()))
     }
 
@@ -400,6 +405,19 @@ impl RequestContext {
     #[must_use]
     pub fn aliases(&self) -> &WorkspaceAliases {
         &self.aliases
+    }
+
+    /// The names a plugin and the Node engine had for the person who asks, as far as somebody said so.
+    /// Rows are read under them and never written.
+    #[must_use]
+    pub fn former_persons(&self) -> &[String] {
+        &self.former_persons
+    }
+
+    /// Whether the person a row names is the one who asks.
+    pub(crate) fn is_person(&self, named: &str) -> bool {
+        !named.is_empty()
+            && (named == self.owner_user_id || self.former_persons.iter().any(|one| one == named))
     }
 }
 
@@ -733,6 +751,7 @@ fn finish(
         aliases: base.aliases,
         trust: identity.trust.to_owned(),
         directory_key: base.directory_key,
+        former_persons: Vec::new(),
     })
 }
 

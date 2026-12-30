@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     context::RequestContext,
-    contract::{MemoryShareTarget, StoreError},
+    contract::{MemoryRow, MemoryShareTarget, StoreError},
     store::{shared_pool::SharedPool, Store},
 };
 use std::sync::Arc;
@@ -47,6 +47,19 @@ impl MemoryStores {
                     kind,
                     optional: true,
                 });
+            }
+        }
+        // What was shared with the person before. A table a plugin wrote stays out as long as the
+        // engine does not read such tables: one more of them would close the others as well.
+        for former in ctx.former_persons() {
+            if let Some(store) = self.shared.formerly(ctx, former, false)? {
+                if !store.origin_unverified_now()? {
+                    sources.push(ReadSource {
+                        store,
+                        kind: SourceKind::User,
+                        optional: true,
+                    });
+                }
             }
         }
         Ok(sources)
@@ -111,6 +124,18 @@ impl SharedStores for MemoryStores {
         ctx: &RequestContext,
         scope: MemoryShareTarget,
     ) -> Result<Arc<Store>, StoreError> {
+        self.shared.writable(ctx, scope)
+    }
+    fn target_of(
+        &self,
+        ctx: &RequestContext,
+        card: &MemoryRow,
+        scope: MemoryShareTarget,
+    ) -> Result<Arc<Store>, StoreError> {
+        if scope == MemoryShareTarget::User && card.owner_user_id != ctx.owner_user_id {
+            let former = self.shared.formerly(ctx, &card.owner_user_id, true)?;
+            return former.ok_or(StoreError::Unavailable);
+        }
         self.shared.writable(ctx, scope)
     }
 }

@@ -5,7 +5,8 @@
 //! Z1 and Z2 are there: an entry in `control/workspace-keys.json` keeps the old key, and the
 //! engine writes the entry of an agent it knew before the move. After an import an operator does
 //! (`workspace_key`, Z3). So is Z5: the run of the agent's owner maintains the private cards that name
-//! no person. KNOWN-GAP Z4 (`user:v1:` persons).
+//! no person. And Z4: `control/linked-persons.json` says whose a `user:v1:` is (`linked_persons` below);
+//! what is measured here without that file is what holds until somebody says so.
 //!
 //! The read lock of R-Ü9-5 refuses a plugin table before any of this. "Served" is measured with the
 //! test-only switch that lifts it on this thread; what ships refuses all of these cards
@@ -40,6 +41,8 @@ enum Person {
     Harness,
     /// What the plugin wrote; recall asks for it once `identity link` joined the two.
     Linked,
+    /// Somebody else of the Harness.
+    Other,
 }
 
 fn linked() -> String {
@@ -51,6 +54,7 @@ impl Person {
         match self {
             Self::Harness => harness_user_principal("fixture-person"),
             Self::Linked => linked(),
+            Self::Other => harness_user_principal("somebody-else"),
         }
     }
 }
@@ -123,6 +127,11 @@ fn identity_of(directory: &Path) -> String {
 /// The installation behind a Harness whose agent works in `<root>/workspace`. After a move, the
 /// plugin had written its cards in another directory.
 fn installation(moved: Move) -> Moved {
+    installation_of(moved, &linked())
+}
+
+/// The same with cards and a reminder of `person`, as the plugin names one.
+fn installation_of(moved: Move, person: &str) -> Moved {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let root = scratch.path().to_owned();
     let host = Arc::new(FakeHost::new(
@@ -152,7 +161,6 @@ fn installation(moved: Move) -> Moved {
     } else {
         identity_of(&root.join("plugin/workspace"))
     };
-    let person = linked();
     let fixture = plugin_7293::build(
         &root,
         &plugin_7293::Setup {
@@ -160,7 +168,7 @@ fn installation(moved: Move) -> Moved {
             identity_id: &identity_id,
             dimension: usize::try_from(identity.dimension.as_u64().unwrap()).unwrap(),
             workspace_identity: &written_in,
-            user_principal: &person,
+            user_principal: person,
         },
     );
     if moved == Move::Fixed {
@@ -488,17 +496,25 @@ fn a_plugin_reminder_without_a_person_comes_up_in_its_chat() {
     }
 }
 
-/// KNOWN-GAP Z4: the plugin's reminder that names a person names no workspace in `workspaceId` and
-/// no agent, so it is a readable card but never a due reminder, moved or not. Delivery asks for the
-/// same fields (`jobs/reminder_dispatch.rs`, `filter`).
+/// The plugin's reminder that names a person falls due for that person, in the workspace whose
+/// directory it says; after a move that is the fixed key. Until somebody says who that is
+/// (`linked_persons`), nobody of the Harness is.
 #[test]
-fn the_plugins_reminder_never_falls_due() {
-    for moved in [Move::None, Move::Unrecorded, Move::Fixed] {
+fn the_plugins_reminder_falls_due_for_its_person_alone() {
+    for (moved, count) in [(Move::None, 1), (Move::Unrecorded, 0), (Move::Fixed, 1)] {
         for person in [Person::Harness, Person::Linked] {
             let installation = installation(moved);
             // Forty days on: the fixture's reminder time has passed.
             installation.host.set_now_ms(NOW + 40 * 86_400_000);
-            assert_eq!(installation.due_reminders(person), "", "{moved:?}");
+            let due = installation.due_reminders(person);
+            let found = due.matches("Water the fixture garden.").count();
+            let expected = if person == Person::Linked { count } else { 0 };
+            assert_eq!(found, expected, "{moved:?} {due}");
+            if found > 0 {
+                // It was shown, and comes up once.
+                assert_eq!(installation.due_reminders(person), "");
+                continue;
+            }
             // Control: the same card with agent, person and this workspace falls due.
             installation.add_control(plugin_7293::REMINDER, person);
             let due = installation.due_reminders(person);
@@ -647,3 +663,6 @@ fn the_reopened_share_of_a_plugin_locks_the_reads_of_an_agent_with_a_clean_table
     assert!(without_read_lock(show));
     assert!(!show());
 }
+
+#[path = "engine_linked_persons_tests.rs"]
+mod linked_persons;

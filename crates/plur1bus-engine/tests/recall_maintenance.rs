@@ -36,6 +36,7 @@ fn authorized_counter_patch_changes_only_the_two_permitted_fields() {
         agent_id: "fixture".into(),
         workspace_identity: String::new(),
         user_principal: String::new(),
+        former_principals: Vec::new(),
         aliases: Some(plur1bus_engine::context::WorkspaceAliases::default()),
     };
     maintenance::record_retrieval(

@@ -1,6 +1,6 @@
-// Today's state of a Harness that changes its engine from Node (pin 7.18.4) to Rust without moving: the Node engine
-// writes the cards, then the Rust engine opens the same store. What is asserted here is what happens now, not what is
-// wanted: KNOWN-GAP Z5 (ownerless private cards get no background maintenance).
+// A Harness changes its engine from Node (pin 7.18.4) to Rust without moving: the Node engine writes the cards, then the
+// Rust engine opens the same store. The private cards name no person; the background run of the agent's owner looks after
+// them (Z5). The card shared with the person names the terminal, which `plur1bus memory person` proves (Z4).
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -134,15 +134,31 @@ test("cards the Node engine wrote, opened by the Rust engine in the same home", 
   for (const id of [...nodeCards, workspaceCard]) await show(id);
   await assert.rejects(show(userCard), (e: any) => e.error === "E_NOT_FOUND");
 
-  // Background jobs: KNOWN-GAP Z5, none of the Node cards is maintained.
+  // Background jobs: the owner's run looks after the Node cards, apart from the cards that name a person.
   const daily = (dueId: string) => native.call<any>("engine.jobs.run", { agentId: "alpha", job: "consolidate-daily", dueId });
   const first = await daily("node-cards");
   assert.equal(first.outcome, "completed", JSON.stringify(first));
   assert.equal(first.counts.dynamicsDecayed, 0, JSON.stringify(first));
+  assert.equal(first.counts.ownerlessDecayed, nodeCards.length, JSON.stringify(first));
   // Control: a card the Rust engine writes in the same home is maintained.
   const control = await cli("memory", "add", "--agent", "alpha", "--session", "s2",
     "Please remember that the spare key is in the blue drawer.");
   assert.equal(control.stored, 1, JSON.stringify(control));
   const second = await daily("with-control");
   assert.equal(second.counts.dynamicsDecayed, 1, JSON.stringify(second));
+
+  // Whose the shared card is follows from the computer and the login the Node engine named; with the core stopped the
+  // command writes it down, and the person finds the card again.
+  await closeAll();
+  const exited = new Promise(done => rust.once("exit", done));
+  rust.kill("SIGTERM");
+  await exited;
+  engine = undefined;
+  const shown = await cli("memory", "person", "show");
+  assert.equal(shown.persons.length, 1, JSON.stringify(shown));
+  assert.deepEqual([shown.persons[0].state, shown.persons[0].proof], ["provable", "terminal"], JSON.stringify(shown));
+  const linked = await cli("memory", "person", "set", "--apply");
+  assert.deepEqual([linked.applied, linked.cards], [true, 1], JSON.stringify(linked));
+  const assigned = await cli("memory", "person", "show");
+  assert.deepEqual([assigned.persons[0].state, assigned.persons[0].personId], ["assigned", LOCAL_OWNER.userId], JSON.stringify(assigned));
 });
