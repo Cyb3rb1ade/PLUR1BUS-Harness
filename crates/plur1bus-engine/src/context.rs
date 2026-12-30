@@ -333,6 +333,20 @@ impl RequestContext {
             .then(|| key.strip_prefix(WORKSPACE_DIR_PREFIX).unwrap_or(key))
     }
 
+    /// Whether this is the claim of a person over a channel that nobody has registered in this
+    /// process. A new request with it counts as not proved. Work that was accepted while the channel
+    /// was registered waits for it instead and is nobody else's: the Core registers its channels
+    /// after it has connected, and an engine that starts anew beside a running Core is at work
+    /// before that.
+    pub(crate) fn waits_for_channel(principal: &Principal) -> bool {
+        PrincipalClaim::read(principal).is_ok_and(|claim| {
+            claim.trust == "proved"
+                && is_user_principal(&claim.user)
+                && !claim.channel.is_empty()
+                && !RouteVocabulary::shared().has(&claim.channel)
+        })
+    }
+
     /// What the workspace policy is asked with. An agent that keeps its key in another directory
     /// names both: the Node engine files the switch under the directory.
     pub(crate) fn policy_identity(&self) -> serde_json::Value {

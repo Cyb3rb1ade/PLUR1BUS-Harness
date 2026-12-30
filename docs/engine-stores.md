@@ -414,9 +414,9 @@ Removed rows are first published as private, synced gzip chunks at
 `workspaces/<canonical>/archives/<journal>.cap-<source-revision-sha256>.gz`.
 Only then is the live file replaced through the held directory. The key distinguishes
 later physical source revisions even when their prefixes contain identical bytes;
-retrying one interrupted publication reuses its verified chunk. Archive failure
-preserves the live journal and blocks new append admission after pending work has
-settled. Native emergency chunks deliberately differ from the release's monthly
+retrying one interrupted publication reuses its verified chunk. An archive that cannot be
+written preserves the live journal, which grows on up to its hard limits; that is a cap that is
+not possible (`journal-not-capped`), and it refuses no turn. Native emergency chunks deliberately differ from the release's monthly
 archive append; RY-A's value-based monthly archive remains separate work.
 
 `native-append-history.json` retains bounded ownership/deduplication evidence after
@@ -955,7 +955,9 @@ Only one drain works in a workspace at a time. A capture's drain that finds anot
 leaves at once, so a capture never waits for it; after its last publication the one at work
 looks once more for entries of its own person that came meanwhile, within the same maximum and
 as long as it may still embed. Entries that come during that look, and those of another person,
-wait for that person's next capture or for the job. The `embedding-drain` job waits for the
+wait for that person's next capture, for the job, or for the drain that left: it comes back
+(RE-D162). So does a capture's drain that has left entries `deferred` because the provider did not
+embed them, after one second and then after twice as long each time. The `embedding-drain` job waits for the
 other drain up to the Neo budget and is otherwise recorded as `skipped/already_running`.
 
 ### Whole-capture admission recovery (RX6 / RE-D67)
@@ -2544,7 +2546,11 @@ record (what becomes of its rows: "A turn cut off after its rows", RE-D162; a ro
 that was edited, shared or rebound since is no failure any more); a missing or
 edited row in the
 post-store preflight closes both post-store steps (classifier with reminders,
-and the Neo episode) for all rows of the turn. A reminder refused for its
+and the Neo episode) for all rows of the turn. For a turn that waited in a record this is
+different: somebody may have changed or forgotten a card meanwhile. It loses only the classifier
+step; Neo still gets what was said, without a message that was forgotten. A row that is gone
+without a deletion on record is a failure there too. A turn that waits and whose texts the provider
+does not embed is not finished without a card either: the attempt is given back. A reminder refused for its
 content (an out-of-range time, empty text, an invalidated or foreign key match,
 a tombstone) drops only that reminder; the turn stays. Each recovery attempt is
 counted durably in the record before anything else runs (`recoveryAttempts`,
@@ -2564,11 +2570,26 @@ that is missing, or its attempts are used up, it moves to `<scope>/set-aside/<ha
 (`setAside`: `recovery-exhausted`, `config-changed`, `workspace-identity-changed`, `caller-changed` or the
 fixed reason of the step that refused). It keeps its format, its permissions and its place in a backup.
 Nothing goes on with it by itself, and a turn reads nothing there, so later turns of the owner cost no more
-and are not held up. Its rows are treated as at any close. It ends in one of four ways: the same turn is
-delivered again and finished; one of its messages is forgotten (`memory forget`, or the hourly look at the
-deletions); it is seven days old; or a scope holds more than 512 records or 64 MiB of them, then the oldest
-goes and the log says so (`set-aside-full`). `1staid check` (`memory.neo`) names the agent, the number and
-the reason. A revocation still discards the record at once. So does the age bound of a record that waits.
+and are not held up. Its rows are treated as at any close. It ends in one of these ways:
+
+- The same turn is delivered again. As long as its cards are not stored it is captured anew. Once they are,
+  the delivery hears `duplicate-turn`, and before that the record goes back among those that wait, under the
+  settings of today and without the attempts it has had, so that Neo gets what it lacks.
+- Its messages are forgotten (`memory forget`, a start, or the hourly look). If only some of them are, their
+  text goes at once and the others stay (`shortened`).
+- The storing in its workspace is switched off: with the switch itself, and when another program has set it,
+  at the next start or within the hour.
+- It is seven days old. That needs no turn: a start composes capture also when nothing but such records is
+  left.
+- A scope holds more than 512 records or 64 MiB of them; then the oldest goes and the log says so
+  (`set-aside-full`).
+
+What an interrupted write left beside it goes after an hour, as beside a record that waits. A list of deletions
+or a settings file that cannot be read concerns only the records that go by it: they stay up to their age, the log
+says `set-aside-not-swept`, and all others are looked at. `1staid check` (`memory.neo`) names the agent, the number
+and the reason. A revocation discards a record that waits at once, whatever else has changed since and however many
+attempts it has had. So does the age bound. A version from before does not know this directory: after a way back it
+stays as it is, also after `memory forget`, until a version that knows it runs again.
 Prepared Neo plans that are given up are removed as before: the record of their turn is still there, an
 episode is told again from the journal, and a queue entry stays pending.
 
@@ -2867,14 +2888,23 @@ A background pass
 then owner scopes, one after the other. Work that is held up from outside, then or
 later while the engine runs (a plan or a record whose host went away, a drain that
 lost it), brings the pass back after one second, and after twice as long each
-time it does not help, up to an hour. The log hears of a state like that when it
+time it does not help, up to an hour. Every scope, plan and drain has a wait of its own, so what stays
+held up for good keeps nothing else waiting; a round starts up to eight attempts side by side and goes on
+after five seconds beside one that hangs. The log hears of a state like that when it
 begins and then once an hour, not with every round. These further rounds touch only plans, such
 drains and records that have had no attempt of their own or whose last one was held up like that.
 A process that ends between an answer and its drain leaves only entries in the queue. The pass
 finds them with the caller that the last capture plan of the binding keeps, and runs that
 person's drain as after a capture: the host has to prove the caller, and the policy, the deletions
-and the settings hold as ever. The settled plan of an earlier version names no caller. Its entries
-wait for the person's next turn or for the `embedding-drain` job, as before. Each attempt runs on its own thread
+and the settings hold as ever. The same goes for entries that were left `deferred`. The settled plan of an earlier version names no caller. Its entries
+wait for the person's next turn or for the `embedding-drain` job, as before.
+
+The Core registers its channels (`engine.channels.register`) after it has connected, and an engine that
+starts anew beside a running Core is at work before that. A claim over a channel that is not registered
+counts as not proved. For a new turn that is all. A record, a plan or an entry that was accepted while the
+channel was registered waits for it: that is neither a changed caller nor an attempt.
+
+Each attempt runs on its own thread
 (`capture-recovery`, `neo-recovery`) under its own budget. The pass only waits for
 it, at most the budget plus one second, and then goes on. An attempt's own host
 calls run on a helper thread with the attempt's budget (RE-D163), so a host that
@@ -3026,7 +3056,9 @@ first compares the turn's rows with the digests in the record:
 Neo gets a turn before its cards are stored, and what it has is not taken back. An
 incomplete turn that Neo has, or has an open plan for, therefore keeps its record after an
 abort, and recovery finishes it for its owner. A redelivery under the other person key first has
-that record recovered and then hears `duplicate-turn`. Without the record it would get a
+that record recovered and then hears `duplicate-turn`. As long as that record is not finished the
+redelivery is refused as busy, also when the first delivery is only just ending; its caller keeps the
+turn and delivers it again. Without the record it would get a
 second row in Neo under an ID of its own, and the queue entries of the first one would wait
 until that person says something again.
 

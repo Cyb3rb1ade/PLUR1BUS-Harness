@@ -1852,8 +1852,13 @@ fn neo_plans_with_content(root: &Path) -> usize {
 
 /// Admission files that still hold turn text, whatever their name.
 fn admissions_with_content(root: &Path) -> usize {
-    admission_files(root)
-        .iter()
+    let files = admission_files(root).into_iter().flat_map(|path| {
+        // What is set aside has a directory of its own in its scope.
+        let aside = fs::read_dir(&path).into_iter().flatten().flatten();
+        let aside: Vec<_> = aside.map(|file| file.path()).collect();
+        aside.into_iter().chain([path])
+    });
+    files
         .filter(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(USER)))
         .count()
 }

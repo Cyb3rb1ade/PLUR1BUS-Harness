@@ -8,8 +8,18 @@ use crate::contract::{
 use crate::neo::turn_batch::MessageMetadata;
 use crate::store::origin_stamp::OriginStamp;
 use crate::text::js::JsString;
+use std::time::Instant;
 
 use super::chunking::StorageDecision;
+
+/// What another look at prepared plans came to.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Retried {
+    /// One of them was finished: its rows may have left entries in the queue.
+    pub finished: bool,
+    /// When the next look is due; `None` when no plan waits.
+    pub next: Option<Instant>,
+}
 
 /// Dynamics produced by classification, without caller identity, provenance or row ids.
 #[derive(Clone, Debug)]
@@ -291,8 +301,11 @@ pub trait NeoCaptureHook: Send + Sync {
     /// the end of all recovery ends it.
     fn recover_retained(&self, _bounds: &Bounds) {}
 
-    /// Only the waiting bindings once more, without what else a pass does.
-    fn retry_retained(&self, _bounds: &Bounds) {}
+    /// Once more over the waiting bindings that are due in the round that began at `_round`,
+    /// without what else a pass does.
+    fn retry_retained(&self, _bounds: &Bounds, _round: Instant) -> Retried {
+        Retried::default()
+    }
 
     /// Have `wake` called when a plan is left behind while the engine runs. It does not wait.
     fn on_left_behind(&self, _wake: std::sync::Arc<dyn Fn() + Send + Sync>) {}

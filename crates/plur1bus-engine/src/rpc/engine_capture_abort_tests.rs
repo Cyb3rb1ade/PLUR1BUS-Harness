@@ -1691,6 +1691,7 @@ fn an_expired_turn_is_discarded_even_if_its_rows_cannot_be_released() {
 #[test]
 fn a_message_that_was_never_planned_keeps_the_turn_open() {
     use crate::embedding::seam::{REFUSES_MARKED, UNEMBEDDABLE};
+    let _one = refusing();
     let refused = format!("The provider refuses this message once {UNEMBEDDABLE}.");
     let whole = |root: &Path| {
         let record = fs::read_to_string(admission_files(root).remove(0)).unwrap();
@@ -1790,3 +1791,12 @@ fn an_owner_who_joins_a_foreign_recovery_still_recovers_the_rest() {
 
 #[path = "engine_capture_origin_tests.rs"]
 mod card_origin;
+#[path = "engine_left_over_tests.rs"]
+mod left_over;
+
+/// `REFUSES_MARKED` holds for the whole process: one test with it at a time.
+fn refusing() -> std::sync::MutexGuard<'static, ()> {
+    static REFUSING: Mutex<()> = Mutex::new(());
+    let guard = REFUSING.lock();
+    guard.unwrap_or_else(std::sync::PoisonError::into_inner)
+}

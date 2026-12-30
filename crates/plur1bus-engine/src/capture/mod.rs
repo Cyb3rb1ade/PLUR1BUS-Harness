@@ -12,7 +12,11 @@ pub(crate) const TURNS: &str = "_capture-turns";
 pub(crate) const LEASES: &str = ".capture-leases-";
 
 mod admission;
-pub(crate) use admission::{admission_fault, retained_work, sweep_set_aside, unfinished};
+pub(crate) use admission::{
+    admission_fault, holds_text, retained_work, sweep_set_aside, unfinished,
+};
+mod backoff;
+pub(crate) use backoff::{Waits, ROUND_PATIENCE};
 /// Batch-embedding failure boundary with content-free diagnostics.
 pub mod batch;
 mod cancel_link;

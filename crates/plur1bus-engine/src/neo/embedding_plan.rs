@@ -178,7 +178,8 @@ fn queue_of(
     Ok((rows, positions))
 }
 /// Whose entries in this workspace directory wait for a drain that takes this impact, each as
-/// agent, person and workspace key. Looks only.
+/// agent, person and workspace key: those that nobody has embedded yet, and those that the
+/// provider could not. Looks only.
 pub(super) fn waiting_owners(
     dir: &TrustedDirectory,
     wanted: Impact,
@@ -189,7 +190,7 @@ pub(super) fn waiting_owners(
         .into_iter()
         .map(|at| &rows[at])
         .filter(|item| {
-            is_pending(item)
+            (is_pending(item) || optional(item, "status") == Some(&text("deferred")))
                 && optional(item, "scope") == Some(&text("agent_private"))
                 && wanted.accepts(&impact(item))
         })

@@ -19,6 +19,7 @@ use crate::contract::{
 
 use crate::neo::turn_batch::{valid_metadata, MessageMetadata};
 
+use super::backoff::RETRY_FIRST;
 use super::cancel_link::CancellationLinks;
 use super::failure;
 use super::logging::{CaptureLogSink, CaptureLogStage, SafeCaptureLog, StandardCaptureLog};
@@ -38,10 +39,6 @@ const ADMISSION_PATIENCE: Duration = Duration::from_secs(1);
 const EXPIRY_SWEEP_MS: i64 = 60 * 60 * 1000;
 /// How often the recovery pass looks at the host's clock.
 const CLOCK_LOOK: Duration = Duration::from_secs(60);
-/// How long after work was left behind the pass comes back for it. Every time that does not help
-/// doubles the wait, up to the longest.
-const RETRY_FIRST: Duration = Duration::from_secs(1);
-const RETRY_LONGEST: Duration = Duration::from_secs(60 * 60);
 
 /// What a recovery attempt gets from the runtime (RE-D162).
 #[derive(Clone)]
@@ -87,9 +84,10 @@ pub trait CaptureWorker: Send + Sync {
     fn recover_retained(self: Arc<Self>, _steps: &RecoverySteps) {}
 
     /// Once more over what is held up by something else than itself (a host that had gone, another
-    /// plan), and over nothing that has had an attempt of its own. Whether such work is left.
-    fn retry_held_up(self: Arc<Self>, _steps: &RecoverySteps) -> bool {
-        false
+    /// plan) and is due, and over nothing that has had an attempt of its own. When the next look is
+    /// due; `None` when no such work is left.
+    fn retry_held_up(self: Arc<Self>, _steps: &RecoverySteps) -> Option<Instant> {
+        None
     }
 
     /// Have `wake` called when work is left behind while the engine runs. It does not wait.
@@ -105,6 +103,16 @@ pub trait CaptureWorker: Send + Sync {
         _steps: &RecoverySteps,
         _turn: &TurnRecord,
         _context: &RequestContext,
+        _cancel: &Cancel,
+    ) {
+    }
+
+    /// A turn that is stored was delivered again. What was set aside of it goes on: Neo lacks it.
+    /// Waits for that within `_cancel`; what comes of it does not change the answer.
+    fn delivered_again(
+        self: Arc<Self>,
+        _steps: &RecoverySteps,
+        _turn: &TurnRecord,
         _cancel: &Cancel,
     ) {
     }
@@ -265,12 +273,12 @@ fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
     drop(state);
     pass.changed.notify_all();
     let mut look = Instant::now() + CLOCK_LOOK;
-    let (mut wait, mut retry) = (RETRY_FIRST, None::<Instant>);
+    let mut retry = None::<Instant>;
     loop {
         let mut state = lock(&pass.state);
         while !state.stop && !state.poked {
             if std::mem::take(&mut state.left_behind) {
-                let soon = Instant::now() + wait;
+                let soon = Instant::now() + RETRY_FIRST;
                 retry = Some(retry.map_or(soon, |at| at.min(soon)));
             }
             let end = retry.map_or(look, |at| at.min(look));
@@ -299,16 +307,10 @@ fn recovery_pass(inner: &Weak<Inner>, pass: &Pass) {
             continue;
         }
         if !poked && retry.is_some_and(|at| at <= Instant::now()) {
-            let mut left = false;
+            retry = None;
             guarded("recovery-retry-panicked", || {
-                left = inner.worker.clone().retry_held_up(&inner.steps());
+                retry = inner.worker.clone().retry_held_up(&inner.steps());
             });
-            wait = if left {
-                (wait * 2).min(RETRY_LONGEST)
-            } else {
-                RETRY_FIRST
-            };
-            retry = left.then(|| Instant::now() + wait);
             lock(&pass.state).retries += 1;
             continue;
         }
@@ -832,6 +834,7 @@ fn execute(
     drop(staged);
     let replay_agent = turn.agent_id.to_string();
     let key = turn_key_of(&turn)?;
+    let delivered = turn.clone();
     let result = inner.replay.run_with_wait_hook(
         &replay_agent,
         &key,
@@ -946,6 +949,8 @@ fn execute(
             ));
             return Err(error);
         }
+        let worker = inner.worker.clone();
+        worker.delivered_again(&inner.steps(), &delivered, cancel);
     }
     Ok(result)
 }

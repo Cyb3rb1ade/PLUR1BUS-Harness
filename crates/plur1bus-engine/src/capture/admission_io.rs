@@ -126,7 +126,8 @@ pub(super) fn validate(record: &Record) -> Result<(), EngineError> {
         || !hash(&record.config)
         || !hash(&record.space)
         || !hash(&record.key)
-        || record.key != turn_key_of(&record.turn)?
+        || (!record.shortened && record.key != turn_key_of(&record.turn)?)
+        || (record.shortened && record.set_aside.is_none())
         || record
             .message_metadata
             .as_deref()

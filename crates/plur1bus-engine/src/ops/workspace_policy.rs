@@ -1,6 +1,7 @@
 //! Canonical per-agent/workspace enablement, persisted before cache invalidation.
 use crate::{
     context::{normalize_workspace_target, validated_identity},
+    contract::Cancel,
     store::{
         lock::{JobLock, LockBusy},
         paths::assert_trusted_path,
@@ -283,7 +284,21 @@ impl PolicyStore {
             return Err(PolicyError::Storage);
         }
         StateFile::store(&self.path, &state).map_err(|_| PolicyError::Storage)?;
+        drop(lease);
+        if !enabled {
+            self.withdraw(now);
+        }
         Ok(external(record))
+    }
+    /// The text that capture has set aside goes with the switch, not only with the next look at it.
+    fn withdraw(&self, now: i64) {
+        let Some(base) = self.path.parent().and_then(Path::parent) else {
+            return;
+        };
+        let swept = crate::capture::sweep_set_aside(base, now, &Cancel::never());
+        if swept.map_or(true, |swept| swept.unjudged > 0) {
+            crate::rpc::diagnostics::degraded("capture", "set-aside-not-swept");
+        }
     }
     /// Maintenance takes precedence over enablement and identity lookup.
     pub fn decision(&self, context: &Value, maintenance: bool) -> Result<Value, PolicyError> {

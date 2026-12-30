@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::contract::Cancel;
 
+/// Attempts of one round that run at the same time.
+const SIDE_BY_SIDE: usize = 8;
+
 #[derive(Default)]
 struct State {
     /// Keys with retained work and no attempt in flight.
@@ -80,9 +83,7 @@ impl Retained {
     /// Note retained work for a key.
     pub(crate) fn mark(&self, key: &str) {
         self.lock().pending.insert(key.to_owned());
-        if let Some(wake) = self.wake.get() {
-            wake();
-        }
+        self.wake();
     }
 
     /// Have `wake` called whenever work is marked from now on.
@@ -236,6 +237,34 @@ impl Retained {
             state.joining -= 1;
         }
         joined
+    }
+
+    /// Have `start` begin an attempt for each of these keys, a few at a time, and wait for those.
+    /// One that hangs holds up nobody else's, and the round only for `patience`.
+    pub(crate) fn side_by_side(
+        &self,
+        keys: &[String],
+        start: impl Fn(&str) -> bool,
+        patience: Duration,
+        stop: &Cancel,
+    ) {
+        for keys in keys.chunks(SIDE_BY_SIDE) {
+            if stop.is_cancelled() {
+                return;
+            }
+            let started: Vec<_> = keys.iter().filter(|key| start(key)).collect();
+            let patience = stop.limited_to(Instant::now() + patience);
+            for key in started {
+                self.join(key, &patience, stop);
+            }
+        }
+    }
+
+    /// Have the pass come back soon.
+    pub(crate) fn wake(&self) {
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
     }
 
     /// Test support: the callers waiting in [`Self::join`] right now.

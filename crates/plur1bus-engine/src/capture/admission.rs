@@ -8,8 +8,11 @@ use super::{
 };
 use crate::{
     context::{workspace_keys::undecided, RequestContext},
-    contract::{Cancel, CaptureOptions, EngineError, HostServices, StoreError, TurnRecord},
+    contract::{
+        Cancel, CaptureOptions, EngineError, HostError, HostServices, StoreError, TurnRecord,
+    },
     neo::turn_batch::{valid_metadata, MessageMetadata},
+    ops::workspace_policy::{PolicyError, PolicyStore},
     store::{
         directory::TrustedDirectory,
         origin_stamp::OriginStamp,
@@ -27,6 +30,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 pub(super) const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Open records per owner scope (agent and owner); other owners never count (RE-D159).
@@ -209,6 +213,10 @@ pub(super) struct Record {
     /// Why nobody goes on with this record: a fixed reason, no content. Only below [`ASIDE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_aside: Option<String>,
+    /// Messages of this turn were forgotten after it was set aside. `turn` has only the others, and
+    /// `key` is still that of the whole turn. Only below [`ASIDE`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shortened: bool,
 }
 impl Record {
     /// The owner scope this record belongs to.
@@ -586,6 +594,7 @@ impl Admissions {
             whole: false,
             neo_journaled: false,
             set_aside: None,
+            shortened: false,
         };
         let (scope, name) = Self::place(&expected)?;
         let locks = root.create_child(LEASES)?;
@@ -677,8 +686,8 @@ impl Admissions {
         root.assert_unchanged()?;
         Ok(inventory)
     }
-    /// Remove what interrupted atomic writes left in the owner scopes (RE-D163): a whole
-    /// record under a temporary name, older than an hour by the host's clock. Directory
+    /// Remove what interrupted atomic writes left in the owner scopes (RE-D163), also beside what
+    /// is set aside there: a whole record under a temporary name, older than an hour by the host's clock. Directory
     /// entries and file times only; no lease, no host callback. Returns the number removed.
     pub fn remove_stale_temporaries(&self, cancel: &Cancel) -> Result<usize, EngineError> {
         cancel.check()?;
@@ -700,6 +709,9 @@ impl Admissions {
             if let Ok(dir) = root.open_child(&name) {
                 // One scope's failure is its own; the others are still looked at.
                 removed += dir.remove_stale_temporaries(now).unwrap_or(0);
+                if let Ok(aside) = dir.open_child(ASIDE) {
+                    removed += aside.remove_stale_temporaries(now).unwrap_or(0);
+                }
             }
         }
         Ok(removed)
@@ -798,9 +810,19 @@ impl Admissions {
             Err(error) => Err(error.into()),
         }
     }
-    /// Check one retained record against the current configuration, caller identity,
-    /// workspace and policy. Errors are the host's or store's; refusals are assessments.
+    /// Check one retained record against the current policy, configuration, caller identity and
+    /// workspace. Errors are the host's or store's; refusals are assessments. A revocation comes
+    /// first: whatever else has changed or is missing, its text goes.
     pub fn assess(&self, record: &Record, cancel: &Cancel) -> Result<Assessment, EngineError> {
+        if is_revoked(&self.base, record)? {
+            return Ok(Assessment::Revoked);
+        }
+        // Its channel was registered when it was admitted. Not yet again is no other caller.
+        if !record.proof.owner.is_empty()
+            && RequestContext::waits_for_channel(&record.turn.principal)
+        {
+            return Err(HostError::Unavailable.into());
+        }
         if undecided(
             self.host.as_ref(),
             &record.turn.agent_id,
@@ -808,14 +830,14 @@ impl Admissions {
         )? {
             return Ok(Assessment::KeyUndecided);
         }
-        if record.config != self.config || record.space != self.space {
-            return Ok(Assessment::ConfigChanged);
-        }
         let ctx = self.identity_context(&record.turn, cancel)?;
         match self.policy.decision(&ctx)? {
             PolicyDecision::Allowed => {}
             PolicyDecision::Revoked => return Ok(Assessment::Revoked),
             PolicyDecision::Maintenance => return Ok(Assessment::Maintenance),
+        }
+        if record.config != self.config || record.space != self.space {
+            return Ok(Assessment::ConfigChanged);
         }
         let base = TrustedDirectory::open(&self.base)?;
         let root = base.open_child(ROOT)?;
@@ -881,10 +903,83 @@ impl Admissions {
         self.ended(record);
         Ok(())
     }
-    /// Remove what was set aside and is past the age bound, or holds a message that was forgotten
-    /// since. Returns how many went for each. No host is asked.
-    pub fn sweep_set_aside(&self, cancel: &Cancel) -> Result<(usize, usize), EngineError> {
+    /// See [`sweep_set_aside`].
+    pub fn sweep_set_aside(&self, cancel: &Cancel) -> Result<Swept, EngineError> {
         sweep_set_aside(&self.base, self.host.now_ms(), cancel)
+    }
+    /// The scopes that have something of this very turn set aside, whoever delivers it now.
+    pub fn aside_of(&self, turn: &TurnRecord) -> Result<Vec<String>, EngineError> {
+        let name = record_file(turn.agent_id.as_str(), &turn_key_of(turn)?)?;
+        let mut scopes = Vec::new();
+        each_scope(&self.base, &mut |_, dir, scope| {
+            if dir.path().join(ASIDE).join(&name).exists() {
+                scopes.push(scope.to_owned());
+            }
+            Ok(())
+        })?;
+        Ok(scopes)
+    }
+    /// Put what `scope` has set aside of this turn back among the records that wait: the turn was
+    /// delivered again, and its cards are stored. It goes on under the settings of today and
+    /// without the attempts it has had. False when nothing of it can go on.
+    pub fn take_up_aside(
+        &self,
+        scope: &str,
+        turn: &TurnRecord,
+        cancel: &Cancel,
+    ) -> Result<bool, EngineError> {
+        let name = record_file(turn.agent_id.as_str(), &turn_key_of(turn)?)?;
+        let Some((root, dir)) = self.scope_dir(scope)? else {
+            return Ok(false);
+        };
+        let Some(aside) = optional(dir.open_child(ASIDE))? else {
+            return Ok(false);
+        };
+        let Some(record) = read(&aside, &name, cancel)? else {
+            return Ok(false);
+        };
+        // The host is asked before anything is held.
+        let (proof, _, ctx) = self.proof(&record.turn, &root, cancel)?;
+        if scope_of(&proof.agent, &proof.owner)? != scope {
+            return Ok(false);
+        }
+        self.policy_allows(&ctx)?;
+        let locks = root.create_child(LEASES)?;
+        let _lease = kernel_lock::acquire(&locks, scope, cancel, &mut || {})?;
+        let Some(mut record) = read(&aside, &name, cancel)? else {
+            return Ok(false);
+        };
+        if read(&dir, &name, cancel)?.is_some() {
+            return Ok(true);
+        }
+        if record.shortened {
+            // What was forgotten is left out again on the way.
+            record.turn.messages.clone_from(&turn.messages);
+            record.message_metadata = None;
+            record.shortened = false;
+        }
+        if record.phase == Phase::Primary {
+            // Cut off after its last row, and acknowledged when it was set aside.
+            if !record.whole {
+                return Ok(false);
+            }
+            record.phase = Phase::PostStore;
+            record.post_at_ms = Some(self.host.now_ms());
+            record.row_order = record.rows.keys().cloned().collect();
+            record.result = Some(super::result::counts(record.rows.len() as u64, 0, None));
+            record.whole = false;
+        }
+        record.proof = proof;
+        record.config.clone_from(&self.config);
+        record.space.clone_from(&self.space);
+        record.set_aside = None;
+        record.recovery_attempts = 0;
+        record.own_attempts = false;
+        validate(&record)?;
+        let record = Some(record);
+        write(&dir, &name, &Envelope { record })?;
+        aside.remove_file(&name)?;
+        Ok(true)
     }
     /// Take back an attempt counted for an attempt that maintenance prevented.
     pub fn revert_attempt(&self, record: &Record, cancel: &Cancel) -> Result<(), EngineError> {
@@ -1027,7 +1122,7 @@ pub(crate) struct Unfinished {
 /// The captures below the store base that are not finished, waiting and set aside. Looks only.
 pub(crate) fn unfinished(base: &Path) -> Result<Vec<Unfinished>, EngineError> {
     let mut found = Vec::new();
-    each_scope(base, &mut |scope, _| {
+    each_scope(base, &mut |_, scope, _| {
         let aside = optional(scope.open_child(ASIDE))?;
         for dir in std::iter::once(scope).chain(aside.as_ref()) {
             for name in record_names(dir)? {
@@ -1045,64 +1140,191 @@ pub(crate) fn unfinished(base: &Path) -> Result<Vec<Unfinished>, EngineError> {
     })?;
     Ok(found)
 }
-/// See [`Admissions::sweep_set_aside`].
+/// What a look at the records that are set aside came to.
+#[derive(Default)]
+pub(crate) struct Swept {
+    /// Gone because of their age.
+    pub expired: usize,
+    /// Gone, or shortened, because a message was forgotten or the storing was switched off.
+    pub withdrawn: usize,
+    /// Left as they are: nobody could read the deletions or the settings they go by, or somebody
+    /// works on them. What is too old goes all the same.
+    pub unjudged: usize,
+}
+/// How long a look waits for a scope that somebody works on.
+const SWEEP_PATIENCE: Duration = Duration::from_secs(5);
+/// Remove what was set aside and is past the age bound, what holds the text of a workspace whose
+/// storing was switched off, and every message that was forgotten since; the other messages of
+/// its turn stay. No host is asked. What fails for one record or scope fails for that one only.
 pub(crate) fn sweep_set_aside(
     base: &Path,
     now_ms: i64,
     cancel: &Cancel,
-) -> Result<(usize, usize), EngineError> {
-    let (mut old, mut gone) = (0, 0);
-    each_scope(base, &mut |scope, _| {
-        let Some(aside) = optional(scope.open_child(ASIDE))? else {
-            return Ok(());
+) -> Result<Swept, EngineError> {
+    let mut swept = Swept::default();
+    each_scope(base, &mut |root, scope, name| match sweep_scope(
+        base,
+        (root, scope, name),
+        now_ms,
+        cancel,
+        &mut swept,
+    ) {
+        Err(error) if !cancel.is_cancelled() => {
+            log::debug!("capture: a scope with set aside records was not looked at: {error}");
+            swept.unjudged += 1;
+            Ok(())
+        }
+        looked => looked,
+    })?;
+    Ok(swept)
+}
+fn sweep_scope(
+    base: &Path,
+    (root, scope, name): (&TrustedDirectory, &TrustedDirectory, &str),
+    now_ms: i64,
+    cancel: &Cancel,
+    swept: &mut Swept,
+) -> Result<(), EngineError> {
+    let Some(aside) = optional(scope.open_child(ASIDE))? else {
+        return Ok(());
+    };
+    let names = record_names(&aside)?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let patience = cancel.limited_to(Instant::now() + SWEEP_PATIENCE);
+    let locks = root.create_child(LEASES)?;
+    let _lease = kernel_lock::acquire(&locks, name, &patience, &mut || {})?;
+    for name in names {
+        cancel.check()?;
+        let record = match read(&aside, &name, cancel) {
+            Err(error @ EngineError::Cancelled(_)) => return Err(error),
+            read => read.ok().flatten(),
         };
-        for name in record_names(&aside)? {
-            cancel.check()?;
-            let at = match read(&aside, &name, cancel) {
-                Ok(Some(record)) if is_forgotten(base, &record)? => {
-                    aside.remove_file(&name)?;
-                    gone += 1;
-                    continue;
-                }
-                Ok(Some(record)) => Some(record.at_ms),
-                Err(error @ EngineError::Cancelled(_)) => return Err(error),
-                Ok(None) | Err(_) => modified(&aside, &name),
-            };
-            if at.is_some_and(|at| expired(at, now_ms)) {
-                aside.remove_file(&name)?;
-                old += 1;
+        let at = match &record {
+            Some(record) => Some(record.at_ms),
+            None => modified(&aside, &name),
+        };
+        if at.is_some_and(|at| expired(at, now_ms)) {
+            aside.remove_file(&name)?;
+            swept.expired += 1;
+            continue;
+        }
+        // Of what nobody can read only the age counts.
+        let Some(record) = record else { continue };
+        match left_of(base, record) {
+            Ok(Left::Whole) => {}
+            Ok(Left::Part(record)) => {
+                let record = Some(*record);
+                write(&aside, &name, &Envelope { record })?;
+                swept.withdrawn += 1;
             }
+            Ok(Left::Nothing) => {
+                aside.remove_file(&name)?;
+                swept.withdrawn += 1;
+            }
+            Err(_) => swept.unjudged += 1,
+        }
+    }
+    Ok(())
+}
+/// What may stay of a record that is set aside.
+enum Left {
+    Whole,
+    Part(Box<Record>),
+    Nothing,
+}
+fn left_of(base: &Path, mut record: Record) -> Result<Left, EngineError> {
+    if is_revoked(base, &record)? {
+        return Ok(Left::Nothing);
+    }
+    let gone = forgotten(base, &record)?;
+    if !gone.contains(&true) {
+        return Ok(Left::Whole);
+    }
+    if !gone.contains(&false) {
+        return Ok(Left::Nothing);
+    }
+    let mut stays = gone.iter().map(|gone| !gone);
+    record
+        .turn
+        .messages
+        .retain(|_| stays.next().unwrap_or_default());
+    if let Some(metadata) = &mut record.message_metadata {
+        let mut stays = gone.iter().map(|gone| !gone);
+        metadata.retain(|_| stays.next().unwrap_or_default());
+    }
+    // A planned reminder has the words of its message, and does not say which one that is.
+    record.reminders.clear();
+    if record.phase == Phase::PostStore {
+        record.classifier_started = true;
+        record.classifier_done = true;
+    }
+    record.shortened = true;
+    validate(&record)?;
+    Ok(Left::Part(Box::new(record)))
+}
+/// Whether the store at `base` holds text of captures that are not finished: a record that waits
+/// or is set aside, or what an interrupted write left of one. Names only. As long as it does,
+/// somebody has to look at its age.
+pub(crate) fn holds_text(base: &Path) -> bool {
+    let mut holds = false;
+    let looked = each_scope(base, &mut |_, scope, _| {
+        let aside = scope.path().join(ASIDE);
+        for dir in [scope.path(), aside.as_path()] {
+            let mut entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            holds |= entries.any(|entry| entry.file_name() != ASIDE);
         }
         Ok(())
-    })?;
-    Ok((old, gone))
+    });
+    looked.is_ok() && holds
 }
-/// Whether a message of this record is on record as deleted.
-fn is_forgotten(base: &Path, record: &Record) -> Result<bool, EngineError> {
+/// Whether the storing is switched off for the workspace of this record. No host is asked.
+fn is_revoked(base: &Path, record: &Record) -> Result<bool, EngineError> {
+    let policies = PolicyStore::new(base).map_err(|_| StoreError::Unavailable)?;
+    let off = |workspace: &str| {
+        let identity = serde_json::json!({
+            "agentId": record.proof.agent, "workspaceIdentity": workspace
+        });
+        match policies.get(&identity) {
+            Ok(policy) => Ok(policy["enabled"] == false),
+            // No workspace that a switch could be filed under.
+            Err(PolicyError::Invalid | PolicyError::IdentityRequired) => Ok(false),
+            Err(_) => Err(StoreError::Unavailable),
+        }
+    };
+    let caller =
+        serde_json::to_value(&record.turn.principal).map_err(|_| StoreError::InvalidInput)?;
+    // The Node engine files the switch under the directory, also where the agent keeps another key.
+    let directory = caller["workspace"].as_str().unwrap_or_default();
+    Ok(off(&record.proof.workspace)? || off(directory)?)
+}
+/// Which messages of this record are on record as deleted.
+fn forgotten(base: &Path, record: &Record) -> Result<Vec<bool>, EngineError> {
     use crate::neo::{merged::RecordKind, sources::Forgotten};
     let forgotten = Forgotten::read(base, &record.proof.agent)?;
     let messages =
         serde_json::to_value(&record.turn.messages).map_err(|_| StoreError::InvalidInput)?;
-    for message in messages.as_array().into_iter().flatten() {
-        let row = serde_json::json!({
-            "role": message["role"], "content": message["content"],
-            "agentId": record.proof.agent, "ownerUserId": record.proof.owner,
-            "captureContext": {"runId": record.turn.run_id},
-        });
-        let row =
-            crate::text::json::parse_json(&row.to_string()).map_err(|_| StoreError::Corrupt)?;
-        if forgotten.hides(RecordKind::Turns, &row)
-            || forgotten.refuses(&record.proof.agent, RecordKind::Turns, &row)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let messages = messages.as_array().into_iter().flatten();
+    messages
+        .map(|message| {
+            let row = serde_json::json!({
+                "role": message["role"], "content": message["content"],
+                "agentId": record.proof.agent, "ownerUserId": record.proof.owner,
+                "captureContext": {"runId": record.turn.run_id},
+            });
+            let row =
+                crate::text::json::parse_json(&row.to_string()).map_err(|_| StoreError::Corrupt)?;
+            Ok(forgotten.hides(RecordKind::Turns, &row)
+                || forgotten.refuses(&record.proof.agent, RecordKind::Turns, &row))
+        })
+        .collect()
 }
-/// Every owner scope's directory below the store base.
+/// Every owner scope's directory below the store base, with the root it lives in and its name. One
+/// that nobody can open is reported by the inventory.
 fn each_scope(
     base: &Path,
-    action: &mut dyn FnMut(&TrustedDirectory, &str) -> Result<(), EngineError>,
+    action: &mut dyn FnMut(&TrustedDirectory, &TrustedDirectory, &str) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     let Some(base) = optional(TrustedDirectory::open(base))? else {
         return Ok(());
@@ -1119,8 +1341,8 @@ fn each_scope(
         if classify(&name, directory) != TopLevel::Scope {
             continue;
         }
-        if let Some(dir) = optional(root.open_child(&name))? {
-            action(&dir, &name)?;
+        if let Ok(dir) = root.open_child(&name) {
+            action(&root, &dir, &name)?;
         }
     }
     Ok(())

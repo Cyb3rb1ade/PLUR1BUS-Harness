@@ -10,9 +10,10 @@ use crate::{
     capture::{
         drain_lane::left_out,
         emotion_pool::EmotionalPool,
-        pipeline::NeoCaptureHook,
+        pipeline::{NeoCaptureHook, Retried},
         retained::{Bounds, Retained},
         shared_scope::CapturePolicy,
+        Waits, ROUND_PATIENCE,
     },
     context::RequestContext,
     contract::{
@@ -37,6 +38,8 @@ pub struct NativeNeoCaptureHook {
     /// Owner bindings (`<workspace directory>/<binding digest>`) whose prepared plans wait
     /// or are being recovered (RE-D162).
     retained: Arc<Retained>,
+    /// When each of them gets its next look.
+    waits: Waits,
     /// Plan files the last inventory could not read or attribute.
     unreadable: std::sync::atomic::AtomicUsize,
 }
@@ -150,6 +153,7 @@ impl NativeNeoCaptureHook {
         });
         Ok(Self {
             retained: Arc::default(),
+            waits: Waits::default(),
             unreadable: std::sync::atomic::AtomicUsize::new(0),
             enabled: config["neo"]["enabled"] != false,
             episodes,
@@ -376,8 +380,30 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
         }
         self.episodes.waiting_callers(self.options.impact, cancel)
     }
-    fn retry_retained(&self, bounds: &Bounds) {
-        self.recover_retained(bounds);
+    fn retry_retained(&self, bounds: &Bounds, round: Instant) -> Retried {
+        // What had a look before and does not wait any more was finished meanwhile.
+        let mut finished = self.waits.keep(|key| self.retained.concerns(key));
+        let mut due = self.retained.keys();
+        due.retain(|key| self.waits.due(key, round));
+        self.retained.side_by_side(
+            &due,
+            |key| self.start(key, bounds),
+            ROUND_PATIENCE,
+            &bounds.shutdown,
+        );
+        for key in &due {
+            if self.retained.concerns(key) {
+                self.waits.later(key, round);
+            } else {
+                self.waits.over(key);
+                finished = true;
+            }
+        }
+        self.waits.settle(round);
+        Retried {
+            finished,
+            next: self.waits.next(),
+        }
     }
     fn on_left_behind(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.retained.on_mark(wake);
@@ -536,6 +562,8 @@ impl NeoCaptureHook for NativeNeoCaptureHook {
             drained => drained,
         };
         match drained {
+            // What the provider could not embed now is deferred, and nobody else comes for it.
+            Ok(Some(result)) if result.deferred > 0 => Err(StoreError::Busy.into()),
             Ok(Some(_)) => Ok(()),
             // Its turn comes when the other one is done.
             Ok(None) => Err(StoreError::Busy.into()),

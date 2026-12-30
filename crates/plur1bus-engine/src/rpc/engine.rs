@@ -1117,7 +1117,8 @@ impl MemoryOps for ProcessEngine {
         // A capture that was set aside may still hold the message.
         if let Some(base) = self.live_stores.configured_base() {
             let now = self.operations.host_handle().now_ms();
-            if crate::capture::sweep_set_aside(base, now, &Cancel::never()).is_err() {
+            let swept = crate::capture::sweep_set_aside(base, now, &Cancel::never());
+            if swept.map_or(true, |swept| swept.unjudged > 0) {
                 super::diagnostics::degraded("capture", "set-aside-not-swept");
             }
         }

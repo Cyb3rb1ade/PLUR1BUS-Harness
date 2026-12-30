@@ -42,12 +42,15 @@ impl CaptureJournal {
         check: &dyn Fn() -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
         match self.cap(binding, dir, cancel, check) {
-            Err(EngineError::Store(StoreError::Busy)) => Ok(()),
-            Err(EngineError::Store(StoreError::Unavailable | StoreError::InvalidInput)) => {
+            Ok(()) | Err(EngineError::Store(StoreError::Busy)) => Ok(()),
+            Err(error @ EngineError::Cancelled(_)) => Err(error),
+            // Rows leave the journal only once they are archived, so it is whole. What else the step
+            // needs, its leases and its caller, is looked at once more.
+            Err(_) => {
+                check()?;
                 crate::rpc::diagnostics::degraded("neo", "journal-not-capped");
                 Ok(())
             }
-            result => result,
         }
     }
     fn cap(

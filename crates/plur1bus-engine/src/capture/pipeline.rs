@@ -48,6 +48,7 @@ mod row;
 pub use ports::{
     CaptureChunkDecider, CaptureClassification, CaptureClassifier, CaptureDynamics,
     CapturePostStore, CaptureSummary, ClassificationRequest, NeoCaptureHook, ReminderEffect,
+    Retried,
 };
 pub(crate) use prepare::strip_media_leading;
 pub use routes::HostCaptureSummary;
@@ -73,8 +74,10 @@ pub struct CapturePipeline {
     /// (RE-D162): from the inventory, after a transient failure, maintenance or their
     /// budget. Recovered by the background pass and before that owner's own next turn.
     retained: Arc<super::retained::Retained>,
-    /// The last look at what is held up left a record that waits for something else than itself.
-    held_up: std::sync::atomic::AtomicBool,
+    /// The scopes with a record that waits for something else than itself, after their last
+    /// attempt, and when each of them gets its next look.
+    held_up: std::sync::Mutex<std::collections::HashSet<String>>,
+    looks: super::Waits,
     /// Those records, by scope and turn. Any other one with an attempt of its own waits for the
     /// next start or its owner's next turn.
     waits: std::sync::Mutex<std::collections::HashSet<String>>,
@@ -93,8 +96,9 @@ pub struct CapturePipeline {
     unfinished: Arc<super::drain_lane::Unfinished<(TurnRecord, RequestContext)>>,
     /// Queue entries of an earlier process may still be there that no drain stands for.
     entries_open: std::sync::atomic::AtomicBool,
-    /// Whose they are, until the host proves the caller.
+    /// Whose they are, until the host proves the caller, and when it is asked again.
     owed: std::sync::Mutex<Vec<(Principal, AgentContext)>>,
+    owed_waits: super::Waits,
     /// Every table a request reads, for whether it could read a card with the same text.
     sources: Option<Arc<dyn ReadStores>>,
 }
@@ -149,11 +153,13 @@ impl CapturePipeline {
             base_db,
             cutoff_failed,
             retained: Arc::default(),
-            held_up: std::sync::atomic::AtomicBool::new(false),
+            held_up: Default::default(),
+            looks: Default::default(),
             told: Arc::default(),
             waits: Default::default(),
             entries_open: std::sync::atomic::AtomicBool::new(true),
             owed: Default::default(),
+            owed_waits: Default::default(),
             unsynced: Default::default(),
             foreign: std::sync::atomic::AtomicUsize::new(0),
             compactor: None,
