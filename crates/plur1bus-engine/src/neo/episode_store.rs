@@ -149,7 +149,7 @@ impl EpisodeStore {
             return Ok(0);
         }
         let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(300));
-        if episodes {
+        if episodes && !self.journal.has(turn, context)? {
             self.journal
                 .record_turn(turn, context, None, metadata, waited, &cancel)?;
         }

@@ -96,10 +96,14 @@ struct Binding {
     proof: Ownership,
     file: String,
     layout: Layout,
+    /// Whom it was made for, as a plan names its caller.
+    caller: Json,
 }
 thread_local! {
     /// The binding last decided in this thread's capture scope (RS1b, R-CAP-5).
     static CHECKED: std::cell::RefCell<Option<(u64, String)>> = const { std::cell::RefCell::new(None) };
+    /// The turn that this thread's capture scope has put into the journal ([`CaptureJournal::has`]).
+    static JOURNALED: std::cell::RefCell<Option<(u64, String)>> = const { std::cell::RefCell::new(None) };
     /// Whether this thread is in work that hands text to a provider ([`DecideAfresh`]).
     static AFRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -219,6 +223,7 @@ impl CaptureJournal {
             workspace,
             file: proof.file(CAPTURE),
             proof,
+            caller: super::caller::encode(principal, agent)?,
         })
     }
     /// Make what earlier captures wrote for the workspace with this key durable: every source
@@ -359,7 +364,7 @@ impl CaptureJournal {
         let directory = self
             .directory(&binding, true)?
             .ok_or(StoreError::Unavailable)?;
-        self.with_locks(
+        let result = self.with_locks(
             &binding,
             &directory,
             &turn.principal,
@@ -403,13 +408,39 @@ impl CaptureJournal {
                     &binding.file,
                     &binding.proof,
                     &plan,
-                    &super::caller::encode(&turn.principal, &turn.agent)?,
+                    &binding.caller,
                 )?;
                 // A new plan starts with no attempt counted.
                 self.forget_binding_attempts(&binding);
                 self.replay(&binding, &directory, cancel, &check, waited)
             },
-        )
+        )?;
+        JOURNALED.set(Self::journaled(turn, expected)?);
+        Ok(result)
+    }
+    /// Whether the capture on this thread has already put this turn into the journal, for this person and
+    /// workspace. The step after the cards then does not do it again: no other lease, no other look at every
+    /// journal. In another capture, a resumed one too, this is false.
+    pub(super) fn has(
+        &self,
+        turn: &TurnRecord,
+        expected: &RequestContext,
+    ) -> Result<bool, EngineError> {
+        let Some(this) = Self::journaled(turn, expected)? else {
+            return Ok(false);
+        };
+        Ok(JOURNALED.with(|journaled| journaled.borrow().as_ref() == Some(&this)))
+    }
+    fn journaled(
+        turn: &TurnRecord,
+        expected: &RequestContext,
+    ) -> Result<Option<(u64, String)>, EngineError> {
+        let Some(scope) = crate::store::durability::scope_id() else {
+            return Ok(None);
+        };
+        let turn = crate::capture::replay_guard::turn_key_of(turn)?;
+        let (person, workspace) = (&expected.owner_user_id, &expected.workspace_key);
+        Ok(Some((scope, format!("{person}|{workspace}|{turn}"))))
     }
     fn forget_binding_attempts(&self, binding: &Binding) {
         if let Some(digest) = binding
@@ -708,6 +739,7 @@ impl CaptureJournal {
         };
         check()?;
         waiting.assert_unchanged()?;
+        directory.assert_unchanged()?;
         std::fs::rename(
             waiting.path().join(next),
             directory.path().join(&binding.file),
@@ -734,12 +766,14 @@ impl CaptureJournal {
         }
         let caller = super::caller::decode(&plan.caller)?;
         let original = self.authorize_caller(&caller, &binding.proof, cancel)?;
+        // The check of the leases proves the caller they were taken for. A plan of that very caller needs no
+        // proof of its own beside it; everybody else's does, at every step.
+        let of_another = plan.caller != binding.caller;
         let check = || -> Result<(), EngineError> {
             check()?;
-            if self.authorize_caller(&caller, &binding.proof, cancel)? != original {
+            if of_another && self.authorize_caller(&caller, &binding.proof, cancel)? != original {
                 return Err(StoreError::InvalidInput.into());
             }
-        directory.assert_unchanged()?;
             Ok(())
         };
         check()?;
@@ -804,6 +838,7 @@ impl CaptureJournal {
         if journal_io::bytes(directory, "candidate-index.jsonl", cancel)?.as_deref()
             != Some(index.as_bytes())
         {
+            directory.assert_unchanged()?;
             atomic_write(
                 &directory.path().join("candidate-index.jsonl"),
                 index.as_bytes(),
@@ -811,6 +846,7 @@ impl CaptureJournal {
             .map_err(StoreError::from)?;
         }
         check()?;
+        directory.assert_unchanged()?;
         crate::store::state_file::StateFile::store(
             &directory.path().join("record-index.json"),
             &compatibility,
@@ -838,7 +874,6 @@ impl CaptureJournal {
 }
 
 /// Take the forgotten messages out of a plan, with all that was derived from them.
-            directory.assert_unchanged()?;
 fn without_forgotten(plan: &mut [Vec<Json>], forgotten: &Forgotten) -> Result<(), StoreError> {
     let [sources @ .., queue] = plan else {
         return Err(StoreError::Corrupt);
@@ -846,7 +881,6 @@ fn without_forgotten(plan: &mut [Vec<Json>], forgotten: &Forgotten) -> Result<()
     let kinds = [
         RecordKind::Turns,
         RecordKind::Candidates,
-        directory.assert_unchanged()?;
         RecordKind::Reactions,
         RecordKind::Behavior,
     ];
