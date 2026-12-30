@@ -41,7 +41,7 @@ pub(super) fn request((channel, account, id, kind): Asked, trust: &str) -> Reque
 }
 
 /// The request, its key without the agent in front (empty: none), and its `origin`.
-const CASES: [(Asked, &str, &str); 22] = [
+const CASES: [(Asked, &str, &str); 23] = [
     (
         ("telegram", "bot", "alpha", "direct"),
         "telegram:bot:direct:alpha",
@@ -88,17 +88,30 @@ const CASES: [(Asked, &str, &str); 22] = [
         "telegram:group:-100:45",
         "group",
     ),
+    // An account may be called like a word of the key.
     (
-        ("telegram", "bot", "direct:alpha", "group"),
-        "telegram:group:direct:alpha",
-        "group",
-    ),
-    (
-        ("telegram", "bot", "alpha:topic:", "direct"),
-        "telegram:bot:direct:alpha:topic:",
+        ("telegram", "direct", "alpha", "direct"),
+        "telegram:direct:direct:alpha",
         "dm",
     ),
-    // These would read back as another chat.
+    (
+        ("telegram", "group", "alpha", "direct"),
+        "telegram:group:direct:alpha",
+        "dm",
+    ),
+    (
+        ("telegram", "channel", "alpha", "direct"),
+        "telegram:channel:direct:alpha",
+        "dm",
+    ),
+    (
+        ("telegram", "thread", "alpha", "direct"),
+        "telegram:thread:direct:alpha",
+        "dm",
+    ),
+    // These would read back as another chat, or as none.
+    (("telegram", "bot", "direct:alpha", "group"), "", "group"),
+    (("telegram", "bot", "alpha:topic:", "direct"), "", "dm"),
     (("telegram", "bot", "alpha:thread:7", "direct"), "", "dm"),
     (("telegram", "bot", "alpha:thread:", "direct"), "", "dm"),
     (("telegram", "bot", "garden:topic:9", "group"), "", "group"),
@@ -107,9 +120,6 @@ const CASES: [(Asked, &str, &str); 22] = [
         "",
         "group",
     ),
-    (("telegram", "direct", "alpha", "direct"), "", "dm"),
-    (("telegram", "group", "alpha", "direct"), "", "dm"),
-    (("telegram", "channel", "alpha", "direct"), "", "dm"),
     // No chat can be named, so none is; the kind of chat is proved all the same.
     (("telegram", "bot:two", "alpha", "direct"), "", "dm"),
     (("telegram", "", "alpha", "direct"), "", "dm"),

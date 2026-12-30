@@ -38,14 +38,14 @@ const DIRECT: Chat = Chat {
 const GROUP: Chat = Chat {
     channel: "telegram",
     account: "Bot",
-    id: "-100:garden",
+    id: "-100:45",
     kind: "group",
-    key: "agent:agent:telegram:group:-100:garden",
+    key: "agent:agent:telegram:group:-100:45",
     origin: "group",
 };
 const CHANNEL: Chat = Chat {
     kind: "channel",
-    key: "agent:agent:telegram:channel:-100:garden",
+    key: "agent:agent:telegram:channel:-100:45",
     ..GROUP
 };
 const TERMINAL: Chat = Chat {

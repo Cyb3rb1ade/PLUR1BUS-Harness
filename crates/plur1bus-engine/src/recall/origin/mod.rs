@@ -3,8 +3,8 @@
 //!
 //! Computes where a stored card comes from (`ChatKey` from a plugin `sessionKey`) and how that origin
 //! relates to the requesting chat (`Relation`), following plugin 7.29.3 `lib/recall-context.js`
-//! (`chatContextFromSessionKey`, `originRelation`) and the controller rulings R-RS2-a to R-RS2-s. Where
-//! the plugin is milder than a ruling, the ruling wins.
+//! (`originRelation`), plugin 7.29.7 `lib/chat-route.js` (`sessionChatRoute`) and the controller rulings
+//! R-RS2-a to R-RS2-s. Where the plugin is milder than a ruling, the ruling wins.
 //!
 //! Capture and reminders ask it one thing, what a new card stores about its own chat ([`CardOrigin`],
 //! RS2-7a); a table without the plugin columns gets none of them. Everything else only restricts: the
@@ -19,6 +19,7 @@ mod filter;
 pub(crate) mod forecast;
 mod relation;
 pub mod sensitivity;
+mod session_key;
 mod stamp;
 
 pub use chat::{ChatKey, ChatKind, RequestChat};
@@ -47,3 +48,7 @@ mod stamp_tests;
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "a key of the wrong form stops the test")]
 mod channel_tests;
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a broken fixture stops the test")]
+mod session_key_tests;

@@ -183,8 +183,8 @@ fn an_active_check_serves_a_shared_copy_in_its_own_chat_only() {
 const PEER: &str = "peer7731leak";
 const NOTED: [Chat; 2] = [
     Chat {
-        id: "-100:peer7731leak",
-        key: "agent:agent:telegram:group:-100:peer7731leak",
+        id: "-100-peer7731leak",
+        key: "agent:agent:telegram:group:-100-peer7731leak",
         ..GROUP
     },
     Chat {

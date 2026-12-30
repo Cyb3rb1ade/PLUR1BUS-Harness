@@ -1,14 +1,11 @@
 //! The chat a session key or a request names, and its parts (R1).
 //!
-//! The key follows plugin 7.29.3 `chatContextFromSessionKey` (`lib/recall-context.js`): an `agent:<id>:`
-//! prefix, a trailing `:thread:…` and a trailing `:topic:…` are not part of the chat, `dm` means
-//! `direct`, a direct chat belongs to one bot account (`<provider>:<account>:direct:<peer>`) and a group
-//! or channel is the same for every account (`<provider>:<group|channel>:<peer>`). The whole key is
-//! trimmed and lower-cased the way JavaScript does it, so a stored key and a request compare equal.
-//!
-//! One thing is stricter than the plugin, which reads only the second segment before the kind word:
-//! a key with more than one segment between the provider and the kind word, or with an empty one,
-//! names no chat (R-RS2-f). Nothing before the kind word is dropped silently.
+//! The key follows plugin 7.29.7 `sessionChatRoute` (`lib/chat-route.js`): an `agent:<id>:` prefix, a
+//! trailing `:thread:…` and a trailing `:topic:…` are not part of the chat, `dm` means `direct`, a direct
+//! chat belongs to one bot account (`<provider>:<account>:direct:<peer>`) and a group or channel is the
+//! same for every account (`<provider>:<group|channel>:<peer>`). The whole key is trimmed and lower-cased
+//! the way JavaScript does it, so a stored key and a request compare equal. What is not exactly such a key
+//! names no chat ([`super::session_key`]). Nothing of a key is dropped silently.
 //!
 //! A card's chat ([`ChatKey`]) and the asking chat ([`RequestChat`]) are different types (R-RS2-p). The
 //! first is read from stored text. The second is built only from the request context the host proved,
@@ -42,7 +39,7 @@
 
 use super::{
     accounts::{self, ChatAccounts},
-    channels,
+    channels, session_key,
 };
 use crate::context::RequestContext;
 use crate::text::js::{js_to_lower_case, js_trim};
@@ -75,7 +72,7 @@ impl ChatKind {
         }
     }
 
-    fn from_word(word: &str) -> Option<Self> {
+    pub(super) fn from_word(word: &str) -> Option<Self> {
         match word {
             "direct" | "dm" => Some(Self::Direct),
             "group" => Some(Self::Group),
@@ -149,35 +146,14 @@ impl ChatKey {
         Self::default()
     }
 
-    /// The chat of a plugin session key (R1). Anything that does not name a chat gives
-    /// [`Self::unknown`]: empty, no kind word, no peer, or a segment that has no planned place.
+    /// The chat of a plugin session key (R1). Anything that does not name a chat for certain gives
+    /// [`Self::unknown`].
     #[must_use]
     pub fn from_session_key(session_key: &str) -> Self {
         let lowered = js_to_lower_case(js_trim(session_key));
-        let rest = strip_agent_prefix(&lowered);
-        let rest = rest.rsplit_once(":thread:").map_or(rest, |(chat, _)| chat);
-        let rest = strip_topic(rest);
-        let parts = rest.split(':').collect::<Vec<_>>();
-        let Some((at, kind)) = parts
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find_map(|(at, part)| ChatKind::from_word(part).map(|kind| (at, kind)))
-        else {
-            return Self::unknown();
-        };
-        let peer = parts[at + 1..].join(":");
-        let provider = parts[0];
-        // `<provider>:<kind>` or `<provider>:<account>:<kind>`, nothing else (R-RS2-f).
-        let account = match parts[1..at] {
-            [] => "",
-            [account] if !account.is_empty() => account,
-            _ => return Self::unknown(),
-        };
-        if provider.is_empty() || peer.is_empty() {
-            return Self::unknown();
-        }
-        Self::compose(kind, provider, account, &peer)
+        session_key::read(&lowered).map_or_else(Self::unknown, |route| {
+            Self::compose(route.kind, route.provider, route.account, &route.peer)
+        })
     }
 
     fn compose(kind: ChatKind, provider: &str, account: &str, peer: &str) -> Self {
@@ -381,19 +357,4 @@ fn written(kind: ChatKind, provider: &str, account: &str, peer: &str) -> String 
         ChatKind::Direct => format!("{provider}:{account}:direct:{peer}"),
         kind => format!("{provider}:{}:{peer}", kind.as_str()),
     }
-}
-
-/// `agent:<id>:` with a non-empty id, as the plugin's `/^agent:[^:]+:/`.
-fn strip_agent_prefix(key: &str) -> &str {
-    key.strip_prefix("agent:")
-        .and_then(|rest| rest.split_once(':'))
-        .filter(|(agent, _)| !agent.is_empty())
-        .map_or(key, |(_, rest)| rest)
-}
-
-/// A final `:topic:<one segment>`, as the plugin's `/:topic:[^:]+$/`.
-fn strip_topic(key: &str) -> &str {
-    key.rsplit_once(":topic:")
-        .filter(|(_, topic)| !topic.is_empty() && !topic.contains(':'))
-        .map_or(key, |(chat, _)| chat)
 }

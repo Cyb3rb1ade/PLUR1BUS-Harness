@@ -95,7 +95,7 @@ fn a_thread_is_the_chat_it_lies_in() {
     }
 }
 
-/// Ids that look like a thread and are none: each is a chat of its own, apart from the one before it.
+/// Ids that look like a thread and are none: none is the chat before it.
 const NO_THREADS: [(&str, &str, &str); 29] = [
     // Not a number, more than one number, or a sign where none belongs.
     ("telegram", "-100", "-100:garden"),
@@ -136,6 +136,15 @@ const NO_THREADS: [(&str, &str, &str); 29] = [
     ("loopback", "c0123abcd", "c0123abcd:1700000000.123456"),
 ];
 
+/// Those of them that their channel writes. No adapter gives any of the others, so nobody can tell from a
+/// key what stands behind the last colon, and no key is stored.
+const WRITTEN: [&str; 4] = [
+    "100:4",
+    "!garden:example.org",
+    ROOM,
+    "!garden:example.org:8449",
+];
+
 #[test]
 fn what_only_looks_like_a_thread_is_a_chat_of_its_own() {
     for (channel, id, other) in NO_THREADS {
@@ -146,7 +155,12 @@ fn what_only_looks_like_a_thread_is_a_chat_of_its_own() {
             assert_ne!(chat(one), chat(two), "{two:?}");
             let (key, word) = stored(two);
             assert!(!is_here(&key, word, one), "{two:?}");
-            assert!(is_here(&key, word, two), "{two:?}");
+            assert_eq!(
+                is_here(&key, word, two),
+                WRITTEN.contains(&other),
+                "{two:?}"
+            );
+            assert_eq!(!key.is_empty(), WRITTEN.contains(&other), "{two:?}");
         }
     }
 }
@@ -219,11 +233,7 @@ fn a_signal_peer_without_a_number_is_one_peer() {
         "dm",
         ("signal", "+491234", "+4999", "direct")
     ));
-    for no_id in [
-        "uuid:0f8fad5b",
-        "uuid:",
-        "uuid:0f8fad5bd9cb469fa16570867728950e",
-    ] {
+    for no_id in ["uuid:0f8fad5b", "uuid:0f8fad5bd9cb469fa16570867728950e"] {
         let bare = no_id.trim_start_matches("uuid:");
         let key = format!("agent:main:signal:+491234:direct:{no_id}");
         assert_ne!(

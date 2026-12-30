@@ -57,11 +57,17 @@ fn spellings(asker: Asker) -> (Vec<String>, Vec<String>) {
         format!("agent:it's another:{short}"),
         format!("{key}:42"),
         format!("{key}:topic:5"),
-        format!("{key}:thread:"),
         short,
     ];
-    own.extend(ODD.map(|odd| format!("{key}:thread:{odd}")));
-    own.extend(ODD.map(|odd| format!("{key}:topic:{odd}")));
+    let threads = ODD
+        .into_iter()
+        .flat_map(|odd| [("thread", odd), ("topic", odd)]);
+    let threads = threads.map(|(word, odd)| format!("{key}:{word}:{odd}"));
+    // With a control character in it a key names no chat.
+    let (named, broken): (Vec<_>, Vec<_>) =
+        threads.partition(|key| !key.contains(|letter: char| letter.is_control()));
+    assert!(named.len() > 12 && broken.len() > 4);
+    own.extend(named);
     let mut others = ELSEWHERE
         .iter()
         .map(|(key, _)| *key)
@@ -74,6 +80,8 @@ fn spellings(asker: Asker) -> (Vec<String>, Vec<String>) {
     others.extend(ODD.map(|odd| format!("{key}{odd}")));
     others.extend(ODD.map(|odd| format!("{odd}:direct:{}", asker.peer)));
     others.extend(ODD.map(str::to_owned));
+    others.extend(broken);
+    others.extend([format!("{key}:thread:"), format!("{key}:heartbeat")]);
     (own, others)
 }
 

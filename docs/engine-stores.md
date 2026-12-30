@@ -4065,9 +4065,22 @@ Other ways out for the text of a card:
 - `memory.state` counts all cards of the person, also those that are held back. A number is no text.
 - `memory.curation.list` shows statements from the Neo turns of all chats of the person. It is not checked: the Core asks for it as the account `curation`, which is no chat either, so in `active` the list would always be empty.
 
+### How a session key is read
+
+`[agent:<id>:]<channel>:[<account>:]<direct|dm|group|channel>:<peer>[:topic:<id>][:thread:<id>]` is the whole grammar (`recall::origin::session_key`, after plugin 7.29.7). The place of a word decides what it is, not the word: `telegram:group:direct:42` is the direct chat of an account called `group` with `42`, and an account may be called `thread` as well.
+
+A key that is anything else names no chat. Such a card counts as unknown and stays back where the check is applied, like one without a key:
+
+- a part too many or an empty one, no channel, an unknown kind such as `supergroup`, a control character;
+- a colon in the peer, unless the channel writes its ids like that: Matrix (`!room:server:8448`, `@user:server`), Slack (`team:<t>:channel:<c>`), Signal (`uuid:<id>`), Teams, Feishu, a few more, and what the adapters of the Harness append to an id (next section). Everywhere else something follows that names another session, such as `…:direct:42:heartbeat`;
+- a topic on a channel without topics (Telegram has them, Feishu in groups), a topic and a thread that disagree, and a Telegram thread that names another peer;
+- a Telegram direct chat with a negative id, which is the id of a group.
+
+A new card gets a key only if it reads back as the chat it was made in. Otherwise it keeps the kind of chat and no key.
+
 ### Which keys are one chat (RS2-12a)
 
-A key keeps what the channel adapter or the host of the plugin wrote. Whether two keys name one chat is decided when they are read, by fixed rules for each channel (`recall::origin::channels`). So the rules hold for cards from before them, and no row is rewritten. The origin check, duplicates, proposals, merges, the chat of a Neo turn, reminders without a person and `origin-forecast` all use them. An id that does not match its pattern exactly is a chat of its own.
+A key keeps what the channel adapter or the host of the plugin wrote. Whether two keys name one chat is decided when they are read, by fixed rules for each channel (`recall::origin::channels`). So the rules hold for cards from before them, and no row is rewritten. The origin check, duplicates, proposals, merges, the chat of a Neo turn, reminders without a person and `origin-forecast` all use them. An id that does not match its pattern exactly is not shortened.
 
 | Channel | The chat is the id without | `channel` and `group` with one id |
 |---|---|---|

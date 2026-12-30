@@ -202,18 +202,21 @@ fn a_direct_request_without_an_account_names_no_chat() {
 }
 
 /// R-RS2-q: chats are compared by their parts. A direct chat of an account called `group` has the
-/// same key text as a group of the peer `direct:<id>`.
+/// same key text as a group of the peer `direct:<id>`, which no channel has.
 #[test]
 fn chats_are_compared_by_their_parts_not_by_key_text() {
-    let request = proved("telegram", "group", "55", "direct");
-    assert_eq!(
-        rel(
-            "agent:main:telegram:default:group:direct:55",
-            "group",
-            &request
-        ),
-        Relation::GroupInDirect
-    );
+    let direct = proved("telegram", "group", "55", "direct");
+    let group = proved("telegram", "default", "direct:55", "group");
+    assert_eq!(direct.as_str(), group.as_str());
+    assert_ne!(direct, group);
+    let key = "agent:main:telegram:group:direct:55";
+    assert_eq!(rel(key, "dm", &direct), Relation::SameChat);
+    assert_eq!(rel(key, "dm", &group), Relation::ForeignDirect);
+    // With an account in front there is one part too many.
+    let key = "agent:main:telegram:default:group:direct:55";
+    for request in [&direct, &group] {
+        assert_eq!(rel(key, "group", request), Relation::Unknown);
+    }
 }
 
 /// H5: a provider with a colon could read as another provider and account.

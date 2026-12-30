@@ -44,7 +44,7 @@ fn a_stored_card_with_a_topic_is_read_in_its_group() {
         TOPIC.key,
         FORUM.key,
         "agent:agent:telegram:group:-100777:topic:9",
-        "agent:agent:telegram:group:-100777:topic:9:thread:3",
+        "agent:agent:telegram:group:-100777:topic:9:thread:9",
     ] {
         let scratch = plugin_scratch();
         let root = scratch.path();

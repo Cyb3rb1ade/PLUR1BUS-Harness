@@ -8,7 +8,93 @@
 //!
 //! All ids are trimmed and lower-cased before they get here.
 
+use super::chat::ChatKind;
 use std::borrow::Cow;
+
+/// What the host of the plugin writes behind the key of a chat for a run that nobody asked for.
+const HEARTBEAT: &str = "heartbeat";
+
+/// Ids with colons that the host of the plugin writes: the channel, whether the chat is a direct one, and
+/// the form, in which `*` is one part.
+const WITH_COLONS: [(&str, bool, &str); 16] = [
+    ("buzz", false, "buzz:*"),
+    ("clickclack", true, "dm:*"),
+    ("clickclack", false, "channel:*"),
+    ("clickclack", false, "group:*"),
+    ("clickclack", false, "thread:*"),
+    ("feishu", true, "comment-doc:*:*"),
+    ("feishu", false, "*:sender:*"),
+    ("feishu", false, "*:topic:*:sender:*"),
+    ("qa-channel", true, "dm:*"),
+    ("qa-channel", false, "channel:*"),
+    ("qa-channel", false, "group:*"),
+    ("qa-channel", false, "thread:*"),
+    ("signal", true, "uuid:*"),
+    ("slack", true, "team:*:user:*"),
+    ("slack", false, "team:*:channel:*"),
+    ("tlon", false, "club:*"),
+];
+
+/// Whether `peer` has colons and is an id that the adapter of the Harness or the host of the plugin writes
+/// for such a chat. In every other id a colon means that something else follows, and nobody knows what.
+pub(super) fn has_own_colons(provider: &str, kind: ChatKind, peer: &str) -> bool {
+    let direct = kind == ChatKind::Direct;
+    let parts = peer.split(':').collect::<Vec<_>>();
+    if parts.len() < 2 {
+        return false;
+    }
+    let is = |form: &str| {
+        let words = form.split(':').collect::<Vec<_>>();
+        words.len() == parts.len()
+            && words
+                .iter()
+                .zip(&parts)
+                .all(|(word, part)| word == part || (*word == "*" && !part.is_empty()))
+    };
+    WITH_COLONS
+        .iter()
+        .any(|&(channel, of_direct, form)| channel == provider && of_direct == direct && is(form))
+        || match (provider, parts.as_slice()) {
+            // The chat with a thread behind it, as the adapter of the Harness writes it. A direct chat has
+            // the id of a person, which is not negative.
+            ("telegram", _) => {
+                chat_of(provider, peer) != peer && !(direct && peer.starts_with('-'))
+            }
+            ("slack", _) => chat_of(provider, peer) != peer,
+            // A person at a terminal of the Harness, whose id is not from a channel.
+            ("cli", ["cli", person @ ..]) => direct && !person.contains(&""),
+            // The adapter of the Harness names the room of a direct chat, the host the person.
+            ("matrix", _) => {
+                let sigils = if direct { ['!', '@'] } else { ['!', '#'] };
+                let chat = chat_of(provider, peer);
+                chat.strip_prefix(sigils).is_some_and(matrix_id)
+            }
+            ("msteams", [number, id]) => {
+                let id = match id.rsplit_once("@thread.") {
+                    Some((id, version)) if !direct => {
+                        let known = |byte: u8| byte.is_ascii_alphanumeric();
+                        (!version.is_empty() && version.bytes().all(known)).then_some(id)
+                    }
+                    _ => (direct && !id.contains('@')).then_some(*id),
+                };
+                digits(number, 1, 20) && id.is_some_and(|id| !id.is_empty())
+            }
+            // An account `direct` before a plain peer is no peer `direct:<name>`.
+            ("a2a", [peer, context]) => {
+                direct
+                    && ![*peer, *context].contains(&"")
+                    && !matches!(*peer, "direct" | "dm")
+                    && *context != HEARTBEAT
+            }
+            _ => false,
+        }
+}
+
+/// Whether the id can only be that of a group, which nobody has a direct chat with.
+pub(super) fn is_group_id(provider: &str, id: &str) -> bool {
+    let number = id.strip_prefix('-').unwrap_or_default();
+    provider == "telegram" && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+}
 
 /// The chat that `peer` is or lies in: the id without the thread or topic of a message, which everybody in
 /// the chat can read.
@@ -132,7 +218,9 @@ fn server_name(text: &str) -> bool {
         |address| address.parse::<std::net::Ipv6Addr>().is_ok(),
     );
     let port = rest.strip_prefix(':').map(|port| digits(port, 1, 5));
-    named && port.unwrap_or(rest.is_empty())
+    // The host writes a run of its own behind the id of a room, where a server would stand.
+    let run = [HEARTBEAT, "active-memory"].contains(&host);
+    named && !run && port.unwrap_or(rest.is_empty())
 }
 
 /// Something without a space or a colon in it.

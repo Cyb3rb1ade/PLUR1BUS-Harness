@@ -49,8 +49,21 @@ const CHANNEL: &str = "agent:main:telegram:default:channel:garden";
 
 // R1: the chat key of a session key.
 
-/// Recorded keys with a segment that has no planned place; the plugin drops it (R-RS2-f).
-const SURPLUS_KEY_OVERRIDES: [&str; 2] = ["t:extra:part:dm:alpha", "agent::a:group:b"];
+/// Recorded keys that name no chat here. The plugin of the recording, 7.29.2, dropped a part it had no
+/// place for (R-RS2-f), or took all that was behind the first kind word as the peer. Plugin 7.29.7 reads
+/// none of them any more.
+const UNREADABLE_KEY_OVERRIDES: [&str; 8] = [
+    "t:extra:part:dm:alpha",
+    "agent::a:group:b",
+    // A colon in the peer of a channel that writes none.
+    "AGENT:TEST:PROVIDER:ACCOUNT:DIRECT:Über:Τόπος:thread:01",
+    "t:default:dm:a:b",
+    "t:group:one:topic:a:b",
+    "t:group:one:thread:two:thread:three",
+    // A channel without topics.
+    "t:channel:room:topic:Ü",
+    "t:group:room:topic:one:thread:two",
+];
 
 #[test]
 fn session_keys_match_the_recorded_plugin_vectors() {
@@ -60,7 +73,7 @@ fn session_keys_match_the_recorded_plugin_vectors() {
     let mut overridden = 0;
     for case in cases {
         let got = chat(s(&case["sessionKey"]));
-        if SURPLUS_KEY_OVERRIDES.contains(&s(&case["sessionKey"])) {
+        if UNREADABLE_KEY_OVERRIDES.contains(&s(&case["sessionKey"])) {
             assert_ne!(got.as_str(), s(&case["chatKey"]), "{case}");
             assert_eq!(got, ChatKey::unknown(), "{case}");
             overridden += 1;
@@ -69,36 +82,46 @@ fn session_keys_match_the_recorded_plugin_vectors() {
         assert_eq!(got.as_str(), s(&case["chatKey"]), "{case}");
         assert_eq!(kind_name(got.kind()), s(&case["kind"]), "{case}");
     }
-    assert_eq!(overridden, SURPLUS_KEY_OVERRIDES.len());
+    assert_eq!(overridden, UNREADABLE_KEY_OVERRIDES.len());
 }
 
 #[test]
 fn a_thread_or_a_forum_topic_never_splits_a_chat() {
     for (key, expected) in [
         ("p:a:direct:7:thread:7:64934", "p:a:direct:7"),
-        ("p:a:direct:7:topic:9", "p:a:direct:7"),
+        ("telegram:a:direct:7:topic:9", "telegram:a:direct:7"),
         ("p:group:g:thread:t1", "p:group:g"),
-        ("p:group:g:topic:t1", "p:group:g"),
-        ("p:group:g:topic:t1:thread:t2", "p:group:g"),
+        ("telegram:group:g:topic:t1", "telegram:group:g"),
+        ("telegram:group:g:topic:t1:thread:t1", "telegram:group:g"),
         ("p:group:g:thread:t1:topic:t2", "p:group:g"),
-        ("p:channel:c:thread:x:thread:y", "p:channel:c:thread:x"),
     ] {
         assert_eq!(chat(key).as_str(), expected, "{key}");
     }
     // The chat itself and each of its threads are one chat.
-    for relation_to_chat in ["p:group:g", "p:group:g:thread:t1", "p:group:g:topic:t2"] {
+    for suffix in ["", ":thread:t1", ":topic:t2"] {
         assert_eq!(
-            rel(relation_to_chat, "group", "p:group:g:thread:other"),
+            rel(
+                &format!("telegram:group:g{suffix}"),
+                "group",
+                "telegram:group:g:thread:other"
+            ),
             Relation::SameChat,
-            "{relation_to_chat}"
+            "{suffix}"
         );
     }
-    // A topic with a further colon is not a topic suffix: it names another peer.
-    assert_ne!(chat("p:group:g:topic:a:b"), chat("p:group:g"));
-    assert_eq!(
-        rel("p:group:g:topic:a:b", "group", "p:group:g"),
-        Relation::OtherGroup
-    );
+    // A topic with a further colon, two threads, and a topic that is not the thread name no chat.
+    for unreadable in [
+        "telegram:group:g:topic:a:b",
+        "telegram:group:g:thread:x:thread:y",
+        "telegram:group:g:topic:t1:thread:t2",
+    ] {
+        assert_eq!(chat(unreadable), ChatKey::unknown(), "{unreadable}");
+        assert_eq!(
+            rel(unreadable, "group", "telegram:group:g"),
+            Relation::Unknown,
+            "{unreadable}"
+        );
+    }
 }
 
 #[test]
@@ -126,9 +149,9 @@ fn dm_means_direct_and_only_the_exact_kind_words_count() {
     for key in ["p:a:directs:x", "p:a:dms:x", "p:a:groups:x", "p:a:chan:x"] {
         assert_eq!(chat(key), ChatKey::unknown(), "{key}");
     }
-    // The first kind word after the provider decides, later ones belong to the peer.
+    // The kind word in front of the peer decides. The one before it is the name of the account.
     assert_eq!(chat("p:group:direct:x").as_str(), "p:group:direct:x");
-    assert_eq!(chat("p:group:direct:x").kind(), ChatKind::Group);
+    assert_eq!(chat("p:group:direct:x").kind(), ChatKind::Direct);
 }
 
 #[test]
@@ -167,10 +190,10 @@ fn keys_are_trimmed_and_lower_cased_like_the_plugin() {
         ("t:dm:ΟΔΥΣΣΕΥΣ", "t::direct:οδυσσευς"),
         ("t:group:İSTANBUL", "t:group:i\u{307}stanbul"),
         (
-            "AGENT:Main:Telegram:Default:Direct:Über:Τόπος",
-            "telegram:default:direct:über:τόπος",
+            "AGENT:Main:Telegram:Default:Direct:Über-Τόπος",
+            "telegram:default:direct:über-τόπος",
         ),
-        ("t:a:group:ǅ:ß", "t:group:ǆ:ß"),
+        ("t:a:group:ǅß", "t:group:ǆß"),
     ] {
         assert_eq!(chat(key).as_str(), expected, "{key:?}");
     }
