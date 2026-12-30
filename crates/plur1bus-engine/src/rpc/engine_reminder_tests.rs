@@ -139,6 +139,39 @@ fn a_captured_reminder_comes_up_in_the_direct_chat_of_its_person() {
     }
 }
 
+/// A reminder that an old version of the plugin left with two rows comes up once like any other, whether the
+/// rows are equal or one is outdated.
+#[test]
+fn a_reminder_with_two_rows_comes_up_once() {
+    for (equal, job) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("equal {equal}, job {job}");
+        let scratch = scratch();
+        let root = scratch.path();
+        let (host, engine) = setup(root, "shadow");
+        say(&engine, root, Me, DIRECT, "run");
+        let reminder = reminders(root).remove(0);
+        engine.close(None).unwrap();
+        drop(engine);
+        let table = root.join("db/current/agent");
+        doubled::double(&table, &reminder.id, true, &|row| {
+            if !equal {
+                row.text = "Bitte Testbericht in 3 Minuten prüfen.".into();
+                row.updated_at = 1.into();
+            }
+        });
+        let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        wait_until_due(&host);
+        if job {
+            let run = dispatch(&engine, &host, root);
+            assert_eq!(run["counts"]["dispatched"], 1, "{case}: {run}");
+        }
+        assert!(reminded(&engine, root, Me, DIRECT), "{case}");
+        assert!(!reminded(&engine, root, Me, DIRECT), "{case}: once");
+        let run = dispatch(&engine, &host, root);
+        assert_eq!(run["counts"]["dispatched"], 0, "{case}: {run}");
+    }
+}
+
 /// One sentence makes a memory and a reminder, two cards with the same text. Who forgets the memory
 /// is still reminded: an appointment that vanishes silently does more harm than one that comes up
 /// once more. Forgotten by its own ID, the reminder is gone.

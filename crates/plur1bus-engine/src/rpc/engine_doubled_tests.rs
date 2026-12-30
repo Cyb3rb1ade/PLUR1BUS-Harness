@@ -64,7 +64,7 @@ fn sql(table: &Path, rows: &str, column: &str, value: &str) {
 
 /// Put a second row under the ID of `card`; `edit` says how it differs. `first` is whether a scan
 /// comes to it first. The engine is not running: a table is taken over before that.
-fn double(table: &Path, card: &str, first: bool, edit: &dyn Fn(&mut MemoryRow)) {
+pub(super) fn double(table: &Path, card: &str, first: bool, edit: &dyn Fn(&mut MemoryRow)) {
     let store = Store::open(table, OpenMode::ReadWrite, None).unwrap();
     let mut twin = store.get(card).unwrap().unwrap();
     twin.id = SPARE.into();
@@ -244,6 +244,42 @@ fn outdated_rows_take_no_place() {
     let listed = call(&engine, "engine.memory.list", &request).unwrap();
     assert_eq!(listed["items"].as_array().unwrap().len(), 4, "{listed}");
     assert_eq!(listed["truncated"], false, "{listed}");
+}
+
+/// Compacting a table gives its rows other numbers. An open handle leaves out the same rows as before.
+#[test]
+fn a_table_that_is_compacted_meanwhile_reads_the_same() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let first = engine(root);
+    let card = say(root, &first, SAID);
+    say(root, &first, APART);
+    first.close(None).unwrap();
+    drop(first);
+    double(&table(root), &card, true, &|row| {
+        row.text = OTHERWISE.into();
+        row.last_dynamics_at = 1.into();
+    });
+    let store = Store::open(&table(root), OpenMode::ReadOnly, None).unwrap();
+    let read = || {
+        let rows = store.scan(&RowFilter::default(), 100).unwrap();
+        let mut texts: Vec<_> = rows.into_iter().map(|row| row.text).collect();
+        texts.sort();
+        texts
+    };
+    assert_eq!(read(), [SAID, APART]);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let path = table(root);
+        let connection = lancedb::connect(path.to_str().unwrap()).execute().await;
+        let memories = connection.unwrap().open_table("memories").execute().await;
+        let compacting = lancedb::table::OptimizeAction::Compact {
+            options: Default::default(),
+            remap_options: None,
+        };
+        let done = memories.unwrap().optimize(compacting).await.unwrap();
+        assert!(done.compaction.unwrap().fragments_removed > 1);
+    });
+    assert_eq!(read(), [SAID, APART]);
 }
 
 /// Nobody can say which row a change means, so it is refused in words, and not a byte changes.

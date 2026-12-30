@@ -632,7 +632,8 @@ impl Store {
         let due = due_at.map_or_else(|| "true".into(), reminder_due);
         let unchanged = unchanged_reminder(row);
         let predicate = format!("{} AND {due} AND {unchanged}", scope.to_sql()?);
-        self.patch_where(predicate, patch, Some(row))
+        // One reminder, also where a second row says the same.
+        Ok(self.patch_where(predicate, patch, Some(row))?.min(1))
     }
 
     /// Read the pinned bounded page of unconfirmed criticals for an exact background owner.

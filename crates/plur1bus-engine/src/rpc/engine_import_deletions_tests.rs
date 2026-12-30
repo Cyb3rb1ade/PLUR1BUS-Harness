@@ -389,6 +389,36 @@ fn a_forgotten_group_message_is_known_with_and_without_its_speaker() {
     assert!(!world.blocks(&whole("The oven is off."), "agent-private", "", ""));
 }
 
+/// A forgotten card can have two rows with two texts, as an old version of the plugin left them, and its
+/// record knows one of them. Neither becomes a card again.
+#[test]
+fn every_text_of_a_forgotten_card_with_two_rows_is_known() {
+    let said = ["The key lies under the mat.", "The key hangs in the shed."];
+    let world = World::new();
+    let table = world.store().join(AGENT);
+    let store = Store::open(&table, OpenMode::ReadWrite, None).unwrap();
+    let mut row = store.get(&card_id(9)).unwrap().unwrap();
+    for (number, words) in [71, 72].into_iter().zip(said) {
+        row.id = card_id(number);
+        row.text = words.into();
+        store.upsert(std::slice::from_ref(&row)).unwrap();
+    }
+    drop(store);
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let connection = lancedb::connect(table.to_str().unwrap()).execute().await;
+        let memories = connection.unwrap().open_table("memories").execute().await;
+        let update = memories.unwrap().update();
+        let update = update.only_if(format!("id = '{}'", card_id(72)));
+        let update = update.column("id", format!("'{}'", card_id(71)));
+        update.execute().await.unwrap();
+    });
+    world.forgets(&[record(71, said[0], &json!({}))]);
+    world.takes_over();
+    for words in said {
+        assert!(world.blocks(words, "agent-private", "", ""), "{words}");
+    }
+}
+
 /// The plugin names a workspace and a person otherwise than the Harness, with a fixed key or without.
 /// Whose record it was cannot be said for certain, so it holds for every request to that agent.
 #[test]

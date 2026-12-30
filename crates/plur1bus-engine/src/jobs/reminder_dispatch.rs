@@ -114,7 +114,8 @@ impl Reminders {
         let noted = operations
             .try_mutation()
             .and_then(|_mutation| store.present_reminders(&shown, now).ok());
-        if noted != Some(shown.len()) {
+        // More where one has a second row that says the same.
+        if noted.is_none_or(|rows| rows < shown.len()) {
             crate::rpc::diagnostics::degraded("reminders", "not-noted-as-shown");
         }
     }
