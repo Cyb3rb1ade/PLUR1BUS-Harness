@@ -6,6 +6,7 @@ use super::candidate::RecallCandidate;
 use super::finalise::{self, FinaliseLimits, FinaliseRequest};
 use super::graph::GraphEdge;
 use super::group_speech;
+use super::knowledge::card_of;
 use super::merge::NamespaceResult;
 use super::namespace_entry::project_entry;
 use super::namespace_query::RequestQueries;
@@ -250,6 +251,9 @@ impl Pipeline<'_> {
         }
         .map_err(|failure| NamespaceError::Finalise(failure.error))?;
         let memories = wrappers(&snapshot.hydrated, &finalised, marks);
+        let quoted = marks.map_or_else(Default::default, |(origin, store)| {
+            group_speech::copied(origin, store, &snapshot.canonical)
+        });
         let mut trace = snapshot.trace;
         append_final_observations(&mut trace, &finalised);
         Ok(NamespaceResult {
@@ -258,6 +262,9 @@ impl Pipeline<'_> {
             source_kind: Some("private".to_owned()), query_vector: Some(snapshot.query_vector),
             memories, trace: Some(trace), canonical: snapshot.canonical.iter().map(|c| {
                 let mut value = json!({"heading":c.heading,"text":c.text,"score":c.score,"mtimeMs":c.mtime_ms});
+                if card_of(&c.heading).is_some_and(|id| quoted.contains(id)) {
+                    group_speech::quote(&[&c.text], &mut value);
+                }
                 if let Some(policy) = control.as_ref().and_then(|control| control.trace_policy.as_ref()) {
                     // Private intermediate metadata: preserve the heading until T6's UTF-16 cut.
                     value["_traceCanonicalId"] = json!(format!("canonical:{}", policy.redact(&c.heading)));

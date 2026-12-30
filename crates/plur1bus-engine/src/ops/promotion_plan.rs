@@ -200,7 +200,7 @@ where
                 return Err(StoreError::Unavailable.into());
             }
         }
-        let mut withheld = false;
+        let mut leaves = false;
         let mut reason = match row.as_ref() {
             None => Some("not-found"),
             Some(row)
@@ -217,7 +217,7 @@ where
             // RS2-6: such a card waits for nothing, so it leaves the queue. The frozen contract has no word
             // of its own for it.
             Some(_) if confidential(id) => {
-                withheld = true;
+                leaves = true;
                 Some("scope-not-publishable")
             }
             Some(row)
@@ -275,7 +275,7 @@ where
         }
         items.push(json!({"id":id,"outcome":if reason.is_none(){"promoted"}else{"skipped"},"reason":reason.unwrap_or("integrated")}));
         if reason.is_none()
-            || withheld
+            || leaves
             || matches!(
                 reason,
                 Some("already-promoted" | "not-found" | "not-live" | "importance-below-threshold")

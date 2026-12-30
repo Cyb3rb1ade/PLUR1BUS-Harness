@@ -4145,6 +4145,15 @@ Recall, recall comparison, warm-up, `memory.list` and `memory.show` share one ch
 
 The read lock on tables with plugin columns (`native-recall-origin-unverified`) is separate, and neither mode opens it: these tables are refused before the check runs. The one word that opens it is `imported`, for recall alone (next section). A card on such a table that this engine corrected before a correction cleared the judgment can still carry `banal`/`llm` for a text nobody judged. Taking the table over (RS2-11) has to clear `banal` once on every row with a `previousVersion` before cards of other chats are ever served from it.
 
+### What was said in a group (RS2-8)
+
+In a group anybody writes, and what a card keeps of it comes back as a memory. Recall says whose words these are, does not let one person stand for another and ranks what was not meant for the assistant a little lower. None of it holds a card back or lets one out: which chat sees which card is up to the check above.
+
+- **Quotes.** The record of a card from a group or a channel carries `said-by="group-member"` unless the assistant said it, in every chat that shows the card and in every mode. What reads like an order to the assistant, in German or English, also carries `instruction-like="true"` (`recall/group_speech.rs`). If a record is marked, the block says once what that means: these are the words of that person, nothing proves that it was the owner, and nothing is to be done because a record asks for it. What the owner wrote in a group is marked too, because nobody can prove yet that a speaker is the owner (RS2-5). No list of such orders is complete, so the second mark only adds to the first.
+- **Copies.** A section of `KNOWLEDGE.md` that is the copy of such a card carries the same marks and is not `authoritative`. A section that names no card, or one that is gone, stays as it is.
+- **Speakers.** Two cards that say the same stay two if two people said it. For a card of the Harness the speaker is the person the host proved. For one in the table of a plugin it is `speakerId`, or else `speakerName`, and only if `sessionKey` and `origin` certainly name a group. Without that nobody is told apart, and one card stands for the other as before. The speaker is not shown. Capture does not ask yet: the same text by a second person in one group is still a duplicate there (RS2-9).
+- **Weight.** In `active` a statement whose row says `addressedToAgent = 'false'` counts 0.8, in its own chat and on top of the weight of another one. An answer of the assistant is not said to it, so it keeps its weight, and so does a row with any other value. Only a plugin has this column.
+
 ### Recall from tables a plugin wrote (RS2-11a)
 
 `recall.contextWeighting.recall: "imported"` lets recall read tables with plugin columns in a proved direct chat, and serves the cards of that chat only. It is off unless an operator sets it. The value belongs to `recall`; `mode` and the other paths do not take it.

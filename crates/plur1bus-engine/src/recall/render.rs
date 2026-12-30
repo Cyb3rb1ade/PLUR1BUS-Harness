@@ -67,6 +67,12 @@ pub struct CanonicalHit {
     /// Authoritative document observation time.
     #[serde(rename = "mtimeMs")]
     pub mtime_ms: Option<f64>,
+    /// Whose words it repeats, if it is the copy of what somebody wrote in a group.
+    #[serde(rename = "saidBy", default)]
+    pub said_by: Option<String>,
+    /// Whether those read like an order to the assistant.
+    #[serde(rename = "instructionLike", default)]
+    pub instruction_like: bool,
 }
 
 /// Pipeline selection, independent of T4's unmerged namespace types.

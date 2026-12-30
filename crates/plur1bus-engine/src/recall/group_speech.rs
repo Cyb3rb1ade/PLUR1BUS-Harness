@@ -11,7 +11,10 @@
 //! certain makes a speaker: the person the host proved for a card of the Harness, and what a plugin noted
 //! with a message that certainly is from a group. Without that, cards are compared as before.
 
-use super::origin::RowOrigin;
+use super::{
+    knowledge::{card_of, CanonicalHit},
+    origin::{OriginFilter, RowOrigin},
+};
 use crate::{
     contract::MemoryRow,
     store::Store,
@@ -19,7 +22,10 @@ use crate::{
 };
 use regex::RegexSet;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 /// Stands once above the records if one of them is marked.
 pub(super) const INSTRUCTION: &str = concat!(
@@ -41,27 +47,63 @@ const LONGEST_NAME: usize = 200;
 
 /// Say in the entry of a card whose words it holds. `noted` is what the table of a plugin says about it.
 pub(super) fn note(row: &MemoryRow, noted: Option<&Value>, entry: &mut Value) {
-    let origin = noted.map(RowOrigin::from_json_row);
-    let named = js_to_lower_case(js_trim(&row.origin)) == "group";
-    if !named && !origin.as_ref().is_some_and(RowOrigin::in_group) {
+    if !from_a_group(row, noted) {
         return;
     }
-    if let Some(speaker) = speaker(row, noted.zip(origin.as_ref())) {
+    if let Some(speaker) = speaker(row, noted) {
         entry[SPEAKER] = json!(speaker);
     }
     if row.source_message_role != "assistant" {
-        entry[SAID_BY] = json!("group-member");
-        if reads_like_an_order(&row.text) {
-            entry[INSTRUCTION_LIKE] = json!(true);
-        }
+        quote(&[&row.summary, &row.text], entry);
     }
+}
+
+/// Mark what shows one of these texts as the words of a group member.
+pub(super) fn quote(texts: &[&str], marked: &mut Value) {
+    marked[SAID_BY] = json!("group-member");
+    if texts.iter().any(|text| reads_like_an_order(text)) {
+        marked[INSTRUCTION_LIKE] = json!(true);
+    }
+}
+
+fn from_a_group(row: &MemoryRow, noted: Option<&Value>) -> bool {
+    js_to_lower_case(js_trim(&row.origin)) == "group"
+        || noted.is_some_and(|noted| RowOrigin::from_json_row(noted).in_group())
+}
+
+/// The cards from a group, by ID, of which one of these sections of `KNOWLEDGE.md` is the copy. A copy
+/// proves no more than its card. A section that names no card, or one that is gone, stays as it is.
+pub(super) fn copied(
+    origin: &OriginFilter,
+    store: &Store,
+    sections: &[CanonicalHit],
+) -> HashSet<String> {
+    let ids = sections.iter().filter_map(|copy| card_of(&copy.heading));
+    let ids = ids.collect::<Vec<_>>();
+    let mut quoted = HashSet::new();
+    if ids.is_empty() {
+        return quoted;
+    }
+    for table in origin.tables_or(store) {
+        let Ok(rows) = table.get_many(&ids) else {
+            // Nobody can tell whose words these are.
+            return ids.into_iter().map(str::to_owned).collect();
+        };
+        let noted = noted(table, &ids);
+        quoted.extend(rows.into_values().filter_map(|row| {
+            let quoted =
+                row.source_message_role != "assistant" && from_a_group(&row, noted.get(&row.id));
+            quoted.then_some(row.id)
+        }));
+    }
+    quoted
 }
 
 /// Who said it, so that two keys are equal only for one speaker. A name proves nobody, it only tells two
 /// people apart where there is no id.
-fn speaker(row: &MemoryRow, noted: Option<(&Value, &RowOrigin)>) -> Option<String> {
-    if let Some((noted, origin)) = noted {
-        if !origin.certainly_in_group() {
+fn speaker(row: &MemoryRow, noted: Option<&Value>) -> Option<String> {
+    if let Some(noted) = noted {
+        if !RowOrigin::from_json_row(noted).certainly_in_group() {
             return None;
         }
         if row.source_message_role != "assistant" {

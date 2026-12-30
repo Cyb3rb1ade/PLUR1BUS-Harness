@@ -34,8 +34,10 @@ pub(super) fn canonical(hit: &CanonicalHit, traced: bool) -> PromptItem {
         .unwrap_or(0);
     let snippet = generate_summary(js_trim(&hit.text[start..]), 60);
     let display = concat("", &head, &format!(" — {snippet}"));
+    // What somebody wrote in a group is no reference, also not in a copy.
     let fields = json!({"id":format!("canonical:{}", head.to_utf8_lossy()),"category":"canonical",
-        "source":"knowledge","createdAt":hit.mtime_ms.unwrap_or(0.0),"authoritative":true});
+        "source":"knowledge","createdAt":hit.mtime_ms.unwrap_or(0.0),"authoritative":hit.said_by.is_none(),
+        "saidBy":hit.said_by,"instructionLike":hit.instruction_like});
     PromptItem {
         fields,
         display,

@@ -354,8 +354,8 @@ fn read_versions(
     Ok(())
 }
 
-/// The way back from one card over what it was made from.
-pub(super) struct Chain {
+/// The way back from one released card over what it was made from.
+struct Chain {
     /// The place of the card among the judged ones.
     card: usize,
     seen: HashSet<String>,
@@ -363,7 +363,7 @@ pub(super) struct Chain {
 }
 
 impl Chain {
-    pub(super) fn new<'a>(card: usize, id: &str, next: impl Iterator<Item = &'a str>) -> Self {
+    fn new<'a>(card: usize, id: &str, next: impl Iterator<Item = &'a str>) -> Self {
         Self {
             card,
             seen: HashSet::from([id.to_owned()]),
@@ -522,6 +522,16 @@ impl OriginFilter {
     pub(crate) fn attach(&self, sources: RequestTables) {
         // The first call wins; an entry leases its tables once.
         let _ = self.sources.set(sources);
+    }
+
+    /// The tables of this request, or this one until they are named.
+    pub(crate) fn tables_or<'a>(&'a self, store: &'a Store) -> Vec<&'a Store> {
+        match self.sources.get() {
+            Some(Some(tables)) if !tables.is_empty() => {
+                tables.iter().map(|table| &**table).collect()
+            }
+            _ => vec![store],
+        }
     }
 
     fn columns_of(&self, store: &Store) -> Result<OriginColumns, StoreError> {
@@ -877,7 +887,7 @@ impl OriginFilter {
     /// however many versions ago. A version that is gone, a loop and a chain beyond [`LINEAGE`] could
     /// hide one, so they count as one. Without imported verdicts there is nothing to look for. All
     /// chains go back one step at a time together, so a step is one query per table.
-    fn objected(&self, tables: &[&Store], open: Vec<Chain>) -> Result<Vec<usize>, StoreError> {
+    fn objected(&self, tables: &[&Store], mut open: Vec<Chain>) -> Result<Vec<usize>, StoreError> {
         if open.is_empty() {
             return Ok(Vec::new());
         }
@@ -888,20 +898,11 @@ impl OriginFilter {
         if imported.is_empty() {
             return Ok(Vec::new());
         }
-        Self::along(tables, open, |id| imported.objects_to(id))
-    }
-
-    /// The cards of the chains in which `objects` names anything they were made from.
-    pub(super) fn along(
-        tables: &[&Store],
-        mut open: Vec<Chain>,
-        objects: impl Fn(&str) -> bool,
-    ) -> Result<Vec<usize>, StoreError> {
         let mut objected = Vec::new();
         let mut known: HashMap<String, Vec<String>> = HashMap::new();
         while !open.is_empty() {
             open.retain_mut(|chain| {
-                let stop = chain.next.iter().any(|id| objects(id))
+                let stop = chain.next.iter().any(|id| imported.objects_to(id))
                     || !chain.next.iter().all(|id| chain.seen.insert(id.clone()))
                     || chain.seen.len() > LINEAGE;
                 if stop {
@@ -1063,7 +1064,15 @@ impl OriginFilter {
 
     /// The plugin's sidecar verdicts (R-RS2-l), read once and only when a card would otherwise leave.
     fn imported(&self) -> Option<&ImportedVerdicts> {
-        self.imported.get_or_init(|| verdicts(&self.base)).as_ref()
+        self.imported
+            .get_or_init(|| {
+                let read = read_verdicts(&self.base, MAX_VERDICT_BYTES);
+                if read.is_err() {
+                    crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
+                }
+                read.ok()
+            })
+            .as_ref()
     }
 
     /// The verdict of a judged row as a wrapper field. A row this filter never saw has none, and
@@ -1261,13 +1270,9 @@ fn rank<T>(items: Vec<Ranked<T>>, applies: impl Fn(Verdict) -> bool) -> (Vec<Ran
     (weighed, counts)
 }
 
-/// The verdicts of [`read_verdicts`]. `None`, and reported, where they are there and cannot be read.
-pub(super) fn verdicts(base: &Path) -> Option<ImportedVerdicts> {
-    let read = read_verdicts(base, MAX_VERDICT_BYTES);
-    if read.is_err() {
-        crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
-    }
-    read.ok()
+/// The verdicts a plugin left beside this store, as every request reads them.
+pub(crate) fn imported_verdicts(base: &Path) -> Result<ImportedVerdicts, StoreError> {
+    read_verdicts(base, MAX_VERDICT_BYTES)
 }
 
 /// `{base}/_sensitivity/verdicts.jsonl`. No such file is no verdict; every other failure is an error.

@@ -7,15 +7,21 @@
 //! card this one was made from.
 
 use super::{
-    filter::{verdicts, Chain, OriginFilter},
-    sensitivity::{rule_word, SensitivityColumns},
+    filter::imported_verdicts,
+    sensitivity::{rule_word, ImportedVerdicts, SensitivityColumns},
 };
 use crate::{
     contract::StoreError,
     store::{lance::chat_evidence, Store},
 };
 use serde_json::Value;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+
+/// How many steps back from a card are looked at for a verdict.
+const STEPS: usize = 64;
 
 /// Whether the rules call a text confidential.
 pub(crate) fn text(text: &str) -> bool {
@@ -30,31 +36,83 @@ pub(crate) fn cards(
     tables: &[&Store],
     ids: &[&str],
 ) -> Result<Option<HashSet<String>>, StoreError> {
-    let Some(imported) = verdicts(base) else {
+    let Ok(imported) = imported_verdicts(base) else {
+        crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
         return Ok(None);
     };
+    let rows = versions(tables, ids)?;
+    let (mut there, mut strict) = (HashSet::new(), HashSet::new());
+    for row in &rows {
+        let id = row["id"].as_str().ok_or(StoreError::Corrupt)?.to_owned();
+        let says = |name: &str| text(row[name].as_str().unwrap_or_default());
+        if SensitivityColumns::from_json_row(row).strict() || says("text") || says("summary") {
+            strict.insert(id.clone());
+        }
+        there.insert(id);
+    }
+    // Without a verdict there is nothing to look for further back.
+    let made_from = (!imported.is_empty()).then(|| lineage(tables, rows));
+    let made_from = made_from.transpose()?;
+    let confidential = ids.iter().copied().filter(|id| {
+        let judged = |made_from| was_judged(id, made_from, &imported);
+        !there.contains(*id) || strict.contains(*id) || made_from.as_ref().is_some_and(judged)
+    });
+    Ok(Some(confidential.map(str::to_owned).collect()))
+}
+
+/// Whether a verdict calls this card or anything it was made from confidential, or a version that could have
+/// had one is gone.
+fn was_judged(
+    id: &str,
+    made_from: &HashMap<String, Vec<String>>,
+    imported: &ImportedVerdicts,
+) -> bool {
+    let (mut next, mut seen) = (vec![id], HashSet::new());
+    while let Some(id) = next.pop() {
+        let from = made_from.get(id);
+        let Some(from) = from.filter(|_| !imported.is_confidential(id)) else {
+            return true;
+        };
+        if seen.insert(id) {
+            next.extend(from.iter().map(String::as_str));
+        }
+    }
+    false
+}
+
+fn versions(tables: &[&Store], ids: &[&str]) -> Result<Vec<Value>, StoreError> {
     let mut rows = Vec::new();
     for table in tables {
         rows.extend(table.versions(ids)?);
     }
-    let strict = |row: &&Value| {
-        let says = |name: &str| text(row[name].as_str().unwrap_or_default());
-        SensitivityColumns::from_json_row(row).strict() || says("text") || says("summary")
-    };
-    let (mut confidential, mut chains) = (HashSet::new(), Vec::new());
-    for (at, id) in ids.iter().enumerate() {
-        let copies = rows.iter().filter(|row| row["id"] == **id);
-        let copies = copies.collect::<Vec<_>>();
-        if copies.is_empty() || imported.is_confidential(id) || copies.iter().any(strict) {
-            confidential.insert((*id).to_owned());
-        } else if !imported.is_empty() {
-            let from = copies.into_iter().flat_map(chat_evidence::made_from);
-            chains.push(Chain::new(at, id, from));
+    Ok(rows)
+}
+
+/// What these rows were made from, and that in turn, by ID. An ID is missing if no table has it or if it lies
+/// more than [`STEPS`] back.
+fn lineage(
+    tables: &[&Store],
+    mut rows: Vec<Value>,
+) -> Result<HashMap<String, Vec<String>>, StoreError> {
+    let (mut known, mut asked) = (HashMap::<_, Vec<_>>::new(), HashSet::new());
+    for _ in 0..STEPS {
+        let mut next = Vec::new();
+        for row in &rows {
+            let id = row["id"].as_str().ok_or(StoreError::Corrupt)?;
+            let from = chat_evidence::made_from(row).map(str::to_owned);
+            let from = from.collect::<Vec<_>>();
+            next.extend(
+                from.iter()
+                    .filter(|id| asked.insert((*id).clone()))
+                    .cloned(),
+            );
+            known.entry(id.to_owned()).or_default().extend(from);
         }
+        if next.is_empty() {
+            break;
+        }
+        let next = next.iter().map(String::as_str).collect::<Vec<_>>();
+        rows = versions(tables, &next)?;
     }
-    let judged = |id: &str| imported.is_confidential(id);
-    for at in OriginFilter::along(tables, chains, judged)? {
-        confidential.insert(ids[at].to_owned());
-    }
-    Ok(Some(confidential))
+    Ok(known)
 }
