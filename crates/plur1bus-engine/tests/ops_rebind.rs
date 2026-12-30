@@ -406,6 +406,85 @@ fn cancellation_before_apply_creates_nothing_and_mid_apply_resumes_durable_inten
     );
 }
 
+/// Nobody can say which of two rows with one ID a new owner is for. Such a card stays whose it was, both
+/// ways, and counts as skipped; the others go.
+#[test]
+fn a_card_with_two_rows_keeps_its_owner() {
+    let golden: Value =
+        serde_json::from_str(include_str!("fixtures/ops/golden/rebind.json")).unwrap();
+    let case = golden["cases"].as_array().unwrap();
+    let case = case.iter().find(|c| c["name"] == "apply-repeat").unwrap();
+    let from = golden["from"].as_str().unwrap();
+    let temp = support::canonical_tempdir();
+    let base = temp.path().join("store");
+    let workspace = temp.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let host = Arc::new(support::TestHost::new(temp.path().join("state")));
+    host.set_workspace("agent", workspace);
+    host.time
+        .store(golden["now"].as_i64().unwrap(), Ordering::SeqCst);
+    let mut identity = HashEmbedder::new().identity().clone();
+    identity.dimension = 4.into();
+    let directory = base.join("agent");
+    let store = Store::create(&directory, &identity, 4).unwrap();
+    let row: MemoryRow = serde_json::from_value(case["initialRows"][0].clone()).unwrap();
+    let doubled = "44444444-4444-4444-8444-444444444444";
+    let spare = "55555555-5555-4555-8555-555555555555";
+    for id in [&row.id, doubled, spare] {
+        let mut row = row.clone();
+        row.id = id.into();
+        store.upsert(&[row]).unwrap();
+    }
+    drop(store);
+    // How many rows of either card are still theirs.
+    let owners = |change: bool| {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let connection = lancedb::connect(directory.to_str().unwrap());
+            let connection = connection.execute().await.unwrap();
+            let table = connection.open_table("memories").execute().await.unwrap();
+            if change {
+                let update = table.update().only_if(format!("id = '{spare}'"));
+                let update = update.column("id", format!("'{doubled}'"));
+                update.execute().await.unwrap();
+            }
+            let theirs = format!("ownerUserId = '{from}'");
+            let of = |id: &str| format!("{theirs} AND id = '{id}'");
+            [
+                table.count_rows(Some(of(&row.id))).await.unwrap(),
+                table.count_rows(Some(of(doubled))).await.unwrap(),
+            ]
+        })
+    };
+    assert_eq!(owners(true), [1, 2]);
+    let store = Store::open(
+        &directory,
+        plur1bus_engine::store::OpenMode::ReadWrite,
+        None,
+    );
+    let routes = Arc::new(Routes {
+        store: Arc::new(store.unwrap()),
+        missing: false,
+        fail: AtomicBool::new(false),
+        reads: AtomicUsize::new(0),
+        writes: AtomicUsize::new(0),
+        cancel_after_patch: None,
+    });
+    let ops = Rebinder::new(Arc::new(OperationContext::new(host)), routes, base.clone());
+    let principal = serde_json::from_value(golden["principal"].clone()).unwrap();
+    let agent = serde_json::from_value(golden["agent"].clone()).unwrap();
+    let request = serde_json::from_value(case["request"].clone()).unwrap();
+    let rebound = wire(ops.rebind(&request, &principal, &agent, &Cancel::never()));
+    assert_eq!(rebound["value"]["rebound"], 1, "{rebound}");
+    assert_eq!(rebound["value"]["skipped"], 1, "{rebound}");
+    assert_eq!(owners(false), [0, 2]);
+    let ledger = RebindLedger::new(&base);
+    let request = json!({"rebindId":ledger.list_applied().unwrap()[0].0});
+    let request = serde_json::from_value(request).unwrap();
+    let unbound = wire(ops.unbind(&request, &principal, &agent, &Cancel::never()));
+    assert_eq!(unbound["value"]["unbound"], 1, "{unbound}");
+    assert_eq!(owners(false), [1, 2]);
+}
+
 #[test]
 fn d139_rebind_changes_owner_and_keeps_plugin_columns() {
     use plugin_store::{copy_and_hash, make_fixture, physical_row, Form, ID};

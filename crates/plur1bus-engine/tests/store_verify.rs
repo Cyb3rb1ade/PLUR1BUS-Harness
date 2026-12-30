@@ -497,6 +497,48 @@ fn a_newer_schema_marker_is_named() {
     assert_eq!(store(&envelope, ALPHA)["status"], "newer-schema");
 }
 
+/// An old version of the plugin could leave two rows under one ID. That is no fault of the copy, but it
+/// is said, until nothing of the card is left.
+#[test]
+fn ids_with_two_rows_are_counted_until_every_row_is_deleted() {
+    const CARD: &str = "00000000-0000-4000-8000-000000000001";
+    let installed = installed();
+    let change = |rows: &str, column: &'static str, value: String| {
+        let rows = rows.to_owned();
+        installed.with_table(FRESH_AGENT, |table| async move {
+            let update = table.update().only_if(rows).column(column, value);
+            assert!(update.execute().await.unwrap().rows_updated > 0);
+        });
+    };
+    let counted = || {
+        let (exit, envelope, _) = verify(&[&"--root", &installed.target]);
+        assert_eq!(exit, 0, "{envelope}");
+        let human = envelope["human"].as_str().unwrap();
+        let named = human.contains("IDs with more than one row: 1 ");
+        let count = store(&envelope, ALPHA).get("duplicateIds").cloned();
+        assert_eq!(named, count.is_some(), "{human}");
+        assert_eq!(store(&envelope, BETA).get("duplicateIds"), None);
+        // What `1staid check` asks.
+        let mut command = Command::new(env!("CARGO_BIN_EXE_plur1bus-engine"));
+        command.args(["duplicate-ids", "--root"]);
+        let output = command.arg(&installed.target).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer["duplicateIds"], count.clone().unwrap_or(json!(0)));
+        count
+    };
+    assert_eq!(counted(), None);
+    change(
+        "id = '00000000-0000-4000-8000-000000000003'",
+        "id",
+        format!("'{CARD}'"),
+    );
+    assert_eq!(counted(), Some(json!(1)));
+    let card = format!("id = '{CARD}'");
+    change(&card, "status", "'deleted'".into());
+    assert_eq!(counted(), None);
+}
+
 #[test]
 fn columns_appended_by_a_migration_are_ok_and_the_grown_form_is_named() {
     let installed = installed();

@@ -18,7 +18,7 @@ use futures::TryStreamExt;
 use lancedb::query::ExecutableQuery;
 use serde::Serialize;
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 /// Row counts of one table. `physical` is what `report.json` records; `active` is what counts
 /// for acceptance (`status` active, empty or absent).
@@ -104,6 +104,9 @@ pub(super) struct Facts {
     /// Absent when the table could not be read through.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<Rows>,
+    /// IDs that more than one row has and that are not deleted in all of them. Absent when none is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicate_ids: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vector_dimension: Option<u64>,
     pub embedding_identity: Identity,
@@ -118,6 +121,7 @@ impl Facts {
         Self {
             status,
             rows: None,
+            duplicate_ids: None,
             vector_dimension: None,
             embedding_identity: Identity::without_values("missing"),
             columns: Columns::default(),
@@ -297,13 +301,22 @@ async fn read(directory: &Path) -> Result<Facts, ()> {
     };
     let columns = columns(&schema, dimension);
     let mut rows = Rows::default();
+    // How many rows an ID has, and whether one of them is not deleted.
+    let mut ids = HashMap::<String, (usize, bool)>::new();
     let mut batches = table.query().execute().await.map_err(drop)?;
     while let Some(batch) = batches.try_next().await.map_err(drop)? {
         for row in 0..batch.num_rows() {
             rows.physical += 1;
+            let id = text_at(&batch, "id", row)?;
             // The seed row of a table creation that never got to delete it.
-            let seed = text_at(&batch, "id", row)? == Some("__schema__");
-            match text_at(&batch, "status", row)? {
+            let seed = id == Some("__schema__");
+            let status = text_at(&batch, "status", row)?;
+            if let Some(id) = id {
+                let (count, there) = ids.entry(id.to_owned()).or_default();
+                *count += 1;
+                *there |= status != Some("deleted");
+            }
+            match status {
                 None | Some("" | "active") => rows.active += u64::from(!seed),
                 Some("archived") => rows.archived += 1,
                 Some("superseded") => rows.superseded += 1,
@@ -320,9 +333,13 @@ async fn read(directory: &Path) -> Result<Facts, ()> {
     } else {
         Identity::without_values("missing")
     };
+    let doubled = ids
+        .into_values()
+        .filter(|(count, there)| *count > 1 && *there);
     Ok(Facts {
         status: "ok",
         rows: Some(rows),
+        duplicate_ids: Some(doubled.count()).filter(|count| *count > 0),
         vector_dimension: Some(dimension),
         embedding_identity,
         columns,

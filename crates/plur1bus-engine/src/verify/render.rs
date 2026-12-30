@@ -72,6 +72,12 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
             let _ = write!(out, "  [{} layout: not copied by import]", store.layout);
         }
         let _ = writeln!(out);
+        if let Some(count) = facts.duplicate_ids {
+            let _ = writeln!(
+                out,
+                "      IDs with more than one row: {count} (the newest usable row is the card; it can be forgotten, not changed)"
+            );
+        }
         let identity = &facts.embedding_identity;
         let dimension = facts
             .vector_dimension

@@ -40,6 +40,12 @@ enum Command {
         #[arg(long)]
         root: PathBuf,
     },
+    /// Count the IDs of a memory store tree that more than one row has: such a card can be forgotten, not
+    /// changed.
+    DuplicateIds {
+        #[arg(long)]
+        root: PathBuf,
+    },
     /// Count the proposals that name no chat; they are held back once the origin check applies to changes.
     ProposalsWithoutChat {
         /// The configured store base, beside which the proposals lie.
@@ -232,6 +238,17 @@ fn run(command: Command) -> Result<(), (u8, String)> {
                 io::stdout().lock(),
                 "{}",
                 serde_json::json!({"remindersWithoutPerson":count})
+            )
+            .map_err(|error| (2, error.to_string()))?;
+            return Ok(());
+        }
+        Command::DuplicateIds { root } => {
+            let count = plur1bus_engine::store::duplicate_ids(&root)
+                .map_err(|error| (2, error.to_string()))?;
+            writeln!(
+                io::stdout().lock(),
+                "{}",
+                serde_json::json!({"duplicateIds":count})
             )
             .map_err(|error| (2, error.to_string()))?;
             return Ok(());
