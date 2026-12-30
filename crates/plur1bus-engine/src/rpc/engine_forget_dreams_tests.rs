@@ -433,3 +433,5 @@ fn a_forgotten_dream_takes_only_what_was_made_of_it() {
 
 #[path = "engine_forget_diary_tests.rs"]
 mod diary;
+#[path = "engine_forget_proposals_tests.rs"]
+mod proposals;

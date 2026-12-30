@@ -65,7 +65,8 @@ fn write_before_rename(
 pub(crate) const TEMPORARY_TTL_MS: i64 = 60 * 60 * 1000;
 
 /// Whether `name` is a temporary sibling as this module names it:
-/// `.<target name>.<process id>.<nonce, twelve hex digits>.tmp`.
+/// `.<target name>.<process id>.<nonce, twelve hex digits>.tmp`, or as a job does (`jobs/ledger/io.rs`):
+/// `.job-<UUID>.tmp`.
 pub(crate) fn is_temporary(name: &str) -> bool {
     let Some(rest) = name
         .strip_prefix('.')
@@ -73,6 +74,10 @@ pub(crate) fn is_temporary(name: &str) -> bool {
     else {
         return false;
     };
+    let of_job = rest.strip_prefix("job-");
+    if of_job.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) {
+        return true;
+    }
     let mut parts = rest.rsplitn(3, '.');
     let (Some(nonce), Some(process), Some(target)) = (parts.next(), parts.next(), parts.next())
     else {
@@ -232,6 +237,10 @@ mod tests {
             fs::write(root.path().join(name), b"content").unwrap();
             assert_eq!(is_temporary(name), name == own, "{name}");
         }
+        // A job names it otherwise (`jobs/ledger/io.rs`).
+        let of_job = format!(".job-{}.tmp", uuid::Uuid::from_u128(7));
+        assert!(is_temporary(&of_job));
+        assert!(!is_temporary(".job-7.tmp"));
         fs::create_dir(root.path().join(".dir.json.4242.0123456789ab.tmp")).unwrap();
         // What a real interrupted write leaves is recognised.
         let (left, _file) = create_temporary(&root.path().join("real.json"), root.path()).unwrap();

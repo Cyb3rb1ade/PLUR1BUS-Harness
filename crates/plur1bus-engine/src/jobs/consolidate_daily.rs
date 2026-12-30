@@ -1,6 +1,6 @@
 //! Daily maintenance of owned Lance rows and the canonical Capture workspace.
 mod dynamics;
-mod proposals;
+pub(crate) mod proposals;
 use super::{
     lance_scope::LanceScope,
     registry::{JobBody, JobContext, JobReport},
@@ -30,7 +30,10 @@ impl JobBody for ConsolidateDaily {
     }
 
     fn run(&self, context: &JobContext, cancel: &Cancel) -> Result<JobReport, EngineError> {
-        let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(300));
+        let started = Instant::now();
+        let cancel = cancel.limited_to(started + Duration::from_secs(300));
+        // A model that takes its time over the proposals leaves some for what comes after them.
+        let for_proposals = cancel.limited_to(started + Duration::from_secs(240));
         let host = self.scope.operations.host_handle();
         let cfg = serde_json::to_value(host.config()).map_err(|_| StoreError::Corrupt)?;
         if cfg["dailyConsolidation"]["enabled"] == false {
@@ -74,7 +77,7 @@ impl JobBody for ConsolidateDaily {
                 return Ok(());
             }
             if let Some(store) = self.scope.stores.existing_private(authority.request())? {
-                proposals::run(self, authority, &store, context, &cancel, &check)?;
+                proposals::run(self, authority, &store, context, &for_proposals, &check)?;
             }
             Ok(())
         };

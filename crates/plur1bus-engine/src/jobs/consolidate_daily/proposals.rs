@@ -1,8 +1,10 @@
 //! Owner-bound daily sidecars. Source cards remain authoritative.
+pub(crate) mod journal;
 mod merge;
 mod resolver;
 mod selection;
 
+use self::journal::Journal;
 use super::ConsolidateDaily;
 use crate::store::filter::MAX_IDS;
 use crate::{
@@ -24,6 +26,11 @@ const PAGE: usize = 5_000;
 const MAX_ACTIONS: usize = 500;
 const PROPOSALS: &str = "merge-proposals.jsonl";
 const STATE: &str = "run-state.json";
+const SCOPES: [(MemoryScope, &str); 3] = [
+    (MemoryScope::AgentPrivate, "agent-private"),
+    (MemoryScope::Workspace, "workspace"),
+    (MemoryScope::User, "user"),
+];
 
 struct Run<'a> {
     job: &'a ConsolidateDaily,
@@ -84,6 +91,8 @@ impl Run<'_> {
     }
 }
 
+/// Make the proposals of the day. What fails here keeps nothing else of the day's run back, and the next one
+/// tries it again. Only a run that may not go on at all ends with it.
 pub(super) fn run(
     job: &ConsolidateDaily,
     authority: &JobAuthority,
@@ -102,32 +111,38 @@ pub(super) fn run(
         check,
         mask: TombstoneMask::new(&job.base),
     };
-    let count = compact(&run)?;
+    let mut failed = 0;
+    let mut tried = |step: Result<usize, EngineError>| {
+        step.or_else(|_| {
+            check()?;
+            failed += 1;
+            Ok::<_, EngineError>(0)
+        })
+    };
+    let (base, now) = (&job.base, context.now_ms);
+    let expired = tried(journal::expire(base, run.request(), now, cancel, check))?;
+    let mut count = 0;
+    for (scope, name) in SCOPES {
+        count += tried(compact_scope(&run, scope, name))?;
+    }
+    let resolved = tried(resolver::run(&run))?;
+    context.note_count("proposalsExpired", expired)?;
     context.note_count("compactionProposals", count)?;
-    let resolved = resolver::run(&run)?;
-    context.note_count("conflictProposals", resolved)
+    context.note_count("conflictProposals", resolved)?;
+    if failed > 0 {
+        context.note_count("proposalsFailed", failed)?;
+        crate::rpc::diagnostics::degraded("consolidation", "proposals-incomplete");
+    }
+    Ok(())
 }
 
 fn sink(run: &Run<'_>) -> Result<TrustedDirectory, EngineError> {
     (run.check)()?;
     let owner = private_key(run.request()).ok_or(StoreError::InvalidInput)?;
     Ok(TrustedDirectory::open(&run.job.base)?
-        .create_child("_consolidation")?
+        .create_child(journal::ROOT)?
         .create_child(&owner)?
-        .create_child(".adaptive-learning")?)
-}
-
-fn compact(run: &Run<'_>) -> Result<usize, EngineError> {
-    [
-        (MemoryScope::AgentPrivate, "agent-private"),
-        (MemoryScope::Workspace, "workspace"),
-        (MemoryScope::User, "user"),
-    ]
-    .into_iter()
-    .try_fold(0, |count, (scope, name)| {
-        (run.check)()?;
-        Ok(count + compact_scope(run, scope, name)?)
-    })
+        .create_child(journal::SINK)?)
 }
 
 fn compact_scope(
@@ -135,6 +150,7 @@ fn compact_scope(
     scope: MemoryScope,
     scope_name: &str,
 ) -> Result<usize, EngineError> {
+    (run.check)()?;
     let now = run.context.now_ms;
     let mut filter = super::LanceScope::agent_rows(run.authority);
     filter.status = Some("active".into());
@@ -163,7 +179,7 @@ fn compact_scope(
         return Ok(0);
     }
     let dir = sink(run)?;
-    let lease = kernel_lease::acquire(&dir, "consolidation", run.cancel, &mut || {})?;
+    let lease = kernel_lease::acquire(&dir, journal::LEASE, run.cancel, &mut || {})?;
     let old = io::read(&dir, STATE, MAX_FILE, run.cancel)?;
     let mut state: Value = if let Some(bytes) = &old {
         serde_json::from_slice(bytes).map_err(|_| StoreError::Corrupt)?
@@ -242,18 +258,11 @@ fn compact_scope(
         run.cancel,
     )?;
     let bytes = io::read(&dir, PROPOSALS, MAX_FILE, run.cancel)?;
-    let existing = lines(bytes.as_deref())?;
-    let mut seen = HashSet::new();
-    for action in existing
-        .iter()
-        .filter_map(|row| row["actions"].as_array())
-        .flatten()
-    {
-        seen.insert(merge::fingerprint(action));
-    }
+    let mut proposed = Journal::of(bytes.as_deref().unwrap_or_default());
+    let mut seen = proposed.known();
     let mut actions = actions
         .into_iter()
-        .filter(|action| seen.insert(merge::fingerprint(action)));
+        .filter(|action| seen.insert(journal::fingerprint(action)));
     let mut new: Vec<_> = actions.by_ref().take(MAX_ACTIONS).collect();
     let more = actions.next().is_some();
     let snapshots: HashMap<_, _> = page.iter().map(|row| (row.id.as_str(), row)).collect();
@@ -277,11 +286,15 @@ fn compact_scope(
     if !new.is_empty() {
         let single = (partitions.len() == 1).then(|| partitions[0].clone());
         let envelope = json!({"proposedAt":now,"actions":new,"aclBindings":single,"aclPartitions":partitions,"status":"pending"});
-        publish(
+        if proposed.push(envelope) > 0 {
+            crate::rpc::diagnostics::degraded("consolidation", "proposals-shortened");
+        }
+        io::replace(
             &dir,
             PROPOSALS,
             bytes.as_deref(),
-            &envelope,
+            &proposed.bytes(),
+            MAX_FILE,
             run.cancel,
             &|| {
                 lease.check(&dir)?;

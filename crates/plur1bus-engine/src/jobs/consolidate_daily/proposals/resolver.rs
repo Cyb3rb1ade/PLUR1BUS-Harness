@@ -1,5 +1,5 @@
 //! Review-only decisions for sufficiently old, bound observations.
-use super::{lines, publish, sink, Run, MAX_FILE};
+use super::{journal, lines, publish, sink, Run, MAX_FILE};
 use crate::{
     capture::conflict_resolution::proposal,
     contract::{EngineError, LlmParams, MemoryRow, Message, MessageRole, StoreError},
@@ -130,7 +130,7 @@ pub(super) fn run(run: &Run<'_>) -> Result<usize, EngineError> {
     }
     let target = sink(run)?;
     let lease =
-        crate::store::kernel_lease::acquire(&target, "consolidation", run.cancel, &mut || {})?;
+        crate::store::kernel_lease::acquire(&target, journal::LEASE, run.cancel, &mut || {})?;
     let mut pending = io::read(&target, RESOLVED, MAX_FILE, run.cancel)?;
     let local = lines(pending.as_deref())?;
     let mut already: HashSet<_> = prior

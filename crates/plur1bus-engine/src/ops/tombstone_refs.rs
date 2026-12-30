@@ -9,11 +9,12 @@
 //! could not do it, did not know of it yet, or a backup brought it back.
 //!
 //! And the copies of forgotten cards in the `KNOWLEDGE.md` of the workspace and of the persons, for the same
-//! reasons ([`super::promoted_copy`]).
+//! reasons ([`super::promoted_copy`]). And the proposals of the daily job: what names a forgotten card, and the
+//! text of what nobody decided on in time ([`journal::settle`]).
 use super::{promoted_copy, write::lineage};
 use crate::{
     contract::{Cancel, EngineError, HostServices},
-    jobs::dream_diary,
+    jobs::{consolidate_daily::proposals::journal, dream_diary},
     neo::{
         forgotten_later::{card_id, unnamed, wants_message, Journals},
         forgotten_source::ForgottenSources,
@@ -121,6 +122,11 @@ impl MissingRefs {
         }
         if left_copies {
             crate::rpc::diagnostics::degraded("knowledge", "copies-not-taken-out");
+        }
+        let now = self.host.as_ref().map(|host| host.now_ms());
+        let settled = now.map_or(Ok(()), |now| journal::settle(&self.base, now, cancel));
+        if settled.is_err() && !cancel.is_cancelled() {
+            crate::rpc::diagnostics::degraded("consolidation", "proposals-not-taken-out");
         }
     }
 

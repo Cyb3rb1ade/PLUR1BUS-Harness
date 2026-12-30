@@ -4190,7 +4190,8 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     let result = run(&engine);
     assert_eq!(calls.load(Ordering::SeqCst), 3, "{result:?}");
     assert_eq!(fs::read(&resolved).unwrap(), stored, "{result:?}");
-    assert_eq!(result.outcome, JobOutcome::Failed, "{result:?}");
+    assert_eq!(result.outcome, JobOutcome::Completed, "{result:?}");
+    assert_eq!(result.counts["proposalsFailed"].as_u64(), Some(1));
     assert!(store.get(&c.id).unwrap().is_some());
 
     // Give Rust only the receipt written by the pinned Node resolver.
@@ -4292,7 +4293,9 @@ fn daily_compaction_preserves_proposal_bytes_when_another_selected_source_change
     };
     let refused = run();
     assert_eq!(calls.load(Ordering::SeqCst), 1, "{refused:?}");
-    assert_eq!(refused.outcome, JobOutcome::Failed, "{refused:?}");
+    assert_eq!(refused.outcome, JobOutcome::Completed, "{refused:?}");
+    assert_eq!(refused.counts["proposalsFailed"].as_u64(), Some(1));
+    assert_eq!(refused.counts["compactionProposals"].as_u64(), Some(0));
     assert_eq!(fs::read(&path).unwrap(), prior);
     original = store.get(&original.id).unwrap().unwrap();
     assert_eq!(original.text, "Revised fixture packing list");
