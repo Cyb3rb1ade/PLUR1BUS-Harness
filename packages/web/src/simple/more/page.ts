@@ -15,8 +15,8 @@ registerArea("simpleMore", area);
 type Goal = { path: string; icon: GlyphName; label: Key; text: Key };
 const GOALS: readonly Goal[] = [
   { path: simplePath("agents"), icon: "agents", label: "nav.agents", text: "simpleMore.agents" },
-  { path: "/projects", icon: "projects", label: "nav.projects", text: "simpleMore.projects" },
-  { path: "/library", icon: "library", label: "nav.library", text: "simpleMore.library" },
+  { path: simplePath("projects"), icon: "projects", label: "nav.projects", text: "simpleMore.projects" },
+  { path: simplePath("library"), icon: "library", label: "nav.library", text: "simpleMore.library" },
   { path: simplePath("settings"), icon: "settings", label: "nav.settings", text: "simpleMore.settings" },
 ];
 

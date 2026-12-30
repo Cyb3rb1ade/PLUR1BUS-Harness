@@ -1,35 +1,51 @@
-/* Colours of the simple view (D143), taken from the canvas page "Einfach"; what the canvas shares with the Glow tokens (background, ink,
- * surface, primary button, accent, focus) comes from styles/tokens.css. The canvas has no dark version, so the dark values follow the dark
- * Glow palette. As in tokens.css dark is the base and the light block exists twice; test/simple-styles.test.ts keeps the two identical. */
+/* Colours of the simple view (D143), taken from the canvas page "Einfach", light and dark. As in tokens.css dark is the base and the light
+ * block exists twice; test/simple-structure.test.ts keeps the two identical. What the canvas shares with the Glow tokens in the light
+ * (background, card, ink, primary button) refers to them; in the dark it has its own values. */
 :root {
-  --s-side: #111115;
-  --s-line: rgba(255, 255, 255, 0.08);
-  --s-edge: rgba(255, 255, 255, 0.08);
-  --s-track: #26262d;
-  --s-track-on: #45454f;
-  --s-outline: rgba(255, 255, 255, 0.3);
-  --s-quiet: #1f1f26;
-  --s-on: #2a8f55;
-  --s-off: #73737f;
-  --s-good: #14271c;
-  --s-warn: #2e2212;
-  --s-bad: #2f191a;
-  --s-danger: #c8362a;
+  --s-bg: #0f0f11;
+  --s-surface: #1e1d22;
+  --s-ink: #f2f0eb;
+  --s-ink-2: #b6b3bd;
+  --s-primary: #f2f0eb;
+  --s-primary-ink: #16161a;
+  --s-focus: #8fb0ff;
+  --s-side: #151417;
+  --s-line: rgba(255, 255, 255, 0.07);
+  --s-edge: rgba(255, 255, 255, 0.06);
+  --s-track: #2a2930;
+  --s-track-on: #45434e;
+  --s-active: #45434e;
+  --s-outline: rgba(255, 255, 255, 0.2);
+  --s-quiet: #2a2930;
+  /* Steps that are still to come. */
+  --s-step: #4f4d58;
+  /* The ground of a sentence that says it went well, that something is wrong, that something is about to be lost. */
+  --s-good: #16382a;
+  --s-warn: #40300f;
+  --s-bad: #47221e;
+  /* The same as text, and as an icon beside a text. */
+  --s-good-ink: #4cc07f;
+  --s-warn-ink: #ffc069;
+  --s-warn-mark: #f0a040;
+  --s-lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 6px 18px rgba(0, 0, 0, 0.07);
+  --s-raise: 0 1px 2px rgba(0, 0, 0, 0.05), 0 14px 34px rgba(0, 0, 0, 0.08);
+  --s-deep: 0 1px 2px rgba(0, 0, 0, 0.05), 0 24px 60px rgba(0, 0, 0, 0.1);
+  /* From here on the same in both. */
+  --s-mark: #e5484d;
+  --s-on: #1d7f45;
+  --s-off: #8f8d96;
+  --s-done: #1d7f45;
+  --s-danger: #a3261b;
   --s-danger-ink: #ffffff;
   --s-badge: #cf3a40;
   --s-badge-ink: #ffffff;
-  --s-dark: #26262d;
+  --s-dark: #17161a;
   --s-dark-ink: #ffffff;
   --s-dark-ink-2: #d5d2da;
   --s-dark-outline: rgba(255, 255, 255, 0.4);
   --s-dark-button: #ffffff;
   --s-dark-button-ink: #16161a;
-  --s-lift: 0 0 0 1px rgba(255, 255, 255, 0.07);
-  --s-raise: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 14px 34px rgba(0, 0, 0, 0.35);
-  --s-deep: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 24px 60px rgba(0, 0, 0, 0.45);
   --s-knob: 0 1px 3px rgba(0, 0, 0, 0.25);
-  --s-active: #26262d;
-  --s-done: #1d7f45;
   /* The dark stage of the live map and the dreams looks the same in both themes. */
   --s-stage: #131316;
   --s-stage-2: #17151a;
@@ -40,6 +56,22 @@
   --s-stage-line: rgba(255, 255, 255, 0.2);
   --s-stage-node: #1e1d22;
   --s-stage-focus: #a9bbff;
+  --s-stage-hover: rgba(255, 255, 255, 0.1);
+  --s-stage-ok: #43ce86;
+  --s-stage-away: #ffb84d;
+  --s-stage-orb: #e5484d;
+  --s-stage-halo: rgba(229, 72, 77, 0.38);
+  --s-stage-halo-wide: rgba(229, 72, 77, 0.55);
+  /* The colours of the faces, brighter, for thin lines on the stage. */
+  --s-wire-petrol: #35cbcb;
+  --s-wire-magenta: #ff6bae;
+  --s-wire-green: #43ce86;
+  --s-wire-violet: #ab86ff;
+  --s-wire-orange: #ff9250;
+  --s-wire-yellow: #f4c63a;
+  --s-wire-grey: #a9b4c6;
+  --s-wire-blue: #6c98ff;
+  --s-wire-off: #77757e;
   --s-ring: rgba(255, 196, 60, 0.7);
   --s-ring-end: rgba(255, 196, 60, 0);
   /* Two-coloured faces; white letters reach 4.5:1 on each. */
@@ -55,43 +87,70 @@
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
+    --s-bg: var(--bg);
+    --s-surface: var(--surface);
+    --s-ink: var(--ink);
+    --s-ink-2: var(--ink-2);
+    --s-primary: var(--primary-bg);
+    --s-primary-ink: var(--primary-ink);
+    --s-focus: #2a5bd7;
     --s-side: #fbfaf8;
     --s-line: rgba(22, 22, 26, 0.07);
     --s-edge: rgba(22, 22, 26, 0.06);
     --s-track: #eae8e2;
     --s-track-on: #ffffff;
+    --s-active: #ffffff;
     --s-outline: rgba(22, 22, 26, 0.2);
-    --s-quiet: #f1f0ec;
-    --s-on: #1d7f45;
-    --s-off: #8f8d96;
+    --s-quiet: #eae8e2;
+    --s-step: #cfccc4;
     --s-good: #e4f3ea;
     --s-warn: #fcebd6;
     --s-bad: #fbe9e7;
-    --s-danger: #a3261b;
-    --s-dark: #17161a;
+    --s-good-ink: #1d7f45;
+    --s-warn-ink: #9a4b00;
+    --s-warn-mark: #c96a00;
     --s-lift: 0 1px 2px rgba(22, 22, 26, 0.06), 0 6px 18px rgba(22, 22, 26, 0.07);
     --s-raise: 0 1px 2px rgba(22, 22, 26, 0.05), 0 14px 34px rgba(22, 22, 26, 0.08);
     --s-deep: 0 1px 2px rgba(22, 22, 26, 0.05), 0 24px 60px rgba(22, 22, 26, 0.1);
-    --s-active: #ffffff;
   }
 }
 :root[data-theme="light"] {
+  --s-bg: var(--bg);
+  --s-surface: var(--surface);
+  --s-ink: var(--ink);
+  --s-ink-2: var(--ink-2);
+  --s-primary: var(--primary-bg);
+  --s-primary-ink: var(--primary-ink);
+  --s-focus: #2a5bd7;
   --s-side: #fbfaf8;
   --s-line: rgba(22, 22, 26, 0.07);
   --s-edge: rgba(22, 22, 26, 0.06);
   --s-track: #eae8e2;
   --s-track-on: #ffffff;
+  --s-active: #ffffff;
   --s-outline: rgba(22, 22, 26, 0.2);
-  --s-quiet: #f1f0ec;
-  --s-on: #1d7f45;
-  --s-off: #8f8d96;
+  --s-quiet: #eae8e2;
+  --s-step: #cfccc4;
   --s-good: #e4f3ea;
   --s-warn: #fcebd6;
   --s-bad: #fbe9e7;
-  --s-danger: #a3261b;
-  --s-dark: #17161a;
+  --s-good-ink: #1d7f45;
+  --s-warn-ink: #9a4b00;
+  --s-warn-mark: #c96a00;
   --s-lift: 0 1px 2px rgba(22, 22, 26, 0.06), 0 6px 18px rgba(22, 22, 26, 0.07);
   --s-raise: 0 1px 2px rgba(22, 22, 26, 0.05), 0 14px 34px rgba(22, 22, 26, 0.08);
   --s-deep: 0 1px 2px rgba(22, 22, 26, 0.05), 0 24px 60px rgba(22, 22, 26, 0.1);
-  --s-active: #ffffff;
+}
+
+/* Inside its own frame the simple view gives the shared token names its own values, so blocks and pages write var(--ink) and are right in both. */
+.s-app {
+  --bg: var(--s-bg);
+  --surface: var(--s-surface);
+  --field-bg: var(--s-surface);
+  --ink: var(--s-ink);
+  --ink-2: var(--s-ink-2);
+  --primary-bg: var(--s-primary);
+  --primary-ink: var(--s-primary-ink);
+  --accent: var(--s-mark);
+  --focus: var(--s-focus);
 }

@@ -6,7 +6,6 @@ import { t, type Key } from "../i18n.ts";
 import { registerArea } from "../i18n/index.ts";
 import * as area from "../i18n/simple.ts";
 import { NotFoundPage } from "./not-found.ts";
-import { pageFor } from "../pages/registry.ts";
 import type { Route } from "../router.ts";
 import type { View } from "../view.ts";
 import { expertPathOf } from "../ui-mode.ts";
@@ -23,14 +22,14 @@ registerArea("simple", area);
 type Goal = { id: string; path: string; label: Key; icon: GlyphName };
 const goal = (id: string, path: string, label: Key, icon: GlyphName): Goal => ({ id, path, label, icon });
 
-// S1Sidebar. Projects and Library have no simple version: they open the existing page inside this frame.
+// S1Sidebar.
 const GOALS: readonly Goal[] = [
   goal("today", simplePath("today"), "nav.today", "today"),
   goal("chat", simplePath("chat"), "nav.chat", "chat"),
-  goal("projects", "/projects", "nav.projects", "projects"),
+  goal("projects", simplePath("projects"), "nav.projects", "projects"),
   goal("agents", simplePath("agents"), "nav.agents", "agents"),
   goal("memories", simplePath("memories"), "nav.memoriesShort", "memories"),
-  goal("library", "/library", "nav.library", "library"),
+  goal("library", simplePath("library"), "nav.library", "library"),
 ];
 const SETTINGS = goal("settings", simplePath("settings"), "nav.settings", "settings");
 // S1Phone.
@@ -38,9 +37,8 @@ const BAR: readonly Goal[] = [GOALS[0]!, GOALS[1]!, GOALS[4]!, goal("more", simp
 
 /** The goal that is marked while a page is open: the questions belong to Today; on a phone everything without a place in the bar is behind "Mehr". */
 function activeGoal(r: Route, goals: readonly Goal[]): string | null {
-  const id = r.kind === "simple" || r.kind === "page" ? r.item.id : null;
-  if (id === null) return null;
-  const at = id === "approvals" ? "today" : id;
+  if (r.kind !== "simple") return null;
+  const at = r.item.id === "approvals" ? "today" : r.item.id;
   return goals.some((g) => g.id === at) ? at : goals === BAR ? "more" : null;
 }
 
@@ -70,21 +68,15 @@ function Bar({ r }: { r: Route }): View {
 }
 
 function Content({ r }: { r: Route }): View {
-  if (r.kind === "simple") {
-    const Page = simplePageFor(r.item.id);
-    return h(PageGuard, { key: r.item.id, title: t(r.item.label) }, h(Page, r.sub === undefined ? { item: r.item } : { item: r.item, sub: r.sub }));
-  }
-  if (r.kind === "page") {
-    const Page = pageFor(r.item.id);
-    return h(PageGuard, { key: r.item.id, title: t(r.item.label) }, h("div", { class: "s-borrowed" }, h(Page, r.sub === undefined ? { item: r.item } : { item: r.item, sub: r.sub })));
-  }
-  return h(NotFoundPage, {});
+  if (r.kind !== "simple") return h(NotFoundPage, {});
+  const Page = simplePageFor(r.item.id);
+  return h(PageGuard, { key: r.item.id, title: t(r.item.label) }, h(Page, r.sub === undefined ? { item: r.item } : { item: r.item, sub: r.sub }));
 }
 
 export function SimpleShell({ r }: { r: Route }): View {
   const main = useRef<HTMLElement>(null);
   const first = useRef(true);
-  const key = r.kind === "simple" || r.kind === "page" ? r.item.id : r.kind;
+  const key = r.kind === "simple" ? r.item.id : r.kind;
   const bare = r.kind === "simple" && r.item.bare === true;
   // Keyboard and screen-reader users land on the new page's heading after a navigation, not on the first load.
   useLayoutEffect(() => {

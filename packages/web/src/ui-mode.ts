@@ -2,7 +2,7 @@
 // Both share the sign-in, the session, the API client, the theme and the language.
 //
 // What the choice decides, and what it does not:
-//  - where the app starts (`landing`), and the frame of the few pages both worlds show (BORROWED in simple/nav.ts, "not found");
+//  - where the app starts (`landing`), and the frame around "not found";
 //  - it never changes what an address opens. `/simple/...` is always the simple page, every other address is always the expert page with
 //    the expert frame. So old links, bookmarks and links from messages keep working in both modes.
 import { computed, signal } from "@preact/signals";
@@ -10,7 +10,7 @@ import { LANDING } from "./nav.ts";
 import { getPref, setPref } from "./prefs.ts";
 import type { Route } from "./router.ts";
 import { sessionState } from "./session.ts";
-import { BORROWED, SIMPLE_ITEMS, SIMPLE_LANDING } from "./simple/nav.ts";
+import { SIMPLE_ITEMS, SIMPLE_LANDING } from "./simple/nav.ts";
 
 export type UiMode = "simple" | "expert";
 
@@ -44,9 +44,7 @@ export const landing = (): string => (uiMode.value === "simple" ? SIMPLE_LANDING
 /** Which frame a signed-in route is drawn in. */
 export function frameFor(r: Route, mode: UiMode): UiMode {
   if (r.kind === "simple") return "simple";
-  if (r.kind === "not-found") return mode;
-  if (r.kind === "page" && BORROWED.includes(r.item.id)) return mode;
-  return "expert";
+  return r.kind === "not-found" ? mode : "expert";
 }
 
 /** The same subject in expert mode. */
@@ -59,7 +57,6 @@ export function expertPathOf(r: Route): string {
 /** The same subject in the simple view; Today when the simple view has nothing about it. */
 export function simplePathOf(r: Route): string {
   if (r.kind !== "page") return SIMPLE_LANDING;
-  if (BORROWED.includes(r.item.id)) return expertPathOf(r);
   const own = SIMPLE_ITEMS.find((i) => i.expert === r.item.path);
   if (own === undefined) return SIMPLE_LANDING;
   return own.sameSub && r.sub !== undefined ? `${own.path}/${r.sub}` : own.path;

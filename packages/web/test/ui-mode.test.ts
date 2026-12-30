@@ -4,7 +4,7 @@ import { afterEach, describe, test } from "node:test";
 import { ALL_ITEMS, BOTTOM, HIDDEN_ITEMS, LANDING } from "../src/nav.ts";
 import { resolve, type Route } from "../src/router.ts";
 import { sessionState } from "../src/session.ts";
-import { BORROWED, SIMPLE_ITEMS, SIMPLE_LANDING, simplePath } from "../src/simple/nav.ts";
+import { SIMPLE_ITEMS, SIMPLE_LANDING, simplePath } from "../src/simple/nav.ts";
 import { expertPathOf, frameFor, landing, modeKey, setUiMode, simplePathOf, uiMode } from "../src/ui-mode.ts";
 
 const signIn = (id: string, role = "owner"): void => { sessionState.value = { status: "authenticated", user: { id, role } }; };
@@ -77,10 +77,9 @@ describe("addresses of the simple view", () => {
 });
 
 describe("frames", () => {
-  test("an address of the expert UI keeps the expert frame in both modes, except the pages the simple sidebar borrows", () => {
+  test("an address of the expert UI keeps the expert frame in both modes", () => {
     for (const i of [...ALL_ITEMS, ...HIDDEN_ITEMS]) {
-      assert.equal(frameFor(resolve(i.path), "expert"), "expert", i.path);
-      assert.equal(frameFor(resolve(i.path), "simple"), BORROWED.includes(i.id) ? "simple" : "expert", i.path);
+      for (const mode of ["simple", "expert"] as const) assert.equal(frameFor(resolve(i.path), mode), "expert", i.path);
     }
   });
 
@@ -97,6 +96,7 @@ describe("from one world to the other", () => {
     assert.equal(expertPathOf(resolve("/simple/chat/ses_1")), "/chat/ses_1");
     assert.equal(expertPathOf(resolve("/simple/agents/bernd")), "/agents/bernd");
     assert.equal(expertPathOf(resolve("/simple/memories/x")), "/memories", "only where the rest means the same");
+    assert.equal(expertPathOf(resolve("/simple/projects/p1")), "/projects/p1");
     assert.equal(expertPathOf(resolve("/projects/p1/board")), "/projects/p1/board");
     assert.equal(expertPathOf(resolve("/nope")), LANDING);
   });
@@ -105,7 +105,8 @@ describe("from one world to the other", () => {
     assert.equal(simplePathOf(resolve("/chat/ses_1")), "/simple/chat/ses_1");
     assert.equal(simplePathOf(resolve("/agents")), "/simple/agents");
     assert.equal(simplePathOf(resolve("/settings/security")), "/simple/settings");
-    assert.equal(simplePathOf(resolve("/projects/p1")), "/projects/p1");
+    assert.equal(simplePathOf(resolve("/projects/p1")), "/simple/projects/p1");
+    assert.equal(simplePathOf(resolve("/library")), "/simple/library");
     for (const p of ["/doctor", "/logs", "/home", "/nope", "/usage"]) assert.equal(simplePathOf(resolve(p)), SIMPLE_LANDING, p);
     for (const i of [...ALL_ITEMS, ...HIDDEN_ITEMS]) {
       const back: Route = resolve(simplePathOf(resolve(i.path)));
