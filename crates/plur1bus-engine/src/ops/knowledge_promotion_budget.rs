@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 
 const WINDOW_MS: i64 = 86_400_000;
+/// A nightly run starts a little earlier or later each day, and an hour earlier when the clocks go
+/// forward. If it still counted what the run of the day before promoted, the limit would hold for two days.
+const GRACE_MS: i64 = 90 * 60_000;
 const MAX_RESERVATIONS: usize = 20_000;
 
 pub(super) struct Budget {
@@ -100,7 +103,11 @@ impl Budget {
 }
 
 fn in_window(at: i64, now: i64) -> bool {
-    at > now.saturating_sub(WINDOW_MS) && at <= now
+    since_last_run(at, now) && at <= now
+}
+
+fn since_last_run(at: i64, now: i64) -> bool {
+    at > now.saturating_sub(WINDOW_MS - GRACE_MS)
 }
 
 fn object(snapshot: Option<&Json>) -> Result<Map<String, Value>, EngineError> {
@@ -128,7 +135,7 @@ fn reservations(
             return Err(StoreError::Corrupt.into());
         }
         // A backward clock keeps a reservation live so it cannot reopen the budget.
-        if at > now.saturating_sub(WINDOW_MS) {
+        if since_last_run(at, now) {
             entries.insert(digest.clone(), at);
         }
     }
@@ -165,6 +172,36 @@ fn workspace_budget_counts_legacy_and_native_across_partitions_and_survives_retr
     std::fs::write(&state, "{broken").unwrap();
     assert!(Budget::open(&workspace, &adaptive, 2, now, cancel).is_err());
     assert_eq!(std::fs::read_to_string(&state).unwrap(), "{broken");
+}
+
+/// The run of the next night begins a moment earlier than the one before. It has its own limit, and a
+/// second run on the same day has none.
+#[cfg(test)]
+#[test]
+#[allow(
+    clippy::unwrap_used,
+    reason = "isolated budget fixtures must be available"
+)]
+fn the_limit_holds_for_a_day_and_not_for_two() {
+    let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let workspace = TrustedDirectory::open(temp.path()).unwrap();
+    let adaptive = workspace.create_child(".adaptive-learning").unwrap();
+    let night = WINDOW_MS * 3;
+    let cancel = &Cancel::never();
+    let legacy = serde_json::json!({"promotedKnowledge":{
+        "schicht15:old:another-agent":{"promotedAt":{"last-night":night}}
+    }});
+    std::fs::write(temp.path().join("run-state.json"), legacy.to_string()).unwrap();
+    let open = |now| Budget::open(&workspace, &adaptive, 2, now, cancel).unwrap();
+    let mut first = open(night);
+    assert!(first.allow("owner", "first"));
+    first.reserve(cancel).unwrap();
+    for later in [1, WINDOW_MS / 2, WINDOW_MS - GRACE_MS - 1] {
+        assert_eq!(open(night + later).available, 0, "{later}");
+    }
+    for later in [WINDOW_MS - 3_600_000, WINDOW_MS - 1, WINDOW_MS] {
+        assert_eq!(open(night + later).available, 2, "{later}");
+    }
 }
 
 #[cfg(test)]

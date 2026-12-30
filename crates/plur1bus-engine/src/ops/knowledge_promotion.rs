@@ -27,8 +27,29 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 mod budget;
 #[path = "knowledge_promotion_pending.rs"]
 mod pending;
+pub(crate) use pending::waiting;
 #[cfg(feature = "testkit")]
 type Observer = Arc<dyn Fn(&str) -> Result<(), EngineError> + Send + Sync>;
+
+/// What a promotion for a person could not read, or has no room for. Its ledger tells which, and nothing else.
+pub(crate) const UNREAD_SOURCES: &str = "sources_unavailable";
+pub(crate) const UNREAD_QUEUE: &str = "knowledge_queue_unreadable";
+pub(crate) const UNREAD_FILE: &str = "knowledge_file_unreadable";
+pub(crate) const FILE_FULL: &str = "knowledge_file_full";
+
+/// Name what failed where a person's file is written. A foreground caller keeps the error as it is.
+pub(crate) fn named<T>(
+    person: Option<&JobAuthority>,
+    reason: &str,
+    result: Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    match result {
+        Err(EngineError::Store(_)) if person.is_some() => Err(EngineError::NotAvailable {
+            reason: reason.into(),
+        }),
+        result => result,
+    }
+}
 /// Deterministic publisher sharing the actual foreground/capture writer fence.
 pub struct NativePromotion {
     reader: Arc<MemoryReader>,
@@ -205,8 +226,11 @@ impl NativePromotion {
                     Ok(())
                 };
                 guarded()?;
-                let queue_before =
-                    io::read(&adaptive, "knowledge-pending.json", 2 * 1024 * 1024, cancel)?;
+                let queue_before = named(
+                    scheduled,
+                    UNREAD_QUEUE,
+                    io::read(&adaptive, "knowledge-pending.json", 2 * 1024 * 1024, cancel),
+                )?;
                 if expected_queue.is_some_and(|expected| expected != queue_before.as_deref()) {
                     return Err(StoreError::Unavailable.into());
                 }
@@ -214,8 +238,13 @@ impl NativePromotion {
                     .as_deref()
                     .map(std::str::from_utf8)
                     .transpose()
-                    .map_err(|_| StoreError::Corrupt)?;
-                let pending = knowledge_queue_for_promotion(queue_text, cancel)?;
+                    .map_err(|_| StoreError::Corrupt.into());
+                let queue_text = named(scheduled, UNREAD_QUEUE, queue_text)?;
+                let pending = named(
+                    scheduled,
+                    UNREAD_QUEUE,
+                    knowledge_queue_for_promotion(queue_text, cancel),
+                )?;
                 let private_key = scheduled
                     .map(|_| {
                         crate::recall::knowledge::private_key(ctx).ok_or(StoreError::InvalidInput)
@@ -229,14 +258,19 @@ impl NativePromotion {
                 } else {
                     (workspace.create_child("memory")?, "KNOWLEDGE.md")
                 };
-                let before = io::read(&memory, document, io::MAX_BYTES, cancel)?;
+                let before = named(
+                    scheduled,
+                    UNREAD_FILE,
+                    io::read(&memory, document, io::MAX_BYTES, cancel),
+                )?;
                 let text = before
                     .as_deref()
                     .map(std::str::from_utf8)
                     .transpose()
-                    .map_err(|_| StoreError::Corrupt)?;
-                let sources = self.sources(ctx)?;
-                let source_bindings = bindings(&sources)?;
+                    .map_err(|_| StoreError::Corrupt.into());
+                let text = named(scheduled, UNREAD_FILE, text)?;
+                let sources = named(scheduled, UNREAD_SOURCES, self.sources(ctx))?;
+                let source_bindings = named(scheduled, UNREAD_SOURCES, bindings(&sources))?;
                 let mut snapshots = Vec::new();
                 let limit = config["schicht15"]["maxPromotionsPerRun"]
                     .as_f64()
@@ -262,7 +296,8 @@ impl NativePromotion {
                     },
                     cancel,
                     |id| {
-                        let snapshot = self.snapshot(&sources, id, ctx)?;
+                        let snapshot = self.snapshot(&sources, id, ctx);
+                        let snapshot = named(scheduled, UNREAD_SOURCES, snapshot)?;
                         let row = snapshot
                             .raw
                             .as_ref()
@@ -354,7 +389,10 @@ impl NativePromotion {
                     if scheduled.is_some()
                         && markdown.len() > crate::recall::knowledge::PRIVATE_MAX_BYTES
                     {
-                        return Err(StoreError::Unavailable.into());
+                        crate::rpc::diagnostics::degraded("knowledge", "file-full");
+                        return Err(EngineError::NotAvailable {
+                            reason: FILE_FULL.into(),
+                        });
                     }
                     self.observe("promotion-before-document")?;
                     if let Some((_, budget)) = budget {

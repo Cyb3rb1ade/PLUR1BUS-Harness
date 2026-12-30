@@ -1,5 +1,35 @@
 //! The queue nominates IDs. Actual sources and the entry point grant publication authority.
 use super::*;
+
+/// How many cards of this agent wait to be promoted. The queue does not say whose they are, nor what
+/// they wait for.
+pub(crate) fn waiting(
+    host: &dyn crate::contract::HostServices,
+    agent: &crate::contract::AgentId,
+    cancel: &Cancel,
+) -> Result<usize, EngineError> {
+    let Some(workspace) = host.workspace_dir(agent)? else {
+        return Ok(0);
+    };
+    let adaptive = match TrustedDirectory::open(&workspace)?.open_child(".adaptive-learning") {
+        Ok(adaptive) => adaptive,
+        Err(StoreError::Io {
+            kind: std::io::ErrorKind::NotFound,
+        }) => return Ok(0),
+        Err(error) => return Err(error.into()),
+    };
+    let queue = io::read(&adaptive, "knowledge-pending.json", 2 * 1024 * 1024, cancel)?;
+    let Some(queue) = queue else {
+        return Ok(0);
+    };
+    let queue: serde_json::Value =
+        serde_json::from_slice(&queue).map_err(|_| StoreError::Corrupt)?;
+    let entries = queue["pending"].as_array().into_iter().flatten();
+    Ok(entries
+        .filter(|entry| entry["sourceAgent"] == agent.as_str())
+        .count())
+}
+
 impl NativePromotion {
     /// Select visible private pending sources for an authenticated foreground host caller.
     /// This additive native operation does not change MemoryPromoteRequest, which requires IDs.
@@ -52,14 +82,19 @@ impl NativePromotion {
         let before = adaptive
             .as_ref()
             .map(|dir| io::read(dir, "knowledge-pending.json", 2 * 1024 * 1024, cancel))
-            .transpose()?
-            .flatten();
+            .transpose();
+        let before = named(scheduled, UNREAD_QUEUE, before)?.flatten();
         let text = before
             .as_deref()
             .map(std::str::from_utf8)
             .transpose()
-            .map_err(|_| StoreError::Corrupt)?;
-        let pending = knowledge_queue_for_promotion(text, cancel)?;
+            .map_err(|_| StoreError::Corrupt.into());
+        let text = named(scheduled, UNREAD_QUEUE, text)?;
+        let pending = named(
+            scheduled,
+            UNREAD_QUEUE,
+            knowledge_queue_for_promotion(text, cancel),
+        )?;
         let subject = AclSubject::from_context(ctx);
         // Reuse the frozen normalization, dedupe, order and validation before touching a source.
         let candidates = promotion_plan::plan(
@@ -79,14 +114,15 @@ impl NativePromotion {
         let sources = if candidates.result.items.is_empty() {
             Vec::new()
         } else {
-            self.sources(ctx)?
+            named(scheduled, UNREAD_SOURCES, self.sources(ctx))?
         };
-        let source_bindings = bindings(&sources)?;
+        let source_bindings = named(scheduled, UNREAD_SOURCES, bindings(&sources))?;
         let mut selected = Vec::new();
         let mut bytes = 0usize;
         for item in candidates.result.items {
             cancel.check()?;
-            let snapshot = self.snapshot(&sources, &item.id, ctx)?;
+            let snapshot = self.snapshot(&sources, &item.id, ctx);
+            let snapshot = named(scheduled, UNREAD_SOURCES, snapshot)?;
             if snapshot.visible
                 && snapshot
                     .raw
