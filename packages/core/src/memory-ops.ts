@@ -1,6 +1,6 @@
 import type * as E from "@cyb3rb1ade/plur1bus-memory/types/engine.js";
 import type {
-  CallerIdentity, Degraded, ErrorCode, MemoryCard, MemoryCorrectParams, MemoryForgetParams, MemoryListParams, MemoryProposal, MemoryProposalsAcceptParams,
+  CallerIdentity, Degraded, ErrorCode, MemoryCard, MemoryCorrectParams, MemoryForgetParams, MemoryForgetResult, MemoryListParams, MemoryProposal, MemoryProposalsAcceptParams,
   MemoryProposalsListParams, MemoryProposalsRejectParams, MemoryProposeParams, MemoryShareParams, MemoryShowParams, MemoryStateParams,
 } from "@plur1bus/rpc-schema";
 import type { AgentRegistry } from "./agents.ts";
@@ -66,6 +66,27 @@ export function projectCard(c: E.MemoryCard): MemoryCard {
   };
 }
 
+// The pinned declaration knows neither these fields nor `withheld` of a list. Only the Rust engine sends them.
+type Forgotten = E.MemoryForgetResult & Pick<MemoryForgetResult, "alsoForgotten" | "remains">;
+
+/** What is left of a forgotten message goes on to whoever asked: without it the answer would claim that nothing is. */
+export function projectForgotten(r: Forgotten): MemoryForgetResult {
+  const { alsoForgotten, remains } = r;
+  return {
+    id: r.id, archived: r.archived, tombstoneId: r.tombstoneId, alreadyForgotten: r.alreadyForgotten,
+    ...(alsoForgotten ? { alsoForgotten } : {}),
+    ...(remains ? {
+      remains: {
+        ...(remains.cards ? { cards: remains.cards.map((c) => ({ id: c.id, kind: c.kind })) } : {}),
+        ...(remains.copies ? { copies: remains.copies.map((c) => ({ id: c.id, scope: c.scope })) } : {}),
+        ...(remains.media ? { media: remains.media } : {}),
+        ...(remains.withheld !== undefined ? { withheld: remains.withheld } : {}),
+        ...(remains.truncated ? { truncated: true } : {}), ...(remains.unchecked ? { unchecked: true } : {}),
+      },
+    } : {}),
+  };
+}
+
 export function projectProposal(p: E.MemoryProposal): MemoryProposal {
   return {
     id: p.id, sharedId: p.sharedId, sourceId: p.sourceId, target: p.target, sharerAgentId: p.sharerAgentId, proposerAgentId: p.proposerAgentId,
@@ -114,8 +135,10 @@ export function buildMemoryOpMethods(d: MemoryOpDeps): Record<MemoryOpMethod, Ha
         ...(p.topic !== undefined ? { topic: p.topic } : {}), ...(p.since !== undefined ? { since: p.since } : {}),
         ...(p.until !== undefined ? { until: p.until } : {}), ...(p.limit !== undefined ? { limit: p.limit } : {}),
       };
-      const r = await m.list(q, c.principal, AGENT_CONTEXT_CLI);
-      return withDegraded({ agentId: r.agentId, items: r.items.map(projectCard), truncated: r.truncated }, c.degraded);
+      const r: E.MemoryListResult & { withheld?: number } = await m.list(q, c.principal, AGENT_CONTEXT_CLI);
+      return withDegraded({
+        agentId: r.agentId, items: r.items.map(projectCard), truncated: r.truncated, ...(r.withheld !== undefined ? { withheld: r.withheld } : {}),
+      }, c.degraded);
     }, (p) => {
       // G9: the flat params cannot express "exactly one of topic/since" (nor the engine's "until only with since").
       if ((p.topic !== undefined) === (p.since !== undefined)) throw new RpcError("E_INVALID_PARAMS", "exactly one of topic and since is required", { reason: "topic-xor-since" });
@@ -127,10 +150,8 @@ export function buildMemoryOpMethods(d: MemoryOpDeps): Record<MemoryOpMethod, Ha
     "memory.show": op<MemoryShowParams, unknown>("memory.show", false, async (p, c) =>
       withDegraded({ card: projectCard(await m.show(p.id, c.principal, AGENT_CONTEXT_CLI)) }, c.degraded)),
 
-    "memory.forget": op<MemoryForgetParams, unknown>("memory.forget", true, async (p, c) => {
-      const r = await m.forget(p.id, c.principal, AGENT_CONTEXT_CLI);
-      return { id: r.id, archived: r.archived, tombstoneId: r.tombstoneId, alreadyForgotten: r.alreadyForgotten };
-    }),
+    "memory.forget": op<MemoryForgetParams, unknown>("memory.forget", true, async (p, c) =>
+      projectForgotten(await m.forget(p.id, c.principal, AGENT_CONTEXT_CLI))),
 
     "memory.correct": op<MemoryCorrectParams, unknown>("memory.correct", true, async (p, c) => {
       const r = await m.correct(p.id, p.text, c.principal, AGENT_CONTEXT_CLI);

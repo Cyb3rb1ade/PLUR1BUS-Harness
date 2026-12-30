@@ -149,6 +149,31 @@ describe("buildMemoryOpMethods (fake engine)", () => {
     assert.deepEqual(calls[1]!.args[4], { note: "why" }); assert.deepEqual(calls[3]!.args[3], { note: "no" });
   });
 
+  // A1, Ü103: an answer that keeps back what the engine names as left claims that nothing is.
+  it("forget hands on what the engine says is left, and nothing the schema does not know", async () => {
+    const remains = {
+      cards: [{ id: "m2", kind: "whole" }, { id: "m3", kind: "merged" }], copies: [{ id: "c1", scope: "workspace" }], media: ["0a1b"],
+      withheld: 2, truncated: true, unchecked: true,
+    };
+    const forget = async (answer: Record<string, unknown>) => {
+      const full = { id: "m1", archived: true, tombstoneId: "t1", alreadyForgotten: false, ...answer };
+      const memory = { forget: async () => full };
+      const methods = buildMemoryOpMethods({ engine: { memory } as unknown as MemoryOpDeps["engine"], agents, logger, isStopping: () => false });
+      const r = await methods["memory.forget"]({ caller, agentId: "bernd", id: "message:m1" }, ctx) as Record<string, unknown>;
+      const v = validateResult("memory.forget", r);
+      assert.ok(v.ok, JSON.stringify(v));
+      return r;
+    };
+    const told = await forget({ alsoForgotten: ["m4"], remains });
+    assert.deepEqual(told["alsoForgotten"], ["m4"]);
+    assert.deepEqual(told["remains"], remains);
+    const text = { ...remains, text: "a secret", cards: [{ id: "m2", kind: "part", text: "a secret" }], copies: [{ id: "c1", scope: "user", text: "a secret" }] };
+    assert.equal(JSON.stringify(await forget({ remains: text })).includes("secret"), false);
+    // The other engine names nothing, and an empty `alsoForgotten` is an answer too.
+    assert.deepEqual(await forget({}), { id: "m1", archived: true, tombstoneId: "t1", alreadyForgotten: false });
+    assert.deepEqual((await forget({ alsoForgotten: [] }))["alsoForgotten"], []);
+  });
+
   it("a degraded identity never reaches the engine on a write", async () => {
     const { calls, methods } = fixture();
     await assert.rejects(methods["memory.forget"]({ caller: { ...caller, accountId: "bad\u0001host" }, agentId: "bernd", id: "m1" }, ctx),
@@ -203,6 +228,18 @@ describe("memory ops audit c13 (fake engine)", () => {
     const v = validateResult("memory.list", r);
     assert.ok(v.ok, JSON.stringify(v));
     assert.deepEqual((r as any).items.map((i: any) => i.score), [undefined, undefined, 0.5]);
+  });
+
+  // Ü98: what a search held back is counted, and the count is not lost on the way.
+  it("list hands on how many cards of other chats were held back", async () => {
+    for (const withheld of [undefined, 3]) {
+      const memory = { list: async () => ({ agentId: "bernd", items: [card], truncated: false, ...(withheld ? { withheld } : {}) }) };
+      const methods = buildMemoryOpMethods({ engine: { memory } as unknown as MemoryOpDeps["engine"], agents, logger, isStopping: () => false });
+      const r = await methods["memory.list"]({ caller, agentId: "bernd", topic: "x" }, ctx) as Record<string, unknown>;
+      const v = validateResult("memory.list", r);
+      assert.ok(v.ok, JSON.stringify(v));
+      assert.equal(r["withheld"], withheld);
+    }
   });
 
   it("list refuses until before since instead of passing an empty-by-construction window to the engine", async () => {
