@@ -326,12 +326,11 @@ function appendKept(agentPath: string, replayingPath: string, kept: KeptLine[]):
 }
 
 /** Whether nobody but this OS user can have written the open journal file: file and directory belong to it, and neither group
- *  nor others may write them. A client asks the same of `run/` before the token in it counts (trust.ts). On Windows the ACL of
- *  the home decides, as for the stores beside the journal. */
+ *  nor others may write them. A client asks the same of `run/` before the token in it counts (trust.ts). On Windows Node sees
+ *  neither owner nor ACL, so there it is never certain. */
 function onlyOurs(dir: string, fd: number): boolean {
-  if (process.platform === "win32") return true;
   const { uid, mode } = fstatSync(fd);
-  return checkRunDir(dir).ok && uid === process.geteuid?.() && (mode & 0o022) === 0;
+  return uid === process.geteuid?.() && (mode & 0o022) === 0 && checkRunDir(dir).ok;
 }
 
 async function processReplayingFile(o: JournalOpts, replayingPath: string, agentFile: string): Promise<{ replayed: number; kept: number }> {

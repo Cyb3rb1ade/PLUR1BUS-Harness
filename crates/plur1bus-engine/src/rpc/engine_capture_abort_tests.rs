@@ -1,8 +1,8 @@
 //! A turn cut off while the engine captures it, and its redelivery by the Core's journal.
 //!
 //! `memory add` hands the live capture and its journal line the same run ID, but not always the
-//! same person key: the live turn acts as the local owner (`user:v2:`), and so does the replayed
-//! line, unless it may be somebody else's or an earlier Core replays it; then it acts as the CLI
+//! same person key. The live turn acts as the local owner (`user:v2:`), and so does the replayed
+//! line; where it may be somebody else's, on Windows and from an earlier Core it acts as the CLI
 //! caller (`user:v1:`, ADR-012 §7). The Core's stop cancels a live capture, the CLI then journals
 //! the turn, and the next Core replays it. Whatever the first attempt left must neither refuse
 //! that line for good nor store the turn twice.

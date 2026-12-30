@@ -2945,8 +2945,8 @@ workspace never cuts short the scan of another owner's directory.
 One turn can reach the engine under two person keys. `memory add` gives the live
 capture and its journal line the same run ID; the live capture acts as the local
 owner (`user:v2:`). So does the Core's journal replay, except for a line that may be
-somebody else's (ADR-012 §7): that one, and every line an earlier Core replayed, acts
-as the CLI caller (`user:v1:`). The
+somebody else's (ADR-012 §7): that one, every line on Windows and every line an earlier
+Core replayed act as the CLI caller (`user:v1:`). The
 turn key contains no person, so both are the same turn to the replay WAL. When the
 Core stops during the live capture, the engine sees an abort, the CLI journals
 the turn, and the next Core replays it. The abort used to remove the admission
@@ -3884,7 +3884,7 @@ Agent ownership is recorded separately from administrative rights. For a legacy 
 
 Rust stores the mood of a proved local person under a file name derived from their owner, agent and workspace binding. An existing workspace mood is read as a starting point only when the complete binding matches; with a fixed workspace key the directory is no part of it ("Mood goes with the directory" below).
 
-**Notes taken while the Core was away.** `memory add` leaves them in the journal, and the next Core captures them for the same person as a direct one (ADR-012 §7). A line that may be somebody else's is captured for the CLI caller (`user:v1:`), and so was every line an earlier Core replayed. What came of it stays as it is, because a row does not say who wrote the line. The card names nobody: recall and the `memory` commands reach it, jobs and promotions pass it by. Its reminder and its Neo turn name the caller. The reminder therefore does not come up when the person recalls; `memory list` shows it and `memory forget` takes it away. `memory forget` for the card still hides the message in Neo, by its run and beginning. Such a card has an empty `ownerUserId` and a `sourceTurnId` that begins with `journal:`, like one that a direct `memory add` stored with the Node engine. How many there can be is in `logs/core.log`, as far as it reaches back: the sum of `stored` in its lines `journal: replayed`, and one reminder for each note that asked for one.
+**Notes taken while the Core was away.** `memory add` leaves them in the journal, and the next Core captures them for the same person as a direct one (ADR-012 §7). A line that may be somebody else's is captured for the CLI caller (`user:v1:`); so is every line on Windows, and so was every line an earlier Core replayed. What came of it stays as it is, because a row does not say who wrote the line. The card names nobody: recall and the `memory` commands reach it, jobs and promotions pass it by. Its reminder and its Neo turn name the caller. The reminder therefore does not come up when the person recalls; `memory list` shows it and `memory forget` takes it away. `memory forget` for the card still hides the message in Neo, by its run and beginning. Such a card has an empty `ownerUserId` and a `sourceTurnId` that begins with `journal:`, like one that a direct `memory add` stored with the Node engine. How many there can be is in `logs/core.log`, as far as it reaches back: the sum of `stored` in its lines `journal: replayed`, and one reminder for each note that asked for one.
 
 On a copied physical Lance store, `plur1bus-engine ownerless-inventory --store <directory>` counts NULL and empty owner keys without reading memory content or writing anything. Run it once per physical store, including old read namespaces. An absent owner column counts all rows. For historical repair, review the source turn's authenticated person and exact workspace against the row's original capture provenance. Keep rows without a unique proved mapping unchanged. Agent ownership or a local username alone cannot prove who made the capture.
 

@@ -456,6 +456,7 @@ describe("journal", () => {
   describe("whose a line is", () => {
     const LOCAL = `user:v2:${createHash("sha256").update("local-owner").digest("hex")}`;
     const id = "11111111-1111-4111-8111-111111111111";
+    const WINDOWS = process.platform === "win32" && "Windows does not tell Node who may write a file";
     /** Replays the journal of `l` once and returns the principals the engine was given. */
     async function replayed(s: ReturnType<typeof setup>, personOf?: Parameters<typeof replayJournal>[0]["personOf"]) {
       const principals: unknown[] = [];
@@ -465,7 +466,7 @@ describe("journal", () => {
     }
     const ofCaller = (s: ReturnType<typeof setup>) => callerToPrincipal(caller, "bernd", s.agents.workspaceOf("bernd")!).principal;
 
-    it("is the person the caller acts as; everything else stays the caller's", async () => {
+    it("is the person the caller acts as; everything else stays the caller's", { skip: WINDOWS }, async () => {
       const s = setup(); appendJournalLine(s.l.journal, line(id, "one"));
       const asked: unknown[] = [];
       const { principals, r } = await replayed(s, async (c) => { asked.push(c); return "local-owner"; });
@@ -488,7 +489,7 @@ describe("journal", () => {
       assert.equal(Object.hasOwn(principals[0] as object, "user"), false);
     });
 
-    it("keeps the line when the question cannot be answered: nothing is stored under a guess", async () => {
+    it("keeps the line when the question cannot be answered: nothing is stored under a guess", { skip: WINDOWS }, async () => {
       const s = setup(); appendJournalLine(s.l.journal, line(id, "one"));
       const { principals, r } = await replayed(s, async () => { throw new Error("store is busy"); });
       assert.deepEqual(principals, []);
@@ -496,7 +497,15 @@ describe("journal", () => {
       assert.equal(readFileSync(join(s.l.journal, "bernd.jsonl"), "utf8"), `${JSON.stringify(line(id, "one"))}\n`);
     });
 
-    it("is the caller where somebody else may write the file or its directory", { skip: process.platform === "win32" && "POSIX modes" }, async () => {
+    it("is the caller where Node does not tell who may write the file (Windows)", async () => {
+      const s = setup(); appendJournalLine(s.l.journal, line(id, "one"));
+      const { geteuid } = process;
+      delete process.geteuid;
+      try { assert.deepEqual((await replayed(s, async () => "local-owner")).principals, [ofCaller(s)]); }
+      finally { if (geteuid) process.geteuid = geteuid; }
+    });
+
+    it("is the caller where somebody else may write the file or its directory", { skip: WINDOWS }, async () => {
       for (const open of [(s: ReturnType<typeof setup>) => chmodSync(join(s.l.journal, "bernd.jsonl"), 0o620),
         (s: ReturnType<typeof setup>) => chmodSync(join(s.l.journal, "bernd.jsonl"), 0o602),
         (s: ReturnType<typeof setup>) => chmodSync(s.l.journal, 0o770)]) {

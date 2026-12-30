@@ -251,12 +251,12 @@ test("with the Rust engine a journaled memory add is the same person's as a dire
           assert.deepEqual(replayed.map(p => p.user), callers.map(userPrincipalHash));
           return;
         }
-        assert.match(direct[0].user, /^user:v2:/);
-        assert.deepEqual(replayed[0], direct[0], "the note is the local owner's, in every field");
-        assert.deepEqual(replayed[1], direct[1], "whatever the host was called when it was written");
-        // The connection proves whose a direct call is, whoever it names. A line that names another OS user proves nothing.
-        assert.equal(direct[2].user, direct[0].user);
-        assert.deepEqual(replayed[2], { ...direct[2], user: userPrincipalHash(somebody) });
+        // The connection proves whose a direct call is, whoever it names.
+        for (const p of direct) { assert.match(p.user, /^user:v2:/); assert.equal(p.user, direct[0].user); }
+        // A line is the same person's, whatever the host was called when it was written, unless it names another OS user.
+        // On Windows the core cannot see who may write it, so every line keeps the key of its caller.
+        const kept = (caller: typeof here) => caller === somebody || process.platform === "win32";
+        assert.deepEqual(replayed, direct.map((p, n) => kept(callers[n]!) ? { ...p, user: userPrincipalHash(callers[n]!) } : p));
       } finally { await client?.close(); await core.stop(); await engine.close(); logger.close(); }
     });
   }
