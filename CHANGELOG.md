@@ -202,6 +202,10 @@ All notable user-visible changes to the PLUR1BUS Harness are documented here. Th
 - **What Neo remembers of removed journal rows has an end (Rust engine).** `native-append-history.json` grew until it was
   full; from then on the Neo journals could not be shortened any more. Entries older than 30 days now go once a journal has
   more than 20,000 of them or the file more than 32 MiB. A file that is full already is shortened by the next turn.
+- **The interface speaks of usage, not of costs (#932).** The web UI, the handbook and the CLI's warning before a model
+  switch name tokens and usage. `1staid check` reports the states of the background work in English.
+- **The desktop app names a harness state the same everywhere (#740).** Tray, notifications, the Background portal, Home and
+  Settings take the words from one list.
 - **A message that Neo cannot take is set aside and named instead of being dropped (Rust engine).** After five failed
   attempts, or when Neo refuses it, an open capture is kept for seven days; `plur1bus 1staid check` (`memory.neo`) names
   the agent, how many messages wait or were set aside, and why. `memory forget` reaches them. The same check now also names
