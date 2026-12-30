@@ -42,13 +42,14 @@ test('a commit without a trailer that touches packages/core/src fails and names 
 
 test('every allowed trailer form passes', () => {
   const forms = ['seam P4-10', 'cut P4-43', 'vectors P4-02', 'seam P4-12a', 'cut RE-10', 'vectors RE-10/T3', 'seam RE-09/T12b',
-    'running-work TK', 'running-work LP', 'running-work RX', 'running-work RY', 'generated'];
+    'running-work TK', 'running-work LP', 'running-work RX', 'running-work RY', 'bugfix D144', 'generated'];
   for (const form of forms) {
     const message = `fix: x\n\nbody text\n\nPhase4: ${form}\nCo-Authored-By: someone <a@example.test>\n`;
     // `generated` alone is only valid for generator outputs (next test), so it is paired with a frozen file that is one.
     const generated = form === 'generated';
-    const files = generated ? ['packages/core/src/gen.ts', 'packages/core/src/core.ts'] : undefined;
-    assert.deepEqual(check([commit({ message, ...(files && { files: [files[0]] }) })], generated ? { generated: [files[0]] } : {}), [], form);
+    // A bugfix needs a test beside it (its own test below).
+    const files = generated ? ['packages/core/src/gen.ts'] : form.startsWith('bugfix') ? ['packages/core/src/core.ts', 'packages/core/test/core.test.ts'] : undefined;
+    assert.deepEqual(check([commit({ message, ...(files && { files }) })], generated ? { generated: [files[0]] } : {}), [], form);
   }
 });
 
@@ -184,10 +185,24 @@ test('the generated trailer is no bypass: it is valid only when every frozen fil
   assert.deepEqual(check([commit({ message: 'x\n\nPhase4: running-work RY\nPhase4: generated\n', files: ['packages/core/src/x.ts'] })]), []);
 });
 
+test('a bugfix (D144) changes a test in the same commit', () => {
+  const message = 'fix(core): x\n\nPhase4: bugfix D144\n';
+  const src = 'packages/core/src/core.ts';
+  for (const proof of ['packages/core/test/core.test.ts', 'tests/system/setup.test.ts', 'packages/core/test/helpers/fake.ts', 'crates/plur1bus/tests/cli.rs', 'packages/core/src/near.test.ts'])
+    assert.deepEqual(check([commit({ message, files: [src, proof] })]), [], proof);
+  for (const files of [[src], [src, 'docs/rpc.md'], [src, 'packages/core/src/latest/x.ts'], [src, 'packages/core/src/test-internals.ts']]) {
+    const findings = check([commit({ message, files })]);
+    assert.equal(findings.length, 1, files.join());
+    assert.match(findings[0].reason, /changes no test/);
+  }
+  assert.equal(check([commit({ message: `${message}Phase4: seam P4-10\n` })]).length, 1, 'another valid value does not replace the test');
+  assert.deepEqual(check([commit({ message, files: ['docs/rpc.md'] })]), [], 'no frozen file, nothing to judge');
+});
+
 test('malformed trailers fail', () => {
   const bad = ['seam', 'seam P4-1', 'seam P4-100', 'seam P4-10ab', 'seam P4-10A', 'seam p4-10', 'seam RE-1', 'seam RE-10/T', 'seam RE-10/3',
     'seam RE-10/T3/T4', 'cut', 'vectors WP', 'running-work', 'running-work TX', 'running-work tk', 'running-work TK LP', 'generated yes',
-    'refactor P4-10', 'seam P4-10 extra', '', 'seam  P4-10', 'defect', 'defect P4-40', 'defect P4D-040', 'defect P4D-40 extra'];
+    'refactor P4-10', 'bugfix', 'bugfix D143', 'bugfix d144', 'bugfix D144 extra', 'seam P4-10 extra', '', 'seam  P4-10', 'defect', 'defect P4-40', 'defect P4D-040', 'defect P4D-40 extra'];
   for (const form of bad) {
     const findings = check([commit({ message: `fix: x\n\nPhase4: ${form}\n` })]);
     assert.equal(findings.length, 1, `[${form}]`);
