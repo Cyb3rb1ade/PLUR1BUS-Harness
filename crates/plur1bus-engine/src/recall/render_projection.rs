@@ -1,5 +1,6 @@
 //! The assembler's canonical/selected-row projection; never fetch or copy vectors.
 
+use super::group_speech;
 use super::memory_context::PromptItem;
 use super::render::{CanonicalHit, RenderHit};
 use super::render_value::{concat, text, truthy};
@@ -51,7 +52,10 @@ pub(super) fn selected(hit: &RenderHit, summary_words: f64, traced: bool) -> Pro
     } else {
         summary(&text(&hit.entry["text"]), summary_words)
     };
-    let fields = selected_fields(hit);
+    let mut fields = selected_fields(hit);
+    for (name, mark) in group_speech::marks(&hit.entry) {
+        fields[name] = mark;
+    }
     let graph = matches!(hit.source.as_str(), "graph" | "both");
     PromptItem {
         fields,

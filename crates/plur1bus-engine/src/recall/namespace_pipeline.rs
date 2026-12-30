@@ -5,6 +5,7 @@ use super::acl::{AclMemory, DenialSink};
 use super::candidate::RecallCandidate;
 use super::finalise::{self, FinaliseLimits, FinaliseRequest};
 use super::graph::GraphEdge;
+use super::group_speech;
 use super::merge::NamespaceResult;
 use super::namespace_entry::project_entry;
 use super::namespace_query::RequestQueries;
@@ -272,6 +273,10 @@ fn wrappers(
     finalised: &finalise::FinaliseOutput,
     marks: Option<(&super::origin::OriginFilter, &Store)>,
 ) -> Vec<serde_json::Value> {
+    let ids = finalised.ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let noted = marks.map_or_else(Default::default, |(_, store)| {
+        group_speech::noted(store, &ids)
+    });
     finalised
         .ids
         .iter()
@@ -279,8 +284,9 @@ fn wrappers(
         .zip(&finalised.sources)
         .filter_map(|((id, rerank), source)| {
             hydrated.iter().find(|hit| &hit.row.id == id).map(|hit| {
-                let mut value =
-                    json!({"entry":project_entry(&hit.row),"score":hit.score,"source":source});
+                let mut entry = project_entry(&hit.row);
+                group_speech::note(&hit.row, noted.get(id), &mut entry);
+                let mut value = json!({"entry":entry,"score":hit.score,"source":source});
                 if let Some(score) = rerank {
                     value["rerankScore"] = json!(score);
                 }

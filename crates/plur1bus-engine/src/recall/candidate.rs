@@ -40,6 +40,8 @@ pub struct RecallCandidate {
     pub graph_source: String,
     /// Ceiling score written by the reranker. Absent when rerank did not apply.
     pub rerank_score: Option<f64>,
+    /// Who said it in a group, as far as that is certain. Empty otherwise.
+    pub speaker: String,
     /// Full ownership binding retained when adapting a hydrated store row.
     pub ownership: AclMemory,
 }
@@ -64,6 +66,7 @@ impl RecallCandidate {
             source: String::new(),
             graph_source: String::new(),
             rerank_score: None,
+            speaker: String::new(),
             ownership,
         }
     }

@@ -24,6 +24,7 @@ pub mod finalise;
 pub mod fusion;
 /// Associative spread and Lance hydration relevance.
 pub mod graph;
+mod group_speech;
 /// Counter-mode hash vectors shared with the stage recorder.
 pub mod hash_embed;
 /// Canonical `KNOWLEDGE.md` sections and their file cache.

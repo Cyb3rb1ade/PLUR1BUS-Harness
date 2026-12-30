@@ -7,7 +7,8 @@
 //! What it decides about a card, after plugin 7.29.3 `applyContextWeighting` and the rulings of the
 //! controller, the stricter answer where they differ:
 //!
-//! - A card of the asking chat stays as it is (R4; the weight for unaddressed group messages is RS2-8).
+//! - A card of the asking chat stays as it is. Only what somebody wrote in a group past the assistant is
+//!   ranked down by [`UNADDRESSED`], there and in every other chat (R4).
 //! - A card of another chat stays back unless a model or a person judged it banal and neither the
 //!   current rules nor an imported verdict object (R5, R11).
 //! - In a group or channel that judgment must be a current one of the Harness. A stored `llm` column is
@@ -78,6 +79,23 @@ fn weight(relation: Relation) -> f64 {
         Relation::GroupInDirect => 0.85,
         Relation::OtherGroup => 0.5,
         Relation::ForeignDirect | Relation::Unknown => 0.35,
+    }
+}
+
+/// How much a message counts that somebody wrote in a group and not to the assistant (R4, the plugin's
+/// `unaddressedGroup`). Only the table of a plugin says so. What the assistant said is not said to it.
+const UNADDRESSED: f64 = 0.8;
+
+fn addressing(row: &MemoryRow, columns: &Value) -> f64 {
+    let past = &columns["addressedToAgent"];
+    let past = *past == "false" || *past == false;
+    if past
+        && row.source_message_role != "assistant"
+        && RowOrigin::from_json_row(columns).in_group()
+    {
+        UNADDRESSED
+    } else {
+        1.0
     }
 }
 
@@ -193,6 +211,11 @@ impl Verdict {
     /// Whether the card takes one of the places for other chats.
     pub(crate) fn foreign(self) -> bool {
         self.enforced && self.outcome != Outcome::SameChat
+    }
+
+    /// Whether the score it was found with is not the one it is ranked by.
+    fn lowers(self) -> bool {
+        self.enforced && self.weight < 1.0
     }
 }
 
@@ -995,7 +1018,7 @@ impl OriginFilter {
             } else {
                 self.release(row, columns)
             },
-            weight: weight(relation),
+            weight: weight(relation) * addressing(row, columns),
             enforced,
         }
     }
@@ -1123,7 +1146,7 @@ impl OriginFilter {
             .into_iter()
             .map(|ranked| {
                 let mut item = ranked.item;
-                if ranked.verdict.foreign() {
+                if ranked.verdict.lowers() {
                     // The budget and the renderer read these two; both must see the lowered score.
                     if let Some(score) = ranked.score {
                         if item["rerankScore"].is_number() {
@@ -1211,13 +1234,12 @@ fn rank<T>(items: Vec<Ranked<T>>, applies: impl Fn(Verdict) -> bool) -> (Vec<Ran
     for mut item in items {
         if applies(item.verdict) {
             counts.note(item.verdict.outcome);
-            match item.verdict.outcome {
-                Outcome::SameChat => {}
-                Outcome::Released => {
-                    counts.downweighted += 1;
-                    item.score = item.score.map(|score| lowered(score, item.verdict.weight));
-                }
-                _ => continue,
+            if !matches!(item.verdict.outcome, Outcome::SameChat | Outcome::Released) {
+                continue;
+            }
+            if item.verdict.weight < 1.0 {
+                counts.downweighted += 1;
+                item.score = item.score.map(|score| lowered(score, item.verdict.weight));
             }
         }
         weighed.push(item);

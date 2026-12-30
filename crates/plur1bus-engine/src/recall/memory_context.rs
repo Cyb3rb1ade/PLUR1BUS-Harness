@@ -5,7 +5,7 @@ use super::memory_constants::{
     UNCERTAIN_INSTRUCTION,
 };
 use super::render_value::{concat, join, number, text};
-use super::{inject_budget, memory_record, memory_trace, render::RenderError};
+use super::{group_speech, inject_budget, memory_record, memory_trace, render::RenderError};
 use crate::text::js::JsString;
 use serde_json::Value;
 
@@ -137,16 +137,25 @@ fn header(
                     >= 3.0)
     });
     let uncertain = items.iter().any(|m| m.fields["recallUncertain"] == true);
+    let quoted = items
+        .iter()
+        .chain(&options.semantic_lens)
+        .any(|m| group_speech::is_marked(&m.fields));
     let mut result = format!(
         concat!(
             "<relevant-memories untrusted=\"true\" ",
-            "mode=\"historical-evidence-only\">\n{}{}{}{}\n{}",
+            "mode=\"historical-evidence-only\">\n{}{}{}{}{}\n{}",
         ),
         COMPACT_SAFETY,
         if faded { FADED_INSTRUCTION } else { "" },
         if uncertain { UNCERTAIN_INSTRUCTION } else { "" },
         if state.truncated {
             TRUNCATED_INSTRUCTION
+        } else {
+            ""
+        },
+        if quoted {
+            group_speech::INSTRUCTION
         } else {
             ""
         },

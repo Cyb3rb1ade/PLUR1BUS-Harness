@@ -14,12 +14,13 @@ use serde_json::Value;
 use std::{collections::HashSet, path::Path};
 
 /// What the origin filter reads. `sourceMemoryId` ties a shared copy to a verdict about its original.
-const COLUMNS: [&str; 5] = [
+const COLUMNS: [&str; 6] = [
     "origin",
     "sessionKey",
     "sensitivity",
     "sensitivitySource",
     "sourceMemoryId",
+    "addressedToAgent",
 ];
 /// Identifiers per `IN` list, as for [`Store::get_many`].
 const CHUNK: usize = 200;
@@ -310,6 +311,18 @@ impl Store {
             })?);
         }
         Ok(rows)
+    }
+}
+
+impl Store {
+    /// What the table of a plugin says about who spoke, for the rows with these ids and beside what it says
+    /// about their chat. Nothing in a table of the Harness, which has no such columns.
+    pub(crate) fn speakers(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
+        if self.origin_columns() != OriginColumns::Plugin {
+            return Ok(Vec::new());
+        }
+        let names = ["id", "origin", "sessionKey", "speakerId", "speakerName"];
+        self.read_by("id", ids, names.into_iter())
     }
 }
 

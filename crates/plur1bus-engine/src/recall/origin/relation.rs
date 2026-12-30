@@ -202,6 +202,20 @@ impl RowOrigin {
         self.certain() && self.chat.kind() == ChatKind::Direct
     }
 
+    /// Whether the row says that it was made in a group or a channel. A key that can be read decides.
+    pub(crate) fn in_group(&self) -> bool {
+        match self.chat.kind() {
+            ChatKind::Group | ChatKind::Channel => true,
+            ChatKind::Direct => false,
+            ChatKind::Unknown => self.origin == OriginColumn::Group,
+        }
+    }
+
+    /// Whether it certainly was, and in which one.
+    pub(crate) fn certainly_in_group(&self) -> bool {
+        self.certain() && self.in_group()
+    }
+
     /// Whether the two columns disagree on direct versus group. The plugin's backfill allows `dm` with
     /// `direct` and `group` with `group` or `channel`; a missing origin contradicts nothing.
     fn contradicts(&self) -> bool {

@@ -250,6 +250,7 @@ fn record_attributes(
     attrs += &depth;
     attrs += &status_attributes(fields);
     attrs += &provenance_attributes(item, options, forced, state)?;
+    attrs += super::group_speech::attributes(fields);
     if options.include_trace {
         if let Some(trace) = &options.trace {
             attrs += &super::memory_trace::attributes(item, trace);

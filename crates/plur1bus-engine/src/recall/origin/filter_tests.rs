@@ -228,6 +228,7 @@ fn the_stricter_answer_wins_in_either_order() {
     };
     let rising = [
         verdict(Outcome::SameChat, 1.),
+        verdict(Outcome::SameChat, UNADDRESSED),
         verdict(Outcome::Released, 0.85),
         verdict(Outcome::Released, 0.35),
         verdict(Outcome::Unjudged, 0.85),
@@ -242,15 +243,100 @@ fn the_stricter_answer_wins_in_either_order() {
 }
 
 fn ranked(number: usize, score: f64, outcome: Outcome) -> Ranked<usize> {
+    let weight = if outcome == Outcome::SameChat {
+        1.
+    } else {
+        0.35
+    };
     Ranked {
         item: number,
         score: Some(score),
         verdict: Verdict {
             outcome,
-            weight: 0.35,
+            weight,
             enforced: true,
         },
     }
+}
+
+/// R4 against what the plugin recorded: a message that was not said to the assistant counts 0.8, in its own
+/// chat and on top of the weight of another one. Only the word `false` says so, only in a group or a channel,
+/// and never about what the assistant said.
+#[test]
+fn what_was_not_said_to_the_assistant_counts_less_as_recorded() {
+    let f = fixtures();
+    let (mut compared, mut less) = (0, 0);
+    for case in f["boundaries"].as_array().unwrap() {
+        let entry = &case["entry"];
+        // The others are about something else, or about a weight that was configured.
+        if entry["sourceMessageRole"].is_null() {
+            continue;
+        }
+        let mut card = row(s(&entry["id"]), "Die Bank ist blau.");
+        card.source_message_role = s(&entry["sourceMessageRole"]).into();
+        let asked = filter(s(&f["sessions"][s(&case["chat"])]), Mode::Active);
+        let recorded = &case["ranked"][0];
+        let plugin = match s(&recorded[1]) {
+            "sameChat" => 1.,
+            "groupInDirect" => 0.85,
+            "otherGroup" | "unknown" => 0.5,
+            other => {
+                assert_eq!(other, "foreignDirect", "{case}");
+                0.35
+            }
+        };
+        let factor = recorded[2].as_f64().unwrap() / plugin;
+        let expected = weight(asked.relation_of(entry)) * factor;
+        let found = asked.decide(&card, entry, true).weight;
+        assert!((found - expected).abs() < 1e-9, "{found} {expected} {case}");
+        compared += 1;
+        less += usize::from(factor < 0.9);
+    }
+    assert_eq!((compared, less), (22, 8));
+}
+
+/// In the asking chat it changes score and order like any other weight, and nothing else: the card stays, and
+/// it takes none of the places for other chats.
+#[test]
+fn an_unaddressed_message_of_the_asking_chat_is_lowered_and_stays() {
+    let item = |number: usize, score: f64, weight: f64| {
+        let mut item = ranked(number, score, Outcome::SameChat);
+        item.verdict.weight = weight;
+        item
+    };
+    let items = || {
+        vec![
+            item(0, 1.0, UNADDRESSED),
+            item(1, 0.9, 1.),
+            item(2, -0.1, UNADDRESSED),
+            item(3, -0.11, 1.),
+        ]
+    };
+    let order = |mode| {
+        let kept = filter(DIRECT, mode).settle(items());
+        kept.iter().map(|item| item.item).collect::<Vec<_>>()
+    };
+    assert_eq!(order(Mode::Active), [1, 0, 3, 2]);
+    assert_eq!(order(Mode::Shadow), [0, 1, 2, 3]);
+    let many = (0..2 * MAX_FOREIGN)
+        .map(|number| item(number, 1.0, UNADDRESSED))
+        .collect();
+    let kept = filter(DIRECT, Mode::Active).settle(many);
+    assert_eq!(kept.len(), 2 * MAX_FOREIGN);
+
+    let verdict = |weight| item(0, 0., weight).verdict;
+    let mut wrappers = vec![
+        json!({"entry":{"id":"a"},"score":0.5,"rerankScore":1.0,"_origin":verdict(UNADDRESSED)}),
+        json!({"entry":{"id":"b"},"score":0.5,"rerankScore":0.7,"_origin":verdict(1.)}),
+    ];
+    filter(DIRECT, Mode::Active).settle_wrappers(&mut wrappers);
+    assert_eq!(
+        wrappers,
+        [
+            json!({"entry":{"id":"a"},"score":UNADDRESSED,"rerankScore":UNADDRESSED}),
+            json!({"entry":{"id":"b"},"score":0.5,"rerankScore":0.7}),
+        ]
+    );
 }
 
 /// Cosine and some rerankers score below zero. A weight must not lift such a card.

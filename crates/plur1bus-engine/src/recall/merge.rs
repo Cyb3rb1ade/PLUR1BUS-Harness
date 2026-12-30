@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use super::acl::AclMemory;
 use super::candidate::RecallCandidate;
 use super::dedupe::{dedup_results, has_disjoint_validity_windows, says_the_same};
+use super::group_speech;
 use super::namespace_trace::{NamespaceTrace, Replay, TraceLimits};
 use super::origin::is_foreign;
 use crate::text::js;
@@ -349,6 +350,7 @@ pub(crate) fn candidate_of(item: &Value) -> RecallCandidate {
         rerank_score: finite(&item["rerankScore"]),
         source: text(&item["source"]),
         graph_source: text(&item["graphSource"]),
+        speaker: text(&e[group_speech::SPEAKER]),
         ownership: AclMemory {
             id: text(&e["id"]),
             scope: text(&e["scope"]),

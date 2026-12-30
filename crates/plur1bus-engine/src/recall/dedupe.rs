@@ -86,13 +86,15 @@ fn near_duplicate(out: &[RecallCandidate], row: &RecallCandidate, threshold: f64
     out.iter().any(|kept| says_the_same(row, kept, threshold))
 }
 
-/// Whether [`dedup_results`] takes one of the two for a near-duplicate of the other.
+/// Whether [`dedup_results`] takes one of the two for a near-duplicate of the other. What two people said
+/// in a group never is one (R19).
 pub(crate) fn says_the_same(
     left: &RecallCandidate,
     right: &RecallCandidate,
     threshold: f64,
 ) -> bool {
-    jaccard_similarity(&dedupe_text(left), &dedupe_text(right)) >= threshold
+    left.speaker == right.speaker
+        && jaccard_similarity(&dedupe_text(left), &dedupe_text(right)) >= threshold
         && !has_disjoint_validity_windows(left, right)
 }
 
