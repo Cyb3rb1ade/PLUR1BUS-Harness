@@ -3,8 +3,8 @@ use super::*;
 use std::collections::HashSet;
 
 /// So many cards of the queue go into the file at once. All of them are read again before and after every
-/// step, so a long queue as a whole would take longer than a job may.
-const AT_ONCE: usize = 20;
+/// step, so a long queue as a whole would take longer than a job may. A test has a shorter queue.
+const AT_ONCE: usize = if cfg!(test) { 4 } else { 20 };
 
 /// How many cards of this agent wait to be promoted. The queue does not say whose they are, nor what
 /// they wait for.

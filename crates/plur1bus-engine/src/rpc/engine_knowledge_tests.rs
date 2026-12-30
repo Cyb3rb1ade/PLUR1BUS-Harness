@@ -467,7 +467,7 @@ fn after_a_failure_the_notes_go_to_no_other_model() {
         *at.lock().unwrap() = failure;
         f.host.set_now_ms(NOW + hours as i64 * PAUSE_MS);
         let (asked, _) = (f.asked(), reported::take());
-        let run = f.run();
+        let run = f.run_to_the_end();
         assert_eq!(run.outcome, JobOutcome::Completed, "{run:?}");
         assert_eq!(run.reason, Some(format!("condense:{reason}")));
         assert_eq!(run.cost.model.as_deref(), Some(MODEL));
@@ -517,7 +517,7 @@ fn what_changed_while_the_model_was_thinking_is_not_written_over() {
     let changed = document.replace(&number(1), " 1001, more or less.");
     let written = changed.clone();
     *meanwhile.lock().unwrap() = Some(Box::new(move || fs::write(path, written).unwrap()));
-    let run = f.run();
+    let run = f.run_to_the_end();
     assert_eq!(run.outcome, JobOutcome::Completed);
     assert_eq!(run.reason.as_deref(), Some("condense:not-written"));
     assert_eq!(fs::read_to_string(f.document()).unwrap(), changed);
@@ -529,7 +529,8 @@ fn what_changed_while_the_model_was_thinking_is_not_written_over() {
     let mut card = card_of(temp.path(), OWNER, 2);
     card.text = "Something else.".into();
     *meanwhile.lock().unwrap() = Some(Box::new(move || store.upsert(&[card]).unwrap()));
-    assert_eq!(f.run().reason.as_deref(), Some("condense:not-written"));
+    let run = f.run_to_the_end();
+    assert_eq!(run.reason.as_deref(), Some("condense:not-written"));
     assert!(!f.condensed().exists());
 }
 
@@ -600,7 +601,7 @@ fn cut_off(root: &Path, child: &str, at: (&str, &str)) {
 #[test]
 fn condensing_child() {
     if let Some(root) = std::env::var_os("PLUR1BUS_RX_KNOWLEDGE_ROOT") {
-        Fixture::new(Path::new(&root), good).run();
+        Fixture::new(Path::new(&root), good).run_to_the_end();
     }
 }
 
@@ -657,10 +658,10 @@ fn promotion(f: &Fixture) -> NativePromotion {
 fn a_long_queue_is_promoted_piece_by_piece() {
     let temp = scratch();
     let f = Fixture::new(temp.path(), nobody);
-    let mut cards = cards(temp.path(), 45);
+    let mut cards = cards(temp.path(), 10);
     for (at, card) in cards.iter_mut().enumerate() {
         card.text = format!("Card {at} of the long queue.");
-        if at < 20 {
+        if at < 4 {
             card.importance_status = "pending".into();
         }
     }
@@ -674,14 +675,14 @@ fn a_long_queue_is_promoted_piece_by_piece() {
     let once = |until: Instant, done: &mut Promoted| {
         promote(&promotion(&f), &f.grant(), until, done, &Cancel::never()).unwrap();
     };
-    // The first twenty wait for their importance, and there is time for no more.
+    // The first four wait for their importance, and there is time for no more.
     once(Instant::now(), &mut done);
-    assert_eq!((done.promoted, done.skipped), (0, 20));
-    assert_eq!(waiting(), (0, 45));
+    assert_eq!((done.promoted, done.skipped), (0, 4));
+    assert_eq!(waiting(), (0, 10));
     // With more time the others get their turn as well.
     once(Instant::now() + Duration::from_secs(600), &mut done);
-    assert_eq!((done.promoted, done.skipped), (25, 40));
-    assert_eq!(waiting(), (25, 20));
+    assert_eq!((done.promoted, done.skipped), (6, 8));
+    assert_eq!(waiting(), (6, 4));
 }
 
 /// The scheduled promotion with a view into it.

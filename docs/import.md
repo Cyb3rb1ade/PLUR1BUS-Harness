@@ -1099,13 +1099,14 @@ any later Engine or human write changed the canonical file; it never overwrites 
 rollback stays rolled back on later startup. Symlinked legacy inputs, target directories and migration state are
 refused. Generic import rollback continues to use the existing pre-import snapshot and hash checks.
 
-`knowledge.update` is a model-free Harness system job, running at startup and every 15 minutes through the system-job
+`knowledge.update` is a Harness system job that needs no model, running at startup and every 15 minutes through the system-job
 ledger. It calls the Engine's `knowledge-update` job separately for each registered agent. Manual RPC invocation uses `jobs.run` with
 `{"job":"knowledge.update","args":{"agentId":"AGENT"}}`; omit args to sweep all agents. Engine contract
 1.17.0 is required; older pins report `skipped/engine-contract-unavailable`. The Engine alone consumes pending work and
 writes promotion receipts. `engine.schicht15.maxPromotionsPerRun` sets the cap (0 = unlimited, core restart, advanced).
-This model-free Engine job is the deliberate alternative to LLM synthesis: it integrates already classified pending
-memories deterministically and performs no LLM completion or new semantic summarization. This path avoids introducing
+This Engine job is the deliberate alternative to LLM synthesis: it integrates already classified pending memories
+deterministically, and no model writes into the file. Only where a file has grown too large and one model is named for it,
+that model is asked for shorter texts to keep beside the file (`docs/engine-stores.md`). This path avoids introducing
 a second knowledge writer or bypassing the D109 tool dispatcher with an agent tool.
 
 
