@@ -13,7 +13,12 @@ pub(super) struct Group {
     pub(super) score: usize,
 }
 
-pub(super) fn groups(rows: &[MemoryRow], cancel: &Cancel) -> Result<Vec<Group>, EngineError> {
+/// `messages` numbers the message of each row ([`super::messages`]).
+pub(super) fn groups(
+    rows: &[MemoryRow],
+    messages: &[usize],
+    cancel: &Cancel,
+) -> Result<Vec<Group>, EngineError> {
     let profiles: Vec<_> = rows.iter().map(|row| keywords(&row.text)).collect();
     let terms: Vec<_> = rows.iter().map(|row| terms(&row.text)).collect();
     let mut postings: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -78,7 +83,7 @@ pub(super) fn groups(rows: &[MemoryRow], cancel: &Cancel) -> Result<Vec<Group>, 
             }
         }
         let newest = time(&rows[indexes[0]]);
-        let group = group(indexes, rows);
+        let group = group(indexes, rows, messages);
         ranked.push((word, group, newest, sum / pairs as f64));
     }
     let newest = ranked
@@ -112,7 +117,11 @@ pub(super) fn groups(rows: &[MemoryRow], cancel: &Cancel) -> Result<Vec<Group>, 
     Ok(selected
         .into_iter()
         .map(|(_, group)| group)
-        .chain(ordinary.into_iter().map(|indexes| group(indexes, rows)))
+        .chain(
+            ordinary
+                .into_iter()
+                .map(|indexes| group(indexes, rows, messages)),
+        )
         .filter(|group| {
             let mut key = group.rows.clone();
             key.sort_unstable();
@@ -121,7 +130,7 @@ pub(super) fn groups(rows: &[MemoryRow], cancel: &Cancel) -> Result<Vec<Group>, 
         .collect())
 }
 
-fn root(parents: &mut [usize], mut index: usize) -> usize {
+pub(super) fn root(parents: &mut [usize], mut index: usize) -> usize {
     while parents[index] != index {
         let next = parents[index];
         parents[index] = parents[next];
@@ -197,26 +206,58 @@ pub(super) fn time(row: &MemoryRow) -> i64 {
     row.created_at.as_f64().unwrap_or(0.) as i64
 }
 
-fn group(indexes: Vec<usize>, rows: &[MemoryRow]) -> Group {
-    let score = indexes
-        .iter()
-        .map(|&i| {
-            let row = &rows[i];
-            1 + 2 * usize::from(matches!(
-                row.epistemic_status.as_str(),
-                "corroborated" | "trusted"
-            )) + usize::from(matches!(
-                row.category.as_str(),
-                "workspace_rule" | "user_preference"
-            )) + usize::from(
-                row.retrieval_count
-                    .as_f64()
-                    .is_some_and(|value| value >= 3.),
-            )
+/// Each message counts once, with the best that one of its cards has: a long one is stored in many cards.
+fn group(indexes: Vec<usize>, rows: &[MemoryRow], messages: &[usize]) -> Group {
+    let mut said = BTreeMap::<usize, [bool; 3]>::new();
+    for &index in &indexes {
+        let row = &rows[index];
+        let [reviewed, rule, used] = said.entry(messages[index]).or_default();
+        *reviewed |= matches!(row.epistemic_status.as_str(), "corroborated" | "trusted");
+        *rule |= matches!(row.category.as_str(), "workspace_rule" | "user_preference");
+        *used |= row
+            .retrieval_count
+            .as_f64()
+            .is_some_and(|value| value >= 3.);
+    }
+    let score = said
+        .values()
+        .map(|[reviewed, rule, used]| {
+            1 + 2 * usize::from(*reviewed) + usize::from(*rule) + usize::from(*used)
         })
         .sum();
     Group {
         rows: indexes,
         score,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(status: &str, category: &str, retrieved: i64) -> MemoryRow {
+        let mut row = crate::capture::row_defaults::schema_defaults(vec![]);
+        row.epistemic_status = status.into();
+        row.category = category.into();
+        row.retrieval_count = retrieved.into();
+        row
+    }
+
+    /// Every card of one message together counts what the best single card would.
+    #[test]
+    fn a_message_counts_once_however_many_cards_it_left() {
+        let rows = [
+            card("observed", "fact", 0),
+            card("observed", "workspace_rule", 0),
+            card("corroborated", "fact", 0),
+            card("observed", "fact", 3),
+        ];
+        let score = |messages: [usize; 4]| group((0..4).collect(), &rows, &messages).score;
+        assert_eq!(score([0, 1, 2, 3]), 1 + 2 + 3 + 2);
+        assert_eq!(score([0, 0, 0, 0]), 1 + 2 + 1 + 1);
+        assert_eq!(score([0, 0, 2, 2]), 2 + 4);
+        let twins = [rows[0].clone(), rows[0].clone(), rows[0].clone()];
+        assert_eq!(group((0..3).collect(), &twins, &[0, 0, 0]).score, 1);
+        assert_eq!(group((0..3).collect(), &twins, &[0, 1, 2]).score, 3);
     }
 }

@@ -99,6 +99,12 @@ fn schema() -> &'static Value {
         for (name, field) in recall["properties"].as_object().embedded("native recall properties") {
             schema["properties"]["recall"]["properties"][name] = field.clone();
         }
+        let miner: Value = serde_json::from_str(include_str!(
+            "../../schema/native-skill-miner.schema.json"
+        )).embedded("native skill miner schema");
+        for (name, field) in miner["properties"].as_object().embedded("native skill miner properties") {
+            schema["properties"]["skillMiner"]["properties"][name] = field.clone();
+        }
         schema
     })
 }

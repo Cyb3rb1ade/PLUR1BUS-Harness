@@ -1,6 +1,11 @@
 //! Owner-bound skill extraction. Produces proposals for review and retains terminal decisions.
+//!
+//! A proposal says in `needsApproval` whether the owner has to be asked before anybody takes it over, and
+//! in `approvalReason` why ([`approval`]). Nothing here takes one over.
+mod approval;
 pub(crate) mod benefit;
 mod evidence;
+mod messages;
 
 use super::{
     lance_scope::LanceScope,
@@ -10,6 +15,7 @@ use super::{
     skill_decisions::{Decision, Evidence, Fingerprint, Memo, Policy},
 };
 use crate::{
+    capture::outside,
     context::RequestContext,
     contract::{
         Cancel, EngineError, JobName, JobOutcome, LlmParams, MemoryRow, Message, MessageRole,
@@ -94,6 +100,9 @@ impl JobBody for SkillMiner {
             }
             Ok(())
         };
+        let timestamp = chrono::DateTime::from_timestamp_millis(context.now_ms)
+            .ok_or(StoreError::InvalidInput)?
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let clock = host.clone();
         let state = RateLimitStore::open(dir.path(), Arc::new(move || clock.now_ms() as f64))?;
         let key = Key::new("skill-miner", Some(context.agent.as_str()), Some(&binding))?;
@@ -122,7 +131,9 @@ impl JobBody for SkillMiner {
             }
         }
         let rows: Vec<_> = memories.into_values().collect();
-        let groups = evidence::groups(&rows, cancel)?;
+        let said = messages::said(&store, &rows)?;
+        let messages = messages::messages(&rows, &said);
+        let groups = evidence::groups(&rows, &messages, cancel)?;
         let max = settings["maxPerRun"].as_u64().unwrap_or(5).min(8) as usize;
         let minimum = settings["minConfidence"].as_f64().unwrap_or(0.6);
         let score = settings["minEvidenceScore"].as_f64().unwrap_or(3.);
@@ -143,6 +154,7 @@ impl JobBody for SkillMiner {
         };
         let mut decisions = vec![];
         let mut proposals = 0;
+        let mut waiting = 0;
         let mut cached = 0;
         let mut failures = 0;
         let mut calls = 0;
@@ -170,7 +182,7 @@ impl JobBody for SkillMiner {
                 cached += 1;
                 continue;
             }
-            let (params, evidence_ids, related) = prompt(group, &rows, &catalogue);
+            let (params, evidence_ids, related) = prompt(group, &rows, &messages, &catalogue);
             let recheck = || -> Result<(), EngineError> {
                 check()?;
                 let mask = TombstoneMask::new(&self.base);
@@ -225,9 +237,6 @@ impl JobBody for SkillMiner {
                     format!("{}\0{}\0{}", binding, fingerprint.as_str(), name).as_bytes()
                 )
             );
-            let timestamp = chrono::DateTime::from_timestamp_millis(context.now_ms)
-                .ok_or(StoreError::InvalidInput)?
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
             let grade = sources
                 .iter()
                 .filter(|source| evidence_ids.contains(&source.row.id))
@@ -238,8 +247,23 @@ impl JobBody for SkillMiner {
                 })
                 .min()
                 .unwrap_or(0);
+            let seen: Vec<_> = group
+                .rows
+                .iter()
+                .filter(|&&index| evidence_ids.contains(&rows[index].id))
+                .map(|&index| approval::Source {
+                    row: &rows[index],
+                    said: &said[index],
+                    message: messages[index],
+                })
+                .collect();
+            let confidence = candidate["confidence"].as_f64().unwrap_or(f64::NAN);
+            let reason = approval::reason(settings, &seen, confidence)?;
+            let distinct: BTreeSet<_> = seen.iter().map(|source| source.message).collect();
+            candidate["needsApproval"] = reason.is_some().into();
+            candidate["approvalReason"] = json!(reason);
             candidate["id"] = id.clone().into();
-            candidate["proposedAt"] = timestamp.into();
+            candidate["proposedAt"] = timestamp.clone().into();
             candidate["status"] = "pending_review".into();
             candidate["agentId"] = json!(request.agent_id);
             candidate["workspaceKey"] = request.workspace_key.clone().into();
@@ -247,7 +271,7 @@ impl JobBody for SkillMiner {
                 "scope":"agent-private","agentId":request.agent_id,
                 "workspaceIdentity":request.workspace_key,"ownerUserId":request.owner_user_id,
             });
-            candidate["evidence"] = json!({"memoryIds":evidence_ids,"score":group.score,
+            candidate["evidence"] = json!({"memoryIds":evidence_ids,"messages":distinct.len(),"score":group.score,
                 "llmConfidence":candidate["confidence"],"grade":(["observed","corroborated","trusted"][grade])});
             candidate
                 .as_object_mut()
@@ -259,6 +283,7 @@ impl JobBody for SkillMiner {
                 append_proposal(&dir, &candidate, &mut committed, &mut physical)?;
                 catalogue.push(candidate);
                 proposals += 1;
+                waiting += usize::from(reason.is_some());
             }
         }
         check()?;
@@ -273,6 +298,7 @@ impl JobBody for SkillMiner {
             ("groups", groups.len()),
             ("llmCalls", calls),
             ("proposalsCreated", proposals),
+            ("needApproval", waiting),
             ("skippedKnownCluster", cached),
             ("extractionFailures", failures),
         ] {
@@ -285,8 +311,11 @@ impl JobBody for SkillMiner {
     }
 }
 
+/// Whether a card is evidence at all: the person's own, alive, and not said in a turn that texts from outside
+/// came into.
 fn owned(row: &MemoryRow, ctx: &RequestContext, now: i64) -> bool {
     LanceScope::owns_agent_row(row, ctx)
+        && !outside::unchecked(row)
         && matches!(
             row.epistemic_status.as_str(),
             "observed" | "corroborated" | "trusted"
@@ -463,10 +492,20 @@ fn bind_proposal(
 fn prompt(
     group: &evidence::Group,
     rows: &[MemoryRow],
+    messages: &[usize],
     catalogue: &[Value],
 ) -> (LlmParams, Vec<String>, BTreeSet<String>) {
     let mut indices = group.rows.clone();
     indices.sort_by_key(|&index| std::cmp::Reverse(evidence::time(&rows[index])));
+    // The longest card of a message speaks for it, before any message speaks a second time.
+    let mut longest = BTreeMap::new();
+    for &index in &indices {
+        let best = longest.entry(messages[index]).or_insert(index);
+        if rows[index].text.len() > rows[*best].text.len() {
+            *best = index;
+        }
+    }
+    indices.sort_by_key(|&index| longest[&messages[index]] != index);
     let memories: Vec<_> = indices
         .iter()
         .take(12)
@@ -805,6 +844,7 @@ mod tests {
                 score: 4,
             },
             &rows,
+            &[0, 1],
             fixture["existingSkills"].as_array().unwrap(),
         );
         assert_eq!(json!(params.messages), fixture["expected"]["messages"]);

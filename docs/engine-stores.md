@@ -3870,6 +3870,42 @@ behaviors such as archive-before-mutation, Neo retention ranking, episode
 rebuild, and the approval envelope. The full per-job store parity matrix
 remains open.
 
+### Mined skills: what counts and who is asked
+
+`skill-miner` turns procedures that come up again and again into drafts of skills, in the private ledger of
+the agent's owner (`_skills/<binding>/skill-proposals.jsonl`). It takes none over, and nothing else can do
+that yet: an entry stays `pending_review`.
+
+**What counts as evidence.** Live cards of the owner with the status `observed`, `corroborated` or `trusted`,
+of the last 30 days. What another person says in a group is never a card of the owner, and a text that reads
+like instructions is stored as `untrusted`.
+
+- **One message is one piece of evidence**, however many cards it left. A long message is stored as a whole
+  and in pieces; cards belong together by their message, their turn or their group of pieces, also through a
+  third card. The model sees a card of each message before it sees a second one of any.
+- **A card that was said beside a text from outside does not count.** If the agent ran a tool named `web.*`,
+  `mcp.*` or `peer.*` in the turn, capture notes that in `epistemicStatusReason` of the cards. Recall and
+  every other reader treat them as before, and a card somebody confirmed later counts. Only the names of the
+  tools reach the engine. A result the Core left out because of its size, or a tool the provider ran by
+  itself, is not noted, and neither are cards from before.
+
+**Who has to be asked.** Each draft says in `needsApproval` whether the owner has to agree before it may be
+taken over, and in `approvalReason` why. Only an explicit `false` is a yes, and whoever takes a draft over
+has to look at the settings and at its cards once more, because both can have changed since. The first of
+these reasons that applies is noted, for the cards the model saw:
+
+| `approvalReason` | Meaning |
+|---|---|
+| `auto-apply-off` | `skillMiner.autoApply` is not `"on"`. The default `"host"` asks the host of the plugin; the Harness has no such setting, so the owner is asked. The same goes for a missing or unknown word. |
+| `group-evidence`, `chat-unknown` | A card is not certainly from a direct chat. Cards from before the origin columns are of an unknown chat. |
+| `confidential-evidence` | A card holds the level `confidential`. A skill is there in every chat of the agent. |
+| `not-said-by-the-person` | A card does not come from a message of the person. |
+| `not-reviewed` | A card is only `observed`, nobody confirmed it. With `skillMiner.autoApplyEvidence: "direct-repeated"` such cards are enough, unless one of the next two applies. |
+| `reads-like-instructions`, `said-once` | An `observed` card looks like an injection, or all cards are from one message. |
+| `low-confidence` | The model is less sure than `skillMiner.autoApplyMinConfidence` (0 to 1) asks. This comes on top of the rules above and replaces none; without a value, or with `null`, there is no such floor. |
+
+The two settings are native. The pinned Node engine does not know them and does not start with them.
+
 ## Rust background job grants and diaries (RY-B)
 
 ### RE-D227 · Personal consent and automatic owner grants

@@ -1,0 +1,16 @@
+{
+  "type": "object",
+  "properties": {
+    "autoApplyEvidence": {
+      "type": "string",
+      "enum": ["reviewed", "direct-repeated"],
+      "description": "What a mined skill has to rest on before it may be taken over without asking, where autoApply is \"on\". \"reviewed\" (the default) takes only cards that were confirmed and come from a direct chat. \"direct-repeated\" also takes what the person said in at least two separate messages of a direct chat. Cards from groups, from an unknown chat, with confidential content or from a turn that read texts from outside always wait for the owner."
+    },
+    "autoApplyMinConfidence": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1,
+      "description": "How sure the model has to be of a mined skill before it may be taken over without asking. Counts in addition to the rule about the evidence and never replaces it. Without a value, or with null, there is no such floor."
+    }
+  }
+}

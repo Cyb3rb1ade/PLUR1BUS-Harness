@@ -531,3 +531,6 @@ fn two_profiles_speak_as_one_in_shadow() {
     let expected = format!("Stimm-Profil:\n{}", expected.join("\n"));
     assert_eq!(f.exact_voice(), expected);
 }
+
+#[path = "engine_skill_tests.rs"]
+mod skills;

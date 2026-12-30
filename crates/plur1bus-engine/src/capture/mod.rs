@@ -70,6 +70,7 @@ pub mod pipeline;
 pub mod shared_scope;
 
 mod output_unicode;
+pub(crate) mod outside;
 
 /// Ordered lexical blend and transition rules.
 pub mod emotion_blends;

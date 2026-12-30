@@ -1,0 +1,199 @@
+//! What the agent teaches itself: which cards count, and when the owner has to be asked. Over real captures
+//! and through the job, as the scheduler runs it.
+use super::*;
+use crate::neo::turn_batch::MessageMetadata;
+
+/// One procedure in separate messages.
+const CHECKS: [&str; 4] = [
+    "I always verify the checksums before a release.",
+    "We always publish checksums beside every release archive.",
+    "For a release I always want the checksums signed.",
+    "A release always waits until its checksums were read twice.",
+];
+/// Only what was said twice in the direct chat may pass without the owner.
+const REPEATED: &str = r#"{"enabled":true,"autoApply":"on","autoApplyEvidence":"direct-repeated"}"#;
+
+impl Fixture {
+    fn miner(settings: &str) -> Self {
+        let f = Self::new("shadow", &json!({}));
+        f.set_miner(settings);
+        *f.answer.lock().unwrap() = json!({"skillName":"release-checksums",
+            "skillTitle":"Release checksums","description":"Checks before a release.",
+            "instructions":"Verify every checksum before publishing.","confidence":0.9})
+        .to_string();
+        f
+    }
+    fn set_miner(&self, settings: &str) {
+        let mut config = serde_json::to_value(self.host.config()).unwrap();
+        config["skillMiner"] = serde_json::from_str(settings).unwrap();
+        self.host
+            .set_config(serde_json::from_value(config).unwrap());
+    }
+    fn teach(&self, chat: Chat, text: &str) -> String {
+        let said = json!([{"role":"user","content":text}]);
+        self.say(chat, &format!("run {text}"), &said);
+        id_of(self.root(), text)
+    }
+    /// The same in a turn in which the agent ran `tool` before it answered.
+    fn teach_after(&self, tool: &str, text: &str) -> String {
+        let messages = json!([{"role":"user","content":text},
+            {"role":"tool","content":"What the tool found."},
+            {"role":"assistant","content":"I have looked at it."}]);
+        let turn = DIRECT.turn(self.root(), &format!("run {text}"), &messages);
+        let mut metadata = vec![MessageMetadata::default(); 3];
+        metadata[1].tool_name = Some(tool.into());
+        let turn = serde_json::from_value(turn).unwrap();
+        let handle = self
+            .engine
+            .capture_host_turn(turn, options(), Some(metadata))
+            .unwrap();
+        assert_eq!(done(&handle)["reason"], Value::Null);
+        id_of(self.root(), text)
+    }
+    fn skills(&self) -> PathBuf {
+        let binding = private_key(self.grant(JobName::SkillMiner).request()).unwrap();
+        self.root().join("db/_skills").join(binding)
+    }
+    fn proposals(&self) -> Vec<Value> {
+        let ledger = self.skills().join("skill-proposals.jsonl");
+        fs::read_to_string(ledger)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+    /// What the job makes of the cards there are now, as if it had never run.
+    fn first_run(&self) -> (Value, Vec<Value>) {
+        let _ = fs::remove_dir_all(self.root().join("db/_skills"));
+        let done = self.run(JobName::SkillMiner);
+        assert_eq!(done["outcome"], "completed", "{done}");
+        (done["counts"].clone(), self.proposals())
+    }
+}
+
+/// A long message is stored as a whole and in pieces. The person still said it once, so it is no recurring
+/// procedure, and the model is not even asked.
+#[test]
+fn a_message_that_left_many_cards_was_said_once() {
+    let f = Fixture::miner(REPEATED);
+    let long: Vec<_> = (1..=12)
+        .map(|n| format!("I always verify checksum list {n} before the release."))
+        .collect();
+    f.teach(DIRECT, &long.join("\n\n"));
+    let cards = rows(f.root(), "agent").len();
+    assert!(cards > 3, "{cards}");
+    let (counts, proposals) = f.first_run();
+    assert_eq!(counts["scanned"], cards);
+    assert_eq!(counts["llmCalls"], 0, "{counts}");
+    assert_eq!(proposals, [Value::Null; 0]);
+
+    f.teach(DIRECT, CHECKS[0]);
+    f.teach(DIRECT, CHECKS[1]);
+    let (_, proposals) = f.first_run();
+    assert_eq!(proposals.len(), 1, "{proposals:?}");
+    assert_eq!(proposals[0]["evidence"]["messages"], 3, "{proposals:?}");
+}
+
+/// Every setting but the one word asks, and so does every card that is not certainly the person's own from
+/// a direct chat. Whatever the answer, the skill is only proposed.
+#[test]
+fn the_owner_is_asked_unless_cards_and_settings_are_certain() {
+    let f = Fixture::miner("{}");
+    let ids = CHECKS[..3].iter().map(|text| f.teach(DIRECT, text));
+    let ids: Vec<_> = ids.collect();
+    let asked = |settings: &str| {
+        f.set_miner(settings);
+        let (counts, proposals) = f.first_run();
+        assert_eq!(proposals.len(), 1, "{settings}: {counts}");
+        let [proposal] = &proposals[..] else {
+            unreachable!()
+        };
+        assert_eq!(proposal["status"], "pending_review");
+        let reason = proposal["approvalReason"].as_str().map(str::to_owned);
+        assert_eq!(proposal["needsApproval"], reason.is_some(), "{proposal}");
+        assert_eq!(counts["needApproval"], usize::from(reason.is_some()));
+        reason
+    };
+    let on = r#"{"enabled":true,"autoApply":"on"}"#;
+    let with_floor = |floor: &str| {
+        let more = format!(r#","autoApplyMinConfidence":{floor}}}"#);
+        REPEATED.replace('}', &more)
+    };
+    for (settings, reason) in [
+        (r#"{"enabled":true}"#, Some("auto-apply-off")),
+        (
+            r#"{"enabled":true,"autoApply":"host"}"#,
+            Some("auto-apply-off"),
+        ),
+        (on, Some("not-reviewed")),
+        (REPEATED, None),
+        (with_floor("0.9").as_str(), None),
+        (with_floor("0.95").as_str(), Some("low-confidence")),
+        (with_floor("null").as_str(), None),
+    ] {
+        assert_eq!(asked(settings).as_deref(), reason, "{settings}");
+    }
+    // A card whose chat nobody knows, then a confidential one: what the table says beside the card counts.
+    f.sql(&ids[1], &[("sessionKey", "")]);
+    assert_eq!(asked(REPEATED).as_deref(), Some("chat-unknown"));
+    f.sql(&ids[1], &[("sessionKey", DIRECT.key)]);
+    assert_eq!(asked(REPEATED), None);
+    f.sql(&ids[1], &[("sensitivity", "confidential")]);
+    assert_eq!(asked(REPEATED).as_deref(), Some("confidential-evidence"));
+    f.sql(&ids[1], &[("sensitivity", "")]);
+    for id in &ids {
+        f.sql(id, &[("epistemicStatus", "corroborated")]);
+    }
+    assert_eq!(asked(on), None);
+    // One card from the group is enough, although the others were all confirmed.
+    f.teach(GROUP, CHECKS[3]);
+    assert_eq!(asked(REPEATED).as_deref(), Some("group-evidence"));
+}
+
+/// What is said in a turn in which the agent reads a page can repeat the page. It stays a card and is no
+/// evidence, neither for the count nor for the model.
+#[test]
+fn what_was_said_beside_a_text_from_outside_is_no_evidence() {
+    let f = Fixture::miner(REPEATED);
+    f.teach(DIRECT, CHECKS[0]);
+    f.teach_after("file.read", CHECKS[1]);
+    let beside = f.teach_after("web.fetch", CHECKS[2]);
+    let (counts, proposals) = f.first_run();
+    assert_eq!(
+        (&counts["scanned"], &counts["llmCalls"]),
+        (&json!(2), &json!(0))
+    );
+    assert_eq!(proposals, [Value::Null; 0]);
+    assert!(f.recall(DIRECT).contains(CHECKS[2]));
+
+    f.teach(DIRECT, CHECKS[3]);
+    let (_, proposals) = f.first_run();
+    let named = proposals[0]["evidence"]["memoryIds"].as_array().unwrap();
+    assert_eq!(named.len(), 3);
+    assert!(!named.contains(&json!(beside)));
+    let asked = f.asked.lock().unwrap().join("\n");
+    assert!(
+        asked.contains(CHECKS[3]) && !asked.contains(CHECKS[2]),
+        "{asked}"
+    );
+}
+
+/// A value nobody meant stops the start instead of being read as the milder one.
+#[test]
+fn the_settings_of_the_miner_are_checked() {
+    for (miner, good) in [
+        (json!({"autoApplyEvidence":"reviewed"}), true),
+        (json!({"autoApplyEvidence":"direct-repeated"}), true),
+        (json!({"autoApplyEvidence":"always"}), false),
+        (json!({"autoApplyMinConfidence":0}), true),
+        (json!({"autoApplyMinConfidence":1}), true),
+        (json!({"autoApplyMinConfidence":null}), true),
+        (json!({"autoApplyMinConfidence":1.01}), false),
+        (json!({"autoApplyMinConfidence":-0.1}), false),
+        (json!({"autoApplyMinConfidence":"0.8"}), false),
+        (json!({"autoApplyMinimum":0.8}), false),
+    ] {
+        let config = json!({"skillMiner":miner});
+        assert_eq!(crate::config::validate(&config).is_ok(), good, "{config}");
+    }
+}

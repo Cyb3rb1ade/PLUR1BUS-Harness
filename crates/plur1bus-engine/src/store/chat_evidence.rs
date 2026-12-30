@@ -134,6 +134,13 @@ impl Store {
         self.read_by("id", ids, names)
     }
 
+    /// What each of these rows says about where it was said: the columns of the origin check and, in a table
+    /// of a plugin, the message. As [`Self::versions`], without the texts.
+    pub(crate) fn said_in(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
+        let names = ["id", "sourceMessageId"].into_iter().chain(COLUMNS);
+        self.read_by("id", ids, names)
+    }
+
     /// What a copy of this card says about its chat and its level: what the card says, as the copy has
     /// the same text. A card from before the origin columns, or in a table without the engine's own,
     /// says nothing, and its copy is of an unknown chat, never an old card (R-RS27-6).

@@ -1111,6 +1111,9 @@ impl CapturePipeline {
                     turn,
                     context,
                     origin: origin.word(),
+                    outside: crate::capture::outside::mark(
+                        admission.record.message_metadata.as_deref(),
+                    ),
                     now,
                     cancel,
                 },

@@ -410,6 +410,7 @@ fn main() {
         "schema/native-recall-hybrid.schema.json",
         "schema/native-recall-score.schema.json",
         "schema/native-recall-context.schema.json",
+        "schema/native-skill-miner.schema.json",
         "schema/DRIFT.json",
         "schema/input-limits.json",
     ] {
@@ -477,6 +478,12 @@ fn main() {
         .expect("native recall score fields")
     {
         install_field(&mut config, &format!("recall.{name}"), field.clone());
+    }
+    for (name, field) in read("schema/native-skill-miner.schema.json")["properties"]
+        .as_object()
+        .expect("native skill miner fields")
+    {
+        install_field(&mut config, &format!("skillMiner.{name}"), field.clone());
     }
     config["properties"]
         .as_object_mut()

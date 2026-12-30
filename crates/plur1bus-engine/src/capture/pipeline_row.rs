@@ -13,6 +13,8 @@ pub(super) struct RowContext<'a> {
     pub turn: &'a TurnRecord,
     pub context: &'a RequestContext,
     pub origin: &'a str,
+    /// What the turn brought in from outside ([`super::super::outside`]).
+    pub outside: &'static str,
     pub now: i64,
     pub cancel: &'a Cancel,
 }
@@ -29,6 +31,7 @@ impl CapturePipeline {
             turn,
             context,
             origin,
+            outside,
             now,
             cancel,
         } = request;
@@ -75,6 +78,9 @@ impl CapturePipeline {
             )
         {
             row.epistemic_status = "untrusted".into();
+        }
+        if row.epistemic_status == "observed" {
+            row.epistemic_status_reason = outside.into();
         }
         row.source_timestamp = now.into();
         row.source_url = super::super::output_unicode::external(&prep.item.source_url);
