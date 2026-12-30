@@ -83,6 +83,20 @@ impl<'a> DirectCompletion<'a> {
         cancel: &Cancel,
         json_mode: bool,
     ) -> Result<LlmResult, HostError> {
+        let (answer, _) = self.request_told(params, cancel, json_mode)?;
+        if answer.text.is_empty() {
+            return Err(HostError::InvalidResponse);
+        }
+        Ok(answer)
+    }
+
+    /// The answer and why it ended. The text is empty only where the model declined to answer.
+    pub(super) fn request_told(
+        &self,
+        params: LlmParams,
+        cancel: &Cancel,
+        json_mode: bool,
+    ) -> Result<(LlmResult, Option<String>), HostError> {
         cancel.check()?;
         let timeout = self.settings["timeoutMs"]
             .as_f64()
@@ -190,14 +204,15 @@ impl<'a> DirectCompletion<'a> {
             Some((value, text))
         }) {
             cancel.check()?;
-            return Ok(LlmResult {
+            let answer = LlmResult {
                 model: Some(model.into()),
                 text,
                 usage: Some(LlmResultUsage {
                     input_tokens: value.input_tokens.map(Into::into),
                     output_tokens: value.output_tokens.map(Into::into),
                 }),
-            });
+            };
+            return Ok((answer, None));
         }
         let request = HttpRequest {
             method: "POST".into(),
@@ -216,9 +231,13 @@ impl<'a> DirectCompletion<'a> {
         }
         let value: Value =
             serde_json::from_slice(&response.body).map_err(|_| HostError::InvalidResponse)?;
-        let message = &value["choices"][0]["message"];
+        let choice = &value["choices"][0];
+        let message = &choice["message"];
+        let declined = nonempty(&message["refusal"]).map(|_| "refusal");
+        let stop = declined.or_else(|| nonempty(&choice["finish_reason"]));
         let text = nonempty(&message["content"])
             .or_else(|| nonempty(&message["reasoning_content"]))
+            .or_else(|| declined.map(|_| ""))
             .ok_or(HostError::InvalidResponse)?;
         let usage = &value["usage"];
         if let (Some((policy, cache)), Some(key)) = (&cache, &key) {
@@ -240,14 +259,15 @@ impl<'a> DirectCompletion<'a> {
                 }
             }
         }
-        Ok(LlmResult {
+        let answer = LlmResult {
             model: nonempty(&value["model"]).map(str::to_owned),
             text: text.to_owned(),
             usage: usage.is_object().then(|| LlmResultUsage {
                 input_tokens: tokens(usage, "prompt_tokens", "input_tokens"),
                 output_tokens: tokens(usage, "completion_tokens", "output_tokens"),
             }),
-        })
+        };
+        Ok((answer, stop.map(str::to_owned)))
     }
 }
 
@@ -428,6 +448,70 @@ mod tests {
         host.set_secret("job/fixture", "initial fixture");
         assert_eq!(run(&owner_route), "fakt");
         worker.join().unwrap();
+    }
+
+    /// Read one request, whatever it says, and answer it.
+    fn serve(listener: &TcpListener, choice: &Value) {
+        let (socket, _) = listener.accept().unwrap();
+        let patience = Some(Duration::from_secs(3));
+        socket.set_read_timeout(patience).unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut size = 0;
+        loop {
+            let mut line = String::new();
+            assert!(socket.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                size = value.trim().parse().unwrap();
+            }
+        }
+        socket.read_exact(&mut vec![0; size]).unwrap();
+        let body = json!({"choices":[choice]}).to_string();
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
+        write!(socket.get_mut(), "{head}Connection: close\r\n\r\n{body}").unwrap();
+    }
+
+    /// An answer comes with the reason for its end. One the model declined has no text, and is an answer
+    /// only for who asks for the reason.
+    #[test]
+    fn an_answer_is_told_with_the_reason_for_its_end() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Arc::new(FakeHost::new(
+            root.path().to_owned(),
+            serde_json::from_value(json!({})).unwrap(),
+        ));
+        host.set_egress(Decision::Allow {
+            address_rules: AddressRules {
+                allow_loopback: true,
+                ..Default::default()
+            },
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let settings = json!({"baseUrl":format!("http://{}/v1", listener.local_addr().unwrap()),
+            "model":"fixture/condenser","timeoutMs":3000});
+        let route = DirectCompletion::from_settings(host, &settings).unwrap();
+        let server = std::thread::spawn(move || {
+            let declined =
+                json!({"message":{"content":null,"refusal":"No."},"finish_reason":"stop"});
+            let cut_off = json!({"message":{"content":"part"},"finish_reason":"length"});
+            let bare = json!({"message":{"content":"whole"}});
+            for choice in [&cut_off, &declined, &declined, &bare] {
+                serve(&listener, choice);
+            }
+        });
+        let told = || {
+            let answer = route.request_told(params(), &Cancel::never(), true);
+            let (answer, stop) = answer.unwrap();
+            (answer.text, stop)
+        };
+        assert_eq!(told(), ("part".into(), Some("length".into())));
+        assert_eq!(told(), (String::new(), Some("refusal".into())));
+        let plain = route.complete(params(), &Cancel::never());
+        assert!(matches!(plain, Err(HostError::InvalidResponse)));
+        assert_eq!(told(), ("whole".into(), None));
+        server.join().unwrap();
     }
 
     #[test]

@@ -9,7 +9,15 @@ pub(super) struct Notes {
     pub diary: Option<JobRunDiary>,
     pub diary_disabled: bool,
     pub counts: std::collections::HashMap<String, serde_json::Number>,
+    pub answered: Answered,
     encoded_bytes: usize,
+}
+/// Which model a body asked last, and what all of its answers used.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Answered {
+    pub model: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
 }
 pub(super) struct State {
     snapshot: Arc<Vec<Json>>,
@@ -159,6 +167,31 @@ impl JobContext {
     pub(crate) fn note_count(&self, key: &'static str, value: usize) -> Result<(), EngineError> {
         self.notes.edit(|notes| {
             notes.counts.insert(key.into(), value.into());
+            Ok(())
+        })
+    }
+    /// Name the model that was asked, and add up what its answer used. Of the answer nothing is noted.
+    pub(crate) fn note_answer(
+        &self,
+        model: Option<&str>,
+        usage: Option<&LlmResultUsage>,
+    ) -> Result<(), EngineError> {
+        let named = |model: &&str| {
+            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"._:/+@-".contains(&byte);
+            (1..=256).contains(&model.len()) && model.bytes().all(plain)
+        };
+        let add = |sum: &mut Option<u64>, count: Option<&serde_json::Number>| {
+            if let Some(count) = count.and_then(serde_json::Number::as_u64) {
+                *sum = Some(sum.unwrap_or(0).saturating_add(count));
+            }
+        };
+        self.notes.edit(|notes| {
+            let answered = &mut notes.answered;
+            answered.model = model.filter(named).map(str::to_owned);
+            if let Some(usage) = usage {
+                add(&mut answered.input_tokens, usage.input_tokens.as_ref());
+                add(&mut answered.output_tokens, usage.output_tokens.as_ref());
+            }
             Ok(())
         })
     }

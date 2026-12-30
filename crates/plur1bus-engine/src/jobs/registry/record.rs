@@ -164,9 +164,9 @@ impl Draft {
             attempt: attempt.into(),
             cost: JobCost {
                 ms: duration.into(),
-                input_tokens: None,
-                output_tokens: None,
-                model: None,
+                input_tokens: notes.answered.input_tokens.map(Into::into),
+                output_tokens: notes.answered.output_tokens.map(Into::into),
+                model: notes.answered.model,
                 provider: None,
             },
             counts: notes.counts,

@@ -71,10 +71,34 @@ impl<'a> JobCompletion<'a> {
         }
     }
 
+    /// An answer in JSON, with the reason the route gave for its end. The host does not name one.
+    pub(crate) fn complete_told(
+        &self,
+        params: LlmParams,
+        cancel: &Cancel,
+    ) -> Result<(LlmResult, Option<String>), HostError> {
+        match self {
+            Self::Direct(direct) => direct.request_told(params, cancel, true),
+            Self::Host { .. } => Ok((self.complete(params, cancel)?, None)),
+        }
+    }
+
     pub(crate) fn route_model(&self) -> Option<&str> {
         match self {
             Self::Host { model, .. } => model.as_deref(),
             Self::Direct(direct) => Some(direct.model()),
+        }
+    }
+
+    /// Whether what is asked goes to one model whatever happens. The host takes the next model of a profile
+    /// after a timeout or a failure, unless a model is named together with its provider.
+    pub(crate) fn names_one_model(&self) -> bool {
+        match self {
+            Self::Host { model, .. } => model.as_deref().is_some_and(|model| {
+                let named = model.split_once('/');
+                named.is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty())
+            }),
+            Self::Direct(_) => true,
         }
     }
 }
