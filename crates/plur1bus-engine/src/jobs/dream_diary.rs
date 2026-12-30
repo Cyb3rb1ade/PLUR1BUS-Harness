@@ -3,6 +3,7 @@ use super::{
     authority::{self, JobAuthority},
     content_guard,
     ledger::io,
+    registry::JobReport,
 };
 use crate::{
     capture::shared_scope::{CapturePolicy, PolicyDecision},
@@ -30,12 +31,24 @@ const DIARY: &str = "DREAMS.md";
 const LEGACY_DIARY: &str = "dreams.md";
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const LEASE: &str = ".native-dream-diary";
+/// Why the entry of a dream was left out on purpose: the same words for every kind of dream, on every path.
+pub(super) const DISABLED: &str = "diary_disabled";
+pub(super) const NO_NARRATIVE: &str = "diary_not_requested";
 /// What stands in the place of a narrative that was taken out.
 const TAKEN_OUT: &str = "Eintrag entfernt";
 // Imported diaries use this historical on-disk marker. Build its product
 // prefix separately to keep the harness independent of the old host adapter.
 const START: &str = concat!("<!-- open", "claw:dreaming:diary:start -->");
 const END: &str = concat!("<!-- open", "claw:dreaming:diary:end -->");
+
+/// How a dream ends that was kept, with the reason if its entry was left out on purpose. Then it reports no
+/// diary: the Core takes `written: false` for a failure of the run.
+pub(super) fn kept(left_out: Option<&str>) -> JobReport {
+    JobReport {
+        reason: left_out.map(str::to_owned),
+        ..JobReport::completed()
+    }
+}
 
 /// A physical diary commit or a previously committed logical run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

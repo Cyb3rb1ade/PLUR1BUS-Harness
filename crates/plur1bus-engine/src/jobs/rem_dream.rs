@@ -20,6 +20,7 @@ use crate::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     collections::HashSet,
     path::PathBuf,
     sync::Arc,
@@ -114,6 +115,7 @@ impl JobBody for RemDream {
         };
         let settings = &config["dreaming"]["narrative"];
         let tombstones = TombstoneMask::new(&self.base);
+        let left_out = Cell::new(None);
         let publish =
             |neo: &dream_sources::RemStore<'_>, record: &Value| -> Result<Value, EngineError> {
                 let rows = record["patterns"].as_array().ok_or(StoreError::Corrupt)?;
@@ -126,32 +128,34 @@ impl JobBody for RemDream {
                     }
                 }
                 neo.publish_patterns(&kept)?;
-                let mut diary = false;
-                if settings["diary"] != false {
-                    if let Some(narrative) = record["narrative"].as_str() {
-                        let status = dream_diary::append(
-                            authority,
-                            host.as_ref(),
-                            self.scope.policy.as_ref(),
-                            &dream_diary::Entry {
-                                run_key: &run_key,
-                                narrative,
-                                timezone: zone,
-                                sources: &visibility,
-                                at_ms: record["atMs"].as_i64().ok_or(StoreError::Corrupt)?,
-                            },
-                            cancel,
-                        )?;
-                        if status == dream_diary::Publication::Written {
-                            host.emit(
-                                "dream.completed",
-                                json!({"agentId":context.agent,"mode":"rem"}),
-                            );
-                        }
-                        diary = true;
+                let narrative = record["narrative"].as_str();
+                left_out.set(match narrative {
+                    _ if settings["diary"] == false => Some(dream_diary::DISABLED),
+                    None => Some(dream_diary::NO_NARRATIVE),
+                    Some(_) => None,
+                });
+                if let (None, Some(narrative)) = (left_out.get(), narrative) {
+                    let status = dream_diary::append(
+                        authority,
+                        host.as_ref(),
+                        self.scope.policy.as_ref(),
+                        &dream_diary::Entry {
+                            run_key: &run_key,
+                            narrative,
+                            timezone: zone,
+                            sources: &visibility,
+                            at_ms: record["atMs"].as_i64().ok_or(StoreError::Corrupt)?,
+                        },
+                        cancel,
+                    )?;
+                    if status == dream_diary::Publication::Written {
+                        host.emit(
+                            "dream.completed",
+                            json!({"agentId":context.agent,"mode":"rem"}),
+                        );
                     }
+                    context.note_diary(true, None)?;
                 }
-                context.note_diary(diary, (!diary).then_some("diary_not_requested"))?;
                 Ok(record.clone())
             };
         let mut filter = LanceScope::agent_rows(authority);
@@ -206,7 +210,7 @@ impl JobBody for RemDream {
                 )?;
             }
             context.mark_completed_key(&run_key)?;
-            Ok(JobReport::completed())
+            Ok(dream_diary::kept(left_out.get()))
         };
         let prior = {
             let _mutation = self.scope.operations.mutation()?;

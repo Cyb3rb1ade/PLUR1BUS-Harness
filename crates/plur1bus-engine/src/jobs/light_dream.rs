@@ -17,6 +17,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
@@ -92,9 +93,10 @@ impl JobBody for LightDream {
             .and_then(|name| name.parse().ok())
             .or_else(|| crate::rpc::engine::host_timezone().parse().ok())
             .unwrap_or(chrono_tz::UTC);
+        let left_out = Cell::new(None);
         let publish = |durable: &Value| -> Result<Value, EngineError> {
-            let diary_enabled = settings["diary"] != false;
-            if diary_enabled {
+            left_out.set((settings["diary"] == false).then_some(dream_diary::DISABLED));
+            if left_out.get().is_none() {
                 let result = dream_diary::append(
                     authority,
                     host.as_ref(),
@@ -114,8 +116,8 @@ impl JobBody for LightDream {
                         json!({"agentId":context.agent,"mode":"light"}),
                     );
                 }
+                context.note_diary(true, None)?;
             }
-            context.note_diary(diary_enabled, (!diary_enabled).then_some("diary_disabled"))?;
             Ok(durable.clone())
         };
         let check_memory = || {
@@ -153,7 +155,7 @@ impl JobBody for LightDream {
             context.note_count("turns", source.turns.len())?;
             context.note_count("insights", insights)?;
             context.mark_completed_key(&source.key)?;
-            Ok(JobReport::completed())
+            Ok(dream_diary::kept(left_out.get()))
         };
         if let Some(record) = dream_sources::with_light_result(
             &journal, authority, &source, cancel, &check, None, publish,

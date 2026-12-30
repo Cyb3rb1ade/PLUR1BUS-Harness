@@ -8,9 +8,28 @@ use std::time::SystemTime;
 const GONE: &str = "Eintrag entfernt";
 const NOTE: &str = "\r\nMeine eigene Notiz.\r\n\tMit Tabulator\u{a0}und so.  \n\n\n";
 
+/// What every diary below this place says, of the workspace and of the persons.
+fn diaries(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(diaries(&path));
+        } else if path.ends_with("DREAMS.md") {
+            found.push(text(&path));
+        }
+    }
+    found
+}
+
 impl World {
     /// Dream with the diary of the person, as the process does it, or in the workspace.
     fn dream_into(&self, job: JobName, private: bool) -> MemoryRow {
+        let run = self.run_into(job, private);
+        assert_eq!(run.outcome, JobOutcome::Completed);
+        dreams(self.root()).pop().unwrap()
+    }
+    fn run_into(&self, job: JobName, private: bool) -> JobRun {
         let caller = user_turn_value(self.root(), "owner-a", "job");
         let mut authority = JobAuthority::from_host(
             self.host.as_ref(),
@@ -26,11 +45,9 @@ impl World {
             authority = authority.with_private_diary();
         }
         let options: RunOptions = serde_json::from_value(json!({"trigger":"harness"})).unwrap();
-        let run = self
-            .engine
-            .run_authorized_job(authority, options, &Cancel::never());
-        assert_eq!(run.unwrap().outcome, JobOutcome::Completed);
-        dreams(self.root()).pop().unwrap()
+        self.engine
+            .run_authorized_job(authority, options, &Cancel::never())
+            .unwrap()
     }
     fn diary(&self, private: bool) -> PathBuf {
         let workspace = self.host.workspace_dir(&"agent".parse().unwrap());
@@ -335,6 +352,41 @@ fn a_dream_whose_message_is_forgotten_meanwhile_takes_its_entry_back() {
     assert!(!diary.contains(LISTENS.1), "{diary}");
     assert_eq!(diary.matches(GONE).count(), 1);
     world.engine.close(None).unwrap();
+}
+
+/// A diary that is switched off, or a dream without a narrative, is no failure of the run, for which the
+/// Core takes `written: false`.
+#[test]
+fn a_dream_without_an_entry_by_setting_reports_no_failed_diary() {
+    for (job, narrative, reason) in [
+        (
+            JobName::LightDream,
+            json!({"diary":false}),
+            "diary_disabled",
+        ),
+        (JobName::RemDream, json!({"diary":false}), "diary_disabled"),
+        (
+            JobName::RemDream,
+            json!({"enabled":false}),
+            "diary_not_requested",
+        ),
+    ] {
+        let world = world("Preiselbeerspeicher", false);
+        let mut config = serde_json::to_value(world.host.config()).unwrap();
+        config["dreaming"]["narrative"] = narrative;
+        world
+            .host
+            .set_config(serde_json::from_value(config).unwrap());
+        if job == JobName::RemDream {
+            world.later(7 * DAY);
+        }
+        let run = world.run_into(job, true);
+        assert_eq!(run.outcome, JobOutcome::Completed, "{job}: {run:?}");
+        assert_eq!(run.reason.as_deref(), Some(reason), "{job}");
+        assert!(run.diary.is_none(), "{job}: {:?}", run.diary);
+        assert_eq!(diaries(world.root()), [""; 0], "{job}");
+        world.engine.close(None).unwrap();
+    }
 }
 
 #[path = "engine_forget_move_tests.rs"]
