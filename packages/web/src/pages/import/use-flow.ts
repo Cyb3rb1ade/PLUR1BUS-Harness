@@ -139,6 +139,9 @@ export function useImportFlow() {
           const progress = importProgress(event.data, runId);
           if (progress) setRun((current) => (current?.runId === runId ? { ...current, progress } : current));
         },
+        onRestart: () => {
+          /* The status poll above asks every second anyway. */
+        },
       });
       return () => stream.close();
     } catch {

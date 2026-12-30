@@ -66,7 +66,7 @@ function OverrideLoaded({ agentId, canManage, pair }: { agentId: string; canMana
     h(RealtimeForm, { idp: "voice-ag", draft, onChange: (d) => { setDraft(d); setMsg(null); }, canEdit: canManage && !busy, effective, metrics: agent.metrics, overridden }),
     h("div", { class: "setup-nav" },
       h("button", { type: "button", class: "btn btn-primary", id: "voice-ag-save", disabled: !canManage || busy || sameDraft(draft, draftOf(agent.profile)), onClick: () => { void write(draft, t("voice.rt.saved")); } }, t("voice.rt.save")),
-      h("button", { type: "button", class: "btn", id: "voice-ag-reset", disabled: !canManage || busy || (overridden.size === 0 && sameDraft(draft, draftOf(agent.profile))), onClick: () => { void reset(); } }, t("voice.agent.reset"))),
+      !offered("voice.agent.override.clear") ? null : h("button", { type: "button", class: "btn", id: "voice-ag-reset", disabled: !canManage || busy || (overridden.size === 0 && sameDraft(draft, draftOf(agent.profile))), onClick: () => { void reset(); } }, t("voice.agent.reset"))),
     msg ? h("p", { role: msg.tone === "err" ? "alert" : "status", class: msg.tone === "err" ? "form-error" : "field-hint" }, msg.text) : null,
     !canManage ? h(Notice, {}, t("voice.readonly")) : null);
 }

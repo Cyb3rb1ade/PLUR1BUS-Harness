@@ -17,7 +17,7 @@ export function TrustCard({ onActivated }: { onActivated?: () => void }): View |
       let named = e.event === "devices.trust.next";
       try { const body = JSON.parse(e.data) as { type?: string; method?: string }; named ||= body.type === "devices.trust.next" || body.method === "devices.trust.next"; } catch { /* only named notices trigger a reload */ }
       if (named) reload();
-    } });
+    }, onRestart: reload });
     return () => stream.close();
   }, [reload]);
   async function rotate(operation: "stage" | "activate" | "cancel") {

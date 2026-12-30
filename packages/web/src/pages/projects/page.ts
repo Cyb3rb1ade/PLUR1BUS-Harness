@@ -178,7 +178,25 @@ export function ProjectsPage({ sub }: PageProps): View {
   // Live updates via /events SSE
   useEffect(() => {
     const api = getApi();
+    const refresh = (projectId: string): void => {
+      if (projectId === selectedProjectId) {
+        void loadBoard(projectId, true);
+      }
+      // Refresh stats
+      void listAllCards(projectId)
+        .then((all) => {
+          setProjectStats((prev) => {
+            const next = new Map(prev);
+            next.set(projectId, calculateProjectStats(all));
+            return next;
+          });
+        })
+        .catch(() => {});
+    };
     const handle = api.events({
+      onRestart: () => {
+        if (selectedProjectId) refresh(selectedProjectId);
+      },
       onEvent: (ev) => {
         if (
           ev.event === "project.card.changed" ||
@@ -190,21 +208,7 @@ export function ProjectsPage({ sub }: PageProps): View {
           } catch {
             data = {};
           }
-          if (data?.projectId) {
-            if (data.projectId === selectedProjectId) {
-              void loadBoard(data.projectId, true);
-            }
-            // Refresh stats
-            void listAllCards(data.projectId)
-              .then((all) => {
-                setProjectStats((prev) => {
-                  const next = new Map(prev);
-                  next.set(data.projectId, calculateProjectStats(all));
-                  return next;
-                });
-              })
-              .catch(() => {});
-          }
+          if (data?.projectId) refresh(data.projectId);
         }
       },
     });

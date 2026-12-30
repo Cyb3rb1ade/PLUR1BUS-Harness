@@ -75,6 +75,7 @@ export function JobBar({ watch, onOpenOutput, onFinished }: {
         const id = eventJobId(ev.data);
         if (id) void loadOne(id);
       },
+      onRestart: () => { /* it only follows a reconnect, and that asks for the whole list again (below) */ },
     });
     const stop = handle.status.subscribe((s) => {
       if (s !== "open") return;

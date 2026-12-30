@@ -29,6 +29,7 @@
 .chat-model-error { flex: 1 1 100%; margin: 0; color: var(--err-ink); font-size: 12.5px; }
 .chat-model-note { flex: 1 1 100%; }
 .chat-log { display: flex; flex-direction: column; align-items: flex-start; gap: 20px; min-height: 200px; max-height: calc(100dvh - 380px); overflow-y: auto; padding: 4px 4px 8px; border-radius: 10px; }
+.chat-older { align-self: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .chat-empty { margin: auto; padding: 24px 0; color: var(--ink-2); max-width: var(--w-reading); }
 
 /* Message: the assistant speaks on the page itself, the user in a quiet bubble on the right. */

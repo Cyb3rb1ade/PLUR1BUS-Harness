@@ -132,7 +132,7 @@ export function InboxPage(): View {
   useEffect(() => {
     let opened = false;
     const refreshAll = (): void => { reload(filterNow.current, true); void refreshInboxCount(); };
-    const stream = getApi().events({ onEvent: (e) => { if (isInboxChanged(e)) refreshAll(); } });
+    const stream = getApi().events({ onEvent: (e) => { if (isInboxChanged(e)) refreshAll(); }, onRestart: refreshAll });
     const stop = stream.status.subscribe((st) => {
       if (st !== "open") return;
       if (opened) refreshAll();

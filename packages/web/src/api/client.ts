@@ -2,6 +2,7 @@
 // one-time CSRF token the Harness API expects (docs/api-surface.md; the token logic mirrors HttpSessionApi.write in
 // ../session.ts). UI pages depend on the `Api` interface, never on fetch, so tests and page agents can swap it out.
 import { API_ROUTES } from "./routes.ts";
+import { offered } from "./offered.ts";
 import {
   AbortedError, asErrorCode, CsrfError, ForbiddenError, HttpError, isApiError, RpcError, SessionExpiredError, UnauthenticatedError, UnavailableError,
   type ApiError, type ErrorCode,
@@ -15,8 +16,8 @@ export interface RpcMethods { [method: string]: { params: unknown; result: unkno
 
 export interface RequestOptions { signal?: AbortSignal }
 export interface RpcOptions extends RequestOptions {
-  /** Whether the call needs a one-time CSRF token (default true: a token is fetched before the call). Pass false for
-   *  pure reads to save the round trip; if the server wants a token anyway the call is retried once with one. */
+  /** Whether the call changes something (default true). It only decides what a lost session is called: a write was interrupted
+   *  (`session-expired`), a read finds nobody signed in (`unauthenticated`). Every call carries a one-time CSRF token either way. */
   write?: boolean;
 }
 
@@ -47,6 +48,33 @@ export interface CreateApiOptions {
   csrf?: CsrfProvider;
   /** Called when a call or the stream found the session gone (e.g. to show the sign-in page with a notice). */
   onUnauthenticated?: (kind: "unauthenticated" | "session-expired") => void;
+}
+
+/** The server's reason for a method that is not on its list for browsers (./offered.ts). */
+const WEB_METHOD = "web-method";
+/** The server keeps 16 unspent CSRF tokens per session and drops the oldest beyond that. A page that asks for thirty things at once
+ *  would see half of its tokens refused, so only this many calls hold a token at the same time; the others wait their turn. */
+const TOKENS_AT_ONCE = 8;
+/** A call that takes longer has spent its token long ago (a long poll answers after 15 s) and no longer holds its place. */
+const TOKEN_HELD_MS = 2000;
+class Turns {
+  #free: number;
+  readonly #waiting: (() => void)[] = [];
+  constructor(n: number) { this.#free = n; }
+  /** Resolves with the function that gives the place back; calling it again does nothing. */
+  async take(): Promise<() => void> {
+    if (this.#free > 0) this.#free -= 1; else await new Promise<void>((next) => { this.#waiting.push(next); });
+    let held = true;
+    const back = (): void => {
+      if (!held) return;
+      held = false;
+      clearTimeout(timer);
+      const next = this.#waiting.shift();
+      if (next) next(); else this.#free += 1;
+    };
+    const timer = setTimeout(back, TOKEN_HELD_MS);
+    return back;
+  }
 }
 
 type Raw = { status: number; headers: Headers; body: unknown; malformed: boolean };
@@ -109,6 +137,7 @@ export class HttpApi implements Api {
   readonly #random: () => number;
   readonly #csrf: CsrfProvider;
   readonly #onUnauth: ((kind: "unauthenticated" | "session-expired") => void) | undefined;
+  readonly #turns = new Turns(TOKENS_AT_ONCE);
   #id = 0;
 
   constructor(opts: CreateApiOptions = {}) {
@@ -124,32 +153,42 @@ export class HttpApi implements Api {
     if ((e.kind === "unauthenticated" || e.kind === "session-expired") && this.#onUnauth) { try { this.#onUnauth(e.kind); } catch { /* a listener's bug is not the call's */ } }
   }
 
-  /** One HTTP exchange with the CSRF protocol: token before a write, one retry on 403 csrf, 401 on a write = session-expired. */
-  async #exchange(path: string, init: { method: string; body?: string | FormData; write: boolean; signal?: AbortSignal }): Promise<Raw> {
+  /** A one-time token. A read that finds the session gone was not interrupted: nobody is signed in. */
+  async #token(write: boolean, signal: AbortSignal | undefined): Promise<string> {
+    try { return await this.#csrf(signal); } catch (e) { throw !write && e instanceof SessionExpiredError ? new UnauthenticatedError() : e; }
+  }
+
+  /** One HTTP exchange with the CSRF protocol: token before a write or an RPC (`token`), one retry on 403 csrf, 401 on a write = session-expired. */
+  async #exchange(path: string, init: { method: string; body?: string | FormData; write: boolean; token?: boolean; signal?: AbortSignal }): Promise<Raw> {
     const { signal } = init;
     try {
       if (signal?.aborted) throw new AbortedError();
       let write = init.write;
+      let withToken = write || init.token === true;
       for (let attempt = 0; attempt < 2; attempt++) {
-        const token = write ? await this.#csrf(signal) : null;
-        const res = await this.#fetch(this.#base + path, {
-          method: init.method, credentials: "same-origin",
-          headers: {
-            accept: "application/json",
-            ...(typeof init.body === "string" ? { "content-type": "application/json" } : {}),
-            ...(token === null ? {} : { [CSRF_HEADER]: token }),
-          },
-          ...(init.body === undefined ? {} : { body: init.body }),
-          ...(signal ? { signal } : {}),
-        });
-        const { body, malformed } = await readBody(res);
-        const raw: Raw = { status: res.status, headers: res.headers, body, malformed };
-        if (res.status === 401) throw write ? new SessionExpiredError() : new UnauthenticatedError();
-        if (res.status === 403 && errInfo(body).reason === "csrf") {
-          if (attempt === 0) { write = true; continue; }
-          throw new CsrfError();
-        }
-        return raw;
+        const back = withToken ? await this.#turns.take() : null;
+        try {
+          if (signal?.aborted) throw new AbortedError();
+          const token = withToken ? await this.#token(write, signal) : null;
+          const res = await this.#fetch(this.#base + path, {
+            method: init.method, credentials: "same-origin",
+            headers: {
+              accept: "application/json",
+              ...(typeof init.body === "string" ? { "content-type": "application/json" } : {}),
+              ...(token === null ? {} : { [CSRF_HEADER]: token }),
+            },
+            ...(init.body === undefined ? {} : { body: init.body }),
+            ...(signal ? { signal } : {}),
+          });
+          const { body, malformed } = await readBody(res);
+          const raw: Raw = { status: res.status, headers: res.headers, body, malformed };
+          if (res.status === 401) throw write ? new SessionExpiredError() : new UnauthenticatedError();
+          if (res.status === 403 && errInfo(body).reason === "csrf") {
+            if (attempt === 0) { write ||= !withToken; withToken = true; continue; }
+            throw new CsrfError();
+          }
+          return raw;
+        } finally { back?.(); }
       }
       throw new CsrfError();
     } catch (e) {
@@ -160,8 +199,10 @@ export class HttpApi implements Api {
   }
 
   async rpc<M extends string>(method: M, params?: RpcMethods[M]["params"], opts: RpcOptions = {}): Promise<RpcMethods[M]["result"]> {
+    if (!offered(method)) throw new UnavailableError("the server does not offer this to a browser", WEB_METHOD, { errorCode: "E_DENIED" });
     const body = JSON.stringify({ jsonrpc: "2.0", id: ++this.#id, method, ...(params === undefined ? {} : { params }) });
-    const raw = await this.#exchange(API_ROUTES.rpc, { method: "POST", body, write: opts.write ?? true, ...(opts.signal ? { signal: opts.signal } : {}) });
+    // `POST /rpc` wants a token for reads too. Without one the server refuses first, writes the refusal into the audit log, and the call starts over.
+    const raw = await this.#exchange(API_ROUTES.rpc, { method: "POST", body, write: opts.write ?? true, token: true, ...(opts.signal ? { signal: opts.signal } : {}) });
     const env = asEnvelope(raw.body);
     const ok = raw.status >= 200 && raw.status < 300;
     if (env && env.error !== undefined && env.error !== null) throw this.#rpcFailure(env.error);
@@ -177,6 +218,8 @@ export class HttpApi implements Api {
     const info = errInfo(o.data);
     const f: ApiError =
       info.error === "E_UNAUTHORIZED" ? new UnauthenticatedError()
+      // The server does not offer this method to a browser, whoever asks: the function is missing here, not a right of the person.
+      : info.reason === WEB_METHOD ? new UnavailableError(message, WEB_METHOD, { errorCode: info.error })
       : info.error === "E_DENIED" ? new ForbiddenError(message, info.reason)
       : info.error === "E_NOT_AVAILABLE" || info.error === "E_CORE_UNAVAILABLE" ? new UnavailableError(message, info.reason ?? "core-unavailable", { errorCode: info.error })
       : new RpcError(code, message, o.data, info.error, info.reason);

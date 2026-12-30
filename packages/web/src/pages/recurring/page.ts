@@ -158,7 +158,7 @@ function JobsListTab(): View {
   return h(
     "div",
     null,
-    h(DeliveryPanel, {}),
+    offered("delivery.target.list") ? h(DeliveryPanel, {}) : null,
     h(UserJobsPanel, { jobs: allJobs.filter(j => j.kind === "user") as UserJob[], targets: state.data.manageableAgents ?? [], reload }),
     jobs.length === 0
       ? h(PageState, { state: "empty", title: t("recurring.empty.jobs") })

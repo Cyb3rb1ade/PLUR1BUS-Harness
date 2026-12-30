@@ -86,6 +86,7 @@ export function UnavailableStep({ title, body, children }: { title: string; body
 }
 
 
+const BACKUP_COMMAND = "plur1bus backup create";
 export function BackupStep({ a, set, errors, busy }: StepProps): View {
   const [state, setState] = useState<"idle" | "working" | "failed">("idle");
   const live = useRef(true);
@@ -100,8 +101,8 @@ export function BackupStep({ a, set, errors, busy }: StepProps): View {
   };
   const error = errors.backup ? t("setup.backup.err.required") : undefined;
   return h("div", {},
-    h("p", { class: "reading" }, t("setup.backup.lead")),
-    h("button", { type: "button", class: "btn", disabled: busy || state === "working", ...(error ? { "aria-describedby": "setup-backup-create-err" } : {}), id: "setup-backup-create", onClick: () => { void run(); } }, state === "working" ? t("setup.backup.creating") : t("setup.backup.create")),
+    h("p", { class: "reading" }, t(offered("admin.backup.snapshot") ? "setup.backup.lead" : "setup.backup.onHost")),
+    !offered("admin.backup.snapshot") ? h("pre", { class: "setup-cmd", tabIndex: 0 }, h("code", {}, BACKUP_COMMAND)) : h("button", { type: "button", class: "btn", disabled: busy || state === "working", ...(error ? { "aria-describedby": "setup-backup-create-err" } : {}), id: "setup-backup-create", onClick: () => { void run(); } }, state === "working" ? t("setup.backup.creating") : t("setup.backup.create")),
     a.backupId ? h("p", { role: "status" }, t("setup.backup.done", { id: a.backupId })) : null,
     state === "failed" ? h("p", { class: "form-error", role: "alert" }, t("setup.backup.failed")) : null,
     error ? h("p", { class: "form-error", id: "setup-backup-create-err" }, error) : null,

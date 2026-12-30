@@ -525,6 +525,10 @@ function ExtensionsContent({
             setChanges((n) => n + 1);
           }
         },
+        onRestart: () => {
+          reload();
+          setChanges((n) => n + 1);
+        },
       });
       return () => {
         stream.close();

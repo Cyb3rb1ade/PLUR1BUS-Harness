@@ -484,7 +484,7 @@ function DetailView({
         ),
       ),
     ),
-    d.id === "matrix" && typeof d.config.e2ee === "object" && d.config.e2ee !== null && (d.config.e2ee as { mode?: string }).mode === "memory" ? h(MatrixCryptoPanel, {}) : null,
+    d.id === "matrix" && typeof d.config.e2ee === "object" && d.config.e2ee !== null && (d.config.e2ee as { mode?: string }).mode === "memory" && offered("channel.crypto") ? h(MatrixCryptoPanel, {}) : null,
     d.behaviour ? h(BehaviourPanel, { key: `${d.id}:${JSON.stringify(d.behaviour.layer)}`, data: d.behaviour, reload }) : null,
     d.linkHelp
       ? h(

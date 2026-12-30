@@ -42,11 +42,12 @@ export function ModulesSection({ section }: SectionProps): View {
     try {
       stream = getApi().events({
         onEvent: (ev) => { if (ev.event === "module.state") setChanged(true); if (ev.event === "ext.changed") extensionRows.reload(); },
+        onRestart: () => { reload(); extensionRows.reload(); },
       });
     } catch {
       // events are not served on this harness; the list still loads on demand
     }
-    void watchModules().catch(() => undefined);
+    if (offered("module.watch")) void watchModules().catch(() => undefined);
     return () => { stream?.close(); };
   }, []);
 

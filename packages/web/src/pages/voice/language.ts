@@ -155,15 +155,26 @@ function LanguageForm({ data, canEdit, mode, onApplied, initial, reload }: { dat
     setPhase({ kind: "saving" }); setDownloads({}); setAnnounce(""); lastBucket.current = -1; finished.current = false;
     // Listen before asking, so no progress event falls between the answer and the subscription.
     let latest: Downloads = {};
+    const fail = (names: readonly string[]): void => {
+      const text = t("voice.download.failed", { models: names.join(", ") });
+      setPhase({ kind: "error", text }); setAnnounce(text); stream.current?.close(); stream.current = null;
+    };
     stream.current?.close();
-    stream.current = getApi().events({ onEvent: (ev) => {
+    // The end of the download may be among the events that were missed, or the core that ran it is gone: the list of installed models knows.
+    const onRestart = (): void => {
+      void load(new AbortController().signal).then((now) => {
+        const left = missingModels(modelsOf(now.languages.find((l) => l.language === applied.language), applied.profile)).map((m) => m.modelId);
+        if (left.length === 0) finish(applied); else fail(left);
+      }, () => { fail(ids); });
+    };
+    stream.current = getApi().events({ onRestart, onEvent: (ev) => {
       if (ev.event !== "voice.download.progress") return;
       const p = parseProgress(ev.data);
       if (!p || !ids.includes(p.modelId)) return;
       latest = applyProgress(latest, p);
       setDownloads(latest);
       const sum = summarize(ids, latest);
-      if (sum.status === "failed") { setPhase({ kind: "error", text: t("voice.download.failed", { models: sum.failed.join(", ") }) }); setAnnounce(t("voice.download.failed", { models: sum.failed.join(", ") })); stream.current?.close(); stream.current = null; return; }
+      if (sum.status === "failed") { fail(sum.failed); return; }
       if (sum.status === "done") { finish(applied); return; }
       const bucket = Math.floor(sum.percent / 10);
       if (bucket !== lastBucket.current) { lastBucket.current = bucket; setAnnounce(t("voice.download.progress", { percent: bucket * 10 })); }

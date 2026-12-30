@@ -5,17 +5,19 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { sessionState } from "../../session.ts";
 
 export { getApi } from "../../api/shared.ts";
+export { forwarded, offered } from "../../api/offered.ts";
 
 export type FailureKind = "forbidden" | "unavailable" | "not-found" | "error";
-export type Failure = { kind: FailureKind; message: string };
+/** `final`: the server does not offer this to a browser at all, so asking again cannot help. */
+export type Failure = { kind: FailureKind; message: string; final?: true };
 
 /** Maps whatever a call rejected with onto the five states of a page area. A JSON-RPC "method not found" (-32601) is the
  *  backend not having the method (yet): unavailable. */
 export function failureOf(e: unknown): Failure {
-  const o = typeof e === "object" && e !== null ? (e as { kind?: unknown; code?: unknown; errorCode?: unknown; message?: unknown }) : {};
+  const o = typeof e === "object" && e !== null ? (e as { kind?: unknown; code?: unknown; errorCode?: unknown; reason?: unknown; message?: unknown }) : {};
   const message = typeof o.message === "string" ? o.message : "";
   if (o.kind === "forbidden") return { kind: "forbidden", message };
-  if (o.kind === "unavailable") return { kind: "unavailable", message };
+  if (o.kind === "unavailable") return { kind: "unavailable", message, ...(o.reason === "web-method" ? { final: true as const } : {}) };
   if (o.kind === "rpc-error" && o.code === -32601) return { kind: "unavailable", message };
   if (o.kind === "rpc-error" && o.errorCode === "E_NOT_FOUND") return { kind: "not-found", message };
   return { kind: "error", message };

@@ -121,7 +121,7 @@ export function FieldRow({ field: f, draft, error, disabled, highlighted, onChan
       h("p", {}, t("settings.cfg.replace.hint")),
       h("button", { type: "button", class: "btn", disabled, onClick: () => onChange(f.key, "") }, t("settings.cfg.replace.clear"))) : null,
     referenceWarning ? h("p", { id: `${id}-reference-warning`, class: "field-hint", "data-tone": "warn", role: "status" }, t(`settings.cfg.${referenceWarning}`)) : null,
-    role ? h("div", {},
+    role && offered("models.test") ? h("div", {},
       h("p", { class: "field-hint" }, t("settings.roles.testHint")),
       h("button", { type: "button", class: "btn", disabled: disabled || !raw || probe === "running", onClick: () => { void test(); } }, t("settings.roles.test")),
       probe === "idle" ? null : h("p", { role: probe === "failed" ? "alert" : "status", class: "field-hint" }, t(`settings.roles.test${probe === "running" ? "Running" : probe === "ok" ? "Ok" : "Failed"}`))) : null,

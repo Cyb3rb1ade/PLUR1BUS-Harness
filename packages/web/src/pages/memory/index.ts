@@ -44,16 +44,16 @@ export function eventName(ev: SseEvent): string {
 
 type Live = { status: "connecting" | "open" | "retrying" | "closed" | "unavailable" };
 
-function useLiveEvents(onJob: () => void, onProposal: () => void): Live["status"] | "off" {
+function useLiveEvents(onJob: () => void, onProposal: () => void, onRestart: () => void): Live["status"] | "off" {
   const [handle, setHandle] = useState<EventsHandle | null>(null);
-  const cb = useRef({ onJob, onProposal });
-  cb.current = { onJob, onProposal };
+  const cb = useRef({ onJob, onProposal, onRestart });
+  cb.current = { onJob, onProposal, onRestart };
   useEffect(() => {
     const h2 = getApi().events({ onEvent: (ev) => {
       const name = eventName(ev);
       if (name === "job.run") cb.current.onJob();
       else if (name === "memory.proposal") cb.current.onProposal();
-    } });
+    }, onRestart: () => { cb.current.onRestart(); } });
     setHandle(h2);
     return () => { h2.close(); };
   }, []);
@@ -66,7 +66,7 @@ export function MemoriesPage({ sub }: PageProps): View {
   const [jobTick, setJobTick] = useState(0);
   const [proposalTick, setProposalTick] = useState(0);
   const [exportOpen, setExportOpen] = useState(false);
-  const live = useLiveEvents(() => { setJobTick((n) => n + 1); }, () => { setProposalTick((n) => n + 1); });
+  const live = useLiveEvents(() => { setJobTick((n) => n + 1); }, () => { setProposalTick((n) => n + 1); }, () => { setTick((n) => n + 1); });
   const on = live === "open";
 
   const refresh = h("div", { class: "m-header-actions" },

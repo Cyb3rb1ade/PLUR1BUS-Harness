@@ -231,7 +231,7 @@ function LoginDialog({
             ),
           )
         : null,
-      attemptId
+      attemptId && offered("auth.login.callback")
         ? h(
             "form",
             { class: "providers-paste-form", onSubmit: (e: Event) => void submitPaste(e) },

@@ -58,6 +58,7 @@ export function Search({ agentId }: { agentId: string }): View {
     if (query === "") { input.current?.focus(); return; }
     setSent((s) => ({ query, run: (s?.run ?? 0) + 1 }));
   };
+  if (!offered("memory.recall")) return h(Panel, { title: t("memory.search.title") }, h(PageState, { state: "unavailable", title: t("memory.search.unavailable"), detail: t("memory.unavailable.detail") }));
   return h(Panel, { title: t("memory.search.title") },
     h("div", { class: "m-stack" },
       h("form", { role: "search", onSubmit: submit },

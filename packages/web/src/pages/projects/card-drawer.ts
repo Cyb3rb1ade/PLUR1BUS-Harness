@@ -337,7 +337,7 @@ export function CardDrawer({
                     { key: `${a.kind}:${a.id}`, class: "assignee-pill" },
                     a.kind === "agent" ? icon("agents", 16) : null,
                     h("span", {}, a.id),
-                    canWrite
+                    canWrite && offered("project.card.unassign")
                       ? h(
                           "button",
                           {
@@ -352,7 +352,7 @@ export function CardDrawer({
                   ),
                 ),
           ),
-          canWrite && (unassignedMembers.length > 0 || unassignedAgents.length > 0)
+          canWrite && offered("project.card.assign") && (unassignedMembers.length > 0 || unassignedAgents.length > 0)
             ? h(
                 "div",
                 { class: "assign-controls" },
@@ -553,17 +553,19 @@ export function CardDrawer({
                   ),
                 ),
               ),
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: card.archived ? "btn btn-quiet" : "btn btn-danger",
-                  onClick: handleArchiveToggle,
-                },
-                card.archived
-                  ? t("projects.card.unarchiveAction")
-                  : t("projects.card.archiveAction"),
-              ),
+              offered(card.archived ? "project.card.unarchive" : "project.card.archive")
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: card.archived ? "btn btn-quiet" : "btn btn-danger",
+                      onClick: handleArchiveToggle,
+                    },
+                    card.archived
+                      ? t("projects.card.unarchiveAction")
+                      : t("projects.card.archiveAction"),
+                  )
+                : null,
             )
           : null,
       ),

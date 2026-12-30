@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { MockEvents, MockRpc } from "./mock-rpc.ts";
+import { matchRoute, note, restAnswerProblem, restBodyProblem } from "./server-contract.ts";
 
 export const STRICT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
@@ -51,6 +52,8 @@ export class MockHarnessServer {
     this.extensions.push((req, res, path, body) => this.rpc.serve(req, res, path, body), (req, res, path) => this.events.serve(req, res, path));
   }
 
+  get role(): string { return this.#opts.role; }
+
   async start(): Promise<string> {
     this.#server = createServer((req, res) => { void this.#handle(req, res); });
     await new Promise<void>((resolve) => this.#server!.listen(0, "127.0.0.1", resolve));
@@ -89,6 +92,20 @@ export class MockHarnessServer {
     res.setHeader("content-security-policy", STRICT_CSP);
     res.setHeader("x-content-type-options", "nosniff");
 
+    if (url.startsWith("/api/") || url.startsWith("/oauth/") || url.startsWith("/.well-known/")) {
+      const m = matchRoute(req.method ?? "GET", url);
+      if (typeof m === "number") note("route", `${req.method} ${url}`, String(m));
+      else {
+        const problem = m.spec.requestBody && !(req.headers["content-type"] ?? "").startsWith("multipart/") ? restBodyProblem(m.spec, body === "" ? undefined : JSON.parse(body)) : null;
+        if (problem) note("rest-body", `${req.method} ${m.spec.path}`, problem);
+        const end = res.end.bind(res) as (...a: unknown[]) => ServerResponse;
+        (res as { end: unknown }).end = (...a: unknown[]) => {
+          const text = typeof a[0] === "string" ? a[0] : "";
+          if (text) { let v: unknown; try { v = JSON.parse(text); } catch { v = undefined; } const why = restAnswerProblem(m.spec, res.statusCode, v); if (why) note("rest-answer", `${req.method} ${m.spec.path} ${res.statusCode}`, why); }
+          return end(...a);
+        };
+      }
+    }
     for (const ext of this.extensions) if (await ext(req, res, url, body)) return;
     if (url.startsWith("/api/v1/")) {
       if (this.forceStatus !== null) return this.#error(res, this.forceStatus, "E_CORE_UNAVAILABLE", "unavailable");

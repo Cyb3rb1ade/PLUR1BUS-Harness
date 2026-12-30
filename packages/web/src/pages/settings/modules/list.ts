@@ -44,7 +44,8 @@ function ModuleRow({ m, graph, canOperate, canInstall, onAction, onUninstall, ex
   const state = stateOf(m);
   const missing = unresolved(graph, m.name);
   const cycle = cycleMembers(graph, m.name);
-  const actions: ModuleAction[] = isRunning(m) ? ["stop", "restart"] : ["start"];
+  const actions = canOperate ? (isRunning(m) ? ["stop", "restart"] as const : ["start"] as const).filter((a) => offered(`module.${a}`)) : [];
+  const removable = canInstall && offered("module.uninstall");
   const extension = extensions?.find(item => item.name === m.name);
   return h("li", { class: "modules-row", "data-module": m.name },
     h("div", { class: "modules-who" },
@@ -67,14 +68,14 @@ function ModuleRow({ m, graph, canOperate, canInstall, onAction, onUninstall, ex
     missing.length > 0 ? h("p", { class: "modules-warn" }, t("modules.unresolved", { names: missing.join(", ") })) : null,
     cycle.length > 0 ? h("p", { class: "modules-warn" }, t("modules.cycle", { names: cycle.join(", ") })) : null,
     m.errors.length > 0 ? h("p", { class: "modules-warn" }, t("modules.errors", { reason: m.errors.join("; ") })) : null,
-    canOperate || canInstall
+    actions.length > 0 || removable
       ? h("div", { class: "modules-actions" },
-        canOperate ? actions.map((a) => h("button", {
+        actions.map((a) => h("button", {
           key: a, type: "button", class: "btn btn-quiet",
           "aria-label": t("modules.action.aria", { action: t(ACTION_KEY[a]), name: m.name }),
           onClick: () => { onAction(a, m); },
-        }, t(ACTION_KEY[a]))) : null,
-        canInstall ? h("button", {
+        }, t(ACTION_KEY[a]))),
+        removable ? h("button", {
           type: "button", class: "btn btn-quiet",
           "aria-label": t("modules.action.aria", { action: t("modules.action.uninstall"), name: m.name }),
           onClick: () => { onUninstall(m); },

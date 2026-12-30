@@ -92,7 +92,7 @@ function AgentSection({ agent, tick, onAction }: { agent: DreamAgentStatus; tick
   },
   h("div", { class: "m-stack" },
     agent.diary === null ? null : h(Facts, { rows: [[t("memory.dreams.diary"), `${agent.diary.path} (${t("memory.dreams.bytes", { n: formatNumber(agent.diary.bytes) })})`]] }),
-    agent.diary === null ? null : h("div", { class: "m-stack" },
+    agent.diary === null || !offered("dreams.diary") ? null : h("div", { class: "m-stack" },
       h("button", { type: "button", class: "btn", "aria-expanded": String(showDiary), onClick: () => setShowDiary((shown) => !shown) },
         t(showDiary ? "memory.dreams.hideDiary" : "memory.dreams.readDiary")),
       showDiary ? h(DiaryContent, { agentId: agent.agentId, tick }) : null),

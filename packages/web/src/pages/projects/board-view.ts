@@ -128,7 +128,7 @@ export function BoardView({
 
   const projectMember = project.members.find((m) => m.userId === (isAgent ? (agentId ?? "") : (userId ?? "")));
   const projectRole = projectMember?.role ?? null;
-  const canManage = canManageColumns(globalRole, projectRole, isAgent);
+  const canManage = canManageColumns(globalRole, projectRole, isAgent) && offered("project.column.create");
   const canWrite = canWriteCards(globalRole, projectRole, isAgent);
 
   // Filtered cards

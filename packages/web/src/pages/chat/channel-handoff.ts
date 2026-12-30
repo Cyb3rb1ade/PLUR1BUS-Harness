@@ -1,6 +1,7 @@
 import { h } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { useLoad, getApi } from '../common/load.ts';
+import { useLoad } from '../common/load.ts';
+import { getChatApi as getApi } from './api.ts';
 import { t } from '../../i18n.ts';
 import { navigate } from '../../router.ts';
 import { refreshList } from './store.ts';

@@ -100,6 +100,7 @@ function BreakglassContent(_props?: unknown): View {
           reload();
         }
       },
+      onRestart: reload,
     });
     return () => {
       stream.close();

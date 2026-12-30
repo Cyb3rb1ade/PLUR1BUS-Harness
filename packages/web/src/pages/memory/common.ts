@@ -19,7 +19,7 @@ export type FailureStateProps = {
 
 /** One mapping of a failed area onto the shared page states: unavailable (with the area's own words), forbidden, error (retry). */
 export function FailureState({ failure, unavailable, notFound, onRetry }: FailureStateProps): View {
-  const retry = onRetry ? { onRetry } : {};
+  const retry = onRetry && !failure.final ? { onRetry } : {};
   switch (failure.kind) {
     case "unavailable": return h(PageState, { state: "unavailable", title: unavailable, detail: t("memory.unavailable.detail"), ...retry });
     case "forbidden": return h(PageState, { state: "forbidden" });

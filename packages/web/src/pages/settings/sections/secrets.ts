@@ -104,7 +104,7 @@ function Body({ data, reload }: { data: Data; reload: () => void }): View {
           h("td", { class: "secret-about", "data-label": t("secrets.col.description") }, m.description ?? ""),
           h("td", { "data-label": t("secrets.col.backend") }, backendLabel(m.backend)), h("td", { "data-label": t("secrets.col.created") }, when(currentRole() === "owner" ? m.createdAt : undefined)), h("td", { "data-label": t("secrets.col.updated") }, when(currentRole() === "owner" ? m.updatedAt : undefined)),
           h("td", { class: "secret-actions" },
-            currentRole() === "owner" ? h("button", { type: "button", class: "btn", "aria-label": t("secrets.describe.label", { name: m.name }), onClick: () => setDlg({ kind: "describe", name: m.name }) }, t("secrets.describe.edit")) : null,
+            currentRole() === "owner" && offered("secret.describe") ? h("button", { type: "button", class: "btn", "aria-label": t("secrets.describe.label", { name: m.name }), onClick: () => setDlg({ kind: "describe", name: m.name }) }, t("secrets.describe.edit")) : null,
             h("button", { type: "button", class: "btn", "aria-label": t("secrets.rotate.label", { name: m.name }), onClick: () => { setDlg({ kind: "rotate", name: m.name }); } }, t("secrets.rotate")),
             h("button", { type: "button", class: "btn btn-quiet", "aria-label": t("secrets.delete.label", { name: m.name }), onClick: () => { setDlg({ kind: "delete", name: m.name }); } }, t("secrets.delete")))))))),
     data.grants ? h("section", { class: "card secret-grants", "aria-labelledby": "secret-grants-h" },

@@ -31,6 +31,7 @@
 // Rules: session cookie required (401). `Last-Event-ID` replays the pushed events whose id comes later in the history.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { MockHarnessServer } from "./mock-server.ts";
+import { answerProblem, eventProblem, gate, note } from "./server-contract.ts";
 
 export type MockErrorCode =
   | "E_UNAUTHORIZED" | "E_RPC_VERSION" | "E_NOT_AVAILABLE" | "E_CORE_UNAVAILABLE" | "E_INVALID_PARAMS" | "E_AGENT_UNKNOWN" | "E_CONFIG_INVALID"
@@ -120,8 +121,14 @@ export class MockRpc {
     const csrfHeader = req.headers["x-csrf-token"];
     const csrf = typeof csrfHeader === "string" ? csrfHeader : null;
     this.calls.push({ method: msg.method, params: msg.params, csrf });
+    if (!rest) {
+      const role = this.#server.role;
+      const g = await gate(msg, { userId: role === "owner" ? "local-owner" : role, kind: "person", role: role as "owner" });
+      if ("refused" in g) note("refused", msg.method, `${role} ${JSON.stringify((g.refused.error as { data?: unknown }).data)} params=${JSON.stringify(msg.params)?.slice(0, 300)} handled=${this.#methods.has(msg.method)}`);
+      if (csrf === null) note("csrf", msg.method, "no token");
+    }
     const e = this.#methods.get(msg.method);
-    if (!e) return fail(-32601, "method not found");
+    if (!e) { if (!rest) note("unhandled", msg.method, ""); return fail(-32601, "method not found"); }
     if (e.write) {
       const ok = csrf !== null && s.csrf.delete(csrf) && this.#server.rejectCsrf === 0;
       if (this.#server.rejectCsrf > 0) this.#server.rejectCsrf -= 1;
@@ -137,6 +144,9 @@ export class MockRpc {
     }
     try {
       const result = await e.fn(msg.params, { csrf, sessionId: s.id });
+      const contractName = rest ? ({ "session.list": "chat.list", "session.create": "chat.create", "session.resume": "chat.get", "session.submit": "chat.submit", "session.events": "chat.events", "session.cancel": "chat.cancel", "session.rewind": "chat.rewind" } as Record<string, string>)[msg.method] ?? msg.method : msg.method;
+      const problem = answerProblem(contractName, result === undefined ? null : result);
+      if (problem) note("answer", contractName, problem);
       respond(200, { jsonrpc: "2.0", id, result: result === undefined ? null : result });
     } catch (err) {
       if (err instanceof MockRpcError) return fail(err.numeric, err.message, err.code, err.reason);
@@ -166,6 +176,8 @@ export class MockEvents {
 
   push(e: MockSseEvent): string {
     this.#enabled = true;
+    const named = e.event ?? "message", why = eventProblem(named, e.data);
+    if (why) note("event", named, `${why} data=${JSON.stringify(e.data)?.slice(0, 200)}`);
     const id = e.id ?? String(++this.#seq);
     const data = typeof e.data === "string" ? e.data : JSON.stringify(e.data);
     const text = `${e.event ? `event: ${e.event}\n` : ""}id: ${id}\n${data.split("\n").map((l) => `data: ${l}`).join("\n")}\n\n`;

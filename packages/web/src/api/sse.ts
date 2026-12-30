@@ -74,8 +74,9 @@ export type EventsStatus = "connecting" | "open" | "retrying" | "closed" | "unav
 export interface EventsOptions {
   /** Called for every event; an exception thrown here is swallowed so one bad handler cannot end the stream. */
   onEvent: (event: SseEvent) => void;
-  /** A stale cursor requires refreshing current state. Defaults to reloading the browser page. */
-  onRestart?: () => void;
+  /** The server cannot say what this stream has missed (it was started anew, or too much has happened since): ask for everything shown
+   *  again. Required, because only the page knows what it shows; reloading the whole page would throw away what somebody is typing. */
+  onRestart: () => void;
   /** Aborting ends the stream for good (no reconnect). */
   signal?: AbortSignal;
   /** Resume point for the first connection (sent as Last-Event-ID). */
@@ -142,7 +143,7 @@ export function openEventStream(deps: EventsDeps, opts: EventsOptions): EventsHa
                 lastId = parser.lastEventId;
                 if (ev.event === "restart") {
                   lastId = undefined;
-                  try { if (opts.onRestart) opts.onRestart(); else if (typeof window !== "undefined") window.location.reload(); } catch { /* host may handle the event itself */ }
+                  try { opts.onRestart(); } catch { /* as below: a handler's bug must not end the stream */ }
                 }
                 try { opts.onEvent(ev); } catch { /* a handler's bug must not end the stream */ }
               }

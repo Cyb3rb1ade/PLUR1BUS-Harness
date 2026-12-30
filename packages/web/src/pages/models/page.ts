@@ -171,8 +171,8 @@ export function ModelsPage({ sub }: PageProps): View {
     alive.current = true;
     if (!mayRead) return undefined;
     void reload(false);
-    const stream = getApi().events({ onEvent: (e) => { if (isModelsChanged(e)) void reload(true); } });
-    const stop = stream.status.subscribe((s) => { setLive(s === "open" ? "on" : s === "unavailable" || s === "closed" ? "off" : "connecting"); });
+    const stream = getApi().events({ onEvent: (e) => { if (isModelsChanged(e)) void reload(true); }, onRestart: () => { void reload(true); } });
+    const stop = stream.status.subscribe((s) => { setLive(!forwarded("models.changed") || s === "unavailable" || s === "closed" ? "off" : s === "open" ? "on" : "connecting"); });
     return () => { alive.current = false; seq.current++; stop(); stream.close(); };
   }, []);
 
@@ -211,7 +211,7 @@ export function ModelsPage({ sub }: PageProps): View {
 
   const { data, isNew } = load;
   const running = scan.kind === "running";
-  const scanButton = h("button", { key: "scan", type: "button", class: "btn btn-primary", "aria-disabled": running, onClick: () => { void runScan(); } }, running ? t("models.scanning") : t("models.scan"));
+  const scanButton = !offered("models.scan") ? null : h("button", { key: "scan", type: "button", class: "btn btn-primary", "aria-disabled": running, onClick: () => { void runScan(); } }, running ? t("models.scanning") : t("models.scan"));
   const actions = [
     h("button", { key: "refresh", type: "button", class: "btn", onClick: () => { void reload(true); } }, t("models.refresh")),
     canWrite ? h("button", { key: "add", type: "button", class: "btn", onClick: () => setDlg({ kind: "add" }) }, t("models.addManual")) : null,
@@ -234,7 +234,7 @@ export function ModelsPage({ sub }: PageProps): View {
       readOnly,
       h(EngineRoleTests, {}),
       scanArea,
-      h(PageState, { state: "empty", title: t("models.emptyTitle"), detail: t("models.emptyBody") }, scanButton),
+      h(PageState, { state: "empty", title: t("models.emptyTitle"), detail: t(scanButton ? "models.emptyBody" : "models.emptyByHand") }, scanButton),
       dialog);
   }
 
@@ -246,7 +246,7 @@ export function ModelsPage({ sub }: PageProps): View {
     h(EngineRoleTests, {}),
     scanArea,
     ackArea,
-    newCount > 0 ? h("p", {}, h("button", { type: "button", class: "btn", onClick: () => { void acknowledge(); } }, t("models.ack", { count: newCount }))) : null,
+    newCount > 0 && offered("models.acknowledge") ? h("p", {}, h("button", { type: "button", class: "btn", onClick: () => { void acknowledge(); } }, t("models.ack", { count: newCount }))) : null,
     h(ProvidersCard, { data }),
     liveText,
     h(ListDetail, {

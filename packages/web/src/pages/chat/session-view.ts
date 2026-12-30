@@ -50,6 +50,8 @@ export function SessionView({ sessionId }: { sessionId: string }): View {
   const box = useRef<HTMLTextAreaElement>(null);
   const logEl = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // What the reader had in front of them at the last draw or scroll.
+  const seen = useRef({ first: "", height: 0, top: 0 });
   // Synchronous guard: a second Enter/click can arrive before the re-render that greys out Send.
   const submitting = useRef(false);
 
@@ -66,8 +68,15 @@ export function SessionView({ sessionId }: { sessionId: string }): View {
   // Opening a chat puts the cursor in the composer; once, when it has loaded. Layout effect: the composer has the focus in the draw that
   // shows it, so a key pressed right after it appears is not overridden by a focus() that runs after the paint.
   useLayoutEffect(() => { if (ready) box.current?.focus(); }, [ready, ctl]);
-  // Follow the end of the transcript unless the reader scrolled up.
-  useLayoutEffect(() => { const el = logEl.current; if (el && stick.current) el.scrollTop = el.scrollHeight; }, [tr]);
+  // Follow the end of the transcript unless the reader scrolled up. Earlier messages come in above: the ones being read stay where they are.
+  useLayoutEffect(() => {
+    const el = logEl.current;
+    if (!el) return;
+    const first = tr.entries[0]?.id ?? "", before = seen.current;
+    if (first !== before.first && tr.entries.some((e) => e.id === before.first)) el.scrollTop = before.top + el.scrollHeight - before.height;
+    else if (stick.current) el.scrollTop = el.scrollHeight;
+    seen.current = { first, height: el.scrollHeight, top: el.scrollTop };
+  }, [tr]);
 
   if (load.status === "loading") return h(PageState, { state: "loading", title: t("chat.loadingSession") });
   if (load.status === "error") return h(LoadFailure, { error: load.error, onRetry: () => { void ctl.start(); } });
@@ -84,6 +93,12 @@ export function SessionView({ sessionId }: { sessionId: string }): View {
   const lastSeq = Math.max(0, ...tr.entries.filter(entry => !entry.rewound).map(entry => entry.seq ?? 0));
   const activeRewind = ctl.rewinds.value.findLast(rewind => rewind.undoneAt === null);
   const proposal = ctl.rewindProposal.value;
+  const older = ctl.older.value;
+  // The button goes away with the last page; the keyboard then stays in the conversation.
+  const loadOlder = async (): Promise<void> => {
+    await ctl.loadOlder();
+    if (ctl.older.value === "none") logEl.current?.focus({ preventScroll: true });
+  };
 
   const submit = async (): Promise<void> => {
     const text = draft.replace(/\s+$/, "");
@@ -116,13 +131,22 @@ export function SessionView({ sessionId }: { sessionId: string }): View {
       h("button", { class: "btn", disabled: running || ctl.sending.value,
         onClick: () => { void ctl.rewind({ toSeq: proposal.parentSeq }); } }, t("chat.rewind.confirm"))) : null,
     h("div", {
-      class: "chat-log", role: "log", "aria-live": "polite", "aria-relevant": "additions", "aria-busy": String(running),
+      class: "chat-log", role: "log", "aria-live": older === "loading" ? "off" : "polite", "aria-relevant": "additions", "aria-busy": String(running),
       "aria-label": t("chat.transcript.label", { agent }), tabIndex: 0, ref: logEl,
-      onScroll: () => { const el = logEl.current; if (el) stick.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 48; },
-    }, tr.entries.length === 0 ? h("p", { class: "chat-empty" }, t("chat.transcript.empty")) : tr.entries.map((e) =>
-      h(Message, { key: e.id, e, agent, busy: running || ctl.sending.value,
-        ...(!e.rewound && !e.command && e.seq !== undefined && e.seq < lastSeq
-          ? { onRewind: () => { void ctl.rewind({ toSeq: e.seq! }); } } : {}) }))),
+      onScroll: () => {
+        const el = logEl.current;
+        if (!el) return;
+        stick.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 48;
+        seen.current = { ...seen.current, height: el.scrollHeight, top: el.scrollTop };
+      },
+    },
+      older === "none" ? null : h("div", { key: "older", class: "chat-older" },
+        older === "failed" ? h("p", { class: "chat-notice", role: "alert" }, t("chat.older.failed")) : null,
+        h("button", { type: "button", class: "btn", "aria-disabled": String(older === "loading"), onClick: () => { void loadOlder(); } }, t(older === "loading" ? "chat.older.loading" : "chat.older.load"))),
+      tr.entries.length === 0 ? h("p", { class: "chat-empty" }, t("chat.transcript.empty")) : tr.entries.map((e) =>
+        h(Message, { key: e.id, e, agent, busy: running || ctl.sending.value,
+          ...(!e.rewound && !e.command && e.seq !== undefined && e.seq < lastSeq
+            ? { onRewind: () => { void ctl.rewind({ toSeq: e.seq! }); } } : {}) }))),
     h("div", { class: "sr-only", role: "status" }, status),
     notice ? h("p", { class: "chat-notice", role: "alert" }, t(notice)) : null,
     h(Composer, {
