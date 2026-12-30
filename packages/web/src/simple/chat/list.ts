@@ -11,7 +11,8 @@ import { failureOf, useLoad } from "../../pages/common/load.ts";
 import type { View } from "../../view.ts";
 import { simplePath, type SimpleItem } from "../nav.ts";
 import { openQuestions } from "../questions.ts";
-import { Avatar, Button, Empty, Failed, glyph, LanguageToggle, Waiting } from "../ui/index.ts";
+import { Avatar, Button, Empty, glyph, LanguageToggle, Waiting } from "../ui/index.ts";
+import { Unloaded } from "./away.ts";
 import { chatPath } from "./line.ts";
 import { mayWrite, nameOf } from "./people.ts";
 
@@ -85,7 +86,7 @@ export function Side({ item, current }: { item: SimpleItem; current: string | nu
     h(Shelved, {}),
     h("div", { class: "chat-s-list" },
       direct.status === "loading" ? h(Waiting, {})
-        : direct.status === "error" ? h(Failed, { failure: failureOf(direct.error), onRetry: () => { void refreshList(false); void refreshChannelChats(); } })
+        : direct.status === "error" ? h(Unloaded, { failure: failureOf(direct.error), again: () => { void refreshList(true); void refreshChannelChats(); }, onRetry: () => { void refreshList(false); void refreshChannelChats(); } })
           : lines.length === 0 ? h(Empty, { title: t("simpleChat.none.title"), icon: "chat", ...(mayWrite() ? { text: t("simpleChat.none.text") } : {}) })
             : h(Lines, { lines, current }),
       direct.status === "ready" && direct.truncated ? h("p", { class: "chat-s-note" }, t("simpleChat.newest", { n: direct.sessions.length })) : null,
@@ -124,7 +125,7 @@ export function Archive({ narrow }: { narrow: boolean }): View {
       h("div", { class: "chat-s-who" }, h(narrow ? "h1" : "h2", { tabIndex: -1 }, t("simpleChat.archive.link"))),
       h(LanguageToggle, {})),
     h("div", { class: "chat-s-archive" }, state.status === "loading" ? h(Waiting, {})
-      : state.status === "fail" ? h(Failed, { failure: state.failure, onRetry: reload })
+      : state.status === "fail" ? h(Unloaded, { failure: state.failure, again: reload })
         : state.data.sessions.length === 0 ? h(Empty, { title: t("simpleChat.archive.none"), icon: "chat" })
           : h(Lines, { lines: state.data.sessions.map(own), current: null })));
 }

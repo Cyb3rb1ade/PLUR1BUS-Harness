@@ -9,8 +9,9 @@ import type { View } from "../../view.ts";
 import { streamStatus } from "../events.ts";
 import { simplePath, type SimpleItem } from "../nav.ts";
 import { openQuestions } from "../questions.ts";
-import { Ask, Button, Empty, Failed, glyph, Waiting, type AskResult } from "../ui/index.ts";
-import { moveDraft, sending, settle, taken } from "./drafts.ts";
+import { Ask, Button, Empty, glyph, Waiting, type AskResult } from "../ui/index.ts";
+import { Unloaded } from "./away.ts";
+import { failed, moveDraft, sending, settle, taken } from "./drafts.ts";
 import { Flow } from "./flow.ts";
 import { Head } from "./head.ts";
 import { ChatLine } from "./line.ts";
@@ -20,8 +21,10 @@ import { Question, versionOf } from "./question.ts";
 import { rowsOf } from "./turns.ts";
 import { Problem, Write } from "./write.ts";
 
-/** The draft of the chat that has not begun yet. */
+/** The address of the chat that has not begun yet; its draft has the same name. */
 export const NEW = "new";
+/** The last part of that address when the chat is not to be remembered. */
+export const QUIET = "quiet";
 export const backToList = (): { href: string; label: string } => ({ href: simplePath("chat"), label: t("simpleChat.back") });
 
 /** A part of the page without a conversation: it loads, it failed, it is not there. A narrow window needs the way back and a heading of its own. */
@@ -29,6 +32,13 @@ export function Bare({ narrow, children }: { narrow: boolean; children?: Compone
   return h("div", { class: "chat-s-talk" },
     narrow ? h("header", { class: "chat-s-head" }, h("a", { class: "chat-s-back", href: `#${simplePath("chat")}`, "aria-label": t("simpleChat.back") }, glyph("back", 24, 2.2)), h("div", { class: "chat-s-who" }, h("h1", { tabIndex: -1 }, t("simpleChat.title")))) : null,
     children);
+}
+
+/** A narrow window: the heading that had the focus while a conversation was loading goes away with it. The new one takes the focus over. */
+export function useHeadingFocus(narrow: boolean, ready: boolean): void {
+  useLayoutEffect(() => {
+    if (narrow && ready && (document.activeElement ?? document.body) === document.body) document.querySelector<HTMLElement>(".chat-s-app h1")?.focus();
+  }, [ready]);
 }
 
 /** True once `on` has lasted for `ms`: a stream that is back at once is not worth a word. */
@@ -51,6 +61,7 @@ export function Talk({ item, sessionId, narrow }: { item: SimpleItem; sessionId:
   const [stopping, setStopping] = useState(false);
   /** What became of the last question, as long as the answer it belongs to is on its way. */
   const [said, setSaid] = useState("");
+  const [stuck, setStuck] = useState(false);
   const reloaded = useRef<string | null>(null);
 
   const load = ctl.load.value, tr = ctl.tr.value, gone = line.gone.value;
@@ -69,7 +80,7 @@ export function Talk({ item, sessionId, narrow }: { item: SimpleItem; sessionId:
   }, [line]);
 
   useEffect(() => {
-    settle(sessionId, tr.entries);
+    if (settle(sessionId, tr.entries)) line.problem.value = null;
     // An answer to something that was asked elsewhere (another window, another device): the events name the turn, only the chat has the words.
     const alone = ctl.sending.peek() ? undefined : tr.entries.find((e) => e.role === "assistant" && e.state !== undefined && !tr.entries.some((m) => m.role === "user" && m.turnId === e.turnId));
     if (alone === undefined || reloaded.current === alone.turnId) return;
@@ -79,12 +90,13 @@ export function Talk({ item, sessionId, narrow }: { item: SimpleItem; sessionId:
 
   // With a keyboard the cursor waits in the box; on a phone that would open the keyboard over the conversation.
   useLayoutEffect(() => { if (ready && !narrow) box.current?.focus(); }, [ready]);
+  useHeadingFocus(narrow, ready);
 
   if (load.status === "loading") return h(Bare, { narrow }, h(Waiting, {}));
   if (load.status === "error") {
     return h(Bare, { narrow }, gone
       ? h(Empty, { title: t("simpleChat.gone.title"), text: t("simpleChat.gone.text"), icon: "chat" }, mayWrite() ? h(Button, { kind: "primary", onClick: () => { startAnew(); } }, t("simpleChat.gone.new")) : null)
-      : h(Failed, { failure: failureOf(load.error), onRetry: () => { void line.start(); } }));
+      : h(Unloaded, { failure: failureOf(load.error), again: () => { void line.again(); }, onRetry: () => { void line.start(); } }));
   }
 
   const { session } = load;
@@ -97,14 +109,16 @@ export function Talk({ item, sessionId, narrow }: { item: SimpleItem; sessionId:
 
   function startAnew(): void {
     moveDraft(sessionId, NEW);
-    navigate(load.status === "ready" ? simplePath("chat", "new", load.session.agentId) : simplePath("chat", "new"));
+    if (load.status !== "ready") { navigate(simplePath("chat", NEW)); return; }
+    // What was not to be remembered here is not to be remembered there either.
+    navigate(simplePath("chat", NEW, load.session.agentId, ...(load.session.memoryMode === "incognito" ? [QUIET] : [])));
   }
   const send = async (text: string): Promise<void> => {
     if (ctl.sending.peek() || ctl.tr.peek().runningTurnId !== null) return;
     setStopping(false); setSaid("");
     sending(sessionId, text, ctl.tr.peek().entries);
     setToEnd((n) => n + 1);
-    if (await line.send(text)) taken(sessionId);
+    if (await line.send(text)) taken(sessionId); else failed(sessionId);
   };
   const stop = async (): Promise<void> => {
     setStopping(true);
@@ -122,7 +136,8 @@ export function Talk({ item, sessionId, narrow }: { item: SimpleItem; sessionId:
     return { ok: true };
   };
   const restore = async (): Promise<void> => {
-    try { await restoreChat(sessionId); } catch (e) { line.problem.value = e; return; }
+    setStuck(false);
+    try { await restoreChat(sessionId); } catch { setStuck(true); return; }
     void refreshList(true);
     await line.again();
   };
@@ -153,7 +168,7 @@ export function Talk({ item, sessionId, narrow }: { item: SimpleItem; sessionId:
     lost ? h("p", { class: "chat-s-lost", role: "status" }, t("simpleChat.lost")) : null,
     problem === null ? null : h(Problem, { error: problem, name, stopping }),
     gone ? h("div", { class: "chat-s-foot" }, h("p", null, t(quiet ? "simpleChat.gone.quiet" : "simpleChat.gone.now")), h(Button, { kind: "primary", onClick: startAnew }, t("simpleChat.gone.new")))
-      : archived ? h("div", { class: "chat-s-foot" }, h("p", null, t("simpleChat.archive.reading")), mayWrite() ? h(Button, { onClick: () => { void restore(); } }, t("simpleChat.archive.back")) : null)
+      : archived ? h("div", { class: "chat-s-foot" }, h("p", null, t("simpleChat.archive.reading")), stuck ? h("p", { role: "alert" }, t("simple.failed.short")) : null, mayWrite() ? h(Button, { onClick: () => { void restore(); } }, t("simpleChat.archive.back")) : null)
         : !mayWrite() ? h("div", { class: "chat-s-foot" }, h("p", null, t("simpleChat.readOnly")))
           : h(Write, { chat: sessionId, name, box, busy, running, onSend: (text) => { void send(text); }, onStop: () => { void stop(); } }));
 }

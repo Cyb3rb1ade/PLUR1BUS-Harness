@@ -32,16 +32,23 @@ const mine = (entries: readonly Entry[]): Entry[] => entries.filter((e) => e.rol
 export function sending(chat: string, text: string, entries: readonly Entry[] = []): void {
   put(chat, { text: draftOf(chat), sent: { text, known: new Set(mine(entries).map((e) => e.id)) } });
 }
-/** The server has it. What was typed after that is kept. */
+/** The server has it. What was typed after it stays. */
 export function taken(chat: string): void {
   const d = drafts.peek().get(keyOf(chat));
-  if (d?.sent !== undefined) put(chat, { text: d.text.trimEnd() === d.sent.text ? "" : d.text });
+  if (d?.sent !== undefined) put(chat, { text: d.text.startsWith(d.sent.text) ? d.text.slice(d.sent.text.length).trimStart() : d.text });
+}
+/** The server does not have it, or it is not known. It stays in the box; what was not typed there (a suggestion, a question asked again) comes in. */
+export function failed(chat: string): void {
+  const d = drafts.peek().get(keyOf(chat));
+  if (d?.sent !== undefined && d.text.trim() === "") put(chat, { ...d, text: d.sent.text });
 }
 /** The answer to a send can be lost on the way although the message arrived. Then it stands in the chat, and must not wait in the box to be sent
- *  a second time. */
-export function settle(chat: string, entries: readonly Entry[]): void {
+ *  a second time. True when that was so. */
+export function settle(chat: string, entries: readonly Entry[]): boolean {
   const sent = drafts.peek().get(keyOf(chat))?.sent;
-  if (sent !== undefined && mine(entries).some((e) => e.text === sent.text && !sent.known.has(e.id))) taken(chat);
+  if (sent === undefined || !mine(entries).some((e) => e.text === sent.text && !sent.known.has(e.id))) return false;
+  taken(chat);
+  return true;
 }
 /** The text goes along to another chat: a new one has got its address, or an old one is over. It joins what waits there. */
 export function moveDraft(from: string, to: string): void {

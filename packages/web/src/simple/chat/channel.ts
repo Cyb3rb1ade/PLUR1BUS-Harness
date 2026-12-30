@@ -8,13 +8,14 @@ import { useLoad } from "../../pages/common/load.ts";
 import type { View } from "../../view.ts";
 import { listen } from "../events.ts";
 import type { SimpleItem } from "../nav.ts";
-import { Empty, Failed, Waiting } from "../ui/index.ts";
+import { Empty, Waiting } from "../ui/index.ts";
+import { Unloaded } from "./away.ts";
 import { Flow } from "./flow.ts";
 import { Head } from "./head.ts";
 import { isGone } from "./line.ts";
 import { channelName, CHANNELS_PATH, type ChannelChat } from "./list.ts";
 import { nameOf } from "./people.ts";
-import { backToList, Bare } from "./talk.ts";
+import { backToList, Bare, useHeadingFocus } from "./talk.ts";
 import type { Row } from "./turns.ts";
 
 type Answer = { session: ChannelChat; messages: { role: "system" | "user" | "assistant" | "tool"; text: string; createdAt: number }[] } | null;
@@ -31,9 +32,10 @@ export function ChannelTalk({ item, sessionId, narrow }: { item: SimpleItem; ses
     const again = (): void => { setVersion((n) => n + 1); };
     return listen((e) => { const ev = parseSessionEvent(e); if (ev?.sessionId === sessionId && ev.type.startsWith("turn.")) again(); }, again);
   }, [sessionId]);
+  useHeadingFocus(narrow, state.status === "ok");
 
   if (state.status === "loading") return h(Bare, { narrow }, h(Waiting, {}));
-  if (state.status === "fail") return h(Bare, { narrow }, h(Failed, { failure: state.failure, onRetry: reload }));
+  if (state.status === "fail") return h(Bare, { narrow }, h(Unloaded, { failure: state.failure, again: reload }));
   if (state.data === null) return h(Bare, { narrow }, h(Empty, { title: t("simpleChat.gone.title"), text: t("simpleChat.gone.channel"), icon: "chat" }));
 
   const { session, messages } = state.data;

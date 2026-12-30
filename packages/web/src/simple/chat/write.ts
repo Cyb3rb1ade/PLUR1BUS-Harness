@@ -19,7 +19,7 @@ export type WriteProps = {
   chat: string;
   name: string;
   box: RefObject<HTMLTextAreaElement>;
-  /** Under way: the text stays readable, but is not sent a second time. */
+  /** A message is on its way: no second one until it has arrived. The box stays open, what is typed meanwhile is kept. */
   busy: boolean;
   /** An answer is being written: the button stops it instead. */
   running?: boolean;
@@ -37,7 +37,7 @@ export function Write({ chat, name, box, busy, running = false, onSend, onStop }
     h("div", { class: "chat-s-box" },
       h("label", { class: "sr-only", for: id }, t("simpleChat.write.label", { name })),
       h("textarea", {
-        id, ref: box, rows: 1, dir: "auto", value: draft, readOnly: busy, placeholder: t("simpleChat.write.placeholder", { name }), "aria-describedby": `${id}-hint`,
+        id, ref: box, rows: 1, dir: "auto", value: draft, placeholder: t("simpleChat.write.placeholder", { name }), "aria-describedby": `${id}-hint`,
         onInput: (e: Event) => { setDraft(chat, (e.target as HTMLTextAreaElement).value); },
         onKeyDown: (e: KeyboardEvent) => {
           // 229: Safari has ended the composition of a character before it reports the Enter that confirmed it.
@@ -50,7 +50,7 @@ export function Write({ chat, name, box, busy, running = false, onSend, onStop }
       h("p", { class: "sr-only", id: `${id}-hint` }, byFinger() ? t("simpleChat.write.hintFinger") : t("simpleChat.write.hint")),
       running
         ? h("button", { type: "button", class: "chat-s-stop", onClick: onStop }, t("simpleChat.stop"))
-        : h("button", { type: "submit", class: "chat-s-send", "aria-label": t("simpleChat.send"), "aria-disabled": !ready }, glyph("send", 22, 2.4))));
+        : h("button", { type: "submit", class: "chat-s-send", "aria-label": t("simpleChat.send"), ...(busy ? { "aria-disabled": true } : {}) }, glyph("send", 22, 2.4))));
 }
 
 /** Why something was not sent or not stopped, in one sentence. The words of the server never reach the page. */

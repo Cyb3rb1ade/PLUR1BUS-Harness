@@ -62,8 +62,10 @@ export const en = {
   "simpleChat.picture.save": "Save picture",
   "simpleChat.picture.failed": "This picture can’t be shown right now.",
 
-  "simpleChat.lost": "The connection is gone. PLUR1BUS keeps trying.",
-  "simpleChat.problem.connection": "No connection. Your message has not been sent.",
+  "simpleChat.lost": "The connection is gone. This page keeps trying.",
+  "simpleChat.away.title": "PLUR1BUS isn’t answering right now.",
+  "simpleChat.away.text": "As soon as it is back, this page carries on by itself.",
+  "simpleChat.problem.connection": "No connection. Your text is still in the box.",
   "simpleChat.problem.busy": "{name} is still writing. Wait a moment or stop the answer.",
   "simpleChat.problem.mind": "{name} can’t think yet, something is still missing for that.",
   "simpleChat.problem.mindLink": "Go to the settings",
@@ -73,7 +75,7 @@ export const en = {
   "simpleChat.problem.long": "That is too long for one message. Shorten it or split it up.",
   "simpleChat.problem.stop": "The answer can’t be stopped right now. Try again.",
   "simpleChat.problem.kept": "This chat would have been remembered after all. Nothing was sent.",
-  "simpleChat.problem.other": "That didn’t work. Your message has not been sent.",
+  "simpleChat.problem.other": "That didn’t work. Your text is still in the box.",
   "simpleChat.readOnly": "You can read here, but not write.",
 
   "simpleChat.gone.title": "This chat isn’t there.",
@@ -175,8 +177,10 @@ export const de: Record<keyof typeof en, string> = {
   "simpleChat.picture.save": "Bild sichern",
   "simpleChat.picture.failed": "Dieses Bild lässt sich gerade nicht zeigen.",
 
-  "simpleChat.lost": "Die Verbindung ist weg. PLUR1BUS versucht es weiter.",
-  "simpleChat.problem.connection": "Keine Verbindung. Deine Nachricht ist nicht abgeschickt.",
+  "simpleChat.lost": "Die Verbindung ist weg. Diese Seite versucht es weiter.",
+  "simpleChat.away.title": "PLUR1BUS antwortet gerade nicht.",
+  "simpleChat.away.text": "Sobald es wieder da ist, geht es hier von selbst weiter.",
+  "simpleChat.problem.connection": "Keine Verbindung. Dein Text steht noch im Feld.",
   "simpleChat.problem.busy": "{name} schreibt noch. Warte kurz oder halte die Antwort an.",
   "simpleChat.problem.mind": "{name} kann noch nicht nachdenken, dafür fehlt noch etwas.",
   "simpleChat.problem.mindLink": "Zu den Einstellungen",
@@ -186,7 +190,7 @@ export const de: Record<keyof typeof en, string> = {
   "simpleChat.problem.long": "Das ist zu lang für eine Nachricht. Kürze sie oder teile sie auf.",
   "simpleChat.problem.stop": "Die Antwort lässt sich gerade nicht anhalten. Versuch es noch einmal.",
   "simpleChat.problem.kept": "Dieser Chat wäre doch gemerkt worden. Es wurde nichts abgeschickt.",
-  "simpleChat.problem.other": "Das hat nicht geklappt. Deine Nachricht ist nicht abgeschickt.",
+  "simpleChat.problem.other": "Das hat nicht geklappt. Dein Text steht noch im Feld.",
   "simpleChat.readOnly": "Du kannst hier lesen, aber nicht schreiben.",
 
   "simpleChat.gone.title": "Diesen Chat gibt es nicht.",

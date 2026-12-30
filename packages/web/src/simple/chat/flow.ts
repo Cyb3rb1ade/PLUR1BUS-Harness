@@ -68,7 +68,8 @@ export function Flow({ name, rows, busy = false, onEarlier, onAgain, log, toEnd 
     onEarlier === undefined ? null : h("div", { class: "chat-s-earlier" },
       h(Button, { kind: "quiet", size: "s", busy: loading, onClick: () => { void earlier(); } }, loading ? t("simple.working") : t("simpleChat.earlier")),
       failed ? h("p", { class: "chat-s-note", role: "alert" }, t("simpleChat.earlier.failed")) : null),
-    rows.map((r, i) => (r.kind === "mine" ? h("p", { key: r.key, class: "chat-s-mine", dir: "auto" }, h("span", { class: "sr-only" }, `${t("simpleChat.you")}: `), r.text)
+    // `dir` on the word for assistive technology too: otherwise that one, and not the message, would decide the direction.
+    rows.map((r, i) => (r.kind === "mine" ? h("p", { key: r.key, class: "chat-s-mine", dir: "auto" }, h("span", { class: "sr-only", dir: "auto" }, `${t("simpleChat.you")}: `), r.text)
       : r.kind === "picture" ? h(Picture, { key: r.key, id: r.id, name })
         : h(Answer, { key: r.key, row: r, name, ...(i === rows.length - 1 && onAgain && lastMine ? { onAgain: () => { onAgain(lastMine.text); } } : {}) }))),
     children));

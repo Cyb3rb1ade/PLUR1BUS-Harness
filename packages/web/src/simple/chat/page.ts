@@ -20,8 +20,8 @@ import { Empty } from "../ui/index.ts";
 import { ChannelTalk } from "./channel.ts";
 import { Archive, refreshChannelChats, shelved, Side } from "./list.ts";
 import { mayWrite, refreshAgents } from "./people.ts";
-import { Begin, Pick, QUIET } from "./start.ts";
-import { Bare, NEW, Talk } from "./talk.ts";
+import { Begin, Pick } from "./start.ts";
+import { Bare, NEW, QUIET, Talk } from "./talk.ts";
 import "./simple-chat.css";
 
 registerArea("simpleChat", area);
@@ -37,7 +37,7 @@ function useCurrentList(): void {
     const stop = listen((e) => {
       const type = parseSessionEvent(e)?.type;
       if ((type === "turn.started" || type === "turn.completed") && timer === undefined) timer = setTimeout(() => { timer = undefined; again(); }, 500);
-    }, again);
+    }, () => { again(); void refreshAgents(); });
     return () => { clearTimeout(timer); stop(); };
   }, []);
 }
