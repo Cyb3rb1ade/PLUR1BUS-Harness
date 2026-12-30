@@ -5,6 +5,7 @@ pub(crate) mod classify_recent;
 pub(crate) mod consolidate_daily;
 pub mod content_guard;
 pub(crate) mod critical_expiry;
+pub(crate) mod deadlines;
 pub mod dream_diary;
 pub(crate) mod dream_memory;
 pub(crate) mod emotion_refine;

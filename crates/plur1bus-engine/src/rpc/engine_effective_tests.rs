@@ -337,6 +337,48 @@ fn nightly_consolidation_runs_only_when_the_user_switches_it_on() {
     assert!(store.get(&id).unwrap().is_none());
 }
 
+/// What the switch above leaves alone all the same: a card whose time is up is deleted in every nightly run,
+/// without a model, and only with the grant of its person.
+#[test]
+fn a_card_whose_time_is_up_is_deleted_without_any_setting() {
+    let fixture = Fixture::new(None);
+    let cards = [
+        "over",
+        "protected",
+        "of somebody else",
+        "later",
+        "without end",
+    ];
+    let ids = fixture.store(&cards.map(|what| ("decision", format!("A note, {what}."))));
+    let store = fixture
+        .engine
+        .live_stores
+        .existing_private(fixture.grant(JobName::AutoAcceptStale).request())
+        .unwrap()
+        .unwrap();
+    let mut rows: Vec<_> = ids
+        .iter()
+        .map(|id| store.get(id).unwrap().unwrap())
+        .collect();
+    for row in &mut rows[..3] {
+        row.expires_at = (NOW - 1).into();
+    }
+    rows[1].never_forget = 1.into();
+    rows[2].owner_user_id = harness_user_principal("somebody-else");
+    rows[3].expires_at = NOW.into();
+    store.upsert(&rows).unwrap();
+    for _ in 0..2 {
+        assert_eq!(fixture.run(JobName::AutoAcceptStale), None);
+        let there = ids.iter().map(|id| store.get(id).unwrap().is_some());
+        assert_eq!(
+            there.collect::<Vec<_>>(),
+            [false, true, true, true, true],
+            "{cards:?}"
+        );
+    }
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn recall_surfaces_patterns_only_when_the_user_switches_them_on() {
     let shown = |section: Option<Value>| {

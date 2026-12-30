@@ -4927,3 +4927,6 @@ fn rs2_0a_a_shared_pool_with_the_columns_skips_every_gated_job() {
     let open = open_jobs(&f);
     assert!(open.is_empty(), "{open:#?}");
 }
+
+#[path = "engine_deadline_tests.rs"]
+mod deadlines;
