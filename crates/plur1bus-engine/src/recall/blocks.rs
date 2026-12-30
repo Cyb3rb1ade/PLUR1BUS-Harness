@@ -87,6 +87,8 @@ pub struct RenderEffects {
     pub reminder_ids: Vec<String>,
     /// Pending-file keys to remove through the caller-owned reminder service.
     pub pending_keys: Vec<String>,
+    /// What the engine said of its own accord, as far as it is in the text after all cuts.
+    pub remarks: Vec<super::remarks::Remark>,
 }
 
 /// A bounded failure already classified by the recall collaborator.

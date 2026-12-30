@@ -914,6 +914,11 @@ impl OriginFilter {
         let _ = self.judge(store, &[&nothing]);
     }
 
+    /// Whether a text that notes this key of its chat was certainly made in the chat that asks.
+    pub(crate) fn made_here(&self, key: &str) -> bool {
+        relation(&RowOrigin::new(key, ""), &self.request, None) == Relation::SameChat
+    }
+
     /// Whether a text made from these cards may be read here: only if every one of them may
     /// (RS2-7e). A card that no table of the request has, or that the ACL refuses, says nothing about
     /// its chat, so it counts as withheld, and so does a text that names no card.

@@ -6,6 +6,7 @@ mod approval;
 pub(crate) mod benefit;
 mod evidence;
 pub(crate) mod forgotten;
+pub(crate) mod hint;
 mod messages;
 
 use super::{

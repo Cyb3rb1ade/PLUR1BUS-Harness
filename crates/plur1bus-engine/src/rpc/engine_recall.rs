@@ -18,7 +18,7 @@ use crate::{
         Cancel, EngineError, HostServices, MemoryRow, Message, RecallOptions,
         RecallOptionsReranker, RecallQuery, RecallResult, StoreError,
     },
-    jobs::reminder_dispatch,
+    jobs::{reminder_dispatch, skill_miner},
     recall::namespaces::NamespaceStores,
     recall::{
         acl::{AclSubject, DenialSink},
@@ -31,6 +31,7 @@ use crate::{
         neo_prelude::{NeoPrelude, NeoRequest},
         origin::{OriginFilter, RequestTables, Surface},
         pattern_source::BoundPatternSource,
+        remarks::Remark,
         render::{RenderError, RenderRequest},
         runtime::{self, DiagnosticSelection, RuntimeRequest},
         score::{EmotionalRecallState, ScoreScale},
@@ -750,6 +751,18 @@ fn retrieve(
         render.due_reminders = std::mem::take(&mut reminded.due);
         render.pending_reminders = std::mem::take(&mut reminded.pending);
     }
+    let mut hint = None;
+    if diagnostic.is_none() {
+        let (language, checks) = (&render.language, (&tombstones, origin.as_ref()));
+        let cancel = &control.cancel;
+        match skill_miner::hint::waiting(base, context, raw, language, checks, now, cancel) {
+            Ok(found) => hint = found,
+            Err(_) => log::debug!("recall: mined skills unavailable"),
+        }
+        if let Some(hint) = &hint {
+            render.additions.skill_nudge = hint.text.clone();
+        }
+    }
     render.temporal_enabled = raw["temporalContext"]["enabled"] != false;
     render.trace_enabled = trace;
     render.trace_in_prompt = trace && recall["decisionTrace"]["includeInPrompt"] == true;
@@ -794,6 +807,11 @@ fn retrieve(
     let shown = [effects.reminder_ids.as_slice(), &effects.pending_keys].concat();
     if !shown.is_empty() && caller.check().is_ok() {
         reminded.note_shown(&shown, &engine.operations, now);
+    }
+    if let Some(hint) = hint.filter(|_| effects.remarks.contains(&Remark::Skill)) {
+        if caller.check().is_ok() {
+            hint.note_said(now);
+        }
     }
     // The pin's RecallResult never carries the internal decision trace.
     outcome.trace = None;

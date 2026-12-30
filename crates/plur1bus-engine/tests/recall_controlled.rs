@@ -671,3 +671,47 @@ fn degraded_runtime_does_not_initialize_statistics() {
 
 #[path = "support/recall_pattern_source.rs"]
 mod pattern_source;
+
+/// What the engine says of its own accord is for one person alone with the agent, whoever puts it in. What
+/// reached them is named, so that somebody can note it.
+#[test]
+fn a_remark_reaches_only_a_person_who_writes_in_a_direct_chat() {
+    use plur1bus_engine::{context::harness_user_principal, recall::remarks::Remark};
+    let person = harness_user_principal("fixture-owner");
+    for (kind, user, origin, heard) in [
+        ("direct", Some(&person), "user", true),
+        ("group", Some(&person), "user", false),
+        ("channel", Some(&person), "user", false),
+        ("direct", None, "user", false),
+        ("direct", Some(&person), "cron", false),
+    ] {
+        let case = format!("{kind} {user:?} {origin}");
+        let mut fixture = Fixture::new(false);
+        let root = fixture.root.path().to_owned();
+        let host = support::TestHost::new(root.clone());
+        host.set_workspace("agent", root.clone());
+        let mut principal = json!({"agentId":"agent","workspace":format!("workspace-dir:v1:{}",root.display()),
+            "channel":"telegram","accountId":"fixture","chat":{"id":"42","kind":kind},"trust":"proved"});
+        if let Some(user) = user {
+            principal["user"] = json!(user);
+        }
+        let principal: Principal = serde_json::from_value(principal).unwrap();
+        let agent: AgentContext =
+            serde_json::from_value(json!({"origin":origin,"background":origin == "cron"})).unwrap();
+        fixture.context = RequestContext::build(&principal, &agent, &host).unwrap();
+        let caller = Cancel::never();
+        let mut request = fixture.request(&caller);
+        request.render.additions.dream_echo = "An echo of the night.".into();
+        request.render.additions.skill_nudge = "\n\nA skill waits.".into();
+        let rendered = plur1bus_engine::recall::runtime::run(request)
+            .unwrap()
+            .rendered;
+        let blocks = rendered.blocks.iter();
+        let text: String = blocks.map(|block| block.text.to_utf8_lossy()).collect();
+        assert_eq!(text.contains("An echo of the night."), heard, "{case}");
+        assert_eq!(text.contains("A skill waits."), heard, "{case}");
+        let named = [Remark::DreamEcho, Remark::Skill];
+        let named = if heard { &named[..] } else { &[] };
+        assert_eq!(rendered.effects.remarks, named, "{case}");
+    }
+}

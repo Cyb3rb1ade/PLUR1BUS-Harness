@@ -258,7 +258,9 @@ pub fn render_context(
         .as_f64()
         .unwrap_or(17_000.0);
     let mut deferrals = memory.1;
-    deferrals.extend(super::inject_budget::plan(&blocks, cap_chars).deferrals);
+    let plan = super::inject_budget::plan(&blocks, cap_chars);
+    effects.remarks = super::remarks::said(request, &plan.text);
+    deferrals.extend(plan.deferrals);
     for block in &mut blocks {
         block.chars = block.text.utf16_len();
     }

@@ -2248,7 +2248,8 @@ workspace is open to the file tools of every chat.
   enough. A draft also goes when none of its cards is live any more, whatever the reason; the job looks for
   that before it does anything else.
 - **A skill that was taken over** stays as it is, because it may be in use. Its entry gets
-  `review: {reason: "evidence-forgotten", since}` once. As long as that stands there, no draft extends the skill, and the model of the miner hears its name alone.
+  `review: {reason: "evidence-forgotten", since}` once, and the owner hears of it in a hint. As long as that
+  stands there, no draft extends the skill, and the model of the miner hears its name alone.
 - **Any other entry**, such as a rejected one, keeps its name and loses its texts.
 - **When.** `forget` does it after its `committed` line, for one second at most. It does not wait for a miner
   that works on the ledger; the recovery pass does what is left (`proposals-not-taken-out`), also for
@@ -3885,7 +3886,7 @@ behaviors such as archive-before-mutation, Neo retention ranking, episode
 rebuild, and the approval envelope. The full per-job store parity matrix
 remains open.
 
-### Mined skills: what counts and who is asked
+### Mined skills: what counts, who is asked and who hears of it
 
 `skill-miner` turns procedures that come up again and again into drafts of skills, in the private ledger of
 the agent's owner (`_skills/<binding>/skill-proposals.jsonl`). It takes none over, and nothing else can do
@@ -3920,6 +3921,14 @@ these reasons that applies is noted, for the cards the model saw:
 | `low-confidence` | The model is less sure than `skillMiner.autoApplyMinConfidence` (0 to 1) asks. This comes on top of the rules above and replaces none; without a value, or with `null`, there is no such floor. |
 
 The two settings are native. The pinned Node engine does not know them and does not start with them.
+
+**Who hears of it.** Recall names a new draft to the person whose cards it was made from, only while they
+write in a direct chat (`<skill-hint>`, at the end of the block of the memories): each draft once, and at most
+one hint in six days. In `active` a draft is named only in a chat that may read all of its cards, so one that
+was made from several chats is named in none. A hint is noted in `skill-hints.json` only if it stands in the
+text after recall was cut to its size; if it was cut off, it comes again. The Core joins the blocks once more. If it cuts the hint off
+there, which can only happen where it asks for several identities at once, the engine does not learn of it.
+Recall takes an echo of a dream or a hint out of every other request, whoever put it in (`recall::remarks`).
 
 What a forgotten card takes along stands under
 [Who reads the messages of forgotten cards](#who-reads-the-messages-of-forgotten-cards).
@@ -4101,6 +4110,8 @@ A REM pattern is made of several cards. Where recall applies the origin check (`
 A new Neo turn names its chat in `captureContext`: `chatKind` (`direct`, `group`, `channel`) and `chatKey`, the chat as a card stores it. Both come from the request the host proved, never from the session key of the caller. A chat that is not proved leaves no field, and no field means unknown. Older turns stay readable. Node has neither field.
 
 `persona-evolve` learns from direct chats only, in both modes. A turn without `chatKind` does not count. The profile is `_reflection/<binding>/persona-voice-direct.json`. The one from before, `persona-voice.json`, was learned from all chats of the person. It is no longer written, the model does not see it, and in `active` recall does not speak it. In `shadow` both count as one profile: newer lines first, a line that is in both once, and together no more than `personaVoice.maxBullets`, for which the oldest earlier lines go first. Until something new is learned, the text is what it was. The new profile has a file of its own because an earlier build refuses a profile with a field it does not know.
+
+An overlay, what the engine reads into a card, has no store and no writer yet. One that is handed to recall has to name `agentId`, `ownerUserId`, the `sessionKey` of its chat as a card stores it, and the cards that set it off (`provenance.triggerMemoryIds`). Recall takes it out for every other person. In `active` it also stays in its chat, whatever its level, and is held back as soon as one of these cards is.
 
 `proactive-check`, `feedback-report` and `meta-reflect` read the turns of a person from all chats, and `rem-dream` writes one diary about the cards of all chats. Recall reads none of these files. Whoever delivers one of them to a chat needs the origin check first.
 

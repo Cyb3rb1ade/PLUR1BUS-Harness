@@ -3,8 +3,15 @@
 use super::super::handover::asks;
 use super::*;
 use crate::{
+    context::RequestContext,
     neo::turn_batch::MessageMetadata,
     ops::tombstone_refs::MissingRefs,
+    recall::{
+        acl::AclSubject,
+        origin::{OriginFilter, Surface},
+        remarks::gate,
+        render::RenderRequest,
+    },
     store::{directory::TrustedDirectory, kernel_lease},
 };
 
@@ -393,4 +400,173 @@ fn a_run_ends_when_a_card_is_forgotten_meanwhile() {
     let asked = f.asked.lock().unwrap();
     assert_eq!(asked.len(), 1, "{asked:#?}");
     assert!(asked[0].contains(WRITTEN));
+}
+
+const TITLE: &str = "“Release checksums”";
+
+impl Fixture {
+    fn later(&self, days: i64) {
+        let now = self.host.now_ms() + days * 86_400_000;
+        self.host.set_now_ms(now);
+    }
+    /// What a recall in `chat` says about skills. `person` asks.
+    fn hears(&self, chat: Chat, person: &str) -> Option<String> {
+        let mut turn = chat.turn(self.root(), "ask", &Value::Null);
+        turn["principal"]["user"] = json!(harness_user_principal(person));
+        let query = json!({"query":"What about the release?","principal":turn["principal"],
+            "agent":turn["agent"]});
+        let request = json!({"query":query,"options":{"reranker":"off"}});
+        let result = without_read_lock(|| call(&self.engine, "engine.recall", &request));
+        let result = result.unwrap();
+        let blocks = result["blocks"].as_array().unwrap().iter();
+        let text: String = blocks.filter_map(|block| block["text"].as_str()).collect();
+        let start = text.find("<skill-hint>")?;
+        Some(text[start..].to_owned())
+    }
+    fn cap(&self, chars: usize) {
+        let mut config = serde_json::to_value(self.host.config()).unwrap();
+        config["recall"]["globalInjectMaxChars"] = json!(chars);
+        self.host
+            .set_config(serde_json::from_value(config).unwrap());
+    }
+}
+
+/// The word about a draft is for the person whose cards it was made from, alone with the agent. It is said
+/// once, and then not again before there is another draft and six days are over. Where the check is applied
+/// it is also held back where one of the cards is, here in the other direct chat of the same person.
+#[test]
+fn a_draft_is_named_once_and_only_to_its_owner_in_a_direct_chat() {
+    for mode in ["shadow", "active"] {
+        let (f, _) = Fixture::with_a_proposal();
+        let mut config = serde_json::to_value(f.host.config()).unwrap();
+        config["recall"]["contextWeighting"] = json!({"mode":mode});
+        f.host.set_config(serde_json::from_value(config).unwrap());
+        for chat in [GROUP, CHANNEL] {
+            assert_eq!(f.hears(chat, "local-owner"), None, "{mode} {chat:?}");
+        }
+        assert_eq!(f.hears(THEIRS, "somebody-else"), None, "{mode}");
+        let said = f.hears(DIRECT, "local-owner").unwrap();
+        assert!(
+            said.contains(TITLE) && said.contains("only a draft"),
+            "{said}"
+        );
+        f.later(7);
+        assert_eq!(f.hears(DIRECT, "local-owner"), None, "{mode}");
+
+        let another = f
+            .text()
+            .replace("\"skill-", "\"skill-0")
+            .replace("Release", "Final");
+        fs::write(f.ledger(), f.text() + &another).unwrap();
+        let elsewhere = f.hears(TERMINAL, "local-owner");
+        assert_eq!(elsewhere.is_some(), mode == "shadow", "{mode}");
+        let said = elsewhere
+            .or_else(|| f.hears(DIRECT, "local-owner"))
+            .unwrap();
+        assert!(
+            said.contains("“Final checksums”.") && !said.contains(TITLE),
+            "{said}"
+        );
+        let third = another
+            .replace("skill-0", "skill-00")
+            .replace("Final", "Third");
+        fs::write(f.ledger(), f.text() + &third).unwrap();
+        f.later(5);
+        assert_eq!(f.hears(DIRECT, "local-owner"), None, "{mode}");
+        f.later(1);
+        assert!(f.hears(DIRECT, "local-owner").is_some(), "{mode}");
+    }
+}
+
+/// The block of the memories is cut from its end, where the word stands. What was cut off was not said, so
+/// it comes again as soon as there is room.
+#[test]
+fn a_word_that_was_cut_off_was_not_said() {
+    let (f, _) = Fixture::with_a_proposal();
+    let state = f.skills().join("skill-hints.json");
+    f.cap(1_200);
+    let result = f.result(DIRECT);
+    let cut = result["deferrals"].as_array().unwrap();
+    assert!(cut.iter().any(|it| it["block"] == "memories"), "{result}");
+    assert!(!state.exists());
+    f.cap(17_000);
+    assert!(f.hears(DIRECT, "local-owner").unwrap().contains(TITLE));
+    assert!(state.exists());
+    assert_eq!(f.hears(DIRECT, "local-owner"), None);
+}
+
+/// The owner hears of a skill in use that rests on something they forgot, and nothing of a draft that does
+/// and could not be taken back yet.
+#[test]
+fn what_rests_on_a_forgotten_card_is_told_or_kept_back() {
+    let (f, ids) = Fixture::with_a_proposal();
+    let directory = TrustedDirectory::open(&f.skills()).unwrap();
+    let lease = kernel_lease::try_acquire(&directory, "skill-miner").unwrap();
+    f.forget(&ids[0]);
+    assert!(f.text().contains(WRITTEN));
+    assert_eq!(f.hears(DIRECT, "local-owner"), None);
+    drop(lease);
+
+    let active = f.text().replace("pending_review", "active");
+    fs::write(f.ledger(), active).unwrap();
+    assert_eq!(f.passes()(), []);
+    assert_eq!(f.hears(GROUP, "local-owner"), None);
+    let said = f.hears(DIRECT, "local-owner").unwrap();
+    assert!(
+        said.contains("was forgotten") && said.contains(TITLE),
+        "{said}"
+    );
+    f.later(7);
+    assert_eq!(f.hears(DIRECT, "local-owner"), None);
+}
+
+/// An overlay is a text made from cards. It belongs to its person, and where the check is applied it stays
+/// in its chat and goes with each of the cards that set it off.
+#[test]
+fn an_overlay_follows_recall() {
+    for mode in ["shadow", "active"] {
+        let (f, ids) = garden(mode, &json!({}));
+        let table = f.root().join("db/current/agent");
+        let table = Arc::new(Store::open(&table, OpenMode::ReadOnly, None).unwrap());
+        let raw = serde_json::to_value(f.host.config()).unwrap();
+        let read = |chat: Chat, overlay: &Value| {
+            let agent = serde_json::from_value(json!({"origin":"user","background":false}));
+            let (principal, host) = (f.principal(chat), f.host.as_ref());
+            let asked = RequestContext::build(&principal, &agent.unwrap(), host).unwrap();
+            let base = f.root().join("db");
+            let origin = OriginFilter::new(&asked, Surface::Recall, &raw, &base);
+            origin.attach(Some(vec![table.clone()]));
+            let mut render = RenderRequest::new(AclSubject::from_context(&asked), 0.);
+            render.overlays = vec![overlay.clone()];
+            without_read_lock(|| gate(&mut render, &asked, Some(&origin)));
+            !render.overlays.is_empty()
+        };
+        let made = |person: &str, key: &str, cards: &[&String]| {
+            json!({"agentId":"agent","ownerUserId":harness_user_principal(person),"sessionKey":key,
+                "targetMemoryId":ids[0],"shiftType":"meaning","shiftDescription":"It was a relief.",
+                "provenance":{"triggerMemoryIds":cards}})
+        };
+        let own = made("local-owner", DIRECT.key, &[&ids[0], &ids[1]]);
+        assert!(read(DIRECT, &own), "{mode}");
+        let shadow = mode == "shadow";
+        for (chat, overlay) in [
+            // Another direct chat of the same person, and the group.
+            (TERMINAL, &own),
+            (GROUP, &own),
+            // Made nobody knows where.
+            (DIRECT, &made("local-owner", "", &[&ids[0]])),
+            // One of its cards was said elsewhere, or is not there at all.
+            (
+                DIRECT,
+                &made("local-owner", DIRECT.key, &[&ids[0], &ids[GROUP_CARD]]),
+            ),
+            (DIRECT, &made("local-owner", DIRECT.key, &[&"gone".into()])),
+            (DIRECT, &made("local-owner", DIRECT.key, &[])),
+        ] {
+            assert_eq!(read(chat, overlay), shadow, "{mode} {chat:?} {overlay}");
+        }
+        let theirs = made("somebody-else", DIRECT.key, &[&ids[0]]);
+        assert!(!read(DIRECT, &theirs), "{mode}");
+        assert!(!read(DIRECT, &json!({"targetMemoryId":ids[0]})), "{mode}");
+    }
 }

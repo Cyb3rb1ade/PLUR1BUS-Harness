@@ -272,6 +272,7 @@ fn run_inner(
     if control.cancel.is_cancelled() {
         request.render.neo_enabled = false;
     }
+    super::remarks::gate(&mut request.render, context, origin);
     control.timer.start("render");
     let mut rendered =
         render::render_context(&request.render, request.neo).map_err(|_| malformed())?;

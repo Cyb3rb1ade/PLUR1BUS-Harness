@@ -100,6 +100,8 @@ mod reactivation_acl;
 mod reactivation_index;
 mod reactivation_memory;
 mod reactivation_select;
+/// What the engine says of its own accord, and who may hear it.
+pub mod remarks;
 /// Pure six-block rendering after selected recall.
 pub mod render;
 mod render_access;
