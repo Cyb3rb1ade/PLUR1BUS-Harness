@@ -476,11 +476,11 @@ fn emit_warnings(layout: &Layout, changes: Option<&[(String, Value)]>) {
             crate::output::say_err(&line);
         }
         let node = |config: &Value| config["engine"]["implementation"] != "rust";
-        if node(&plan.after)
-            && !node(&config)
-            && !plan.after["engine"]["recall"]["contextWeighting"].is_null()
-        {
-            crate::output::say_err("warning: the Node engine does not know engine.recall.contextWeighting and does not start with it. Take it out of config.json before the next start");
+        for key in ["engine.recall.contextWeighting", "engine.merging.policy"] {
+            let is_set = cfg::get(&plan.after, Some(key)).is_some_and(|value| !value.is_null());
+            if node(&plan.after) && !node(&config) && is_set {
+                crate::output::say_err(&format!("warning: the Node engine does not know {key} and does not start with it. Take it out of config.json before the next start"));
+            }
         }
         config = plan.after;
     }

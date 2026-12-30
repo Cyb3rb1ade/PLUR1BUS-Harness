@@ -1,0 +1,5 @@
+{
+  "type": "string",
+  "enum": ["exact", "semantic"],
+  "description": "When a memory goes without a question. Exact (the default): only if another one has the same text, was said by the same person in the same chat and loses nothing. Semantic also drops one that says the same in the same words, and lets autoApply merge two memories."
+}

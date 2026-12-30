@@ -404,3 +404,47 @@ fn a_value_the_engine_does_not_know_cannot_be_set() {
     assert!(cfg::set(&old, recall, json!("active")).is_ok());
     assert!(cfg::set(&old, "engine.language", json!("de")).is_ok());
 }
+
+/// The Rust engine alone has this setting, and a word it does not know keeps every text. So both are said here.
+#[test]
+fn the_merging_policy_is_checked_where_it_is_set() {
+    const POLICY: &str = "engine.merging.policy";
+    let set = |engine: &str, key: &str, value: Value| {
+        let mut config = cfg::defaults();
+        config["engine"]["implementation"] = json!(engine);
+        let outcome = cfg::set(&config, key, value);
+        outcome.map(drop).map_err(|error| error.to_string())
+    };
+    for value in ["exact", "semantic"] {
+        assert_eq!(set("rust", POLICY, json!(value)), Ok(()));
+        let refused = set("node", POLICY, json!(value)).unwrap_err();
+        assert!(refused.contains("only the Rust engine"), "{refused}");
+        assert!(refused.contains("engine.implementation rust"), "{refused}");
+    }
+    let whole = |policy: Value| json!({"enabled":true,"policy":policy});
+    assert_eq!(
+        set("rust", "engine.merging", whole(json!("semantic"))),
+        Ok(())
+    );
+    for (key, value) in [
+        (POLICY, json!("Semantic")),
+        (POLICY, json!(true)),
+        (POLICY, json!({"exact":true})),
+        ("engine.merging", whole(json!("both"))),
+        (
+            "engine",
+            json!({"implementation":"rust","merging":{"policy":""}}),
+        ),
+        ("engine.merging.policy.mode", json!("exact")),
+    ] {
+        let refused = set("rust", key, value).unwrap_err();
+        let said = "engine.merging.policy must be one of exact, semantic, not";
+        assert!(refused.contains(said), "{refused}");
+    }
+    // Nobody asks about it who changes something else.
+    let mut old = cfg::defaults();
+    old["engine"]["implementation"] = json!("rust");
+    old["engine"]["merging"] = json!({"policy":cfg::BACKUP_PLACEHOLDER});
+    assert!(cfg::set(&old, "engine.language", json!("de")).is_ok());
+    assert!(cfg::set(&old, POLICY, json!("exact")).is_ok());
+}

@@ -410,6 +410,7 @@ fn main() {
         "schema/native-recall-hybrid.schema.json",
         "schema/native-recall-score.schema.json",
         "schema/native-recall-context.schema.json",
+        "schema/native-merging-policy.schema.json",
         "schema/DRIFT.json",
         "schema/input-limits.json",
     ] {
@@ -471,6 +472,11 @@ fn main() {
         &mut config,
         "recall.contextWeighting",
         read("schema/native-recall-context.schema.json"),
+    );
+    install_field(
+        &mut config,
+        "merging.policy",
+        read("schema/native-merging-policy.schema.json"),
     );
     for (name, field) in read("schema/native-recall-score.schema.json")["properties"]
         .as_object()

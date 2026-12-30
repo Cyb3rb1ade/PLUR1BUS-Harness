@@ -24,7 +24,7 @@ pub struct NativeFile {
     whole: bool,
 }
 
-pub const NATIVE: [NativeFile; 4] = [
+pub const NATIVE: [NativeFile; 5] = [
     NativeFile {
         name: "native-neo-n1.schema.json",
         text: include_str!("../../plur1bus-engine/schema/native-neo-n1.schema.json"),
@@ -41,6 +41,12 @@ pub const NATIVE: [NativeFile; 4] = [
         name: "native-recall-context.schema.json",
         text: include_str!("../../plur1bus-engine/schema/native-recall-context.schema.json"),
         place: &["recall", "contextWeighting"],
+        whole: true,
+    },
+    NativeFile {
+        name: "native-merging-policy.schema.json",
+        text: include_str!("../../plur1bus-engine/schema/native-merging-policy.schema.json"),
+        place: &["merging", "policy"],
         whole: true,
     },
     NativeFile {
@@ -666,4 +672,35 @@ pub fn context_weighting_faults(after: &Value, changes: &[(String, Value)]) -> V
         }
     }
     faults
+}
+
+const MERGING_POLICY: &str = "engine.merging.policy";
+
+/// What is wrong with a change to `engine.merging.policy`, looked at as `engine.recall.contextWeighting` is.
+pub fn merging_policy_faults(after: &Value, changes: &[(String, Value)]) -> Vec<String> {
+    let names = |key: &str| format!("{key}.");
+    let touched = changes.iter().any(|(key, _)| {
+        names(MERGING_POLICY).starts_with(&names(key))
+            || names(key).starts_with(&names(MERGING_POLICY))
+    });
+    let value = super::get(after, Some(MERGING_POLICY)).filter(|_| touched);
+    let (Some(value), Some(setting)) = (value, engine_setting(MERGING_POLICY)) else {
+        return Vec::new();
+    };
+    if !setting
+        .values
+        .iter()
+        .any(|allowed| value.as_str() == Some(allowed))
+    {
+        let allowed = setting.values.join(", ");
+        return vec![format!(
+            "{MERGING_POLICY} must be one of {allowed}, not {value}"
+        )];
+    }
+    if after["engine"]["implementation"] != "rust" {
+        return vec![format!(
+            "{MERGING_POLICY}: only the Rust engine has it, and the Node engine does not start with it. Choose the Rust engine first: plur1bus config set engine.implementation rust --yes"
+        )];
+    }
+    Vec::new()
 }

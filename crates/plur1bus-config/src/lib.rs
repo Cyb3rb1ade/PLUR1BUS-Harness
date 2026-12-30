@@ -27,8 +27,8 @@ pub use archive_texts::{
 pub use diagnostics::validation_constraint;
 pub use disclosure::supports_config_disclosure_policy;
 pub use engine_settings::{
-    broken_beside, context_weighting_faults, engine_setting, engine_texts, placeholder_key,
-    EngineSetting, EngineText, BACKUP_PLACEHOLDER,
+    broken_beside, context_weighting_faults, engine_setting, engine_texts, merging_policy_faults,
+    placeholder_key, EngineSetting, EngineText, BACKUP_PLACEHOLDER,
 };
 pub use references::{looks_like_pasted_key, reference_safety, reference_schema};
 pub use sensitive::{
@@ -934,7 +934,8 @@ pub fn set_many(config: &Config, changes: &[(String, Value)]) -> Result<Plan, Co
     }
     validate(&after).map_err(ConfigError::Invalid)?;
     validate_media_mutation(&after, changes).map_err(ConfigError::Invalid)?;
-    let faults = context_weighting_faults(&after, changes);
+    let mut faults = context_weighting_faults(&after, changes);
+    faults.extend(merging_policy_faults(&after, changes));
     if !faults.is_empty() {
         return Err(ConfigError::Invalid(faults));
     }
