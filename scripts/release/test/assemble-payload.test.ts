@@ -1,18 +1,18 @@
 // assemble-payload.mjs (2a-H3b-b Task 10, HB18): the per-target core payload `core-<ver>-<target>.tar.gz` that
-// `setup` installs to `runtime/core`. The deployed tree comes from a fixture here (the workflow runs the real
-// `pnpm deploy`). Names, types, modes and contents are read from the archive's own headers (`readTar`, platform
+// `setup` installs to `runtime/core`. The deployed tree comes from a fixture here, except in the one test of the deploy
+// itself. Names, types, modes and contents are read from the archive's own headers (`readTar`, platform
 // independent: Windows has no exec bit and bsdtar prints CRLF); the system `tar` lists it too, as an independent reader
 // of the same ustar/pax format the Rust extractor (`install::archive`) reads.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 // @ts-expect-error: a plain .mjs script without type declarations
-import { assemble, deployParent, readEngineContract, unresolvedDependencies, writeTarGz } from "../assemble-payload.mjs";
+import { assemble, deployCore, deployParent, readEngineContract, unlockedPackages, unresolvedDependencies, writeTarGz } from "../assemble-payload.mjs";
 
 const sha = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
 const put = (p: string, body: string) => {
@@ -20,6 +20,7 @@ const put = (p: string, body: string) => {
   writeFileSync(p, body);
 };
 const WIN = process.platform === "win32";
+const ROOT = resolve(import.meta.dirname, "../../..");
 type TarEntry = { name: string; type: string; mode: number; data: Buffer };
 /** Every entry of a `.tar.gz` as its headers record it (ustar plus pax `path`/`linkpath` records). Directory names
  *  lose their trailing `/`. */
@@ -95,6 +96,52 @@ describe("assemble-payload", () => {
     assert.equal(deployParent("C:\\src\\repo", "C:\\Temp", "win32"), "C:\\Temp");
     assert.equal(deployParent("\\\\srv\\share\\repo", "C:\\Temp", "win32"), "\\\\srv\\share\\repo\\target", "a UNC checkout");
     assert.equal(deployParent("/home/u/repo", "/tmp", "linux"), "/tmp", "one POSIX tree has no drives");
+  });
+
+  it("names every installed package that the lockfile does not lock", () => {
+    const root = mkdtempSync(join(tmpdir(), "p1b-lock-"));
+    try {
+      const lock = [
+        "lockfileVersion: '9.0'", "", "packages:", "",
+        "  '@scope/a@1.0.0':", "    resolution: {integrity: sha512-a}", "",
+        "  b@2.0.0:", "    resolution: {integrity: sha512-b}", "    engines: {node: '>=18'}", "",
+        "  '@scope/from-git@https://host.example/x.tar.gz':", "    resolution: {tarball: https://host.example/x.tar.gz}", "    version: 3.1.0", "",
+        "snapshots:", "", "  b@2.0.1: {}", "",
+      ].join("\n");
+      const pkg = (dir: string, name: string, version: string) => put(join(root, "node_modules", dir, "package.json"), JSON.stringify({ name, version }));
+      pkg("@scope/a", "@scope/a", "1.0.0");
+      pkg("b", "b", "2.0.0");
+      pkg("@scope/from-git", "@scope/from-git", "3.1.0");
+      pkg("@plur1bus/rpc-schema", "@plur1bus/rpc-schema", "0.1.0");
+      assert.deepEqual(unlockedPackages(root, lock), [], "locked versions, a tarball by its own version, and the workspace's packages");
+      assert.deepEqual(unlockedPackages(root, lock.replaceAll("\n", "\r\n")), [], "a Windows checkout");
+      pkg("b", "b", "2.0.1");
+      pkg("@scope/a/node_modules/c", "c", "1.0.0");
+      assert.deepEqual(unlockedPackages(root, lock), ["b@2.0.1", "c@1.0.0"], "a newer version and a nested stranger");
+      assert.throws(() => unlockedPackages(root, "lockfileVersion: '10.0'\n"), /no packages/, "an unknown lockfile format proves nothing");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("deploys the core with the lockfile's versions and patches, flat and without build paths", { timeout: 240_000 }, () => {
+    // The real deploy: it throws when it installed a version that pnpm-lock.yaml does not lock. With `--legacy` it did so
+    // unnoticed until eventsource-parser 3.1.2 came out (2026-12-26): the patch of the locked 3.1.1 was then unused, and
+    // every payload build failed.
+    const parent = deployParent(ROOT, tmpdir());
+    mkdirSync(parent, { recursive: true });
+    const root = mkdtempSync(join(parent, "p1b-deploy-test-"));
+    try {
+      const into = join(root, "core");
+      deployCore(into);
+      const json = (p: string) => JSON.parse(readFileSync(join(into, p), "utf8"));
+      assert.equal(json("node_modules/eventsource-parser/package.json").exports["."].source, undefined, "the patch of eventsource-parser is applied");
+      assert.deepEqual(unresolvedDependencies(into), [], "resolves without links");
+      assert.deepEqual(json("package.json"), JSON.parse(readFileSync(join(ROOT, "packages/core/package.json"), "utf8")), "the core's own manifest");
+      for (const p of ["pnpm-lock.yaml", "node_modules/.pnpm"]) assert.ok(!existsSync(join(into, p)), `${p} would carry the build machine's paths`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("writes a deterministic tar.gz with long names, modes and no links", async () => {
