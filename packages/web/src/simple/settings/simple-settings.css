@@ -1,1 +1,72 @@
-/* Rules of this page only; every class starts with `settings-`. Shared pieces: ../simple.css. */
+/* Rules of this page only; every class starts with `settings-`. Shared pieces: ../simple.css. Measures: canvas S1Settings (1440 px). The phone is
+ * not drawn there: list, then one area, in the manner of S1Phone, "Mehr". */
+
+/* Say what should change */
+.settings-field { display: flex; align-items: center; gap: 14px; min-height: 68px; padding: 0 10px 0 24px; border-radius: 999px; background: var(--surface); box-shadow: var(--s-raise); }
+.settings-spark { flex: none; display: flex; color: var(--accent); }
+.settings-input { flex: 1; min-width: 0; height: 52px; padding: 0 6px; border: 0; border-radius: 12px; background: transparent; color: var(--ink); font: inherit; font-size: 20px; font-weight: 500; }
+.settings-input::placeholder { color: var(--ink-2); opacity: 1; }
+.settings-field .settings-input:focus-visible { outline-offset: -2px; }
+.settings-shown { border-radius: 26px; }
+.settings-in { margin-top: 22px; animation: settings-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes settings-in { from { opacity: 0; transform: translateY(-8px); } }
+.settings-examples { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; padding-left: 22px; font-size: 15px; color: var(--ink-2); }
+.settings-example { min-height: 38px; padding: 0 16px; border: 1px solid var(--s-outline); border-radius: 999px; background: transparent; color: var(--ink); font: inherit; font-weight: 500; cursor: pointer; }
+.settings-example:hover { background: var(--hover-bg); }
+
+/* Seven areas */
+.settings-areas { flex: 1; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 32px; }
+.settings-list ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.settings-link { display: flex; align-items: center; gap: 13px; min-height: 48px; padding: 0 14px; border-radius: 14px; color: var(--ink); font-size: 16.5px; font-weight: 500; text-decoration: none; }
+.settings-link:hover { background: var(--hover-bg); }
+.settings-link[aria-current="page"] { background: var(--s-active); box-shadow: var(--s-lift); font-weight: 700; }
+.settings-link-name { flex: 1; min-width: 0; }
+.settings-link-go, .settings-back { display: none; }
+.settings-area, .settings-stack { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+/* The list beside it says the name already. */
+.settings-area .settings-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.settings-note { padding: 0 6px; font-size: 15px; color: var(--ink-2); }
+.settings-area .settings-expert { margin-top: 0; }
+
+/* The dial: a line with three stops, filled up to the one that is set */
+.settings-dial { display: flex; flex-direction: column; gap: 14px; }
+.settings-dial .settings-dial-title { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.3; }
+.settings-stops { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.settings-stops::before, .settings-stops::after { content: ""; position: absolute; top: 13px; left: 12px; height: 6px; border-radius: 3px; }
+.settings-stops::before { right: 12px; background: var(--s-track); }
+.settings-stops::after { width: 0; background: var(--accent); }
+.settings-stops[data-stage="balanced"]::after { width: calc(50% - 12px); }
+.settings-stop { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; min-height: 64px; padding: 4px 0 0; border: 0; border-radius: 12px; background: transparent; color: var(--ink-2); font: inherit; font-weight: 500; line-height: 1.3; text-align: center; cursor: pointer; }
+.settings-stop::before { content: ""; flex: none; box-sizing: border-box; width: 24px; height: 24px; border: 5px solid transparent; border-radius: 50%; background: var(--s-off); background-clip: padding-box; }
+.settings-stop:first-child { align-items: flex-start; text-align: left; }
+.settings-stop:last-child { align-items: flex-end; text-align: right; }
+.settings-stop[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
+.settings-stop[aria-pressed="true"]::before { border-width: 0; background: var(--accent); }
+.settings-stop:disabled { cursor: default; }
+/* Not to be had yet: an empty ring. */
+.settings-stop:disabled::before { border: 2px solid var(--s-off); background: var(--surface); }
+.settings-stop small { display: block; font-size: 14px; font-weight: 400; }
+.settings-dial-text { color: var(--ink-2); }
+.settings-dial-text strong { display: block; color: var(--ink); }
+
+/* Phone: the list of areas first, then one area with the way back */
+@media (max-width: 767.98px) {
+  .settings-field { min-height: 60px; gap: 8px; padding: 0 6px 0 18px; }
+  .settings-field .settings-input { height: 48px; padding: 0; font-size: 16px; }
+  .settings-spark { display: none; }
+  .settings-field .s-btn { padding: 0 18px; }
+  .settings-in { margin-top: 18px; }
+  .settings-examples { gap: 8px; margin-top: 14px; padding-left: 4px; }
+  .settings-ask:has(+ .settings-areas[data-open="true"]) .settings-examples { display: none; }
+  .settings-areas { display: block; }
+  .settings-areas[data-open="true"] .settings-list, .settings-areas[data-open="false"] .settings-area { display: none; }
+  .settings-list ul { gap: 0; border: 1px solid var(--s-edge); border-radius: 24px; background: var(--surface); overflow: hidden; }
+  .settings-list li + li { border-top: 1px solid var(--s-line); }
+  .settings-link { min-height: 60px; padding: 0 18px; border-radius: 0; font-size: 17px; font-weight: 600; }
+  .settings-link[aria-current="page"] { background: transparent; box-shadow: none; font-weight: 600; }
+  .settings-link:focus-visible { outline-offset: -3px; }
+  .settings-link-go { display: flex; color: var(--ink-2); }
+  .settings-back { align-self: flex-start; display: flex; align-items: center; gap: 7px; min-height: 44px; color: var(--ink); font-weight: 600; text-decoration: none; }
+  .settings-area .settings-name { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal; font-size: 24px; }
+  .settings-area .settings-name:focus { outline: none; }
+}
