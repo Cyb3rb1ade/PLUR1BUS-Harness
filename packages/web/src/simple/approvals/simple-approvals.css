@@ -1,1 +1,82 @@
-/* Rules of this page only; every class starts with `approvals-`. Shared pieces: ../simple.css. */
+/* Rules of this page only; every class starts with `approvals-`. Shared pieces: ../simple.css. Boards: S1Approvals (1440 px), S1Phone (390 px). */
+.approvals-queue { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 20px; }
+
+/* Where in the row: dots, and the number for everybody who does not see them */
+.approvals-where { display: flex; align-items: center; justify-content: center; min-height: 10px; font-size: 15px; color: var(--ink-2); }
+.approvals-where[data-dots="true"] .approvals-where-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.approvals-dots { display: flex; gap: 10px; }
+.approvals-dots i { width: 10px; height: 10px; border-radius: 999px; background: var(--s-outline); }
+.approvals-dots i[data-at="past"] { background: var(--s-done); }
+.approvals-dots i[data-at="now"] { width: 34px; background: var(--ink); }
+
+/* The card, and the edge of the next one below it */
+.approvals-stack { position: relative; width: 100%; max-width: 680px; }
+.approvals-stack[data-more="true"]::after { content: ""; position: absolute; inset: auto 28px -14px; height: 60px; border-radius: 30px; background: var(--surface); box-shadow: var(--s-lift); opacity: 0.7; }
+.approvals-card { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 40px 48px 32px; border-radius: 32px; background: var(--surface); box-shadow: var(--s-deep); text-align: center; animation: approvals-in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.approvals-card[data-grave="true"] { box-shadow: 0 0 0 2px var(--warn-ink), var(--s-deep); }
+@keyframes approvals-in { from { opacity: 0; transform: translateY(14px); } }
+@media (prefers-reduced-motion: reduce) { .approvals-card { animation: none; } }
+.approvals-ask { align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+.approvals-grave { display: flex; align-items: center; gap: 8px; padding: 7px 16px 7px 12px; border-radius: 999px; background: var(--s-warn); color: var(--warn-ink); font-size: 15px; font-weight: 700; }
+.approvals-card .approvals-question { font-size: 34px; line-height: 1.14; letter-spacing: -0.016em; }
+.approvals-changed { padding: 8px 16px; border-radius: 14px; background: var(--s-warn); font-size: 16px; font-weight: 600; }
+.approvals-facts { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; margin: 2px 0; padding: 0; list-style: none; }
+.approvals-facts li { display: flex; align-items: center; gap: 11px; font-size: 17px; font-weight: 500; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
+.approvals-facts li .s-glyph { color: var(--ink-2); }
+.approvals-facts li[data-tone="warn"] .s-glyph { color: var(--warn-ink); }
+
+/* Behind "Show details" */
+.approvals-details { align-self: stretch; }
+.approvals-details .s-details { align-items: center; }
+.approvals-hidden { margin-top: 10px; font-size: 15px; color: var(--ink-2); }
+.approvals-words { margin: 12px 0 0; padding: 14px 18px; border-radius: 18px; border: 1.5px dashed var(--s-outline); text-align: left; }
+.approvals-words figcaption { font-size: 14px; color: var(--ink-2); }
+.approvals-words blockquote { margin: 6px 0 0; font-size: 16px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The answer */
+.approvals-problem { font-size: 16px; font-weight: 600; line-height: 1.4; color: var(--err-ink); text-wrap: balance; }
+.approvals-choose { align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.approvals-reach { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.approvals-reach-title { font-size: 15px; color: var(--ink-2); }
+.approvals-reach-text { max-width: 34em; font-size: 15.5px; line-height: 1.4; text-wrap: balance; }
+.approvals-reach-text a { color: inherit; font-weight: 600; text-underline-offset: 3px; }
+.approvals-answer { align-self: stretch; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.approvals-answer[data-single="true"] { grid-template-columns: minmax(0, 1fr); }
+.approvals-note { align-self: stretch; display: flex; flex-direction: column; align-items: center; gap: 14px; font-size: 17px; }
+
+/* What stands in the place of the buttons when a yes needs more than a tap */
+.approvals-proof { align-self: stretch; display: flex; flex-direction: column; gap: 12px; padding: 22px 20px 20px; border-radius: 22px; background: var(--s-track); scroll-margin-block: 20px; }
+.approvals-proof .approvals-proof-title { font-size: 19px; }
+.approvals-proof-text { font-size: 16px; line-height: 1.45; color: var(--ink-2); text-wrap: balance; }
+.approvals-proof-form { display: flex; flex-direction: column; gap: 10px; }
+.approvals-proof-form label { font-size: 15px; font-weight: 600; text-align: left; }
+.approvals-proof-form input { width: 100%; min-height: 52px; padding: 0 16px; border: 1.5px solid var(--field-border); border-radius: 16px; background: var(--field-bg); color: var(--ink); font: inherit; font-size: 17px; }
+
+.approvals-gone-question { font-size: 18px; color: var(--ink-2); overflow-wrap: anywhere; }
+.approvals-gone-fate { font-size: 18px; font-weight: 600; }
+.approvals-said { position: relative; z-index: 1; max-width: 36em; margin-top: 14px; font-size: 16px; line-height: 1.4; color: var(--ink-2); text-align: center; text-wrap: balance; }
+
+/* Phone: no card, the question in the middle of the room, large buttons one above the other at its end */
+@media (max-width: 767.98px) {
+  .approvals-queue { gap: 14px; }
+  .approvals-where { position: absolute; top: -62px; right: 0; min-height: 44px; }
+  .approvals-where[data-dots="true"] .approvals-where-text { position: static; width: auto; height: auto; clip-path: none; }
+  .approvals-dots { display: none; }
+  .approvals-stack { flex: 1; display: flex; }
+  .approvals-stack[data-more="true"]::after { content: none; }
+  .approvals-card, .approvals-card[data-grave="true"] { flex: 1; min-width: 0; gap: 16px; padding: 0; border-radius: 0; background: none; box-shadow: none; }
+  .approvals-ask { flex: 1; justify-content: center; gap: 15px; }
+  .approvals-card .approvals-question { font-size: 31px; }
+  .approvals-facts li { font-size: 16.5px; }
+  .approvals-answer { display: flex; flex-direction: column-reverse; gap: 10px; }
+  .approvals-proof { padding: 22px 18px 18px; border-radius: 28px; background: var(--surface); box-shadow: var(--s-deep); scroll-margin-bottom: 104px; }
+  .approvals-card[data-grave="true"] .approvals-choose { padding-top: 16px; border-top: 2px solid var(--warn-ink); }
+  .approvals-said { margin-top: 0; }
+}
+/* A short phone: the answer has to be in sight without scrolling */
+@media (max-width: 767.98px) and (max-height: 740px) {
+  .approvals-card, .approvals-card[data-grave="true"], .approvals-ask { gap: 10px; }
+  .approvals-ask .s-avatar { width: 56px; height: 56px; font-size: 24px; }
+  .approvals-card .approvals-question { font-size: 26px; }
+  .approvals-choose { gap: 12px; }
+}
