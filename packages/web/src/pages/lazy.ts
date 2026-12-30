@@ -10,16 +10,18 @@ import { t } from "../i18n.ts";
 import type { View } from "../view.ts";
 import type { PageComponent, PageProps } from "./registry.ts";
 
-export function lazyPage(load: () => Promise<PageComponent>, width: PageLayoutProps["width"] = "full"): PageComponent {
-  let loaded: PageComponent | undefined;
-  let inflight: Promise<PageComponent> | undefined;
-  const start = (): Promise<PageComponent> => {
+/** `waiting` draws what stands in for the page while its chunk is on the way, or after it failed to arrive. */
+export function lazyView<P extends object>(load: () => Promise<(props: P) => View | null>, waiting: (props: P, failed: boolean, retry: () => void) => View): (props: P) => View {
+  type Component = (props: P) => View | null;
+  let loaded: Component | undefined;
+  let inflight: Promise<Component> | undefined;
+  const start = (): Promise<Component> => {
     inflight ??= load().then((c) => { loaded = c; return c; }, (e: unknown) => { inflight = undefined; throw e; });
     return inflight;
   };
 
-  return function LazyPage(props: PageProps): View {
-    const [comp, setComp] = useState<PageComponent | undefined>(() => loaded);
+  return function LazyView(props: P): View {
+    const [comp, setComp] = useState<Component | undefined>(() => loaded);
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
     const headingHadFocus = useRef(false);
@@ -51,8 +53,12 @@ export function lazyPage(load: () => Promise<PageComponent>, width: PageLayoutPr
     }, [comp]);
 
     if (comp) return h(comp, props);
-    const title = t(props.item.label);
-    return h(Page, { title, width },
-      failed ? h(PageState, { state: "error", title: t("state.loadFailed.title"), detail: t("state.loadFailed.body"), onRetry: () => { setAttempt((n) => n + 1); } }) : h(PageLoading, { label: t("state.loading") }));
+    return waiting(props, failed, () => { setAttempt((n) => n + 1); });
   };
+}
+
+export function lazyPage(load: () => Promise<PageComponent>, width: PageLayoutProps["width"] = "full"): PageComponent {
+  return lazyView<PageProps>(load, ({ item }, failed, retry) =>
+    h(Page, { title: t(item.label), width },
+      failed ? h(PageState, { state: "error", title: t("state.loadFailed.title"), detail: t("state.loadFailed.body"), onRetry: retry }) : h(PageLoading, { label: t("state.loading") })));
 }
