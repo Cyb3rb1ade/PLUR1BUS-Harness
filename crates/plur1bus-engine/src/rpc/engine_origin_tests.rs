@@ -11,6 +11,11 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+#[path = "engine_message_parts_tests.rs"]
+mod message_parts;
+#[path = "engine_recall_outage_tests.rs"]
+mod outage;
+
 const QUERY: &str = "synthetic project archive";
 const OWN: &str = "agent:agent:telegram:bot:direct:alpha:thread:alpha:7";
 const OTHER_DIRECT: &str = "agent:agent:telegram:bot:direct:beta";
@@ -2895,8 +2900,3 @@ fn a_forgotten_or_expired_card_is_no_anchor() {
         }
     }
 }
-
-#[path = "engine_message_parts_tests.rs"]
-mod message_parts;
-#[path = "engine_recall_outage_tests.rs"]
-mod outage;

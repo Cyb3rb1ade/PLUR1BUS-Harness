@@ -54,7 +54,6 @@ pub mod namespace_trace;
 pub mod namespaces;
 /// The pin's deterministic query refinement (RE-D151).
 pub mod query_refiner;
-mod question_vector;
 /// Distance and epistemic score terms.
 pub mod score;
 /// Stages 1–7.
@@ -96,6 +95,7 @@ mod output_unicode;
 pub mod patterns;
 /// Observation-time provenance and operational guards.
 pub mod provenance;
+mod question_vector;
 /// Additive CRR selection and session triggers.
 pub mod reactivation;
 mod reactivation_acl;

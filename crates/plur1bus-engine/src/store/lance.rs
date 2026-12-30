@@ -23,6 +23,8 @@ pub mod adopt_probe;
 
 #[path = "migration_table.rs"]
 pub(crate) mod migration_table;
+#[path = "nearest.rs"]
+mod nearest;
 
 #[cfg(test)]
 #[allow(
@@ -49,8 +51,6 @@ pub mod fragment_optimize;
 mod lexical;
 #[path = "memory_read.rs"]
 mod memory_read;
-#[path = "nearest.rs"]
-mod nearest;
 #[path = "origin_step.rs"]
 pub(crate) mod origin_step;
 #[cfg(test)]

@@ -9,6 +9,9 @@ use crate::{
 };
 use std::{fs, path::Path};
 
+#[path = "engine_recall_days_tests.rs"]
+mod days;
+
 fn params(query: &str, origin: &str) -> Value {
     json!({"query": {"query":query,
         "principal":{"agentId":"agent","workspace":"workspace:v1:fixture","channel":"cli",
@@ -2281,6 +2284,3 @@ fn a_disabled_or_unusable_persona_file_leaves_recall_as_it_was() {
 
 #[path = "engine_origin_tests.rs"]
 mod rs2_3;
-
-#[path = "engine_recall_days_tests.rs"]
-mod days;

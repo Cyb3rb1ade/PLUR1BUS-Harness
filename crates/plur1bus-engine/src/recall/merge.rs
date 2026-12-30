@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 use super::acl::AclMemory;
 use super::candidate::RecallCandidate;
 use super::dedupe::{dedup_results, has_disjoint_validity_windows, says_the_same};
-use super::message_parts;
 use super::namespace_trace::{NamespaceTrace, Replay, TraceLimits};
 use super::origin::is_foreign;
 use crate::text::js;
@@ -189,14 +188,15 @@ fn join_parts(candidates: &mut Vec<Candidate>, replay: &mut Option<Replay>) {
     while at < candidates.len() {
         let part = &candidates[at].item;
         let mut hits = candidates.iter();
-        let Some(whole) = hits.position(|hit| message_parts::is_whole_of(&hit.item, part)) else {
+        let Some(whole) = hits.position(|hit| super::message_parts::is_whole_of(&hit.item, part))
+        else {
             at += 1;
             continue;
         };
         let part = candidates.remove(at);
         if whole > at {
             let mut whole = candidates.remove(whole - 1);
-            message_parts::take_over(&mut whole.item, &part.item);
+            super::message_parts::take_over(&mut whole.item, &part.item);
             candidates.insert(at, whole);
         }
         note(

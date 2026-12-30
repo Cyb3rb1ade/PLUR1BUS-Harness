@@ -674,24 +674,6 @@ fn foreground_runtime_counts_final_records_at_host_time_and_isolates_statistics_
     );
 }
 
-#[test]
-fn degraded_runtime_does_not_initialize_statistics() {
-    use plur1bus_engine::{recall::runtime::run_with_stats, store::recall_stats::RecallStats};
-    let fixture = Fixture::new(false);
-    let stats = RecallStats::new(fixture.root.path()).unwrap();
-    let host = support::TestHost::new(fixture.root.path().into());
-    let caller = Cancel::never();
-    caller.cancel();
-    let counted = run_with_stats(fixture.request(&caller), &stats, &host).unwrap();
-    assert!(counted.outcome.degraded.is_some());
-    assert!(counted.statistics_error.is_none());
-    assert!(!fixture.root.path().join("_recall-stats").exists());
-    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
-}
-
-#[path = "support/recall_pattern_source.rs"]
-mod pattern_source;
-
 /// A recall whose model is too late `late` times, and how long it waited each time.
 fn asked_while_late(late: usize, question: &str) -> (serde_json::Value, Vec<Duration>) {
     let fixture = Fixture::new(false);
@@ -733,3 +715,21 @@ fn a_vector_that_does_not_come_leaves_the_words() {
         assert!(waits[0] <= Duration::from_millis(6000), "{waits:?}");
     }
 }
+
+#[test]
+fn degraded_runtime_does_not_initialize_statistics() {
+    use plur1bus_engine::{recall::runtime::run_with_stats, store::recall_stats::RecallStats};
+    let fixture = Fixture::new(false);
+    let stats = RecallStats::new(fixture.root.path()).unwrap();
+    let host = support::TestHost::new(fixture.root.path().into());
+    let caller = Cancel::never();
+    caller.cancel();
+    let counted = run_with_stats(fixture.request(&caller), &stats, &host).unwrap();
+    assert!(counted.outcome.degraded.is_some());
+    assert!(counted.statistics_error.is_none());
+    assert!(!fixture.root.path().join("_recall-stats").exists());
+    assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), 0);
+}
+
+#[path = "support/recall_pattern_source.rs"]
+mod pattern_source;
