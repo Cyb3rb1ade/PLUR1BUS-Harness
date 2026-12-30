@@ -368,15 +368,17 @@ fn an_earlier_version_of_a_forgotten_card_is_forgotten_too() {
 #[test]
 fn a_run_ends_when_a_card_is_forgotten_meanwhile() {
     let (f, ids) = Fixture::with_a_proposal();
-    // Newer than the first ones, so they come first.
-    f.host.set_now_ms(f.host.now_ms() + 7 * 86_400_000);
-    for about in ["greenhouse window", "library cupboard"] {
-        for when in ["morning", "midday", "evening"] {
-            f.teach(
-                DIRECT,
-                &format!("Every {when} I always inspect the {about}."),
-            );
-        }
+    // Newer than the first ones and without a word in common, so they come first and by themselves.
+    f.later(7);
+    for when in ["morning", "midday", "evening"] {
+        f.teach(
+            DIRECT,
+            &format!("Usually the greenhouse window gets opened at {when}."),
+        );
+        f.teach(
+            DIRECT,
+            &format!("I prefer the library cupboard sorted by {when}."),
+        );
     }
     f.asked.lock().unwrap().clear();
     let answer = f.answer.lock().unwrap();
@@ -445,6 +447,9 @@ fn a_draft_is_named_once_and_only_to_its_owner_in_a_direct_chat() {
             assert_eq!(f.hears(chat, "local-owner"), None, "{mode} {chat:?}");
         }
         assert_eq!(f.hears(THEIRS, "somebody-else"), None, "{mode}");
+        f.set_miner(r#"{"enabled":false}"#);
+        assert_eq!(f.hears(DIRECT, "local-owner"), None, "{mode}");
+        f.set_miner(REPEATED);
         let said = f.hears(DIRECT, "local-owner").unwrap();
         assert!(
             said.contains(TITLE) && said.contains("only a draft"),
@@ -476,6 +481,29 @@ fn a_draft_is_named_once_and_only_to_its_owner_in_a_direct_chat() {
         f.later(1);
         assert!(f.hears(DIRECT, "local-owner").is_some(), "{mode}");
     }
+}
+
+/// More drafts than one word has room for are named the next time.
+#[test]
+fn a_draft_that_was_only_counted_is_named_later() {
+    let (f, _) = Fixture::with_a_proposal();
+    let first = f.text();
+    let more = ["A", "B", "C", "D"].map(|name| {
+        let id = format!("\"skill-{name}");
+        first.replace("\"skill-", &id).replace("Release", name)
+    });
+    fs::write(f.ledger(), first + &more.concat()).unwrap();
+    let said = f.hears(DIRECT, "local-owner").unwrap();
+    assert!(said.contains(" and 2 more."), "{said}");
+    f.later(6);
+    let rest = f.hears(DIRECT, "local-owner").unwrap();
+    assert!(!rest.contains("more"), "{rest}");
+    let titles = ["Release", "A", "B", "C", "D"].map(|name| format!("“{name} checksums”"));
+    for title in titles {
+        assert_ne!(said.contains(&title), rest.contains(&title), "{title}");
+    }
+    f.later(6);
+    assert_eq!(f.hears(DIRECT, "local-owner"), None);
 }
 
 /// The block of the memories is cut from its end, where the word stands. What was cut off was not said, so
@@ -510,6 +538,8 @@ fn what_rests_on_a_forgotten_card_is_told_or_kept_back() {
     let active = f.text().replace("pending_review", "active");
     fs::write(f.ledger(), active).unwrap();
     assert_eq!(f.passes()(), []);
+    // The skill can be in use although nobody mines any more.
+    f.set_miner(r#"{"enabled":false}"#);
     assert_eq!(f.hears(GROUP, "local-owner"), None);
     let said = f.hears(DIRECT, "local-owner").unwrap();
     assert!(

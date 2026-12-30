@@ -2249,7 +2249,9 @@ workspace is open to the file tools of every chat.
   that before it does anything else.
 - **A skill that was taken over** stays as it is, because it may be in use. Its entry gets
   `review: {reason: "evidence-forgotten", since}` once, and the owner hears of it in a hint. As long as that
-  stands there, no draft extends the skill, and the model of the miner hears its name alone.
+  stands there, no draft extends the skill, and the model of the miner hears its name alone. Whoever settles
+  it for the owner removes `review` together with the forgotten cards in `evidence.memoryIds`. The hint also
+  comes with the miner switched off.
 - **Any other entry**, such as a rejected one, keeps its name and loses its texts.
 - **When.** `forget` does it after its `committed` line, for one second at most. It does not wait for a miner
   that works on the ledger; the recovery pass does what is left (`proposals-not-taken-out`), also for
@@ -3923,8 +3925,8 @@ these reasons that applies is noted, for the cards the model saw:
 The two settings are native. The pinned Node engine does not know them and does not start with them.
 
 **Who hears of it.** Recall names a new draft to the person whose cards it was made from, only while they
-write in a direct chat (`<skill-hint>`, at the end of the block of the memories): each draft once, and at most
-one hint in six days. In `active` a draft is named only in a chat that may read all of its cards, so one that
+write in a direct chat (`<skill-hint>`, at the end of the block of the memories): each draft once, up to three
+at a time, and at most one hint in six days. In `active` a draft is named only in a chat that may read all of its cards, so one that
 was made from several chats is named in none. A hint is noted in `skill-hints.json` only if it stands in the
 text after recall was cut to its size; if it was cut off, it comes again. The Core joins the blocks once more. If it cuts the hint off
 there, which can only happen where it asks for several identities at once, the engine does not learn of it.

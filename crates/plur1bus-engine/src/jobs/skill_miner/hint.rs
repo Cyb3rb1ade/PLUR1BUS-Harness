@@ -30,7 +30,8 @@ use std::{collections::BTreeSet, path::Path};
 const STATE: &str = "skill-hints.json";
 const STATE_MAX: usize = 256 * 1024;
 const EVERY_MS: i64 = 6 * 86_400_000;
-/// How many titles one word names, and how long each may be.
+/// How many titles one word names of each kind, and how long each may be. The rest is only counted and
+/// named the next time.
 const TITLES: usize = 3;
 const TITLE_MAX: usize = 80;
 
@@ -65,8 +66,7 @@ pub(crate) fn waiting(
     cancel: &Cancel,
 ) -> Result<Option<Hint>, EngineError> {
     // Beside a plugin's table only what is certainly from this chat may be said.
-    let off = config["skillMiner"]["enabled"] != true || origin.own_chat_only();
-    if off || !may_hear(context) {
+    if origin.own_chat_only() || !may_hear(context) {
         return Ok(None);
     }
     let Some(binding) = private_key(context) else {
@@ -91,6 +91,8 @@ pub(crate) fn waiting(
     if (0..EVERY_MS).contains(&(now - state.at)) {
         return Ok(None);
     }
+    // Without the miner nobody waits for a draft. A skill can be in use all the same.
+    let mines = config["skillMiner"]["enabled"] == true;
     let (skills, _, _) = read_catalogue(&dir, context, cancel)?;
     let mut said = BTreeSet::new();
     let (mut drafts, mut reviews) = (Vec::new(), Vec::new());
@@ -111,13 +113,16 @@ pub(crate) fn waiting(
         if skill["status"] == "pending_review" {
             let cards = json!({"memberIds":skill["evidence"]["memoryIds"]});
             let ids: Vec<_> = forgotten::named(skill).collect();
-            if tombstones.masks_pattern(&cards, context.agent_id.as_str())?
+            if !mines
+                || tombstones.masks_pattern(&cards, context.agent_id.as_str())?
                 || !origin.keeps_all(&ids, context)?
             {
                 continue;
             }
         }
-        said.insert(key);
+        if list.len() < TITLES {
+            said.insert(key);
+        }
         list.push(title(skill));
     }
     let text = words(language == "de", &drafts, &reviews);
