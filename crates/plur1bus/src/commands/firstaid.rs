@@ -724,6 +724,17 @@ fn check_store_path(layout: &Layout, env: &crate::coexistence::HostEnvironment) 
 
 fn check_host_mode_coexistence(env: &crate::coexistence::HostEnvironment) -> Check {
     const ID: &str = "host_mode_coexistence";
+    if let Some(config) = crate::coexistence::host_mode_unknown(env) {
+        return Check::warn(
+            ID,
+            "the configuration of the other host cannot be read here; check there whether its memory plugin runs with a separate memory",
+            Some(json!({ "config": config })),
+            Some(
+                "comments, a byte order mark or `$include` keep it from being read here; they are no mistake there"
+                    .to_string(),
+            ),
+        );
+    }
     match crate::coexistence::host_mode_notice(env) {
         Some(summary) => Check {
             id: ID,

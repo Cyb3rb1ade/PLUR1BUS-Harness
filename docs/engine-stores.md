@@ -3844,7 +3844,8 @@ workspace. The authenticated reverse RPC carries the attestation. An agent
 ID, trigger, row owner or unbound system identity supplies no grant. Each job
 uses the exact `agent-private` partition unless a separate policy explicitly
 supports a broader route. The process registry still writes content-free run
-metadata to `<baseDbPath>/_jobs/<agent>/`.
+metadata to `<baseDbPath>/_jobs/<agent>/`. `auto-accept-stale` also keeps the deadlines
+of cards and proposals, see [what runs out](#what-runs-out-goes-every-night).
 
 | Jobs | Background reads | Writes |
 | --- | --- | --- |
@@ -3858,7 +3859,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `auto-accept-stale`, `classify-recent` | Active, bound Lance cards and current visibility policy | Conditional critical expiry or type update. The configured direct classifier may cache validated labels by exact owner and route |
 | `emotion-refine` | Scoped staged emotional facts and conditional row state | Importance verdict and publication through the existing staging writer |
 | `gc-run` | Owned Lance candidates and protection flags | Private archive first, then conditional archived status |
-| `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates | TTL, decay, retained journal archives, graph prune, proposals and workspace-budgeted private promotion. TTL and the end of the proposals do not wait for it: `auto-accept-stale` sees to them every night, see [what runs out](#what-runs-out-goes-every-night) |
+| `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates | TTL, decay, retained journal archives, graph prune and workspace-budgeted private promotion |
 | `knowledge-update` | Owned Neo candidates, exact private source cards, tombstones and workspace promotion timestamps | Existing knowledge publication transaction, workspace-wide 24-hour reservations and pending-queue state |
 | `discover-semantic-links` | Live owned Lance source vectors and tombstones | Private `_semantic/<binding>/link-index.json` |
 | `reminder-dispatch` | Live owned reminders and scoped delivery receipts; the number of open reminders without a person | Idempotency-keyed egress and durable acknowledgement/retry state |
@@ -3988,16 +3989,6 @@ The daily job takes candidates from the authorized agent's physical Lance genera
 
 Native proposals and the compatible compaction cursor fields live below `_consolidation/<owner-binding>/.adaptive-learning`. The partition hash incorporates agent, workspace and owner. The job keeps the existing Node envelope fields in `merge-proposals.jsonl`. It advances the per-partition cursor after durable proposal publication and reuses matching exact candidates from the preceding page. A retry after publication recognizes the existing snapshots. Private output stays in the bound sink.
 
-**A proposal has 24 hours** (Ü122, `proposals/journal.rs`). `mergedText` is a memory of its own that no card holds, so it stays only as long as its person can decide. Then its line is `{"proposedAt", "status": "expired", "fingerprints"}`, with one SHA-256 for each action over its kind, the IDs of its cards and how these were. No text can be read from that, and the job does not propose the same again. A line without a usable time counts as expired. If an action has its text in a file of its own (`evidenceId`, in `conflict-evidence/`), the file goes before the line is changed.
-
-- **Who sees to it.** The daily job, `auto-accept-stale` and the recovery pass at the start and every hour. The pass does it for every person in the store and asks for no grant, because it only takes away. So a proposal also ends when the daily job was switched off after it.
-- **Forgetting a card** takes out every action that names it in `expectedRows`, without a fingerprint. `forget` does that for one second at most and stands whatever comes of it. The recovery pass does what is left by the tombstones, also after a restore (`proposals-not-taken-out`).
-- **The file is full at 8 MiB.** The text of the oldest proposals makes room for a new one (`proposals-shortened`), and only when that is not enough the oldest are not known any more and can be proposed again. A line that nobody can read is dropped. All of it can be made again from the cards.
-- **What fails here keeps nothing else back.** The daily run goes on, ends as `completed` and counts `proposalsFailed` (`proposals-incomplete`); the next one tries it again. Of its 300 seconds the proposals get 240.
-- **The file is replaced as a whole**, under the lease `consolidation`. What a write leaves that was cut off holds the same text under another name (`.job-<UUID>.tmp`); the recovery pass removes it after an hour.
-
-These three reasons are in `engine.status.degraded` with the component `consolidation`.
-
 A configured host completion route can review up to 20 unresolved, explicitly owned conflict pairs at least seven days old. The job checks both current rows and the workspace log before model access and again before publication. `conflict-resolved.jsonl` keeps the original observation and unknown fields, the Node-compatible recommendation and a timestamp. Missing, stale or ambiguous observations remain pending in the source log. The Node resolver recognizes an exported native receipt when reopening the same synthetic observation. Appending a recommendation grants no authority to apply it.
 
 ### What runs out goes every night
@@ -4011,6 +4002,16 @@ A configured host completion route can review up to 20 unresolved, explicitly ow
 | The critical type of a card nobody answered | after 24 hours | `expired` |
 
 It hangs on no setting: `dailyConsolidation` is off unless somebody switches it on, and what has to go would stay on the disk for good. All it asks for is the grant of the person, and nothing is ever deleted while recall reads. None of the three waits for another one or fails with it. If one cannot be kept, the others are, and the run ends as `failed`, so that nobody takes what is still there for gone. The next one tries it again. The harness starts it also when the rest of the deep phase has nothing to do (`docs/dreams.md`, "Deadlines").
+
+**A proposal has 24 hours** (Ü122, `proposals/journal.rs`). `mergedText` is a memory of its own that no card holds, so it stays only as long as its person can decide. Then its line is `{"proposedAt", "status": "expired", "fingerprints"}`, with one SHA-256 for each action over its kind, the IDs of its cards and how these were. No text can be read from that, and the job does not propose the same again. A line without a usable time counts as expired. If an action has its text in a file of its own (`evidenceId`, in `conflict-evidence/`), the file goes before the line is changed.
+
+- **Who sees to it.** The daily job, `auto-accept-stale` and the recovery pass at the start and every hour. The pass does it for every person in the store and asks for no grant, because it only takes away. So a proposal also ends when the daily job was switched off after it.
+- **Forgetting a card** takes out every action that names it in `expectedRows`, without a fingerprint. `forget` does that for one second at most and stands whatever comes of it. The recovery pass does what is left by the tombstones, also after a restore (`proposals-not-taken-out`).
+- **The file is full at 8 MiB.** The text of the oldest proposals makes room for a new one (`proposals-shortened`), and only when that is not enough the oldest are not known any more and can be proposed again. A line that nobody can read is dropped. All of it can be made again from the cards.
+- **What fails here keeps nothing else back.** The daily run goes on, ends as `completed` and counts `proposalsFailed` (`proposals-incomplete`); the next one tries it again. Of its 300 seconds the proposals get 240.
+- **The file is replaced as a whole**, under the lease `consolidation`. What is left of a write that was cut off holds the same text in a file beside it (`*.tmp`); the recovery pass removes that after an hour.
+
+These three reasons are in `engine.status.degraded` with the component `consolidation`.
 
 ### Where a new card comes from (RS2-7a)
 

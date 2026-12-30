@@ -213,11 +213,91 @@ fn trip_breaker(store: &DreamStore, agent: &str, day: i64) -> R<()> {
     Ok(())
 }
 
+/// Why a job did not do its work, if it did not.
+fn failure(receipt: &JobReceipt) -> Option<String> {
+    let reason = receipt.reason.as_deref();
+    match receipt.outcome {
+        JobOutcome::Failed => Some(reason.unwrap_or("engine_error").to_owned()),
+        JobOutcome::Incomplete => Some(format!("incomplete:{}", reason.unwrap_or("incomplete"))),
+        JobOutcome::Abandoned => Some(format!("incomplete:{}", reason.unwrap_or("abandoned"))),
+        JobOutcome::Completed | JobOutcome::Skipped => None,
+    }
+}
+
+/// What became of the jobs that keep a deadline.
+#[derive(Default)]
+struct Deadlines {
+    /// The jobs that ran.
+    ran: Vec<String>,
+    /// How the first deadline that was missed was.
+    missed: Option<(Outcome, String)>,
+}
+
+impl Deadlines {
+    fn of(phase: Phase, job: &Job) -> bool {
+        let deadlines = phase_defaults(phase).deadlines;
+        deadlines.contains(&job.name.as_str())
+    }
+
+    fn miss(&mut self, outcome: Outcome, reason: impl Into<String>) {
+        self.missed.get_or_insert_with(|| (outcome, reason.into()));
+    }
+
+    /// Run those that the phase did not get to, however it ended. They need no model: too little new material,
+    /// a missing model route, an open breaker and another job that failed keep them from nothing. A phase that
+    /// went well, or had nothing else to do, does not hide one that was missed.
+    fn keep(
+        mut self,
+        request: &RunRequest<'_>,
+        ports: &mut Ports<'_>,
+        jobs: &[Job],
+        due_id: Option<&str>,
+        mut end: FinishRun,
+    ) -> FinishRun {
+        let context = JobContext {
+            agent: request.agent,
+            phase: request.phase,
+            due_id,
+            abort: request.abort,
+        };
+        for job in jobs {
+            if !Self::of(request.phase, job) || self.ran.contains(&job.name) {
+                continue;
+            }
+            if request.abort.is_aborted() {
+                self.miss(Outcome::Aborted, "cancelled");
+                break;
+            }
+            if !current(request, ports, ports.clock.now()) {
+                self.miss(Outcome::Aborted, "rights-changed");
+                break;
+            }
+            let failed = match ports.jobs.execute(job, &context) {
+                Ok(receipt) => {
+                    *end.counts.entry("jobs".to_owned()).or_default() += 1.0;
+                    failure(&receipt)
+                }
+                Err(_) => Some("engine_error".to_owned()),
+            };
+            if let Some(reason) = failed {
+                self.miss(Outcome::Failed, reason);
+            }
+        }
+        match (end.outcome, self.missed) {
+            (Some(Outcome::Completed | Outcome::Skipped), Some((outcome, reason))) => {
+                disposition(end, outcome, Some(reason))
+            }
+            _ => end,
+        }
+    }
+}
+
 fn execute_jobs(
     store: &DreamStore,
     request: &RunRequest<'_>,
     ports: &mut Ports<'_>,
     jobs: &[Job],
+    deadlines: &mut Deadlines,
     due_id: Option<&str>,
     run_id: &str,
 ) -> R<FinishRun> {
@@ -316,8 +396,15 @@ fn execute_jobs(
             sessions += 1;
             result.counts.insert("llmSessions".into(), sessions as f64);
         }
+        // One that was missed keeps nothing else back, and is told in the end.
+        let deadline = Deadlines::of(request.phase, job);
+        deadlines.ran.push(job.name.clone());
         let receipt = match ports.jobs.execute(job, &context) {
             Ok(receipt) => receipt,
+            Err(_) if deadline => {
+                deadlines.miss(Outcome::Failed, "engine_error");
+                continue;
+            }
             Err(_) => {
                 return Ok(disposition(
                     result,
@@ -342,26 +429,12 @@ fn execute_jobs(
                 Some("cancelled".to_owned()),
             ));
         }
-        match receipt.outcome {
-            JobOutcome::Failed => {
-                let reason = receipt.reason.unwrap_or_else(|| "engine_error".to_owned());
-                return Ok(disposition(result, Outcome::Failed, Some(reason)));
-            }
-            outcome @ (JobOutcome::Incomplete | JobOutcome::Abandoned) => {
-                let fallback = if outcome == JobOutcome::Incomplete {
-                    "incomplete"
-                } else {
-                    "abandoned"
-                };
-                let reason = receipt.reason.as_deref().unwrap_or(fallback);
-                return Ok(disposition(
-                    result,
-                    Outcome::Failed,
-                    Some(format!("incomplete:{reason}")),
-                ));
-            }
-            _ => observed.push((job.name.as_str(), receipt)),
+        match failure(&receipt) {
+            Some(reason) if deadline => deadlines.miss(Outcome::Failed, reason),
+            Some(reason) => return Ok(disposition(result, Outcome::Failed, Some(reason))),
+            None => {}
         }
+        observed.push((job.name.as_str(), receipt));
     }
 
     if !current(request, ports, ports.clock.now()) {
@@ -525,21 +598,28 @@ pub fn run_phase(
         started_at: at,
         log_path: None,
     })?;
-    let outcome = if busy && plan.reason != Some("idempotent") {
-        refusal(Outcome::Skipped, "already_running")
+    let mut refused = if busy && plan.reason != Some("idempotent") {
+        Some(refusal(Outcome::Skipped, "already_running"))
     } else if let Some(reason) = plan.reason {
-        disposition(
-            FinishRun {
-                counts: plan.counts,
-                ..FinishRun::default()
-            },
-            Outcome::Skipped,
-            Some(reason.to_owned()),
-        )
+        Some(FinishRun {
+            counts: plan.counts,
+            ..refusal(Outcome::Skipped, reason)
+        })
     } else if jobs.iter().any(|job| job.needs_llm) && !ports.jobs.has_model_route(request.agent) {
-        refusal(Outcome::Skipped, "no_llm_route")
+        Some(refusal(Outcome::Skipped, "no_llm_route"))
     } else if !store.claim_key(&id, &key)? {
-        refusal(Outcome::Skipped, "idempotent")
+        Some(refusal(Outcome::Skipped, "idempotent"))
+    } else {
+        None
+    };
+    // The run that is still going on keeps the deadlines, or the one that went over the same today did.
+    let kept = |refused: &FinishRun| {
+        let reason = refused.reason.as_deref();
+        matches!(reason, Some("already_running" | "idempotent"))
+            || !jobs.iter().any(|job| Deadlines::of(request.phase, job))
+    };
+    let outcome = if let Some(refused) = refused.take_if(|refused| kept(refused)) {
+        refused
     } else {
         let event = AuditEvent {
             at,
@@ -560,10 +640,13 @@ pub fn run_phase(
                     .scheduled_for
                     .map_or_else(|| key.clone(), |when| format!("due:{when}"))
             });
-            match execute_jobs(store, request, ports, &jobs, due.as_deref(), &id) {
-                Ok(result) => result,
-                Err(_) => refusal(Outcome::Failed, "engine_error"),
-            }
+            let due = due.as_deref();
+            let mut deadlines = Deadlines::default();
+            let end = refused.unwrap_or_else(|| {
+                execute_jobs(store, request, ports, &jobs, &mut deadlines, due, &id)
+                    .unwrap_or_else(|_| refusal(Outcome::Failed, "engine_error"))
+            });
+            deadlines.keep(request, ports, &jobs, due, end)
         }
     };
     let result = FinishRun {
@@ -586,3 +669,7 @@ pub fn run_phase(
 #[cfg(test)]
 #[path = "runner_vectors.rs"]
 mod vectors;
+
+#[cfg(test)]
+#[path = "deadline_tests.rs"]
+mod deadline_tests;

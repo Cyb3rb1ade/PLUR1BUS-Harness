@@ -447,19 +447,22 @@ fn doctor_reports_notice_and_fails_for_an_unsafe_existing_store() {
     );
     assert!(!human_text.contains("synthetic-store-content"));
 
-    fs::write(host.join("openclaw.json"), "{}").unwrap();
-    let without_plugin = run_check(true);
-    assert_eq!(without_plugin.status.code(), Some(0));
-    let document: Value = serde_json::from_slice(&without_plugin.stdout).unwrap();
-    assert_eq!(
-        document["checks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|check| check["id"] == "host_mode_coexistence")
-            .unwrap()["status"],
-        "ok"
-    );
+    // A comment there is no mistake, but this reader cannot tell what the file says.
+    for (text, state) in [("{} // none", "warn"), ("{}", "ok")] {
+        fs::write(host.join("openclaw.json"), text).unwrap();
+        let without_plugin = run_check(true);
+        assert_eq!(without_plugin.status.code(), Some(0));
+        let document: Value = serde_json::from_slice(&without_plugin.stdout).unwrap();
+        assert_eq!(
+            document["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|check| check["id"] == "host_mode_coexistence")
+                .unwrap()["status"],
+            state
+        );
+    }
 
     let mut config = plur1bus_config::defaults();
     config["engine"]["baseDbPathOverride"] =
@@ -751,36 +754,62 @@ fn the_host_mode_notice_needs_a_readable_openclaw_json_with_the_plugin_entry() {
         coexistence::host_mode_notice(&e).is_none(),
         "no openclaw.json at all"
     );
+    let unknown = || coexistence::host_mode_unknown(&e).is_some();
+    assert!(!unknown(), "nothing there is nothing to read");
     let present = r#"{"plugins":{"entries":{"memory-lancedb-namespaced":{"enabled":true}}}}"#;
     write(present);
     assert!(coexistence::host_mode_notice(&e).is_some());
-    for text in [
-        "",
-        "not json",
-        "{",
-        "[]",
-        "null",
-        r#"{"plugins":null}"#,
-        r#"{"plugins":[]}"#,
-        r#"{"plugins":{"entries":null}}"#,
-        r#"{"plugins":{"entries":[]}}"#,
-        r#"{"plugins":{"entries":{}}}"#,
-        r#"{"plugins":{"entries":{"Memory-Lancedb-Namespaced":{}}}}"#, // the id is exact
-        r#"{"plugins":{"entries":{"memory-lancedb-namespaced-x":{}}}}"#,
-        &format!("\u{feff}{present}"), // a BOM: not JSON for serde, so no notice
-        &format!("{}{}", " ".repeat(5_000_000), "{}"),
+    assert!(!unknown());
+    // No notice for any of these. Where the file does not tell this reader, it says so.
+    for (text, readable) in [
+        ("", false),
+        ("not json", false),
+        ("{", false),
+        ("[]", true),
+        ("null", true),
+        (r#"{"plugins":null}"#, true),
+        (r#"{"plugins":[]}"#, true),
+        (r#"{"plugins":{"entries":null}}"#, true),
+        (r#"{"plugins":{"entries":[]}}"#, true),
+        (r#"{"plugins":{"entries":{}}}"#, true),
+        // The id is exact.
+        (
+            r#"{"plugins":{"entries":{"Memory-Lancedb-Namespaced":{}}}}"#,
+            true,
+        ),
+        (
+            r#"{"plugins":{"entries":{"memory-lancedb-namespaced-x":{}}}}"#,
+            true,
+        ),
+        // A byte order mark, comments and a trailing comma: the other host reads them all.
+        (&format!("\u{feff}{present}"), false),
+        (&format!("// mine\n{present}"), false),
+        (r#"{"plugins":{"entries":{/* none */}}}"#, false),
+        (r#"{"plugins":{},}"#, false),
+        // The entry can be in the other file, unless that stands somewhere else.
+        (r#"{"$include":"./more.json"}"#, false),
+        (r#"{"plugins":{"$include":["./plugins.json"]}}"#, false),
+        (
+            r#"{"plugins":{"entries":{"$include":"./e.json","x":{}}}}"#,
+            false,
+        ),
+        (r#"{"agents":{"$include":"./a.json"},"plugins":{}}"#, true),
+        (&format!("{}{}", " ".repeat(5_000_000), "{}"), true),
     ] {
         write(text);
-        assert!(
-            coexistence::host_mode_notice(&e).is_none(),
-            "{:?}",
-            &text[..text.len().min(60)]
-        );
+        let start = &text[..text.len().min(60)];
+        assert!(coexistence::host_mode_notice(&e).is_none(), "{start:?}");
+        assert_eq!(!unknown(), readable, "{start:?}");
     }
+    // An include beside the entry changes nothing: it is there.
+    write(&present.replacen('{', r#"{"$include":"./more.json","#, 1));
+    assert!(coexistence::host_mode_notice(&e).is_some());
+    assert!(!unknown());
     // A directory in place of the file, and a file of binary noise.
     fs::remove_file(root.join("openclaw.json")).unwrap();
     fs::create_dir(root.join("openclaw.json")).unwrap();
     assert!(coexistence::host_mode_notice(&e).is_none());
+    assert!(unknown());
     fs::remove_dir(root.join("openclaw.json")).unwrap();
     fs::write(
         root.join("openclaw.json"),
@@ -790,4 +819,5 @@ fn the_host_mode_notice_needs_a_readable_openclaw_json_with_the_plugin_entry() {
     )
     .unwrap();
     assert!(coexistence::host_mode_notice(&e).is_none());
+    assert!(unknown());
 }

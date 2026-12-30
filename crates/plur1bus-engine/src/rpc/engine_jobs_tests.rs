@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "engine_deadline_tests.rs"]
+mod deadlines;
+
 /// 2026-01-13T12:00:00Z, the parity clock.
 const NOW: i64 = 1_768_305_600_000;
 
@@ -4927,6 +4930,3 @@ fn rs2_0a_a_shared_pool_with_the_columns_skips_every_gated_job() {
     let open = open_jobs(&f);
     assert!(open.is_empty(), "{open:#?}");
 }
-
-#[path = "engine_deadline_tests.rs"]
-mod deadlines;

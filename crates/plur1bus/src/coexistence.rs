@@ -257,25 +257,41 @@ pub(crate) fn store_violation(config: &Value, env: &HostEnvironment) -> Option<S
         })
 }
 
-pub(crate) fn openclaw_plugin_found(env: &HostEnvironment) -> bool {
-    let config_path = state_root(env).join("openclaw.json");
-    let Ok(text) = fs::read_to_string(config_path) else {
-        return false;
+/// Whether the other host has an entry for the plugin, or its configuration, if that cannot be told from it.
+/// Not to find an entry there is not the same as that there is none.
+fn plugin_entry(env: &HostEnvironment) -> Result<bool, PathBuf> {
+    let path = state_root(env).join("openclaw.json");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(path),
     };
-    let Ok(config) = serde_json::from_str::<Value>(&text) else {
-        return false;
+    // The other host takes JSON5: comments, trailing commas and a byte order mark are no mistake there.
+    let Ok(config) = serde_json::from_slice::<Value>(&bytes) else {
+        return Err(path);
     };
-    config
-        .get("plugins")
-        .and_then(|plugins| plugins.get("entries"))
-        .and_then(|entries| entries.get(PLUGIN_ID))
-        .is_some()
+    let mut at = &config;
+    let mut elsewhere = false;
+    for key in ["plugins", "entries", PLUGIN_ID] {
+        elsewhere |= at.get("$include").is_some();
+        match at.get(key) {
+            Some(value) => at = value,
+            None if elsewhere => return Err(path),
+            None => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn host_mode_notice(env: &HostEnvironment) -> Option<&'static str> {
-    openclaw_plugin_found(env).then_some(
+    (plugin_entry(env) == Ok(true)).then_some(
         "OpenClaw host mode found: separate memory until you migrate (`plur1bus import`) or switch the plugin to thin client",
     )
+}
+
+/// The configuration of the other host, if it does not tell this reader whether the plugin runs there.
+pub(crate) fn host_mode_unknown(env: &HostEnvironment) -> Option<PathBuf> {
+    plugin_entry(env).err()
 }
 
 pub(crate) fn configured_store_violation(

@@ -4,7 +4,7 @@ mod merge;
 mod resolver;
 mod selection;
 
-use self::journal::Journal;
+use self::journal::{Journal, LEASE};
 use super::ConsolidateDaily;
 use crate::store::filter::MAX_IDS;
 use crate::{
@@ -179,7 +179,7 @@ fn compact_scope(
         return Ok(0);
     }
     let dir = sink(run)?;
-    let lease = kernel_lease::acquire(&dir, journal::LEASE, run.cancel, &mut || {})?;
+    let lease = kernel_lease::acquire(&dir, LEASE, run.cancel, &mut || {})?;
     let old = io::read(&dir, STATE, MAX_FILE, run.cancel)?;
     let mut state: Value = if let Some(bytes) = &old {
         serde_json::from_slice(bytes).map_err(|_| StoreError::Corrupt)?

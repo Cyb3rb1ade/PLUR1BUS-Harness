@@ -111,9 +111,8 @@ impl MemoryWriter {
         }
     }
     /// Take the copies of a forgotten card, and of those it replaced or was merged from, out of every
-    /// `KNOWLEDGE.md`, and what names them out of the proposals of the daily job. As with the diaries, the
-    /// deletion stands whatever comes of it, and the recovery pass does what is left. The dreams that go with
-    /// it are in `tombstone`.
+    /// `KNOWLEDGE.md`. As with the diaries, the deletion stands whatever comes of it, and the recovery pass
+    /// does what is left. The dreams that go with it are in `tombstone`.
     fn clear_copies(&self, agent: &str, forgotten: &[MemoryRow], tombstone: &Value) {
         const TIME: Duration = Duration::from_secs(1);
         let dreams = tombstone["refs"]["neo"]["dreams"].as_array();
@@ -126,6 +125,7 @@ impl MemoryWriter {
         if done.is_ok_and(|done| done.changed > 0) {
             crate::rpc::diagnostics::degraded("knowledge", "changed-copies-kept");
         }
+        // What the daily job proposed about them goes the same way.
         let cancel = Cancel::with_deadline(Instant::now() + TIME);
         let _ = journal::take_out(&self.base, agent, &cards, &cancel);
     }

@@ -16,8 +16,17 @@ use std::{path::PathBuf, sync::atomic::AtomicUsize};
 
 const HOUR: i64 = 3_600_000;
 const MAX: usize = 8 * 1024 * 1024;
-/// What only the model says.
-const MERGED: &str = "The inspection takes place at noon in the central shop.";
+/// Two cards that say the same, the second one more of it, and what only the model says.
+const NOON: [&str; 3] = [
+    "Inspection at noon",
+    "Inspection at noon in the central shop",
+    "Inspection at noon in the central shop.",
+];
+const LAMP: [&str; 3] = [
+    "The lamp is on the shelf",
+    "The lamp is on the shelf in the hall",
+    "The lamp is on the shelf in the hall.",
+];
 
 struct World {
     temp: tempfile::TempDir,
@@ -41,10 +50,12 @@ impl World {
         host.set_workspace(&alpha(), temp.path().to_owned());
         let calls = Arc::new(AtomicUsize::new(0));
         let asked = calls.clone();
-        let completion: Arc<crate::jobs::llm::CompleteFor> = Arc::new(move |_, _, _| {
+        let completion: Arc<crate::jobs::llm::CompleteFor> = Arc::new(move |_, params, _| {
             asked.fetch_add(1, Ordering::SeqCst);
+            let about = |pair: &&[&str; 3]| params.messages[0].content.contains(pair[1]);
+            let [_, _, merged] = [NOON, LAMP].iter().find(about).unwrap();
             Ok(LlmResult {
-                text: json!({"merge":true,"reason":"same event","mergedText":MERGED}).to_string(),
+                text: json!({"merge":true,"reason":"same event","mergedText":merged}).to_string(),
                 model: None,
                 usage: None,
             })
@@ -111,22 +122,23 @@ impl World {
         (store.get(&over.id).unwrap().is_none(), critical.type_)
     }
 
-    /// Two cards that say the same, the second one more of it.
-    fn pair(&self, n: u8, text: &str, more: &str) {
+    /// Store both cards of a pair, as the person said them in one chat.
+    fn pair(&self, n: u8, [text, more, _]: [&str; 3]) {
         let owner = harness_user_principal("owner");
-        let row = |n, text: &str| {
-            daily_row(
-                &self.workspace(),
-                n,
-                text,
-                &owner,
-                NOW - 48 * HOUR + i64::from(n),
-            )
+        let row = |n: u8, text| {
+            let at = NOW - 48 * HOUR + i64::from(n);
+            let mut row = daily_row(&self.workspace(), n, text, &owner, at);
+            row.source_message_role = "user".into();
+            row
         };
         let short = row(n, text);
         let mut long = row(n + 1, more);
         long.vector.clone_from(&short.vector);
-        self.store().upsert(&[short, long]).unwrap();
+        let chat = json!({"sessionKey":"agent:alpha:telegram:fixture:direct:fixture"});
+        let chat = serde_json::from_value(chat).unwrap();
+        for row in [short, long] {
+            self.store().upsert_stamped(&row, &chat).unwrap();
+        }
     }
 
     fn switch(&self, on: bool) {
@@ -145,6 +157,23 @@ impl World {
     fn text(&self) -> String {
         fs::read_to_string(self.file()).unwrap()
     }
+
+    /// All that is written for the person, in whichever file.
+    fn said(&self) -> String {
+        let (mut said, mut dirs) = (String::new(), vec![self.file()]);
+        dirs[0].pop();
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    said.push_str(&String::from_utf8_lossy(&fs::read(path).unwrap()));
+                }
+            }
+        }
+        said
+    }
 }
 
 fn count(run: &JobRun, name: &str) -> Option<u64> {
@@ -156,17 +185,13 @@ fn count(run: &JobRun, name: &str) -> Option<u64> {
 #[test]
 fn a_proposal_loses_its_text_after_a_day_and_is_not_made_again() {
     let world = World::new();
-    world.pair(
-        1,
-        "Inspection at noon",
-        "Inspection at noon in the central shop",
-    );
+    world.pair(1, NOON);
     let run = world.run(JobName::ConsolidateDaily);
     assert_eq!(run.outcome, JobOutcome::Completed, "{run:?}");
     assert_eq!(count(&run, "compactionProposals"), Some(1));
     assert_eq!(count(&run, "proposalsExpired"), Some(0));
     let open = world.text();
-    assert!(open.contains(MERGED));
+    assert!(world.said().contains(NOON[2]));
 
     world.switch(false);
     for (hours, expired) in [(23, 0), (24, 1), (25, 0)] {
@@ -176,44 +201,40 @@ fn a_proposal_loses_its_text_after_a_day_and_is_not_made_again() {
         assert_eq!(count(&run, "proposalsExpired"), Some(expired), "{hours}");
         assert_eq!(world.text() == open, hours == 23);
     }
-    let closed = world.text();
-    for said in [MERGED, "same event", "nspection"] {
-        assert!(!closed.contains(said), "{closed}");
+    let (closed, left) = (world.text(), world.said());
+    for said in [NOON[2], "same event", "nspection"] {
+        assert!(!left.contains(said), "{left}");
     }
 
     world.switch(true);
-    world.pair(
-        3,
-        "The lamp is on the shelf",
-        "The lamp is on the shelf in the hall",
-    );
+    world.pair(3, LAMP);
     let run = world.run(JobName::ConsolidateDaily);
     assert_eq!(count(&run, "compactionProposals"), Some(1), "{run:?}");
     assert_eq!(world.calls.load(Ordering::SeqCst), 2);
     let text = world.text();
     let new = text.strip_prefix(&closed).unwrap();
-    assert!(new.contains(MERGED) && new.lines().count() == 1);
+    assert!(new.lines().count() == 1 && world.said().contains(LAMP[2]));
 }
 
 /// The daily job looks after them itself as well.
 #[test]
 fn the_daily_job_lets_its_own_proposals_expire() {
     let world = World::new();
-    world.pair(1, "Inspection at noon", "Inspection at noon in the shop");
+    world.pair(1, NOON);
     world.run(JobName::ConsolidateDaily);
-    assert!(world.text().contains(MERGED));
+    assert!(world.said().contains(NOON[2]));
     world.host.set_now_ms(NOW + 24 * HOUR);
     let run = world.run(JobName::ConsolidateDaily);
     assert_eq!(count(&run, "proposalsExpired"), Some(1), "{run:?}");
     assert_eq!(count(&run, "compactionProposals"), Some(0));
-    assert!(!world.text().contains(MERGED));
+    assert!(!world.said().contains(NOON[2]));
 }
 
 /// The file takes no more: it gives up its oldest text for the new proposal, and the day goes on.
 #[test]
 fn a_full_file_is_made_shorter_and_the_day_goes_on() {
     let world = World::new();
-    world.pair(1, "Inspection at noon", "Inspection at noon in the shop");
+    world.pair(1, NOON);
     let old = |n: usize| {
         json!({"proposedAt":NOW - HOUR,"status":"pending","actions":[{"type":"merge","id":n.to_string(),
             "mergedText":"x".repeat(MAX / 8 - 300),"expectedRows":[{"id":n.to_string()}]}]})
@@ -233,7 +254,7 @@ fn a_full_file_is_made_shorter_and_the_day_goes_on() {
     assert!(text.len() <= MAX);
     let now: Vec<_> = text.lines().collect();
     assert_eq!(now.len(), 9);
-    assert!(now[8].contains(MERGED));
+    assert!(world.said().contains(NOON[2]));
     assert_eq!(now[1..8], lines[1..]);
     assert!(!now[0].contains("xx") && now[0].contains("fingerprints"));
 }
@@ -243,7 +264,7 @@ fn a_full_file_is_made_shorter_and_the_day_goes_on() {
 #[test]
 fn proposals_that_cannot_be_read_keep_nothing_back() {
     let world = World::new();
-    world.pair(1, "Inspection at noon", "Inspection at noon in the shop");
+    world.pair(1, NOON);
     let cards = world.overdue();
     fs::create_dir_all(world.file()).unwrap();
     world.switch(false);

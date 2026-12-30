@@ -235,12 +235,12 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `knowledge`: `changed-copies-kept` (somebody changed the copy of a forgotten card in a `KNOWLEDGE.md`, so it stays
     there and can be read with the file tools), `copies-not-taken-out` (a file or the key file could not be read or
     written, or a promotion was writing; the other files are done, and it is tried again every hour).
+  - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
+    written, so unnamed settings are not at their defaults).
   - `consolidation`: `proposals-incomplete` (a part of the proposals of the daily job could not be made; the rest of the
     run is done, and the next one tries it again), `proposals-shortened` (the file of a person was full, so its oldest
     proposals gave up their text for new ones), `proposals-not-taken-out` (what names a forgotten card or had its 24 hours
     could not be taken out of a file; it is tried again every hour).
-  - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
-    written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and
     `chat-not-stored-columns-not-added` (new cards of a table do not record their chat).
   - `store-compaction`: a table is not being compacted.

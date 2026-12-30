@@ -8,9 +8,11 @@
 //! Then the diaries: an entry of a dream that goes with a deletion is taken out, if `forget`
 //! could not do it, did not know of it yet, or a backup brought it back.
 //!
+//! And what the daily job proposed about a forgotten card, with the text of proposals that nobody decided on in
+//! time ([`journal::settle`]).
+//!
 //! And the copies of forgotten cards in the `KNOWLEDGE.md` of the workspace and of the persons, for the same
-//! reasons ([`super::promoted_copy`]). And the proposals of the daily job: what names a forgotten card, and the
-//! text of what nobody decided on in time ([`journal::settle`]).
+//! reasons ([`super::promoted_copy`]).
 use super::{promoted_copy, write::lineage};
 use crate::{
     contract::{Cancel, EngineError, HostServices},
@@ -96,6 +98,11 @@ impl MissingRefs {
         if left {
             crate::rpc::diagnostics::degraded("neo", "forgotten-messages-not-all-named");
         }
+        let now = self.host.as_ref().map(|host| host.now_ms());
+        let settled = now.map_or(Ok(()), |now| journal::settle(&self.base, now, cancel));
+        if settled.is_err() && !cancel.is_cancelled() {
+            crate::rpc::diagnostics::degraded("consolidation", "proposals-not-taken-out");
+        }
         let (mut changed, mut left) = (0, false);
         let (mut changed_copies, mut left_copies) = (0, false);
         for agent in registry_owners(&self.base).unwrap_or_default() {
@@ -122,11 +129,6 @@ impl MissingRefs {
         }
         if left_copies {
             crate::rpc::diagnostics::degraded("knowledge", "copies-not-taken-out");
-        }
-        let now = self.host.as_ref().map(|host| host.now_ms());
-        let settled = now.map_or(Ok(()), |now| journal::settle(&self.base, now, cancel));
-        if settled.is_err() && !cancel.is_cancelled() {
-            crate::rpc::diagnostics::degraded("consolidation", "proposals-not-taken-out");
         }
     }
 

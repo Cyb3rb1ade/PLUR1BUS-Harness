@@ -39,7 +39,8 @@ pub struct Job {
     pub needs_llm: bool,
 }
 
-/// The current plan shown before opening a run.
+/// The current plan shown before opening a run. Jobs that keep a deadline run also where it says that the
+/// phase would not ([`PhaseDefaults::deadlines`]).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -70,6 +71,9 @@ pub struct PhaseDefaults {
     pub jobs: &'static [&'static str],
     /// Job that determines whether the phase skipped.
     pub primary: &'static str,
+    /// Jobs that keep a deadline. They need no model, and what keeps the rest of the phase back does not
+    /// keep them.
+    pub deadlines: &'static [&'static str],
 }
 
 /// The default phase table shared by planning and execution.
@@ -83,6 +87,7 @@ pub fn phase_defaults(phase: Phase) -> PhaseDefaults {
             min_gap_ms: HOUR,
             jobs: &["light-dream", "embedding-drain"],
             primary: "light-dream",
+            deadlines: &[],
         },
         Phase::Rem => PhaseDefaults {
             cron: "15 1 * * *",
@@ -91,6 +96,7 @@ pub fn phase_defaults(phase: Phase) -> PhaseDefaults {
             min_gap_ms: 6 * HOUR,
             jobs: &["rem-dream", "discover-semantic-links"],
             primary: "rem-dream",
+            deadlines: &[],
         },
         Phase::Deep => PhaseDefaults {
             cron: "0 4 * * *",
@@ -99,6 +105,7 @@ pub fn phase_defaults(phase: Phase) -> PhaseDefaults {
             min_gap_ms: 12 * HOUR,
             jobs: &["consolidate-daily", "auto-accept-stale", "gc-run"],
             primary: "consolidate-daily",
+            deadlines: &["auto-accept-stale"],
         },
     }
 }
