@@ -16,7 +16,7 @@ const lang = process.env.PLUR1BUS_WEB_SHOTS_LANG === "en" ? "en" : "de";
 await mkdir(dir, { recursive: true });
 await setup();
 try {
-  for (const path of pages.length > 0 ? pages : ["today", "approvals", "chat", "agents", "memories", "settings", "more"]) {
+  for (const path of pages.length > 0 ? pages : ["today", "approvals", "chat", "projects", "agents", "memories", "library", "settings", "more"]) {
     const fixtures = new URL(`./simple-${path.split("/")[0]}-fixtures.ts`, import.meta.url);
     const seed = existsSync(fixtures) ? ((await import(fixtures.href)) as { seed?: (app: App) => void | Promise<void> }).seed : undefined;
     for (const colorScheme of ["light", "dark"] as const) {
