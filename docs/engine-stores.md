@@ -4048,7 +4048,7 @@ The normal store path finds duplicates by the same rules. A source or an evidenc
 
 No model is asked about a card that is protected or lasts longer or shorter than the fact. The merged card keeps the critical type of its source and what a person said about it, and cards of two critical types are never merged. A text that settles a contradiction gives up one of two statements on purpose, and a person confirms it. It has to have every number, sign, path and address of both cards and no other.
 
-The audit of a merge in `destructive-ops.jsonl` names the actor, the scope, both cards and the result, and no text.
+The audit in `destructive-ops.jsonl` names the actor, the scope, the cards and the result of a merge, and no text (Ü60). A conflict that a person has confirmed has such a line as well. A merge that had written the shorter line of before is finished with it.
 
 ### Reminders and whose they are
 

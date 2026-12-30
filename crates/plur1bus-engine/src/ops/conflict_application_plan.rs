@@ -4,7 +4,7 @@ use crate::{
     capture::{conflict_resolution, merge_facts, merge_policy},
     contract::{MemoryOpErrorCode, MemoryRow},
     embedding::{identity::try_identity_id, VectorSpaceIdentity},
-    ops::{memory::SourceKind, merge_binding, safe_update, safe_update_row},
+    ops::{archive, memory::SourceKind, merge_audit, merge_binding, safe_update, safe_update_row},
     store::Store,
     text::json::TolerantJsonValue as Json,
 };
@@ -61,6 +61,18 @@ impl ApplicationPlan {
     /// Complete binding for a later explicit host confirmation. Possessing it grants no authority.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+    /// What the audit says about this application once it is done (Ü60).
+    fn audit_line(&self) -> Result<Value, EngineError> {
+        let (old, new) = (&self.sources.existing.row, &self.sources.new.row);
+        Ok(json!({
+            "event":"memory.superseded", "source":"conflict_apply", "via":"conflict",
+            "resolution":self.proposal["resolution"], "agentId":old.agent_id, "scope":old.scope,
+            "actor":merge_audit::actor(old, &old.agent_id), "actorType":"user",
+            "memoryId":old.id, "relatedId":new.id, "replacementId":self.successor.id,
+            "idempotencyKey":format!("conflict-apply:{}", self.operation_id),
+            "timestamp":archive::iso(self.now)?, "result":"committed"
+        }))
     }
     /// Concrete intended change for review, without returning the embedding vector or a proof.
     pub fn review(&self) -> Value {

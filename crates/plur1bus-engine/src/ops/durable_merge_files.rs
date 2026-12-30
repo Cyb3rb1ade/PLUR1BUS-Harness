@@ -1,5 +1,6 @@
 //! Held archive/audit directories; exact collision checks and bounded atomic publications.
 use super::*;
+use crate::ops::merge_audit;
 /// What a line of the audit names since Ü60.
 const NAMED: [&str; 5] = ["replacementId", "scope", "actor", "actorType", "result"];
 pub(super) struct Files {
@@ -45,10 +46,7 @@ impl Files {
             cancel,
         )?;
         let source = &r.source.row;
-        let actor = match source.owner_user_id.as_str() {
-            "" => format!("principal:{agent}"),
-            owner => owner.to_owned(),
-        };
+        let actor = merge_audit::actor(source, agent);
         let event = json!({"event":"memory.deleted","source":"memory_store_merge","agentId":agent,"via":"merge","archivePath":archive.path().join(&name),"idempotencyKey":identity.idempotency_key,"timestamp":super::super::archive::iso(r.now_ms)?,"memoryId":source.id,"replacementId":r.replacement.id,"scope":source.scope,"actor":actor,"actorType":"system","result":"committed"});
         Ok(Self {
             archive,
@@ -90,35 +88,8 @@ impl Files {
             None if stage == 0 => (),
             None => return Err(StoreError::Corrupt.into()),
         }
-        let expected = &self.event;
-        let key = &expected["idempotencyKey"];
-        let bytes = io::read(&self.audit, "destructive-ops.jsonl", io::MAX_BYTES, cancel)?
-            .unwrap_or_default();
-        let rows = io::records(&bytes)?;
-        let mut matches = 0;
-        for (r, _) in &rows {
-            if &r["idempotencyKey"] == key {
-                if !self.is_ours(r) {
-                    return Err(StoreError::Corrupt.into());
-                }
-                matches += 1;
-            }
-        }
-        if matches > 1 || (stage >= 5 && matches != 1) {
-            return Err(StoreError::Corrupt.into());
-        }
-        if matches == 0
-            && (rows.len() >= io::MAX_ROWS
-                || bytes.len()
-                    + serde_json::to_vec(expected)
-                        .map_err(|_| StoreError::Corrupt)?
-                        .len()
-                    + 1
-                    > io::MAX_BYTES)
-        {
-            return Err(StoreError::Unavailable.into());
-        }
-        Ok(())
+        let ours = |line: &Value| self.is_ours(line);
+        merge_audit::check(&self.audit, &self.event, &ours, stage >= 5, cancel)
     }
     pub(super) fn archive(
         &self,
@@ -145,33 +116,7 @@ impl Files {
         cancel: &Cancel,
         check: &dyn Fn() -> Result<(), EngineError>,
     ) -> Result<(), EngineError> {
-        let expected = &self.event;
-        let key = &expected["idempotencyKey"];
-        let old = io::read(&self.audit, "destructive-ops.jsonl", io::MAX_BYTES, cancel)?;
-        let rows = io::records(old.as_deref().unwrap_or_default())?;
-        let matching = rows
-            .iter()
-            .filter(|(r, _)| &r["idempotencyKey"] == key)
-            .collect::<Vec<_>>();
-        if !matching.is_empty() {
-            if matching.len() != 1 || !self.is_ours(&matching[0].0) {
-                return Err(StoreError::Corrupt.into());
-            }
-            return Ok(());
-        }
-        let mut bytes = old.clone().unwrap_or_default();
-        bytes.extend(serde_json::to_vec(expected).map_err(|_| StoreError::Corrupt)?);
-        bytes.push(b'\n');
-        if rows.len() >= io::MAX_ROWS || bytes.len() > io::MAX_BYTES {
-            return Err(StoreError::Unavailable.into());
-        }
-        io::replace(
-            &self.audit,
-            "destructive-ops.jsonl",
-            old.as_deref(),
-            &bytes,
-            cancel,
-            check,
-        )
+        let ours = |line: &Value| self.is_ours(line);
+        merge_audit::publish(&self.audit, &self.event, &ours, cancel, check)
     }
 }

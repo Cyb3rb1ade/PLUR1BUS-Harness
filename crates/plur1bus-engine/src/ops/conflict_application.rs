@@ -1,6 +1,9 @@
 //! Confirmed primary safeUpdate with a durable frozen plan and exact before/after replay.
 use super::*;
-use crate::{ops::conflict_application_state as state, store::RowPatch};
+use crate::{
+    ops::{conflict_application_state as state, merge_audit},
+    store::RowPatch,
+};
 /// Trusted native host adapter. The runtime must supply an actual explicit-confirmation verifier.
 /// It must check purpose, exact fingerprint/operation/caller, proof and expiry, and permit an
 /// idempotent retry of the same grant if receipt publication failed. No default allow exists.
@@ -154,8 +157,12 @@ impl ConflictLedger {
                         replayed,
                     });
                 }
+                let audit = workspace.open_child(".adaptive-learning")?;
+                let line = plan.audit_line()?;
+                let ours = |other: &Value| *other == line;
                 let before_confirmation = || -> Result<(), EngineError> {
                     preflight(false)?;
+                    merge_audit::check(&audit, &line, &ours, false, cancel)?;
                     let current = store
                         .get_record(&plan.sources.existing.row.id)?
                         .ok_or(StoreError::InvalidInput)?;
@@ -218,6 +225,9 @@ impl ConflictLedger {
                 preflight(true)?;
                 self.observe_application("superseded")?;
                 if !receipt.complete {
+                    // An application that was complete before Ü60 has no line, and gets none.
+                    merge_audit::publish(&audit, &line, &ours, cancel, &|| preflight(true))?;
+                    self.observe_application("audited")?;
                     receipt.complete = true;
                     bytes = state::save(dir, &name, Some(&bytes), &receipt, cancel, &|| {
                         preflight(true)

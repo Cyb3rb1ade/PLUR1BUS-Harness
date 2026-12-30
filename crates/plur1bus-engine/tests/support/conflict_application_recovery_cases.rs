@@ -125,6 +125,32 @@ fn fresh_component_recovers_saved_original_plan_without_a_new_confirmation_or_cl
         successor
     );
 }
+/// A plan that was confirmed before Ü57 has the reason of a model in its proposal and its card. It is finished as it was
+/// confirmed, for an open receipt keeps every other writer waiting.
+#[test]
+fn a_plan_with_the_reason_of_a_model_is_finished_as_it_was_confirmed() {
+    use sha2::{Digest, Sha256};
+    let (f, successor) = pending_fixture();
+    let said = "explicit synthetic evidence";
+    let log = "workspace/.adaptive-learning/conflict-resolved.jsonl";
+    let log = f.root.path().join(log);
+    let line = fs::read_to_string(&log).unwrap();
+    let mut line: Value = serde_json::from_str(&line).unwrap();
+    line["reason"] = json!(said);
+    fs::write(&log, format!("{line}\n")).unwrap();
+    let path = receipt(f.root.path());
+    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    value["plan"]["proposal"]["reason"] = json!(said);
+    value["plan"]["successor"]["updateEvidence"] = json!(said);
+    let plan = serde_json::to_vec(&value["plan"]).unwrap();
+    value["fingerprint"] = json!(format!("sha256:{:x}", Sha256::digest(plan)));
+    fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let parts = reopen(f.root.path(), true);
+    let ledger = ConflictLedger::open(parts.reader, parts.journal).unwrap();
+    assert_eq!(ledger.recover_applications(&Cancel::never()).unwrap(), 0);
+    let next = parts.store.get(&successor).unwrap().unwrap();
+    assert_eq!(next.update_evidence, said);
+}
 #[test]
 fn startup_refuses_changed_authority_sources_forged_successor_and_bad_receipts_before_writes() {
     for mode in [
@@ -259,7 +285,13 @@ fn application_sigkill_child() {
 #[test]
 fn sigkill_after_confirmation_successor_supersede_or_completion_recovers_one_version_chain() {
     use std::os::unix::process::ExitStatusExt;
-    for stage in ["confirmed", "successor", "superseded", "complete"] {
+    for stage in [
+        "confirmed",
+        "successor",
+        "superseded",
+        "audited",
+        "complete",
+    ] {
         let f = owned_fixture();
         propose(&f);
         let status = std::process::Command::new(std::env::current_exe().unwrap())
@@ -294,6 +326,7 @@ fn sigkill_after_confirmation_successor_supersede_or_completion_recovers_one_ver
                 .superseded_by,
             id
         );
+        assert_audited(f.root.path(), &f.request, id);
         assert_eq!(
             parts
                 .store

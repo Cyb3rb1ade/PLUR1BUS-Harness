@@ -17,11 +17,15 @@ fn own(mut f: Fixture) -> Fixture {
     f
 }
 fn propose(f: &Fixture) -> Value {
+    propose_text(f, "Combined synthetic decision")
+}
+fn propose_text(f: &Fixture, text: &str) -> Value {
     let cancel = Cancel::never();
     f.ledger
         .record(&f.request, &f.principal, &f.agent, &cancel)
         .unwrap();
-    let decision = parse_json(r#"{"resolution":"merge","confidence":0.95,"reason":"explicit synthetic evidence","mergedText":"Combined synthetic decision"}"#).unwrap();
+    let decision = json!({"resolution":"merge","confidence":0.95,"reason":"explicit synthetic evidence","mergedText":text});
+    let decision = parse_json(&decision.to_string()).unwrap();
     f.ledger
         .propose_resolution(
             &ResolutionRequest {
@@ -79,6 +83,88 @@ fn review_plan_freezes_actual_successor_and_preserves_both_memories() {
         .get(review["successorId"].as_str().unwrap())
         .unwrap()
         .is_none());
+}
+/// Ü57: what a model says about its decision is in no file and in no card.
+#[test]
+fn the_reason_of_a_model_stays_out_of_the_proposal_and_the_card() {
+    let f = owned_fixture();
+    let proposal = propose(&f);
+    assert_eq!(proposal["reason"], "model");
+    let (principal, agent) = (&f.principal, &f.agent);
+    let plan =
+        f.ledger
+            .prepare_application(&request(&f, &proposal), principal, agent, &Cancel::never());
+    assert_eq!(plan.unwrap().review()["reason"], "conflict apply");
+    let log = "workspace/.adaptive-learning/conflict-resolved.jsonl";
+    let resolved = fs::read_to_string(f.root.path().join(log)).unwrap();
+    assert!(!resolved.contains("explicit synthetic evidence"));
+}
+/// Two cards of one person that say different things.
+fn told(texts: [&str; 2], kinds: [&str; 2]) -> Fixture {
+    let mut f = owned_fixture();
+    let mut cards = [f.request.existing.row.clone(), f.request.new.row.clone()];
+    for ((card, text), kind) in cards.iter_mut().zip(texts).zip(kinds) {
+        card.text = text.into();
+        card.type_ = kind.into();
+    }
+    f.store.upsert(&cards).unwrap();
+    let [existing, new] = cards.map(|card| f.store.get_record(&card.id).unwrap().unwrap());
+    f.request.existing = existing;
+    f.request.new = new;
+    f
+}
+/// Ü97: a text that a person confirms for two cards has every number, unit, sign and path of both and no other, and cards of two
+/// critical types stay two.
+#[test]
+fn a_confirmed_text_keeps_what_is_exact_in_both_cards() {
+    let iron = ["Karl takes 5 mg of iron", "Karl takes 10 mg of iron"];
+    let eisen = ["Karl nimmt 5 mg Eisen", "Karl nimmt 10 mg Eisen"];
+    let log = ["The log is in /var/log/a", "The log is in /srv/log/b"];
+    let town = ["Karl lives in Bonn", "Karl lives in Berlin"];
+    let moved = "Karl lived in Bonn and now lives in Berlin";
+    let plain = ["", ""];
+    for (texts, text, kinds, kept) in [
+        (
+            iron,
+            "Karl took 5 mg of iron and now takes 10 mg",
+            plain,
+            true,
+        ),
+        (iron, "Karl takes 10 mg of iron", plain, false),
+        (
+            iron,
+            "Karl took 5 mg of iron for 3 days and now takes 10 mg",
+            plain,
+            false,
+        ),
+        (
+            eisen,
+            "Karl nahm 5 mg Eisen und nimmt jetzt 10 mg",
+            plain,
+            true,
+        ),
+        (
+            eisen,
+            "Karl nahm 5 g Eisen und nimmt jetzt 10 mg",
+            plain,
+            false,
+        ),
+        (log, "The log is in /srv/log/b", plain, false),
+        (town, moved, plain, true),
+        (town, moved, ["person", "person"], true),
+        (town, moved, ["person", ""], true),
+        (town, moved, ["person", "beziehung"], false),
+    ] {
+        let f = told(texts, kinds);
+        let proposal = propose_text(&f, text);
+        let plan = f.ledger.prepare_application(
+            &request(&f, &proposal),
+            &f.principal,
+            &f.agent,
+            &Cancel::never(),
+        );
+        assert_eq!(plan.is_ok(), kept, "{text} {kinds:?}");
+    }
 }
 #[test]
 fn readable_shared_origin_never_becomes_a_writable_application_target() {
@@ -298,6 +384,33 @@ fn actual_application_requires_explicit_bound_confirmation_and_retries_without_r
     assert!(second.replayed);
     assert_eq!(second.new_id, first.new_id);
     assert_eq!(verifier.calls.load(Ordering::SeqCst), 1);
+    assert_audited(f.root.path(), &f.request, &first.new_id);
+}
+/// Ü60: the audit has one line that names who, where, the cards and how it ended, and no word of them.
+fn assert_audited(root: &std::path::Path, request: &ConflictRequest, successor: &str) {
+    let log = root.join("workspace/.adaptive-learning/destructive-ops.jsonl");
+    let audit = fs::read_to_string(log).unwrap();
+    assert_eq!(audit.lines().count(), 1);
+    let line: Value = serde_json::from_str(&audit).unwrap();
+    let old = &request.existing.row;
+    for (name, value) in [
+        ("event", "memory.superseded"),
+        ("actor", old.owner_user_id.as_str()),
+        ("actorType", "user"),
+        ("agentId", "alpha"),
+        ("scope", "agent-private"),
+        ("resolution", "merge"),
+        ("memoryId", old.id.as_str()),
+        ("relatedId", request.new.row.id.as_str()),
+        ("replacementId", successor),
+        ("result", "committed"),
+    ] {
+        assert_eq!(line[name], value, "{name}");
+    }
+    for text in [&old.text, &request.new.row.text] {
+        assert!(!audit.contains(text.as_str()));
+    }
+    assert!(!audit.to_lowercase().contains("synthetic"));
 }
 #[test]
 fn denied_or_mismatched_confirmation_leaves_no_successor_or_replay_permission() {
@@ -357,7 +470,13 @@ fn denied_or_mismatched_confirmation_leaves_no_successor_or_replay_permission() 
 #[cfg(feature = "testkit")]
 #[test]
 fn partial_application_reuses_the_frozen_successor_and_current_authority() {
-    for stage in ["confirmed", "successor", "superseded", "complete"] {
+    for stage in [
+        "confirmed",
+        "successor",
+        "superseded",
+        "audited",
+        "complete",
+    ] {
         let mut f = owned_fixture();
         let proposal = propose(&f);
         let plan = f
@@ -408,6 +527,7 @@ fn partial_application_reuses_the_frozen_successor_and_current_authority() {
             f.store.get(&result.old_id).unwrap().unwrap().status,
             "superseded"
         );
+        assert_audited(f.root.path(), &f.request, &result.new_id);
     }
 }
 
