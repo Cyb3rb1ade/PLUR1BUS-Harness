@@ -1,5 +1,6 @@
 //! Owner-bound daily sidecars. Source cards remain authoritative.
 mod merge;
+mod origins;
 mod resolver;
 mod selection;
 
@@ -211,7 +212,7 @@ fn compact_scope(
         .map(|row| {
             (
                 row.scope.as_str(),
-                selection::hash(&crate::text::js::js_trim(&row.text).to_lowercase()),
+                selection::hash(&selection::normalized(row)),
             )
         })
         .collect();
@@ -224,7 +225,7 @@ fn compact_scope(
             .filter_map(|v| Some((v["id"].as_str()?, v)))
             .collect();
         for row in &candidates[..start] {
-            let fingerprint = selection::hash(&crate::text::js::js_trim(&row.text).to_lowercase());
+            let fingerprint = selection::hash(&selection::normalized(row));
             if prior.get(row.id.as_str()).is_some_and(|v| {
                 v["textHash"] == fingerprint && v["aclBindings"] == selection::bindings(row)
             }) && scope_hashes.contains(&(row.scope.as_str(), fingerprint))
@@ -233,8 +234,10 @@ fn compact_scope(
             }
         }
     }
+    let origins = origins::Origins::new(run.store, &run.store.origins(&filter)?);
     let actions = selection::actions(
         &page,
+        &origins,
         matches!(
             run.store.identity_status(),
             crate::store::IdentityStatus::Verified
@@ -303,7 +306,7 @@ fn compact_scope(
                 .cloned()
                 .unwrap_or_default();
             let new = current.iter().map(|r|json!({"id":r.id,"createdAt":r.created_at,
-                "textHash":selection::hash(&crate::text::js::js_trim(&r.text).to_lowercase()),"aclBindings":selection::bindings(r)}));
+                "textHash":selection::hash(&selection::normalized(r)),"aclBindings":selection::bindings(r)}));
             known.extend(new);
             let keep = known.len().saturating_sub(PAGE);
             known.drain(..keep);

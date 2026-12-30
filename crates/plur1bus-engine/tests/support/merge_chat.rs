@@ -234,7 +234,7 @@ fn rs2_7c_a_fact_stored_separately_names_its_chat() {
 }
 
 fn selected(f: &Fixture, text: &str) -> plur1bus_engine::ops::durable_merge::NormalCandidatePlan {
-    let params = json!({"text":text,"category":"decision"}).to_string();
+    let params = json!({"text":text,"category":"decision","ttl":"session"}).to_string();
     let params = parse_json(&params).unwrap();
     let (principal, agent) = (&f.base.principal, &f.base.agent);
     f.merge
@@ -295,5 +295,92 @@ fn rs2_7d_only_a_card_of_this_chat_is_proposed_for_a_merge() {
         if !merges {
             assert_eq!(plan.kind(), &NormalCandidateKind::Separate, "{key:?}");
         }
+    }
+}
+
+/// Ü96: with `exact` only a card of this very chat stands for the fact, and only if it says all of it. A nearness of vectors is no
+/// reason to ask a model.
+#[test]
+fn with_exact_only_the_same_card_of_this_chat_is_a_duplicate() {
+    use plur1bus_engine::ops::durable_merge::NormalCandidateKind;
+    type Edit = fn(&mut MemoryRow);
+    let nothing: Edit = |_| {};
+    let other = "agent:alpha:telegram:fixture:direct:other";
+    let cases: [(&str, Option<&str>, Edit, bool); 12] = [
+        ("here", Some(HERE), nothing, true),
+        ("unknown chat", Some(""), nothing, false),
+        ("old card", None, nothing, false),
+        ("other chat", Some(other), nothing, false),
+        (
+            "a line more",
+            Some(HERE),
+            |row| row.text.push_str("\r\n"),
+            false,
+        ),
+        (
+            "role",
+            Some(HERE),
+            |row| row.source_message_role = "user".into(),
+            false,
+        ),
+        (
+            "source",
+            Some(HERE),
+            |row| row.source_url = "https://example.org/a".into(),
+            false,
+        ),
+        (
+            "evidence",
+            Some(HERE),
+            |row| row.evidence_quote = "Somebody said so".into(),
+            false,
+        ),
+        (
+            "origin",
+            Some(HERE),
+            |row| row.origin = "group".into(),
+            false,
+        ),
+        (
+            "lifetime",
+            Some(HERE),
+            |row| row.expires_at = 0.into(),
+            false,
+        ),
+        (
+            "validity",
+            Some(HERE),
+            |row| row.valid_from = 1.into(),
+            false,
+        ),
+        (
+            "disputed",
+            Some(HERE),
+            |row| row.epistemic_status = "disputed".into(),
+            false,
+        ),
+    ];
+    for (case, key, edit, duplicate) in cases {
+        let f = setup();
+        f.host.config.lock().unwrap()["merging"]["policy"] = "exact".into();
+        let mut source = f.base.store.get(SOURCE).unwrap().unwrap();
+        // As the fact itself would be stored.
+        source.origin = "dm".into();
+        edit(&mut source);
+        f.base.store.upsert(&[source]).unwrap();
+        let set = key.map(|key| ("sessionKey", key));
+        let (f, _store, _dir) = changed(f, |dir| columns(Table::Own, dir, set.as_slice()));
+        let plan = selected(&f, "A synthetic decision");
+        let found =
+            matches!(plan.kind(), NormalCandidateKind::Duplicate { id, .. } if id == SOURCE);
+        assert_eq!(found, duplicate, "{case}: {:?}", plan.kind());
+        if !duplicate {
+            assert_eq!(plan.kind(), &NormalCandidateKind::Separate, "{case}");
+        }
+        assert_eq!(f.host.calls.load(Ordering::SeqCst), 0, "{case}");
+        // Near enough for a merge, and still nothing to ask about.
+        *f.embed.vector.lock().unwrap() = vec![0.8, 0.6, 0., 0.];
+        let plan = selected(&f, "What was decided today");
+        assert_eq!(plan.kind(), &NormalCandidateKind::Separate, "{case}");
     }
 }

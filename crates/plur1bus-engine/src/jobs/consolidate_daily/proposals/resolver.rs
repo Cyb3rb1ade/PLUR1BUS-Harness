@@ -1,7 +1,7 @@
 //! Review-only decisions for sufficiently old, bound observations.
-use super::{lines, publish, sink, Run, MAX_FILE};
+use super::{lines, origins::Origins, publish, sink, Run, MAX_FILE};
 use crate::{
-    capture::conflict_resolution::proposal,
+    capture::{conflict_resolution::proposal, merge_facts, merge_policy},
     contract::{EngineError, LlmParams, MemoryRow, Message, MessageRole, StoreError},
     jobs::{ledger::io, llm::JobCompletion},
     text::{
@@ -61,7 +61,16 @@ fn checked_sources(original: &Value, run: &Run<'_>) -> Result<Option<[MemoryRow;
     {
         return Ok(None);
     }
-    Ok(Some([a, b]))
+    // What was said in one chat is no conflict for another (Ü57).
+    let origins = Origins::new(run.store, &run.store.versions(&[&a.id, &b.id])?);
+    Ok((!origins.apart(&a, &b)).then_some([a, b]))
+}
+
+/// Whether a merged text, if there is one, has every number, sign and address of both cards (Ü97). The model
+/// saw the first 500 characters of each, so it cannot know what a longer one says.
+fn keeps(reply: &Value, old: &MemoryRow, new: &MemoryRow) -> bool {
+    let merged = reply["mergedText"].as_str().unwrap_or_default();
+    reply["resolution"] != "merge" || merge_facts::keeps_exact(&old.text, &new.text, merged)
 }
 
 fn topic_grouped(conflicts: Vec<(&Value, [MemoryRow; 2])>) -> Vec<(&Value, [MemoryRow; 2])> {
@@ -199,10 +208,14 @@ pub(super) fn run(run: &Run<'_>) -> Result<usize, EngineError> {
         let reply = response
             .ok()
             .filter(|reply| reply.text.len() <= 16_384)
-            .filter(|reply| serde_json::from_str::<Value>(&reply.text).is_ok_and(|v| v.is_object()))
+            .filter(|reply| {
+                let reply = serde_json::from_str::<Value>(&reply.text);
+                reply.is_ok_and(|reply| reply.is_object() && keeps(&reply, &old, &new))
+            })
             .map_or_else(unknown, |reply| reply.text);
         let original_json = parse_json(&original.to_string()).map_err(|_| StoreError::Corrupt)?;
         let decision = parse_json(&reply).map_err(|_| StoreError::Corrupt)?;
+        let decision = merge_policy::without_words(decision);
         let now = host.now_ms();
         let proposed = match proposal(&original_json, &decision, now, run.cancel) {
             Ok(proposed) => proposed,

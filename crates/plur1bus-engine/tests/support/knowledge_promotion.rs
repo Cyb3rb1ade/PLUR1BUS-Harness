@@ -9,7 +9,7 @@ fn queue_path(root: &Path) -> PathBuf {
     root.join("workspace/.adaptive-learning/knowledge-pending.json")
 }
 fn setup_promotion() -> Fixture {
-    let f = setup();
+    let f = permanent();
     f.host.config.lock().unwrap()["schicht15"] = json!({"enabled":true});
     f
 }
@@ -372,7 +372,18 @@ fn pending_merge_cannot_be_bypassed_by_canonical_publication() {
                 Ok(())
             }
         }));
-    assert!(merge.merge_normal(SOURCE,&parse_json(r#"{"text":"A synthetic decision","category":"decision","importance":0.8,"ttl":"session"}"#).unwrap(),&f.base.principal,&f.base.agent,&Cancel::never()).is_err());
+    assert!(merge
+        .merge_normal(
+            SOURCE,
+            &parse_json(
+                r#"{"text":"A synthetic decision","category":"decision","importance":0.8}"#
+            )
+            .unwrap(),
+            &f.base.principal,
+            &f.base.agent,
+            &Cancel::never()
+        )
+        .is_err());
     assert!(matches!(
         publish(&f, &[SOURCE.into()]),
         Err(EngineError::Store(StoreError::Busy))

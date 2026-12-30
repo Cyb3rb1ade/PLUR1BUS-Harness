@@ -62,7 +62,20 @@ pub(crate) fn strip_media_leading(text: &str) -> &str {
     tail.strip_prefix('\n').unwrap_or(tail)
 }
 
+/// The texts of a turn, each once.
 pub(in crate::capture) fn select_items(turn: &TurnRecord) -> Result<Vec<CaptureItem>, EngineError> {
+    select(turn, |_| "")
+}
+
+/// The texts of a turn as they become cards: each once for everyone who said it (Ü96).
+pub(in crate::capture) fn select_cards(turn: &TurnRecord) -> Result<Vec<CaptureItem>, EngineError> {
+    select(turn, |item| &item.role)
+}
+
+fn select(
+    turn: &TurnRecord,
+    by: impl Fn(&CaptureItem) -> &str,
+) -> Result<Vec<CaptureItem>, EngineError> {
     let mut items = Vec::new();
     for message in &turn.messages {
         if !matches!(message.role, MessageRole::User | MessageRole::Assistant)
@@ -104,7 +117,7 @@ pub(in crate::capture) fn select_items(turn: &TurnRecord) -> Result<Vec<CaptureI
         )
         .chain(items.iter().skip(items.len().saturating_sub(5)))
     {
-        if seen.insert(item.text.clone()) {
+        if seen.insert((item.text.clone(), by(item))) {
             selected.push(item.clone());
         }
         if selected.len() >= 8 {

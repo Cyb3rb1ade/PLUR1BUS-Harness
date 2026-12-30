@@ -649,6 +649,12 @@ mod tests {
             set(&mut changed, pointer, json!("changed-for-the-test"));
             assert_ne!(semantic_digest(&changed).unwrap(), base, "{pointer}");
         }
+        // A record from before the key says nothing about it, and nothing is what the default says.
+        for (policy, same) in [("exact", true), ("semantic", false)] {
+            let mut changed = config.clone();
+            set(&mut changed, "/merging/policy", json!(policy));
+            assert_eq!(semantic_digest(&changed).unwrap() == base, same, "{policy}");
+        }
     }
 
     #[test]

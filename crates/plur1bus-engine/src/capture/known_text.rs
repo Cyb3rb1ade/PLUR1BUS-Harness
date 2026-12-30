@@ -1,22 +1,30 @@
-//! Whether a stored card makes a new text superfluous (RS2-7d).
+//! Whether a stored card makes a new text superfluous (RS2-7d, Ü96).
 //!
-//! Never if the card was certainly made in another chat ([`elsewhere`]): each chat keeps what was said in
-//! it. A card nobody knows the chat of still counts, so an old card does not make every text come twice.
+//! What such a card has to say is asked in `merge_policy`. With `exact` it is found by its text and was
+//! certainly made in this chat. A chat nobody knows is not this one, so an old card costs one more card for
+//! a text that is said again. Only a table that cannot say of any card where it comes from is not asked: the
+//! new card could not say it either.
+//!
+//! With `semantic` a near vector finds it, and it does not count if it was certainly made in another chat
+//! ([`elsewhere`]): each chat keeps what was said in it. A card nobody knows the chat of still counts there.
 //!
 //! Where the origin check is applied (`active`) a card also counts only if this request could read it.
 //! Otherwise a text could be dropped for the sake of a card its speaker never gets to see, and nothing
 //! would find what was just said; `skipped` would also tell that there is such a card. If the check
 //! cannot answer, the text is stored: one card too many is better than one that is lost.
 
-use super::dedupe;
+use super::{dedupe, merge_policy::MergePolicy};
 use crate::{
     context::RequestContext,
-    contract::{HostServices, MemoryRow, StoreError},
+    contract::{EngineError, HostServices, MemoryRow},
     ops::memory::ReadStores,
     recall::{
         acl,
         lifecycle::is_recall_entry_live,
-        origin::{elsewhere, OriginFilter, RequestChat, RowOrigin, Surface},
+        origin::{
+            elsewhere, relation, sensitivity::SensitivityColumns, OriginFilter, Relation,
+            RequestChat, RowOrigin, Surface,
+        },
         tombstone_mask::TombstoneMask,
     },
     store::Store,
@@ -102,9 +110,27 @@ impl<'a> KnownText<'a> {
             .as_ref()
     }
 
-    /// Whether `card`, which says the same, counts for this request.
-    pub(crate) fn counts(&self, store: &Store, card: &MemoryRow, session_key: &str) -> bool {
-        !self.elsewhere(&RowOrigin::new(session_key, &card.origin)) && self.readable(store, card)
+    /// Whether `card`, which says the same, counts for this request. `session_key` is `None` where the table
+    /// cannot tell.
+    pub(crate) fn counts(
+        &self,
+        store: &Store,
+        card: &MemoryRow,
+        session_key: Option<&str>,
+        policy: MergePolicy,
+    ) -> bool {
+        let from = RowOrigin::new(session_key.unwrap_or_default(), &card.origin);
+        let counts = match policy {
+            MergePolicy::Exact => session_key.is_none() || self.here(&from),
+            MergePolicy::Semantic => !self.elsewhere(&from),
+        };
+        counts && self.readable(store, card)
+    }
+
+    /// Whether a card was certainly made in this chat. The check may know it by more names.
+    fn here(&self, card: &RowOrigin) -> bool {
+        relation(card, &self.chat, None) == Relation::SameChat
+            || self.check().is_some_and(|filter| filter.same_chat(card))
     }
 
     /// Whether a card was certainly made in another chat. The check may know this one by more names.
@@ -124,30 +150,49 @@ impl<'a> KnownText<'a> {
         })
     }
 
-    /// Whether a text with this vector is stored already.
+    /// Whether a card is stored already that says all `new` says, the card this request would store.
     pub(crate) fn is_stored(
         &self,
         store: &Store,
+        new: &MemoryRow,
         vector: &[f32],
         threshold: f64,
-    ) -> Result<bool, StoreError> {
-        let near = store.chats_within(vector, dedupe::too_far(threshold), NEAREST)?;
-        let same = near.iter().filter(|card| {
-            let score = dedupe::distance_to_score(card["_distance"].as_f64());
-            dedupe::score_is_duplicate(score, threshold)
-                && !self.elsewhere(&RowOrigin::from_json_row(card))
-        });
-        let ids = same
+        policy: MergePolicy,
+    ) -> Result<bool, EngineError> {
+        // Above one nothing is near enough, not even the same text. That is how the question is switched off.
+        if !dedupe::score_is_duplicate(1.0, threshold) {
+            return Ok(false);
+        }
+        let found = match policy {
+            MergePolicy::Exact => store.with_text(&new.text, NEAREST)?,
+            MergePolicy::Semantic => {
+                store.chats_within(vector, dedupe::too_far(threshold), NEAREST)?
+            }
+        };
+        let schema = store.arrow_schema();
+        let tells = |column: &str| schema.index_of(column).is_ok();
+        let counts = |card: &&serde_json::Value| {
+            let from = RowOrigin::from_json_row(card);
+            let private = SensitivityColumns::from_json_row(card).as_private_as(&new.text);
+            (private || !tells("sensitivity"))
+                && match policy {
+                    MergePolicy::Exact => !tells("sessionKey") || self.here(&from),
+                    MergePolicy::Semantic => {
+                        let score = dedupe::distance_to_score(card["_distance"].as_f64());
+                        dedupe::score_is_duplicate(score, threshold) && !self.elsewhere(&from)
+                    }
+                }
+        };
+        let ids = found.iter().filter(counts);
+        let ids = ids
             .filter_map(|card| card["id"].as_str())
             .collect::<Vec<_>>();
-        if self.check().is_none() {
-            return Ok(!ids.is_empty());
-        }
         for ids in ids.chunks(CARDS) {
-            // Cards that cannot be read back do not count either.
-            let cards = store.get_many(ids).unwrap_or_default();
-            if cards.values().any(|card| self.readable(store, card)) {
-                return Ok(true);
+            // Cards that cannot be read back do not count.
+            for card in store.get_many(ids).unwrap_or_default().values() {
+                if policy.stands_for(card, new)? && self.readable(store, card) {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

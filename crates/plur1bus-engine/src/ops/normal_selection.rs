@@ -2,11 +2,28 @@
 use super::*;
 use crate::{
     capture::{
+        dedupe,
         known_text::KnownText,
+        merge_policy::{may_merge, MergePolicy},
         normal_candidates::{self, Thresholds},
     },
+    recall::origin::sensitivity::SensitivityColumns,
     store::tombstone::{TombstoneContext, TombstoneRegistry},
 };
+/// A stored card near to the new one.
+struct Near {
+    record: MemoryRecord,
+    distance: f32,
+    /// It says all the new one says, so that one is not stored (Ü96).
+    stands: bool,
+    /// The model may be asked whether both become one.
+    merges: bool,
+}
+impl Near {
+    fn score(&self) -> f64 {
+        dedupe::distance_to_score(Some(f64::from(self.distance)))
+    }
+}
 /// Only caller-visible outcome identifiers; no raw query diagnostics or foreign row counts.
 #[derive(Debug, PartialEq)]
 pub enum NormalCandidateKind {
@@ -259,9 +276,15 @@ impl NativeMerge {
         }
         let sources = Some(self.reader.stores.as_ref());
         let known = KnownText::new(ctx, host, &self.reader.base, sources);
+        let policy = MergePolicy::of(&cfg);
+        let thresholds = Thresholds {
+            duplicate: cfg["duplicateThreshold"].as_f64().unwrap_or(0.95),
+            merge: cfg["merging"]["threshold"].as_f64().unwrap_or(0.7),
+        };
+        let card = assessed.card(plan.assessed_at, cancel)?;
         let maximum = (64 * 1024 * 1024 / (plan.vector.len() * 4 + 128)).min(50_000);
         let mut limit = 10usize;
-        let selected = loop {
+        let mut selected = loop {
             check()?;
             let found = plan.store.search_private_normal_candidates(
                 &plan.vector,
@@ -270,7 +293,7 @@ impl NativeMerge {
                 &ctx.owner_user_id,
                 &ctx.workspace_key,
             )?;
-            let exhausted = found.len() < limit;
+            let mut exhausted = found.len() < limit;
             let mut selected = Vec::new();
             let mut selected_bytes = 0usize;
             let ids = found.iter().map(|hit| hit.id.as_str()).collect::<Vec<_>>();
@@ -303,24 +326,51 @@ impl NativeMerge {
                 {
                     continue;
                 }
+                let score = dedupe::distance_to_score(Some(f64::from(scored.distance)));
+                let near = dedupe::score_is_duplicate(score, thresholds.duplicate);
+                if policy == MergePolicy::Exact && !near {
+                    // The same text is never this far away, and nothing else counts.
+                    exhausted = true;
+                    break;
+                }
                 // As at a capture, and only a card of this chat is worth asking the model about (RS2-7c).
-                let card = columns.as_ref().and_then(|cards| cards.get(at));
-                if !known.counts(&plan.store, row, card.map_or("", |card| &card.session_key)) {
+                let from = columns.as_ref().and_then(|cards| cards.get(at));
+                let chat = from.map(|from| from.session_key.as_str());
+                if !known.counts(&plan.store, row, chat, policy) {
                     continue;
                 }
-                let merges = card.is_none_or(|card| merge_binding::takes_fact(card, ctx));
+                let private = from.is_none_or(|from| {
+                    SensitivityColumns::new(&from.sensitivity, &from.sensitivity_source)
+                        .as_private_as(assessed.text())
+                });
+                let stands = near
+                    && private
+                    && (policy == MergePolicy::Semantic || assessed.is_whole())
+                    && policy.stands_for(row, &card)?;
+                if policy == MergePolicy::Exact && !stands {
+                    continue;
+                }
+                let merges = policy == MergePolicy::Semantic
+                    && may_merge(row, &card)
+                    && from.is_none_or(|from| merge_binding::takes_fact(from, ctx));
                 selected_bytes += serde_json::to_vec(&actual.row)
                     .map_err(|_| StoreError::InvalidInput)?
                     .len();
                 if selected_bytes > 64 * 1024 * 1024 {
                     return Err(StoreError::Unavailable.into());
                 }
-                selected.push((actual, scored.distance, merges));
-                if selected.len() == 10 {
+                selected.push(Near {
+                    record: actual,
+                    distance: scored.distance,
+                    stands,
+                    merges,
+                });
+                if stands || selected.len() == 10 {
+                    exhausted = true;
                     break;
                 }
             }
-            if selected.len() == 10 || exhausted {
+            if exhausted {
                 break selected;
             }
             if limit == maximum {
@@ -328,40 +378,33 @@ impl NativeMerge {
             }
             limit = (limit * 4).min(maximum);
         };
+        if let Some(at) = selected.iter().position(|near| near.stands) {
+            let near = selected.swap_remove(at);
+            let (id, score) = (near.record.row.id.clone(), near.score());
+            check()?;
+            let kind = NormalCandidateKind::Duplicate { id, score };
+            return Ok((kind, Some(Record::from(near.record))));
+        }
+        let automatic = policy == MergePolicy::Semantic
+            && cfg["merging"]["enabled"] != false
+            && cfg["merging"]["autoApply"] == true
+            && host.llm().is_some();
+        if !automatic {
+            return Ok((NormalCandidateKind::Separate, None));
+        }
         let mut rows = Vec::new();
-        for (record, distance, _) in &selected {
+        for near in selected.iter().filter(|near| near.merges) {
             let mut value =
-                serde_json::to_value(&record.row).map_err(|_| StoreError::InvalidInput)?;
+                serde_json::to_value(&near.record.row).map_err(|_| StoreError::InvalidInput)?;
             value
                 .as_object_mut()
                 .ok_or(StoreError::InvalidInput)?
                 .remove("vector");
-            value["_distance"] = serde_json::json!(f64::from(*distance));
+            value["_distance"] = serde_json::json!(f64::from(near.distance));
             rows.push(parse_json(&value.to_string()).map_err(|_| StoreError::InvalidInput)?);
         }
-        let thresholds = Thresholds {
-            duplicate: cfg["duplicateThreshold"].as_f64().unwrap_or(0.95),
-            merge: cfg["merging"]["threshold"].as_f64().unwrap_or(0.7),
-        };
         let text = JsString::from(assessed.text());
-        let mut selection = normal_candidates::select(&rows, &text, params, thresholds, cancel)?;
-        if selected.iter().any(|(_, _, merges)| !merges) {
-            let mut merges = selected.iter().map(|(_, _, merges)| *merges);
-            rows.retain(|_| merges.next().unwrap_or(false));
-            selection.merge =
-                normal_candidates::select(&rows, &text, params, thresholds, cancel)?.merge;
-        }
-        let duplicate = selection.safe_duplicate != Json::Null;
-        let chosen = if duplicate {
-            selection.safe_duplicate
-        } else if cfg["merging"]["enabled"] != false
-            && cfg["merging"]["autoApply"] == true
-            && host.llm().is_some()
-        {
-            selection.merge
-        } else {
-            Json::Null
-        };
+        let chosen = normal_candidates::select(&rows, &text, params, thresholds, cancel)?.merge;
         if chosen == Json::Null {
             return Ok((NormalCandidateKind::Separate, None));
         }
@@ -372,20 +415,13 @@ impl NativeMerge {
             .ok_or(StoreError::InvalidInput)?
             .to_owned();
         let score = value["score"].as_f64().ok_or(StoreError::InvalidInput)?;
+        let mut selected = selected.into_iter().map(|near| near.record);
         let record = selected
-            .into_iter()
-            .find(|(r, _, _)| r.row.id == id)
-            .ok_or(StoreError::Corrupt)?
-            .0;
+            .find(|record| record.row.id == id)
+            .ok_or(StoreError::Corrupt)?;
         check()?;
-        Ok((
-            if duplicate {
-                NormalCandidateKind::Duplicate { id, score }
-            } else {
-                NormalCandidateKind::Merge { id, score }
-            },
-            Some(Record::from(record)),
-        ))
+        let kind = NormalCandidateKind::Merge { id, score };
+        Ok((kind, Some(Record::from(record))))
     }
     /// Only the original immutable selection can enter inference; source/config changes fail closed.
     pub fn merge_selected(

@@ -1,7 +1,7 @@
 //! Optional model enrichment for a compatible deterministic proposal.
 use super::{selection, Run};
 use crate::{
-    capture::merge_decision,
+    capture::{merge_decision, merge_facts},
     contract::{EngineError, LlmParams, MemoryRow, StoreError},
     jobs::llm::JobCompletion,
     text::json::{parse_json, write_json},
@@ -107,11 +107,13 @@ pub(super) fn enrich(
                     .encode_utf16()
                     .count()
                     .min(other.text.encode_utf16().count())
+            || !merge_facts::merged(&elected.text, &other.text, text)?
         {
             continue;
         }
+        // The words of the model stay out: they can repeat a card, and nobody has checked them (Ü57).
         *action = json!({"type":"merge","id":elected.id,"targetId":other.id,"mergedText":text,
-            "reason":format!("llm_merge: {}",answer["reason"].as_str().unwrap_or_default()),
+            "reason":"llm_merge",
             "similarity":selection::cosine(&elected.vector,&other.vector),
             "aclBindings":selection::bindings(elected),"expectedRows":[selection::snapshot(elected),selection::snapshot(other)]});
     }
@@ -119,5 +121,5 @@ pub(super) fn enrich(
 }
 
 fn is_merge_candidate(action: &Value) -> bool {
-    action["reason"] == "compatible_but_not_merged"
+    action["reason"] == selection::MERGE_CANDIDATE
 }

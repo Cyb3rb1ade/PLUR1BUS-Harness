@@ -4,35 +4,43 @@ use super::handover::{asks, call, core, share};
 use super::*;
 use crate::store::lance::chat_evidence::faults;
 
-const SAID: &str = "The orchard gate is painted in dark green.";
+pub(super) const SAID: &str = "The orchard gate is painted in dark green.";
 const MODES: [&str; 2] = ["shadow", "active"];
+
+/// The two rules (Ü96).
+const POLICIES: [&str; 2] = ["exact", "semantic"];
 
 /// An engine that tells texts apart, with the threshold of a normal configuration.
 fn telling(host: &Arc<FakeHost>) -> ProcessEngine {
     telling_from(host, 0.95)
 }
-fn telling_from(host: &Arc<FakeHost>, threshold: f64) -> ProcessEngine {
+fn follow(host: &FakeHost, policy: &str) {
+    let mut config = serde_json::to_value(host.config()).unwrap();
+    config["merging"]["policy"] = json!(policy);
+    host.set_config(serde_json::from_value(config).unwrap());
+}
+pub(super) fn telling_from(host: &Arc<FakeHost>, threshold: f64) -> ProcessEngine {
     let mut config = serde_json::to_value(host.config()).unwrap();
     config["duplicateThreshold"] = json!(threshold);
     host.set_config(serde_json::from_value(config).unwrap());
     ProcessEngine::new(host.clone(), Some(Seam::HashEmbedder)).unwrap()
 }
-fn said_by(root: &Path, chat: Chat, run: &str, role: &str, text: &str) -> Value {
+pub(super) fn said_by(root: &Path, chat: Chat, run: &str, role: &str, text: &str) -> Value {
     chat.turn(root, run, &json!([{"role":role,"content":text}]))
 }
-fn hear(engine: &ProcessEngine, turn: Value) -> Value {
+pub(super) fn hear(engine: &ProcessEngine, turn: Value) -> Value {
     capture(engine, serde_json::from_value(turn).unwrap())
 }
-fn say(root: &Path, engine: &ProcessEngine, chat: Chat, run: &str) -> Value {
+pub(super) fn say(root: &Path, engine: &ProcessEngine, chat: Chat, run: &str) -> Value {
     hear(engine, said_by(root, chat, run, "user", SAID))
 }
-fn stored_once() -> Value {
+pub(super) fn stored_once() -> Value {
     json!({"stored":1,"skipped":0})
 }
-fn skipped() -> Value {
+pub(super) fn skipped() -> Value {
     json!({"stored":0,"skipped":1})
 }
-fn count(root: &Path) -> usize {
+pub(super) fn count(root: &Path) -> usize {
     rows(root, "agent")
         .iter()
         .filter(|row| row.text == SAID)
@@ -45,7 +53,12 @@ fn lists(engine: &ProcessEngine, turn: &Value) -> bool {
     listed.to_string().contains(SAID)
 }
 /// A card past the engine: `edit` sets what the case is about.
-fn plant(root: &Path, engine: &ProcessEngine, own: bool, edit: impl FnOnce(&mut MemoryRow)) {
+pub(super) fn plant(
+    root: &Path,
+    engine: &ProcessEngine,
+    own: bool,
+    edit: impl FnOnce(&mut MemoryRow),
+) {
     let identity = engine.embedding().identities().remove(0);
     let texts = [SAID.to_owned()];
     let vector = engine
@@ -105,12 +118,13 @@ fn every_known_chat_keeps_the_same_sentence_once() {
             assert_eq!(again, skipped(), "{mode} {chat:?}");
         }
         assert_eq!(count(root), chats.len(), "{mode}");
-        // Whoever said it: the role is not compared.
+        // What the assistant says is no word of the person's (Ü96).
         let answer = said_by(root, GROUP, "answer", "assistant", SAID);
         assert_eq!(hear(&engine, answer)["stored"], 1, "a chat of its own");
         let answer = said_by(root, GROUP, "answer again", "assistant", SAID);
         assert_eq!(hear(&engine, answer), skipped(), "{mode}");
-        assert_eq!(say(root, &engine, GROUP, "user"), skipped(), "{mode}");
+        assert_eq!(say(root, &engine, GROUP, "user"), stored_once(), "{mode}");
+        assert_eq!(say(root, &engine, GROUP, "user again"), skipped(), "{mode}");
     }
 }
 
@@ -151,7 +165,8 @@ fn the_same_vector_is_found_at_a_threshold_of_one() {
     }
 }
 
-/// In `shadow` a card or a speaker nobody knows the chat of changes nothing: one card, as before.
+/// In `shadow` a card or a speaker nobody knows the chat of changes nothing under `semantic`: one card. With
+/// `exact` such a card is never of the same chat, and costs one more card for a text that is said again.
 #[test]
 fn in_shadow_an_unknown_chat_makes_no_second_card() {
     let unproved = |root: &Path, run: &str| {
@@ -159,21 +174,31 @@ fn in_shadow_an_unknown_chat_makes_no_second_card() {
         turn["principal"]["trust"] = json!("inferred");
         turn
     };
-    // From before the columns, and written since for a chat that is not known.
-    for own in [false, true] {
+    for policy in POLICIES {
+        let wider = policy == "semantic";
+        let expected = || if wider { skipped() } else { stored_once() };
+        // From before the columns, and written since for a chat that is not known.
+        for own in [false, true] {
+            let scratch = scratch();
+            let root = scratch.path();
+            let host = core(root, "shadow");
+            follow(&host, policy);
+            let engine = telling(&host);
+            plant(root, &engine, own, |_| {});
+            assert_eq!(say(root, &engine, GROUP, "known"), expected(), "{own}");
+            assert_eq!(say(root, &engine, GROUP, "again"), skipped(), "{own}");
+            let unknown = hear(&engine, unproved(root, "unknown"));
+            assert_eq!(unknown, expected(), "{own}");
+            assert_eq!(count(root), if wider { 1 } else { 3 }, "{own}");
+        }
         let scratch = scratch();
         let root = scratch.path();
-        let engine = telling(&core(root, "shadow"));
-        plant(root, &engine, own, |_| {});
-        assert_eq!(say(root, &engine, GROUP, "known"), skipped(), "{own}");
-        assert_eq!(hear(&engine, unproved(root, "unknown")), skipped(), "{own}");
-        assert_eq!(count(root), 1, "{own}");
+        let host = core(root, "shadow");
+        follow(&host, policy);
+        let engine = telling(&host);
+        plant(root, &engine, true, |_| {});
+        assert_eq!(hear(&engine, unproved(root, "unknown")), expected());
     }
-    let scratch = scratch();
-    let root = scratch.path();
-    let engine = telling(&core(root, "shadow"));
-    assert_eq!(say(root, &engine, GROUP, "known"), stored_once());
-    assert_eq!(hear(&engine, unproved(root, "unknown")), skipped());
 }
 
 /// In `active` whoever just said something finds it again, whatever card has the same text already. A
@@ -205,7 +230,9 @@ fn in_active_what_was_just_said_can_always_be_found() {
     for (case, own, duplicate, edit) in cases {
         let scratch = scratch();
         let root = scratch.path();
-        let engine = telling(&core(root, "active"));
+        let host = core(root, "active");
+        follow(&host, "semantic");
+        let engine = telling(&host);
         plant(root, &engine, own, edit);
         let turn = said_by(root, GROUP, "run", "user", SAID);
         let expected = if duplicate { skipped() } else { stored_once() };
@@ -220,12 +247,14 @@ fn in_active_what_was_just_said_can_always_be_found() {
 /// it stands for nothing that is said in other words.
 #[test]
 fn in_active_a_forgotten_card_that_came_back_is_no_duplicate() {
-    const TURNED: &str = "In dark green the orchard gate is painted.";
+    const TURNED: &str = "The orchard gate, is painted in dark green!";
     for (mode, expected) in [("active", stored_once()), ("shadow", skipped())] {
         let scratch = scratch();
         let root = scratch.path();
         // The fixture's vectors know no likeness of texts, so every card is near enough here.
-        let engine = telling_from(&core(root, mode), 0.2);
+        let host = core(root, mode);
+        follow(&host, "semantic");
+        let engine = telling_from(&host, 0.2);
         assert_eq!(say(root, &engine, GROUP, "run"), stored_once());
         let id = rows(root, "agent").remove(0).id;
         let request = asks(root, GROUP, &json!({"id":id}));
@@ -268,6 +297,7 @@ fn what_is_said_beside_an_imported_card_can_be_recalled() {
     let path = root.join("db/current/agent");
     let host = core(root, "shadow");
     let mut config = serde_json::to_value(host.config()).unwrap();
+    config["merging"]["policy"] = json!("semantic");
     config["recall"]["contextWeighting"] = json!({"recall":"imported"});
     host.set_config(serde_json::from_value(config).unwrap());
     let engine = telling(&host);

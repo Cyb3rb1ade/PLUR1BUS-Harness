@@ -2,7 +2,8 @@
 use super::*;
 use crate::{
     capture::{
-        merge_decision,
+        merge_decision, merge_facts,
+        merge_policy::{keep_type, may_merge, without_words, MergePolicy},
         normal_store::{assess, MergeMaterial, StoreEncoding, StoreOwner},
     },
     contract::{EmbedKind, HostError},
@@ -87,7 +88,8 @@ impl NativeMerge {
             assessed_at,
             cancel,
         )?;
-        if cfg["merging"]["enabled"] == false
+        if MergePolicy::of(&cfg) != MergePolicy::Semantic
+            || cfg["merging"]["enabled"] == false
             || cfg["merging"]["autoApply"] != true
             || host.llm().is_none()
         {
@@ -182,7 +184,9 @@ impl NativeMerge {
             }
             Ok(())
         };
-        if !assessed.compatible(&initial.source.row)? {
+        let source = &initial.source.row;
+        if !assessed.compatible(source)? || !may_merge(source, &assessed.card(assessed_at, cancel)?)
+        {
             return Ok(None);
         }
         let timeout = cfg["merging"]["timeoutMs"]
@@ -201,7 +205,7 @@ impl NativeMerge {
         );
         revalidate()?;
         let decision = match decision {
-            Ok(Some(value)) => value,
+            Ok(Some(value)) => without_words(value),
             Ok(None)
             | Err(EngineError::Host(
                 HostError::Unavailable | HostError::Failed | HostError::InvalidResponse,
@@ -212,6 +216,9 @@ impl NativeMerge {
         else {
             return Ok(None);
         };
+        if !merge_facts::merged(&initial.source.row.text, assessed.text(), &merged_text)? {
+            return Ok(None);
+        }
         revalidate()?;
         let vectors =
             self.reader
@@ -255,9 +262,11 @@ impl NativeMerge {
         };
         let write_key = String::from_utf16(prepared.write_key.as_utf16_units())
             .map_err(|_| StoreError::InvalidInput)?;
+        let mut replacement = prepared.into_row()?;
+        keep_type(&initial.source.row, &mut replacement);
         let request = MergeRequest {
             source: initial.source.clone(),
-            replacement: prepared.into_row()?,
+            replacement,
             write_key,
             now_ms: now,
             identity: identity.clone(),

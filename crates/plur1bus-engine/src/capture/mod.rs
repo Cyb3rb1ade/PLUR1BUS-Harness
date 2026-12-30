@@ -61,6 +61,8 @@ pub mod chunking;
 /// Native Lance distance duplicate rule.
 pub mod dedupe;
 pub(crate) mod known_text;
+pub(crate) mod merge_facts;
+pub(crate) mod merge_policy;
 /// Exact persisted capture-row projection.
 pub mod row_builder;
 

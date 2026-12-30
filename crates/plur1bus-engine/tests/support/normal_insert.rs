@@ -449,7 +449,7 @@ pub(super) fn reopen(root: &Path) -> Reopened {
     let host = Arc::new(Host {
         inner,
         config: Mutex::new(
-            json!({"merging":{"enabled":true,"autoApply":true,"model":"synthetic/model"}}),
+            json!({"merging":{"enabled":true,"policy":"semantic","autoApply":true,"model":"synthetic/model"}}),
         ),
         calls: AtomicUsize::new(0),
         answer: Mutex::new(Err(HostError::Unavailable)),

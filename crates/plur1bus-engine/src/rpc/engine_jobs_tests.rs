@@ -3928,7 +3928,16 @@ fn daily_row(workspace: &str, n: u8, text: &str, who: &str, ms: i64) -> MemoryRo
     row.owner_user_id = who.into();
     row.created_at = ms.into();
     row.text = text.into();
+    row.source_message_role = "user".into();
     row
+}
+/// Store cards as they are said in the direct chat with this person.
+fn daily_say(store: &crate::store::Store, person: &str, rows: &[MemoryRow]) {
+    let key = format!("agent:alpha:telegram:fixture:direct:{person}");
+    let stamp = serde_json::from_value(json!({ "sessionKey": key })).unwrap();
+    for row in rows {
+        store.upsert_stamped(row, &stamp).unwrap();
+    }
 }
 
 /// A day with proposals about more cards than one filter takes ids. Before a proposal is written every
@@ -4006,16 +4015,15 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     let earlier = NOW - 8 * 86_400_000;
     let a = row(1, "The shop opens at ten", &owner, earlier);
     let b = row(2, "The shop opens at nine", &owner, earlier + 1);
-    let dup = row(3, "  THE SHOP OPENS AT TEN  ", &owner, earlier + 2);
+    let dup = row(3, "The shop opens at ten", &owner, earlier + 2);
     let foreign = row(
         4,
         "Foreign synthetic card",
         &harness_user_principal("unrelated-owner"),
         earlier,
     );
-    store
-        .upsert(&[a.clone(), b.clone(), dup.clone(), foreign.clone()])
-        .unwrap();
+    let all = [a.clone(), b.clone(), dup.clone(), foreign.clone()];
+    daily_say(&store, "fixture", &all);
     let workspace_sidecars = temp.path().join(".adaptive-learning");
     fs::create_dir(&workspace_sidecars).unwrap();
     let layout = crate::neo::merged::Layout::for_key(&workspace);
@@ -4076,7 +4084,7 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
         earlier + 1,
     );
     d.vector.clone_from(&c.vector);
-    store.upsert(&[c.clone(), d.clone()]).unwrap();
+    daily_say(&store, "fixture", &[c.clone(), d.clone()]);
 
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
@@ -4084,7 +4092,7 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
         if params.messages.len() == 1 {
             assert!(params.messages[0].content.contains("Inspection at noon"));
             counter.fetch_add(1, Ordering::SeqCst);
-            return Ok(LlmResult { text:r#"{"merge":true,"reason":"same event","mergedText":"The inspection takes place at noon in the central shop."}"#.into(),model:None,usage:None });
+            return Ok(LlmResult { text:r#"{"merge":true,"reason":"same event","mergedText":"Inspection at noon in the central shop."}"#.into(),model:None,usage:None });
         }
         let user = &params.messages[1].content;
         assert!(
@@ -4123,6 +4131,8 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     let entry: Value = serde_json::from_slice(&extended[bytes.len()..]).unwrap();
     assert_eq!(entry["actions"][0]["type"], "merge");
     assert_eq!(entry["actions"][0]["id"], d.id);
+    // What a model says about its decision is in no file (Ü57).
+    assert_eq!(entry["actions"][0]["reason"], "llm_merge");
     assert!(store.get(&c.id).unwrap().is_some());
     assert!(store.get(&d.id).unwrap().is_some());
     let resolved = sink.join("conflict-resolved.jsonl");
@@ -4131,6 +4141,7 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     assert_eq!(proposal["original"]["futureField"]["keep"], true);
     assert_eq!(proposal["recommendation"], "review_only");
     assert_eq!(proposal["resolution"], "keep_b");
+    assert_eq!(proposal["reason"], "model");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let node = std::process::Command::new("node")
         .arg(repo.join("crates/plur1bus-engine/tests/node/daily-proposals-check.mjs"))
@@ -4273,9 +4284,8 @@ fn daily_compaction_preserves_proposal_bytes_when_another_selected_source_change
         .unwrap()
         .unwrap();
     assert!(opened_store.set(store.clone()).is_ok());
-    store
-        .upsert(&[original.clone(), duplicate.clone(), short, long])
-        .unwrap();
+    let all = [original.clone(), duplicate.clone(), short, long];
+    daily_say(&store, "fixture", &all);
 
     let sink = base
         .join("_consolidation")
@@ -4306,6 +4316,108 @@ fn daily_compaction_preserves_proposal_bytes_when_another_selected_source_change
     let appended: Value =
         serde_json::from_slice(bytes.strip_prefix(prior.as_slice()).unwrap()).unwrap();
     assert_eq!(appended["actions"].as_array().unwrap().len(), 2);
+}
+
+/// Ü57 and Ü97: cards of two chats say nothing about each other, and no model sees both. In one chat they do, but what a model
+/// makes of them is proposed only if nothing is lost by it.
+#[test]
+fn the_daily_job_joins_no_two_chats_and_loses_no_number() {
+    use crate::{
+        context::harness_user_principal, ops::write::MutationStores, recall::knowledge::private_key,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (one_chat, kept) in [(false, false), (true, false), (true, true)] {
+        let temp = scratch();
+        let base = temp.path().join("db");
+        let config = json!({"baseDbPath":base,"neo":{"enabled":false},"merging":{"enabled":true},
+            "dailyConsolidation":{"enabled":true}});
+        let host = Arc::new(FakeHost::new(
+            temp.path().join("state"),
+            serde_json::from_value(config).unwrap(),
+        ));
+        host.set_now_ms(NOW);
+        host.set_workspace(&alpha(), temp.path().to_owned());
+        let workspace = format!("workspace-dir:v1:{}", temp.path().display());
+        let owner = harness_user_principal("consolidation-owner");
+        let grant = || daily_grant(host.as_ref(), &workspace, &owner);
+        let earlier = NOW - 8 * 86_400_000;
+        let row = |n, text: &str| daily_row(&workspace, n, text, &owner, earlier + i64::from(n));
+        let first = row(1, "The rent is 500 euros");
+        let mut second = row(2, "The rent is 500 euros in the old house");
+        second.vector.clone_from(&first.vector);
+        let third = row(3, "The rent is 600 euros");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = calls.clone();
+        let completion: Arc<crate::jobs::llm::CompleteFor> = Arc::new(move |_, params, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let text = match (params.messages.len(), kept) {
+                (1, true) => {
+                    r#"{"merge":true,"reason":"r","mergedText":"The rent is 500 euros in the old house."}"#
+                }
+                (1, false) => {
+                    r#"{"merge":true,"reason":"r","mergedText":"The rent is euros 500, in the old house, it seems."}"#
+                }
+                (_, true) => {
+                    r#"{"resolution":"merge","confidence":0.8,"mergedText":"The rent went from 500 to 600 euros"}"#
+                }
+                (_, false) => {
+                    r#"{"resolution":"merge","confidence":0.8,"mergedText":"The rent is 600 euros"}"#
+                }
+            };
+            Ok(LlmResult {
+                text: text.into(),
+                model: None,
+                usage: None,
+            })
+        });
+        let seam = Some(Seam::FlatEmbedder);
+        let engine = ProcessEngine::with_job_completion(host.clone(), seam, &completion).unwrap();
+        let _opened = engine.open(&alpha()).unwrap();
+        let stores = engine.live_stores.existing_private(grant().request());
+        let store = stores.unwrap().unwrap();
+        daily_say(&store, "fixture", std::slice::from_ref(&first));
+        let person = if one_chat { "fixture" } else { "other" };
+        daily_say(&store, person, &[second.clone(), third.clone()]);
+        let observed = json!({"scope":"agent_private","agentId":"alpha","ownerUserId":owner,
+            "workspaceKey":workspace,"existingMemoryId":first.id,"newMemoryId":third.id,
+            "timestamp":chrono::DateTime::from_timestamp_millis(earlier).unwrap().to_rfc3339(),
+            "existingText":first.text,"newText":third.text});
+        fs::create_dir(temp.path().join(".adaptive-learning")).unwrap();
+        let log = temp.path().join(".adaptive-learning/conflict-log.jsonl");
+        fs::write(log, format!("{observed}\n")).unwrap();
+        let done = engine
+            .run_authorized_job(grant(), options("harness"), &Cancel::never())
+            .unwrap();
+        assert_eq!(done.outcome, JobOutcome::Completed, "{done:?}");
+        let expected = u64::from(one_chat);
+        assert_eq!(calls.load(Ordering::SeqCst) as u64, 2 * expected);
+        for count in ["compactionProposals", "conflictProposals"] {
+            assert_eq!(done.counts[count].as_u64(), Some(expected), "{count}");
+        }
+        if !one_chat {
+            continue;
+        }
+        let key = private_key(grant().request()).unwrap();
+        let sink = base
+            .join("_consolidation")
+            .join(key)
+            .join(".adaptive-learning");
+        let read = |name: &str| {
+            let bytes = fs::read(sink.join(name)).unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        let action = read("merge-proposals.jsonl")["actions"][0].clone();
+        let conflict = read("conflict-resolved.jsonl");
+        if kept {
+            assert_eq!(action["type"], "merge");
+            assert_eq!(conflict["resolution"], "merge");
+        } else {
+            assert_eq!(action["type"], "mark_redundant");
+            assert!(action["mergedText"].is_null());
+            assert_eq!(conflict["resolution"], "uncertain");
+            assert!(conflict["mergedText"].is_null());
+        }
+    }
 }
 
 /// R-Ü9-8 fixture: one owned card in alpha's private store, optionally with the

@@ -1013,7 +1013,7 @@ impl CapturePipeline {
             admission.save(cancel)?;
             early_store = Some(store);
         }
-        let items = prepare::select_items(turn)?;
+        let items = prepare::select_cards(turn)?;
         if items.is_empty() {
             replay.on_rows_settled()?;
             admission.complete(cancel)?;
@@ -1073,14 +1073,16 @@ impl CapturePipeline {
         let threshold = self.config["duplicateThreshold"].as_f64().unwrap_or(0.95);
         let sources = self.sources.as_deref();
         let known = KnownText::new(context, self.host.as_ref(), &self.base_db, sources);
+        let policy = MergePolicy::of(&self.config);
         for (prep, vector) in prepared {
             cancel.check()?;
-            match known.is_stored(&store, &vector, threshold) {
+            let said = self.said(&prep, context, origin.word());
+            match said.and_then(|said| known.is_stored(&store, &said, &vector, threshold, policy)) {
                 Ok(false) => selected.push((prep, vector)),
                 Ok(true) => {}
                 Err(error) => {
                     failed += 1;
-                    self.warn(&error.into(), CaptureLogStage::CapturePipeline, 1);
+                    self.warn(&error, CaptureLogStage::CapturePipeline, 1);
                 }
             }
         }

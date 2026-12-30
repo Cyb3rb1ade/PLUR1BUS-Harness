@@ -42,7 +42,12 @@ impl Files {
             &JsString::from(effective_key(r)),
             cancel,
         )?;
-        let event = json!({"event":"memory.deleted","source":"memory_store_merge","agentId":agent,"via":"merge","archivePath":archive.path().join(&name),"idempotencyKey":identity.idempotency_key,"timestamp":super::super::archive::iso(r.now_ms)?,"memoryId":r.source.row.id});
+        let source = &r.source.row;
+        let actor = match source.owner_user_id.as_str() {
+            "" => format!("principal:{agent}"),
+            owner => owner.to_owned(),
+        };
+        let event = json!({"event":"memory.deleted","source":"memory_store_merge","agentId":agent,"via":"merge","archivePath":archive.path().join(&name),"idempotencyKey":identity.idempotency_key,"timestamp":super::super::archive::iso(r.now_ms)?,"memoryId":source.id,"replacementId":r.replacement.id,"scope":source.scope,"actor":actor,"actorType":"system","result":"committed"});
         Ok(Self {
             archive,
             audit,

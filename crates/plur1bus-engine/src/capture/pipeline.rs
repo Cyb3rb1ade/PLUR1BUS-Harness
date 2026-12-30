@@ -26,6 +26,7 @@ use super::chunking::{self, ExpansionMode, PreparedCapture, StorageDecision};
 use super::epistemic_cutoff::ensure_cutoff;
 use super::known_text::KnownText;
 use super::logging::{CaptureLogSink, CaptureLogStage, SafeCaptureLog, StandardCaptureLog};
+use super::merge_policy::MergePolicy;
 use super::replay_guard::ReplayRows;
 use super::result::counts;
 use super::shared_scope::CapturePolicy;

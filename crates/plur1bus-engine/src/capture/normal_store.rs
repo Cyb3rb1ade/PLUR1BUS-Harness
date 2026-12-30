@@ -227,6 +227,17 @@ impl AssessedStore {
     pub fn write_key(&self) -> &JsString {
         &self.key
     }
+    /// The card an ordinary store of this input makes, without its vector, to hold others against it (Ü96).
+    pub(crate) fn card(&self, now: i64, cancel: &Cancel) -> Result<MemoryRow, EngineError> {
+        let vector = Json::Array(vec![n(0.)]);
+        let id = uuid::Uuid::from_u128(1);
+        let row = self.ordinary(&id, &vector, now, &StoreEncoding::default(), cancel)?;
+        row.into_row()
+    }
+    /// Whether source and evidence are there as they were given. What was cut may have differed behind the cut.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.source_url.utf16_len() < 500 && self.evidence.utf16_len() < 200
+    }
     /// Construct an ordinary unattributed new row from the original operation ID/vector/time.
     /// Does not infer trust, authorize storage or repeat any embedding. Publication must freeze it.
     pub fn ordinary(

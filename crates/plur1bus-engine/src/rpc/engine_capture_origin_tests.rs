@@ -878,6 +878,8 @@ mod changes;
 mod channels;
 #[path = "engine_duplicate_tests.rs"]
 mod duplicates;
+#[path = "engine_exact_tests.rs"]
+mod exact;
 #[path = "engine_forecast_tests.rs"]
 mod forecasts;
 #[path = "engine_handover_tests.rs"]

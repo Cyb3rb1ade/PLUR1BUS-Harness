@@ -135,13 +135,23 @@ struct Fixture {
     reader: Arc<MemoryReader>,
     journal: Arc<CaptureJournal>,
 }
+/// Until when a fact of one session lasts that is told at the time of the fixture.
+const SESSION: i64 = 1_735_689_600_000 + 86_400_000;
+/// The source lasts as long as the fact of `run`: two cards that do not are never merged.
 fn setup() -> Fixture {
+    let f = permanent();
+    let mut source = f.base.store.get(SOURCE).unwrap().unwrap();
+    source.expires_at = SESSION.into();
+    f.base.store.upsert(&[source]).unwrap();
+    f
+}
+fn permanent() -> Fixture {
     let base = fixture::setup();
     std::fs::create_dir_all(base.root.path().join("state")).unwrap();
     let inner = support::TestHost::new(base.root.path().join("state"));
     inner.set_workspace("alpha", base.root.path().join("workspace"));
     inner.time.store(1735689600000, Ordering::SeqCst);
-    let host=Arc::new(Host{inner,config:Mutex::new(json!({"merging":{"enabled":true,"autoApply":true,"model":"synthetic/model"}})),calls:AtomicUsize::new(0),answer:Mutex::new(Ok(r#"{"merge":true,"reason":"fixture","mergedText":"A synthetic decision with additional context"}"#.into())),effect:Mutex::new(None),route:AtomicBool::new(true),params:Mutex::new(vec![])});
+    let host=Arc::new(Host{inner,config:Mutex::new(json!({"merging":{"enabled":true,"policy":"semantic","autoApply":true,"model":"synthetic/model"}})),calls:AtomicUsize::new(0),answer:Mutex::new(Ok(r#"{"merge":true,"reason":"fixture","mergedText":"A synthetic decision with additional context"}"#.into())),effect:Mutex::new(None),route:AtomicBool::new(true),params:Mutex::new(vec![])});
     let embed = Arc::new(Embed {
         identity: base.store.identity().unwrap().clone(),
         calls: AtomicUsize::new(0),
@@ -270,6 +280,9 @@ fn policy_config_and_source_changes_around_providers_prevent_mutation() {
 #[test]
 fn declined_disabled_unavailable_and_invalid_vectors_do_not_write() {
     for mode in [
+        "exact",
+        "default",
+        "unheard-of",
         "disabled",
         "manual",
         "missing",
@@ -282,6 +295,13 @@ fn declined_disabled_unavailable_and_invalid_vectors_do_not_write() {
     ] {
         let f = setup();
         match mode {
+            "exact" | "unheard-of" => {
+                f.host.config.lock().unwrap()["merging"]["policy"] = mode.into();
+            }
+            "default" => {
+                let mut config = f.host.config.lock().unwrap();
+                config["merging"].as_object_mut().unwrap().remove("policy");
+            }
             "disabled" => f.host.config.lock().unwrap()["merging"]["enabled"] = false.into(),
             "manual" => f.host.config.lock().unwrap()["merging"]["autoApply"] = false.into(),
             "missing" => f.host.route.store(false, Ordering::SeqCst),
@@ -301,7 +321,142 @@ fn declined_disabled_unavailable_and_invalid_vectors_do_not_write() {
             assert!(result.unwrap().is_none(), "{mode}");
         }
         assert!(f.base.store.get(SOURCE).unwrap().is_some());
+        if ["exact", "default", "unheard-of"].contains(&mode) {
+            assert_eq!(
+                f.host.calls.load(Ordering::SeqCst),
+                0,
+                "{mode}: nobody is asked"
+            );
+        }
     }
+}
+
+/// Ü97: what a model makes of two facts replaces the card only if it still says both. The guards of the pin let all of these
+/// through.
+#[test]
+fn a_merged_text_that_says_something_else_leaves_the_source_alone() {
+    let more = "near the harbour";
+    for (source, fact, merged, kept) in [
+        (
+            "Karl uses the red tractor",
+            "",
+            "Karl likes the red tractor",
+            false,
+        ),
+        ("Karl is in Berlin", "", "Karl was in Berlin", false),
+        ("Anna helps Karl", "", "Karl helps Anna", false),
+        ("Karl takes 5 mg iron", "", "Karl takes 5 g iron", false),
+        (
+            "Karl drinks tea or coffee",
+            "",
+            "Karl drinks tea and coffee",
+            false,
+        ),
+        ("The office is in Bonn", "", "The office is in Bonn", true),
+    ] {
+        let f = setup();
+        let mut row = f.base.store.get(SOURCE).unwrap().unwrap();
+        row.text = source.into();
+        f.base.store.upsert(&[row]).unwrap();
+        let fact = if fact.is_empty() {
+            format!("{source} {more}")
+        } else {
+            fact.to_owned()
+        };
+        let answer =
+            json!({"merge":true,"reason":"fixture","mergedText":format!("{merged} {more}")});
+        *f.host.answer.lock().unwrap() = Ok(answer.to_string());
+        let params = json!({"text":fact,"category":"decision","ttl":"session"}).to_string();
+        let result = f.merge.merge_normal(
+            SOURCE,
+            &parse_json(&params).unwrap(),
+            &f.base.principal,
+            &f.base.agent,
+            &Cancel::never(),
+        );
+        assert_eq!(result.unwrap().is_some(), kept, "{merged}");
+        assert_eq!(f.host.calls.load(Ordering::SeqCst), 1, "{merged}");
+        assert_eq!(
+            f.base.store.get(SOURCE).unwrap().is_none(),
+            kept,
+            "{merged}"
+        );
+    }
+}
+
+/// Ü97: a critical type and a person's word about it stay with the card, and no model is asked about a card that is protected or
+/// lasts longer than the fact.
+#[test]
+fn what_a_person_said_about_a_card_outlives_a_merge() {
+    type Edit = fn(&mut MemoryRow);
+    let cases: [(&str, Edit, bool); 6] = [
+        ("critical", |row| row.type_ = "gesundheit".into(), true),
+        (
+            "confirmed",
+            |row| {
+                row.type_ = "gesundheit".into();
+                row.confirmed = true;
+            },
+            true,
+        ),
+        ("permanent", |row| row.expires_at = 0.into(), false),
+        ("core", |row| row.memory_class = "core".into(), false),
+        ("never forgotten", |row| row.never_forget = 1.into(), false),
+        (
+            "important",
+            |row| {
+                row.importance = serde_json::Number::from_f64(0.96).unwrap();
+            },
+            false,
+        ),
+    ];
+    for (case, edit, merges) in cases {
+        let f = setup();
+        let mut row = f.base.store.get(SOURCE).unwrap().unwrap();
+        edit(&mut row);
+        f.base.store.upsert(&[row.clone()]).unwrap();
+        let result = run(&f, &Cancel::never()).unwrap();
+        assert_eq!(result.is_some(), merges, "{case}");
+        assert_eq!(
+            f.host.calls.load(Ordering::SeqCst),
+            usize::from(merges),
+            "{case}"
+        );
+        let Some(result) = result else {
+            assert!(f.base.store.get(SOURCE).unwrap().is_some(), "{case}");
+            continue;
+        };
+        let merged = f.base.store.get(&result.replacement_id).unwrap().unwrap();
+        assert_eq!(
+            (&merged.type_, merged.confirmed),
+            (&row.type_, row.confirmed),
+            "{case}"
+        );
+    }
+}
+
+/// Ü60: the audit names who, where, both cards and how it ended, and no word of either.
+#[test]
+fn a_merge_is_in_the_audit_without_its_texts() {
+    let f = setup();
+    let source = f.base.store.get(SOURCE).unwrap().unwrap();
+    let result = run(&f, &Cancel::never()).unwrap().unwrap();
+    let log = "workspace/.adaptive-learning/destructive-ops.jsonl";
+    let audit = std::fs::read_to_string(f.base.root.path().join(log)).unwrap();
+    let event: Value = serde_json::from_str(audit.trim()).unwrap();
+    for (name, value) in [
+        ("actor", source.owner_user_id.as_str()),
+        ("actorType", "system"),
+        ("agentId", "alpha"),
+        ("scope", "agent-private"),
+        ("memoryId", SOURCE),
+        ("replacementId", result.replacement_id.as_str()),
+        ("via", "merge"),
+        ("result", "committed"),
+    ] {
+        assert_eq!(event[name], value, "{name}");
+    }
+    assert!(!audit.contains("synthetic decision") && !audit.contains("fixture reason"));
 }
 
 #[test]
@@ -530,7 +685,8 @@ fn committed_tombstones_before_and_during_decision_stop_provider_or_embedding() 
 fn lexical_and_validity_guards_run_before_the_next_provider_disclosure() {
     for mode in ["meaningful", "short", "lost-facts", "disjoint"] {
         let f = setup();
-        let mut params = json!({"text":"A synthetic decision","category":"decision"});
+        let mut params =
+            json!({"text":"A synthetic decision","category":"decision","ttl":"session"});
         match mode {
             "meaningful" => {
                 f.base

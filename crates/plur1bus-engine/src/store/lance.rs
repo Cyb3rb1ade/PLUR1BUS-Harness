@@ -54,6 +54,8 @@ pub(crate) mod origin_step;
 #[cfg(test)]
 #[path = "origin_step_tests.rs"]
 mod origin_step_tests;
+#[path = "same_text.rs"]
+mod same_text;
 #[path = "shared_store.rs"]
 mod shared_store;
 

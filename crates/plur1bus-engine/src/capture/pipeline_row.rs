@@ -18,6 +18,45 @@ pub(super) struct RowContext<'a> {
 }
 
 impl CapturePipeline {
+    /// What a new card says whatever becomes of it: its text, who said it where, and what it rests on.
+    pub(super) fn said(
+        &self,
+        prep: &PreparedCapture<prepare::CaptureItem>,
+        context: &RequestContext,
+        origin: &str,
+    ) -> Result<MemoryRow, EngineError> {
+        let external = super::super::output_unicode::external;
+        let mut row = row_builder::schema_defaults(Vec::new());
+        row.text = external(&prep.text);
+        row.origin = origin.into();
+        row.importance = serde_json::Number::from_f64(0.5).ok_or(StoreError::InvalidInput)?;
+        row.stored_by = context.agent_id.to_string();
+        if context.trust() == "proved"
+            && context.owner_user_id.starts_with("user:v2:")
+            && !context.workspace_key.is_empty()
+        {
+            row.agent_id = row.stored_by.clone();
+            row.owner_user_id.clone_from(&context.owner_user_id);
+            row.workspace_id.clone_from(&context.workspace_key);
+            row.workspace_key.clone_from(&context.workspace_key);
+        }
+        row.source_message_role = prep.item.role.clone();
+        row.epistemic_status =
+            decide_capture_status(&prep.text, &prep.item.role, origin, self.cutoff_failed)?.into();
+        let cutoff = read_cutoff(&self.base_db);
+        if row.epistemic_status == "observed"
+            && matches!(
+                cutoff.reason,
+                "cutoff_missing_after_upgrade" | "cutoff_read_error"
+            )
+        {
+            row.epistemic_status = "untrusted".into();
+        }
+        row.source_url = external(&prep.item.source_url);
+        row.evidence_quote = external(&prep.item.text.utf16_slice(0, 200));
+        Ok(row)
+    }
+
     pub(super) fn row(
         &self,
         id: String,
@@ -40,46 +79,19 @@ impl CapturePipeline {
             now,
             cancel,
         })?;
-        let mut row = row_builder::schema_defaults(vector);
+        let mut row = self.said(prep, context, origin)?;
+        row.vector = vector;
         row.id = id;
-        row.text = super::super::output_unicode::external(&prep.text);
         row.summary = generate_summary(
             &row.text,
             self.config["summaryMaxWords"].as_u64().unwrap_or(150) as usize,
         );
-        row.origin = origin.into();
-        row.importance = serde_json::Number::from_f64(0.5).ok_or(StoreError::InvalidInput)?;
         row.importance_status = "pending".into();
         row.category = classification.category;
         row.created_at = now.into();
-        row.stored_by = context.agent_id.to_string();
-        if context.trust() == "proved"
-            && context.owner_user_id.starts_with("user:v2:")
-            && !context.workspace_key.is_empty()
-        {
-            row.agent_id = row.stored_by.clone();
-            row.owner_user_id.clone_from(&context.owner_user_id);
-            row.workspace_id.clone_from(&context.workspace_key);
-            row.workspace_key.clone_from(&context.workspace_key);
-        }
         row.source_turn_id = turn.run_id.clone().unwrap_or_default();
         row.chunk_group_id = prep.chunk_group_id.clone().unwrap_or_default();
-        row.source_message_role = prep.item.role.clone();
-        row.epistemic_status =
-            decide_capture_status(&prep.text, &prep.item.role, origin, self.cutoff_failed)?.into();
-        let cutoff = read_cutoff(&self.base_db);
-        if row.epistemic_status == "observed"
-            && matches!(
-                cutoff.reason,
-                "cutoff_missing_after_upgrade" | "cutoff_read_error"
-            )
-        {
-            row.epistemic_status = "untrusted".into();
-        }
         row.source_timestamp = now.into();
-        row.source_url = super::super::output_unicode::external(&prep.item.source_url);
-        row.evidence_quote =
-            super::super::output_unicode::external(&prep.item.text.utf16_slice(0, 200));
         row.emotional_valence = classification.emotional_valence;
         row.emotional_intensity = number(classification.emotional_intensity)?;
         row.emotional_dominant = classification.emotional_dominant;

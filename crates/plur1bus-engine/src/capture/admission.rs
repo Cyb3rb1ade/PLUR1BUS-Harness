@@ -1,5 +1,6 @@
 //! Original capture input retained independently of the Node-compatible row-ID WAL.
 //! A source record is private recovery material, never a grant or an inferred new message.
+use super::merge_policy::MergePolicy;
 use super::pipeline::{CapturePostStore, ReminderEffect};
 use super::{
     replay_guard::turn_key_of,
@@ -303,10 +304,15 @@ pub(super) const CAPTURE_SEMANTICS: [&str; 20] = [
     // key (`recall::namespace_routes`, `NamespaceStores::writer_pool`).
     "/namespaces/activeWriteNamespace",
 ];
+/// This key came later. It counts only where it is not at its default, so that a record from before it stays
+/// open.
+const MERGING_POLICY: &str = "/merging/policy";
 /// Digest of the capture-semantic projection of an effective configuration.
 pub(super) fn semantic_digest(config: &serde_json::Value) -> Result<String, StoreError> {
+    let wider = MergePolicy::of(config) == MergePolicy::Semantic;
     let projection = CAPTURE_SEMANTICS
         .iter()
+        .chain(wider.then_some(&MERGING_POLICY))
         .map(|pointer| (*pointer, config.pointer(pointer)))
         .collect::<Vec<_>>();
     digest(&projection)

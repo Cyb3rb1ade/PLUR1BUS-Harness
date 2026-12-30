@@ -204,6 +204,23 @@ impl SensitivityColumns {
         self.judged == Some(Level::Confidential)
     }
 
+    /// Whether a card with these columns is kept at least as private as a new one with this text would be. A
+    /// card nobody has judged stays in its chat, which is stricter than anything the rules say but
+    /// confidential (Ü96).
+    pub(crate) fn as_private_as(self, text: &str) -> bool {
+        let new = match rules::classify_by_rules(text).level {
+            Level::Unclassified => Level::Confidential,
+            level => level,
+        };
+        self.judged.unwrap_or(Level::Unclassified) >= new
+    }
+
+    /// Whether a card with these columns is kept at least as private as one with those.
+    pub(crate) fn covers(self, other: Self) -> bool {
+        let level = |columns: Self| columns.judged.unwrap_or(Level::Unclassified);
+        level(self) >= level(other)
+    }
+
     fn unreadable() -> Self {
         Self {
             judged: Some(Level::Confidential),

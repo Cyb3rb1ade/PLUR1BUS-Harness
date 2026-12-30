@@ -238,8 +238,9 @@ impl Store {
         let (table, vector) = (self.table.clone(), vector.to_vec());
         self.executor.run(async move {
             let schema = table.schema().await.map_err(backend_error)?;
-            let columns = ["id", "origin", "sessionKey"]
+            let columns = ["id"]
                 .into_iter()
+                .chain(COLUMNS)
                 .filter(|name| schema.index_of(name).is_ok())
                 .chain(["_distance"])
                 .map(str::to_owned)

@@ -38,6 +38,19 @@ pub(super) fn stamp(row: &mut Json, ctx: &RequestContext) -> Result<(), StoreErr
     }
     Ok(())
 }
+/// What a candidate is known by to say nothing new. The normalized statement ends at a limit, and two long
+/// ones can differ behind it: there the whole statement tells, and a row without one is never known (Ü96).
+fn statement(row: &Json) -> Option<JsString> {
+    let of = |name: &str| match field(row, name) {
+        Some(Json::String(value)) => Some(value.clone()),
+        _ => None,
+    };
+    let short = of("normalizedStatement")?;
+    match short.utf16_len() < turns::STATEMENT_UNITS {
+        true => Some(short),
+        false => of("statement").filter(|whole| !whole.is_empty()),
+    }
+}
 /// What one journal holds already: the retained history followed by the live source, each with
 /// the `(id, owned)` facts of its rows in order (RY-B4: neither is copied or re-derived).
 pub(super) struct Known<'a> {
@@ -71,9 +84,7 @@ impl<'a> Known<'a> {
                 })
                 .or_insert((holder, row));
             if *owned && content_dedupe {
-                if let Some(Json::String(value)) = field(row, "normalizedStatement") {
-                    known.statements.insert(value.clone());
-                }
+                known.statements.extend(statement(row));
             }
         }
         known
@@ -103,8 +114,8 @@ impl<'a> Known<'a> {
                 None => (),
             }
             if content_dedupe {
-                if let Some(Json::String(value)) = field(&row, "normalizedStatement") {
-                    if self.statements.contains(value) || !statements.insert(value.clone()) {
+                if let Some(value) = statement(&row) {
+                    if self.statements.contains(&value) || !statements.insert(value) {
                         continue;
                     }
                 }
@@ -317,4 +328,36 @@ fn plan(
     };
     groups.push(rows);
     Ok(Some(groups))
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a broken fixture stops the test")]
+mod tests {
+    use super::*;
+
+    /// Ü96: two long statements that begin alike are two, and one that cannot be told apart is kept.
+    #[test]
+    fn a_long_statement_is_known_by_all_of_it() {
+        let row = |text_of: &str| {
+            let whole = JsString::from(text_of);
+            let short = turns::normalize_statement(&whole);
+            object(vec![
+                ("normalizedStatement", Json::String(short)),
+                ("statement", Json::String(whole)),
+            ])
+        };
+        let begin = "word ".repeat(turns::STATEMENT_UNITS / 5);
+        let [one, other] = ["one", "other"].map(|end| row(&format!("{begin}{end}")));
+        assert_eq!(
+            field(&one, "normalizedStatement"),
+            field(&other, "normalizedStatement")
+        );
+        assert_ne!(statement(&one), statement(&other));
+        assert_eq!(statement(&one), statement(&one.clone()));
+        // Below the limit spaces are no difference, as before.
+        assert_eq!(statement(&row("a  b\nc")), statement(&row("a b c")));
+        let mut cut = one;
+        set(&mut cut, "statement", Json::Null).unwrap();
+        assert_eq!(statement(&cut), None);
+    }
 }

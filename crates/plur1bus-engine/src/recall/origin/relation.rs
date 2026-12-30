@@ -184,6 +184,11 @@ impl RowOrigin {
         self.certain() && other.certain() && one_chat(&self.chat, &other.chat)
     }
 
+    /// Whether both rows were certainly made, and in two chats. Two unknown ones are neither the same nor two.
+    pub(crate) fn other_chat(&self, other: &Self) -> bool {
+        self.certain() && other.certain() && !one_chat(&self.chat, &other.chat)
+    }
+
     /// The chat the row was certainly made in.
     pub(super) fn certain_chat(&self) -> Option<&ChatKey> {
         self.certain().then_some(&self.chat)

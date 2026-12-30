@@ -30,7 +30,7 @@ impl NormalMergeOrigin {
         registry: &TrustedDirectory,
     ) -> Result<Self, EngineError> {
         Ok(Self {
-            version: 2,
+            version: 3,
             params: write_json(params),
             assessed_at,
             decision: write_json(decision),
@@ -77,7 +77,7 @@ impl NormalMergeOrigin {
         store: &Store,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
-        if !matches!(self.version, 1 | 2)
+        if !matches!(self.version, 1..=3)
             || self.config_hash != digest(config)?
             || self.workspace != binding(dirs.0)
             || self.registry != binding(dirs.1)
@@ -119,8 +119,13 @@ impl NormalMergeOrigin {
         {
             return Err(StoreError::Corrupt.into());
         }
+        let mut expected = expected.into_row()?;
+        // Before, the merged card lost the critical type of its source (Ü97).
+        if self.version >= 3 {
+            keep_type(&request.source.row, &mut expected);
+        }
         let expected = Record {
-            row: crate::store::row::persisted_projection(&store.fitted(expected.into_row()?)?)?,
+            row: crate::store::row::persisted_projection(&store.fitted(expected)?)?,
             sharing: None,
         };
         if !expected.same(&MemoryRecord {

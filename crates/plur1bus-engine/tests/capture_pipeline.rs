@@ -169,6 +169,12 @@ fn the_actual_worker_is_available_for_acceptance_to_lance_composition() {
     worker::<pipeline::CapturePipeline>();
 }
 
+/// Where Node drops a text for the sake of another one that is only near to it. Here it is stored (Ü96).
+const ONLY_NEAR: [&str; 2] = [
+    "flat-default-threshold",
+    "invalidated-nearest-does-not-hide-active-next",
+];
+
 #[test]
 fn actual_acceptance_to_lance_rows_equal_node_without_replaying_fixture_rows() {
     let golden: serde_json::Value =
@@ -255,6 +261,9 @@ fn actual_acceptance_to_lance_rows_equal_node_without_replaying_fixture_rows() {
         for line in expected["rowLines"].as_array().unwrap() {
             let row: MemoryRow = serde_json::from_str(line.as_str().unwrap()).unwrap();
             metadata.insert(row.text.clone(), classification(&row));
+            if ONLY_NEAR.contains(&scenario["name"].as_str().unwrap()) {
+                metadata.insert(SECOND_TEXT.into(), classification(&row));
+            }
         }
         let policy = Arc::new(shared_scope::WorkspaceCapturePolicy::new(base.clone()));
         if scenario["workspaceEnabled"] == false {
@@ -340,6 +349,19 @@ fn actual_acceptance_to_lance_rows_equal_node_without_replaying_fixture_rows() {
             0,
             "D125: no capture decision HTTP attempt"
         );
+        if ONLY_NEAR.contains(&scenario["name"].as_str().unwrap()) {
+            let node: serde_json::Value =
+                serde_json::from_str(expected["outcomesJson"].as_str().unwrap()).unwrap();
+            assert_eq!(node[1]["stored"], 0, "Node drops it");
+            let here: serde_json::Value = serde_json::from_str(&outcomes[1]).unwrap();
+            assert_eq!(here["stored"], 1, "{}", scenario["name"]);
+            let rows = stores.get("capture-agent").unwrap();
+            let rows = rows.scan(&store::RowFilter::default(), 1000).unwrap();
+            let node = expected["rowLines"].as_array().unwrap().len();
+            assert_eq!(rows.len(), node + 1, "{}", scenario["name"]);
+            assert!(runtime.0.close(Duration::from_secs(3)));
+            continue;
+        }
         assert_eq!(
             format!("[{}]", outcomes.join(",")),
             expected["outcomesJson"].as_str().unwrap(),

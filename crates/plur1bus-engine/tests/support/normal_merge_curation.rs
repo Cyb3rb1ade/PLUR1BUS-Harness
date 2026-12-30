@@ -4,7 +4,7 @@ fn log(root: &Path) -> PathBuf {
     root.join("workspace/.adaptive-learning/curation-log.jsonl")
 }
 #[test]
-fn normal_merge_publishes_the_original_reason_and_final_text_as_separate_curation() {
+fn normal_merge_publishes_no_words_of_the_model_and_the_final_text_as_separate_curation() {
     let f = setup();
     let result = run(&f, &Cancel::never()).unwrap().unwrap();
     let bytes = std::fs::read_to_string(log(f.base.root.path())).unwrap();
@@ -13,7 +13,7 @@ fn normal_merge_publishes_the_original_reason_and_final_text_as_separate_curatio
     assert_eq!(event["event"], "memory.merged");
     assert_eq!(event["memoryId"], result.replacement_id);
     assert_eq!(event["relatedId"], SOURCE);
-    assert_eq!(event["reason"], format!("merged_with:{SOURCE} (fixture)"));
+    assert_eq!(event["reason"], format!("merged_with:{SOURCE} (model)"));
     assert_eq!(
         event["text"],
         "A synthetic decision with additional context"
@@ -46,7 +46,7 @@ fn primary_complete_gap_and_curation_boundaries_recover_without_model_replay() {
         let bytes = std::fs::read_to_string(log(f.base.root.path())).unwrap();
         assert_eq!(bytes.lines().count(), 1);
         let event: Value = serde_json::from_str(bytes.trim()).unwrap();
-        assert_eq!(event["reason"], format!("merged_with:{SOURCE} (fixture)"));
+        assert_eq!(event["reason"], format!("merged_with:{SOURCE} (model)"));
         assert_eq!(
             event["timestamp"],
             if point == "complete" {
@@ -157,12 +157,20 @@ fn original_context_config_policy_and_replacement_are_checked_during_primary_gap
     }
 }
 #[test]
-fn invalid_model_reason_is_refused_before_archiving_or_deleting_the_source() {
-    let f = setup();
-    *f.host.answer.lock().unwrap()=Ok(r#"{"merge":true,"reason":"\ud800","mergedText":"A synthetic decision with additional context"}"#.into());
-    assert!(run(&f, &Cancel::never()).is_err());
-    assert!(f.base.store.get_record(SOURCE).unwrap().is_some());
-    assert!(!log(f.base.root.path()).exists());
+fn the_reason_of_a_model_is_in_no_trace_of_the_merge() {
+    for reason in [r"\ud800", "Anna told me about her password"] {
+        let f = setup();
+        let answer = format!(
+            r#"{{"merge":true,"reason":"{reason}","mergedText":"A synthetic decision with additional context","more":"{reason}"}}"#
+        );
+        *f.host.answer.lock().unwrap() = Ok(answer);
+        run(&f, &Cancel::never()).unwrap().unwrap();
+        let event = std::fs::read_to_string(log(f.base.root.path())).unwrap();
+        let event: Value = serde_json::from_str(event.trim()).unwrap();
+        assert_eq!(event["reason"], format!("merged_with:{SOURCE} (model)"));
+        let receipt = std::fs::read_to_string(receipt(f.base.root.path())).unwrap();
+        assert!(!receipt.contains("password") && !receipt.contains("ud800"));
+    }
 }
 #[test]
 fn a_legacy_primary_receipt_without_normal_origin_gains_no_curation_obligation() {
@@ -302,7 +310,7 @@ fn actual_sigkill_merge_curation_recovers_retained_reason_without_providers() {
         let bytes = std::fs::read_to_string(log(f.base.root.path())).unwrap();
         assert_eq!(bytes.lines().count(), 1);
         let event: Value = serde_json::from_str(bytes.trim()).unwrap();
-        assert_eq!(event["reason"], format!("merged_with:{SOURCE} (fixture)"));
+        assert_eq!(event["reason"], format!("merged_with:{SOURCE} (model)"));
         assert_eq!(p.host.calls.load(Ordering::SeqCst), 0);
         assert_eq!(p.embed.calls.load(Ordering::SeqCst), 0);
     }

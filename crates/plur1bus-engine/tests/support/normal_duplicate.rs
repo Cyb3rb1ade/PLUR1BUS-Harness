@@ -7,9 +7,11 @@ fn operation() -> Uuid {
 }
 fn selected(f: &Fixture) -> NormalCandidatePlan {
     let row = f.base.store.get_record(SOURCE).unwrap().unwrap().row;
-    let params =
-        parse_json(&json!({"text":row.text,"category":"decision","importance":0.8}).to_string())
-            .unwrap();
+    let params = parse_json(
+        &json!({"text":row.text,"category":"decision","importance":0.8,"ttl":"session"})
+            .to_string(),
+    )
+    .unwrap();
     f.merge
         .select_normal(&params, &f.base.principal, &f.base.agent, &Cancel::never())
         .unwrap()
@@ -392,9 +394,11 @@ fn duplicate_sigkill_child() {
         Ok(())
     }));
     let row = f.base.store.get_record(SOURCE).unwrap().unwrap().row;
-    let params =
-        parse_json(&json!({"text":row.text,"category":"decision","importance":0.8}).to_string())
-            .unwrap();
+    let params = parse_json(
+        &json!({"text":row.text,"category":"decision","importance":0.8,"ttl":"session"})
+            .to_string(),
+    )
+    .unwrap();
     let plan = native
         .select_normal(&params, &f.base.principal, &f.base.agent, &Cancel::never())
         .unwrap();
