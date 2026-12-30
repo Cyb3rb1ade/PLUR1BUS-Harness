@@ -5228,7 +5228,7 @@ Memory Card in the engine contract.
 | `epistemicStatus` | `string \| null` | yes | 1.5.0 |  |
 | `score` | `number` | no | 1.5.0 | Present on list results from a topic query; absent on show. |
 | `sharedBy` | `AgentId` | no | 1.6.0 | 1.6.0, only on workspace/user copies: the sharing agent and its original card. |
-| `sourceId` | `string` | no | 1.6.0 |  |
+| `sourceId` | `string` | no | 1.6.0 | In the list of one message also on a card merged from one of its cards: that card. |
 | `provenance` | `"imported"` | no | 1.11.0 | 1.11.0: set when the card was written by `memory.import`. |
 | `sourceRef` | `string` | no | 1.11.0 | 1.11.0: import source reference, truncated to ≤ 500 characters before store. |
 | `links` | `Array<MemoryLink>` | no | 1.16.0 | 1.16.0: additional sources attached by `memory.link` (oldest first); absent when there are none. Recorded per agent: only the linking agent's show/list report them. |
@@ -5301,6 +5301,7 @@ Memory Card in the engine contract.
     },
     "sourceId": {
       "type": "string",
+      "description": "In the list of one message also on a card merged from one of its cards: that card.",
       "x-since": "1.6.0"
     },
     "provenance": {
@@ -5563,7 +5564,7 @@ Memory List Query in the engine contract.
 
 | Property | Type | Required | Since | Description |
 |---|---|---|---|---|
-| `topic` | `string` | no | 1.5.0 | Topic query (vector search, best first). Exactly one of `topic` and `since` is required. |
+| `topic` | `string` | no | 1.5.0 | Topic query (vector search, best first). Exactly one of `topic` and `since` is required. `message:<id>` lists the cards of the message that this card is from instead, the whole first, and the shared copies of them. The card itself can be forgotten already. |
 | `since` | `number` | no | 1.5.0 | Epoch ms lower bound for a time listing (newest first). |
 | `until` | `number` | no | 1.5.0 | Epoch ms upper bound; only with `since`, and not before it. Default: now. |
 | `limit` | `number` | no | 1.5.0 | Default 20, maximum 100. |
@@ -5577,7 +5578,7 @@ Memory List Query in the engine contract.
   "properties": {
     "topic": {
       "type": "string",
-      "description": "Topic query (vector search, best first). Exactly one of `topic` and `since` is required.",
+      "description": "Topic query (vector search, best first). Exactly one of `topic` and `since` is required. `message:<id>` lists the cards of the message that this card is from instead, the whole first, and the shared copies of them. The card itself can be forgotten already.",
       "x-since": "1.5.0"
     },
     "since": {
@@ -5608,13 +5609,14 @@ Memory List Query in the engine contract.
 
 Memory List Result in the engine contract.
 
-**Type:** `{ agentId: AgentId; items: Array<MemoryCard>; truncated: boolean }`
+**Type:** `{ agentId: AgentId; items: Array<MemoryCard>; truncated: boolean; withheld?: number }`
 
 | Property | Type | Required | Since | Description |
 |---|---|---|---|---|
 | `agentId` | `AgentId` | yes | 1.5.0 |  |
 | `items` | `Array<MemoryCard>` | yes | 1.5.0 |  |
 | `truncated` | `boolean` | yes | 1.5.0 |  |
+| `withheld` | `number` | no | 1.18.0 | How many cards were found that this chat may not see. Absent when there are none. |
 
 **Schema**
 
@@ -5637,6 +5639,11 @@ Memory List Result in the engine contract.
     "truncated": {
       "type": "boolean",
       "x-since": "1.5.0"
+    },
+    "withheld": {
+      "type": "number",
+      "description": "How many cards were found that this chat may not see. Absent when there are none.",
+      "x-since": "1.18.0"
     }
   },
   "required": [
@@ -5656,7 +5663,7 @@ Memory List Result in the engine contract.
 
 Memory Forget Result in the engine contract.
 
-**Type:** `{ id: string; archived: boolean; tombstoneId: string \| null; alreadyForgotten: boolean }`
+**Type:** `{ id: string; archived: boolean; tombstoneId: string \| null; alreadyForgotten: boolean; alsoForgotten?: Array<string>; remains?: MemoryForgetRemains }`
 
 | Property | Type | Required | Since | Description |
 |---|---|---|---|---|
@@ -5664,6 +5671,8 @@ Memory Forget Result in the engine contract.
 | `archived` | `boolean` | yes | 1.5.0 |  |
 | `tombstoneId` | `string \| null` | yes | 1.5.0 |  |
 | `alreadyForgotten` | `boolean` | yes | 1.5.0 |  |
+| `alsoForgotten` | `Array<string>` | no | 1.18.0 | Only for `message:<id>`: the other cards of the message that this call forgot, by ID. |
+| `remains` | `MemoryForgetRemains` | no | 1.18.0 | What is still there of the message after this call. Absent when nothing is. |
 
 **Schema**
 
@@ -5694,6 +5703,19 @@ Memory Forget Result in the engine contract.
     "alreadyForgotten": {
       "type": "boolean",
       "x-since": "1.5.0"
+    },
+    "alsoForgotten": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Only for `message:<id>`: the other cards of the message that this call forgot, by ID.",
+      "x-since": "1.18.0"
+    },
+    "remains": {
+      "$ref": "#/$defs/MemoryForgetRemains",
+      "description": "What is still there of the message after this call. Absent when nothing is.",
+      "x-since": "1.18.0"
     }
   },
   "required": [
@@ -5705,6 +5727,119 @@ Memory Forget Result in the engine contract.
   "additionalProperties": false,
   "x-since": "1.5.0",
   "description": "Memory Forget Result in the engine contract."
+}
+```
+
+## `MemoryForgetRemains`
+
+**Since:** 1.18.0
+
+What a forgotten card leaves behind: IDs and kinds, never a text, and only what the caller may see.
+
+**Type:** `{ cards?: Array<{ id: string; kind: "whole" \| "part" \| "merged" \| "original" }>; copies?: Array<{ id: string; scope: MemoryScope }>; media?: Array<string>; withheld?: number; truncated?: true; unchecked?: true }`
+
+| Property | Type | Required | Since | Description |
+|---|---|---|---|---|
+| `cards` | `Array<{ id: string; kind: "whole" \| "part" \| "merged" \| "original" }>` | no | 1.18.0 | The agent's own cards that hold the message or a piece of it. `forget` with `message:<id>` takes `whole` and `part`. |
+| `copies` | `Array<{ id: string; scope: MemoryScope }>` | no | 1.18.0 | Shared copies of these cards and of their earlier versions. Each is taken back with `forget` and its own ID. |
+| `media` | `Array<string>` | no | 1.18.0 | Media that came with the message, by the ID in its marker. |
+| `withheld` | `number` | no | 1.18.0 | How many more there are that this chat may not see. |
+| `truncated` | `true` | no | 1.18.0 | More than 100 of one kind; the first 100 are named. |
+| `unchecked` | `true` | no | 1.18.0 | It could not be found out completely. There can be more. |
+
+**Schema**
+
+```json
+{
+  "title": "MemoryForgetRemains",
+  "type": "object",
+  "properties": {
+    "cards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-since": "1.18.0"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "whole",
+              "part",
+              "merged",
+              "original"
+            ],
+            "description": "`whole` holds the message, `part` a piece of it, `merged` was made from one of these and other cards. `original` is the card a shared copy was made from, where the copy was taken back.",
+            "x-since": "1.18.0"
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "description": "The agent's own cards that hold the message or a piece of it. `forget` with `message:<id>` takes `whole` and `part`.",
+      "x-since": "1.18.0"
+    },
+    "copies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-since": "1.18.0"
+          },
+          "scope": {
+            "$ref": "#/$defs/MemoryScope",
+            "x-since": "1.18.0"
+          }
+        },
+        "required": [
+          "id",
+          "scope"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Shared copies of these cards and of their earlier versions. Each is taken back with `forget` and its own ID.",
+      "x-since": "1.18.0"
+    },
+    "media": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Media that came with the message, by the ID in its marker.",
+      "x-since": "1.18.0"
+    },
+    "withheld": {
+      "type": "number",
+      "description": "How many more there are that this chat may not see.",
+      "x-since": "1.18.0"
+    },
+    "truncated": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "More than 100 of one kind; the first 100 are named.",
+      "x-since": "1.18.0"
+    },
+    "unchecked": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "It could not be found out completely. There can be more.",
+      "x-since": "1.18.0"
+    }
+  },
+  "additionalProperties": false,
+  "x-since": "1.18.0",
+  "description": "What a forgotten card leaves behind: IDs and kinds, never a text, and only what the caller may see."
 }
 ```
 
@@ -6631,7 +6766,8 @@ Memory Ops in the engine contract.
           "name": "id",
           "optional": false,
           "schema": {
-            "type": "string"
+            "type": "string",
+            "description": "The card, or `message:<id>` for every card of the message it is from."
           }
         },
         {

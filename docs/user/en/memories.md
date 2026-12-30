@@ -70,9 +70,10 @@ plur1bus memory proposals reject --agent main <proposal-id> --note "Not correct"
 
 - `memory add` stores a memory for an agent, `memory recall` returns what is relevant to a query. `--joined` prints the blocks as one text.
 - `memory list` shows the cards of an agent: id, scope, who shared it and the summary. `--topic` cannot be combined with `--since` and `--until`. Both take epoch milliseconds or a relative value such as `30m`, `12h` or `7d`. Without a time flag the list covers all history.
-- `memory correct` writes a corrected version of a card. `memory forget` forgets a card and prints the tombstone it wrote; in a terminal it asks first, in a script you pass `--yes`.
+- `memory correct` writes a corrected version of a card. `memory forget` forgets a card and prints the tombstone it wrote; in a terminal it asks first, in a script you pass `--yes`. The new engine (`engine.implementation: rust`) first shows which other cards belong to the same message, and you choose: only this card or the whole message. In a script `--whole-message` takes the whole message. Afterwards it says what is still there and which command removes it.
 - `memory share --to` takes `workspace` or `user`. A card marked sensitive is not shared until a person confirms: a terminal asks, a script passes `--allow-sensitive` after the person agreed.
 - `memory state` prints the card counts per scope and the tombstones.
+- If memory is switched off for the workspace, these commands read and change nothing with the new engine and give the reason `workspace-policy-disabled`. Only `memory state` still prints its numbers.
 - `memory propose` suggests a correction to a shared card instead of changing it. `memory proposals list` filters by `--status` (`pending`, `accepted`, `rejected` or `stale`); `accept` and `reject` settle a proposal, `reject` takes an optional `--note`.
 - Switching to another embedding model has its own page, [reembed.md](reembed.md).
 
@@ -114,12 +115,12 @@ This stays:
 - the text of the card, in the database and in an archive on your computer,
 - your chat history and the log that the memory keeps of your conversations,
 - backups, including this text. If you restore one, what was forgotten stays forgotten, on a new computer too. If it was not forgotten yet when the backup was made, or the backup is from an older version, it comes back on a new computer,
-- shared copies of the card,
+- shared copies of the card, also of earlier versions; the new engine names those that can still be read and the command that takes them back,
 - what was made from it before: dreams and the diary (the new engine no longer shows them but keeps their text), lines the agent learned about its tone, and notes on recurring topics.
 
 So the content can show up again:
 
-- A long message often becomes several cards: one with all of it and others with pieces. If you forget one, the others stay.
+- A long message often becomes several cards: one with all of it and others with pieces. If you forget one, the others stay. The new engine names them, and with `--whole-message` it forgets them all.
 - The same content can be in another message, for example in the agent's reply. That one is still used.
 - Dreams can hold it in other words: all of them with the current engine, and with the new one those made from another message with the same content.
 - It can be in the knowledge file of your workspace.

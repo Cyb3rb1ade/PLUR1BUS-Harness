@@ -3356,7 +3356,8 @@ The memory.forget operation on the memory-engine RPC endpoint.
   ],
   "properties": {
     "id": {
-      "type": "string"
+      "type": "string",
+      "description": "The card, or `message:<id>` for every card of the message it is from."
     },
     "p": {
       "$ref": "#/$defs/EngineContractPrincipalData"
@@ -14143,7 +14144,7 @@ Called by a supervisor on a running core to adopt it. nonce is the current conte
 
 **Served by:** core
 
- targetUserId reads user-scope data only through a live audited Break-Glass grant; not available on write methods.
+The topic `message:<id>` lists the cards of the message that this card is from, and their shared copies; engine.implementation node searches for the words instead. targetUserId reads user-scope data only through a live audited Break-Glass grant; not available on write methods.
 
 **params**
 
@@ -14212,6 +14213,11 @@ Called by a supervisor on a running core to adopt it. nonce is the current conte
     },
     "truncated": {
       "type": "boolean"
+    },
+    "withheld": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many cards were found that this chat may not see. Absent when there are none."
     },
     "degraded": {
       "$ref": "#/$defs/Degraded"
@@ -14284,6 +14290,8 @@ Called by a supervisor on a running core to adopt it. nonce is the current conte
 
 **Served by:** core
 
+Forgets one card. The answer names in `remains` what is still there of the message it is from. The id `message:<id>` means every card of that message; engine.implementation node refuses it.
+
 **params**
 
 ```json
@@ -14336,6 +14344,16 @@ Called by a supervisor on a running core to adopt it. nonce is the current conte
     },
     "alreadyForgotten": {
       "type": "boolean"
+    },
+    "alsoForgotten": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Only for the id `message:<id>`: the other cards of the message that this call forgot."
+    },
+    "remains": {
+      "$ref": "#/$defs/EngineContractMemoryForgetRemainsData"
     }
   }
 }
@@ -31280,6 +31298,91 @@ D109 §4: a grant was created, used, revoked, expired or suspended. Opt-in (a su
 
 Shared `$defs` referenced above as `#/$defs/<Name>`.
 
+### `EngineContractMemoryForgetRemainsData`
+
+```json
+{
+  "title": "EngineContractMemoryForgetRemainsData",
+  "type": "object",
+  "properties": {
+    "cards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "whole",
+              "part",
+              "merged",
+              "original"
+            ],
+            "description": "`whole` holds the message, `part` a piece of it, `merged` was made from one of these and other cards. `original` is the card a shared copy was made from, where the copy was taken back."
+          }
+        },
+        "required": [
+          "id",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "description": "The agent's own cards that hold the message or a piece of it. `forget` with `message:<id>` takes `whole` and `part`."
+    },
+    "copies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "scope": {
+            "$ref": "#/$defs/EngineContractMemoryScopeData"
+          }
+        },
+        "required": [
+          "id",
+          "scope"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Shared copies of these cards and of their earlier versions. Each is taken back with `forget` and its own ID."
+    },
+    "media": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Media that came with the message, by the ID in its marker."
+    },
+    "withheld": {
+      "type": "number",
+      "description": "How many more there are that this chat may not see."
+    },
+    "truncated": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "More than 100 of one kind; the first 100 are named."
+    },
+    "unchecked": {
+      "type": "boolean",
+      "enum": [
+        true
+      ],
+      "description": "It could not be found out completely. There can be more."
+    }
+  },
+  "additionalProperties": false,
+  "description": "What a forgotten card leaves behind: IDs and kinds, never a text, and only what the caller may see."
+}
+```
+
 ### `EngineContractEngineCapabilitiesData`
 
 ```json
@@ -33367,7 +33470,7 @@ Shared `$defs` referenced above as `#/$defs/<Name>`.
   "properties": {
     "topic": {
       "type": "string",
-      "description": "Topic query (vector search, best first). Exactly one of `topic` and `since` is required."
+      "description": "Topic query (vector search, best first). Exactly one of `topic` and `since` is required. `message:<id>` lists the cards of the message that this card is from instead, the whole first, and the shared copies of them. The card itself can be forgotten already."
     },
     "since": {
       "type": "number",
@@ -33405,6 +33508,10 @@ Shared `$defs` referenced above as `#/$defs/<Name>`.
     },
     "truncated": {
       "type": "boolean"
+    },
+    "withheld": {
+      "type": "number",
+      "description": "How many cards were found that this chat may not see. Absent when there are none."
     }
   },
   "required": [
@@ -33475,7 +33582,8 @@ Shared `$defs` referenced above as `#/$defs/<Name>`.
       "description": "1.6.0, only on workspace/user copies: the sharing agent and its original card."
     },
     "sourceId": {
-      "type": "string"
+      "type": "string",
+      "description": "In the list of one message also on a card merged from one of its cards: that card."
     },
     "provenance": {
       "type": "string",
@@ -33608,6 +33716,17 @@ Shared `$defs` referenced above as `#/$defs/<Name>`.
     },
     "alreadyForgotten": {
       "type": "boolean"
+    },
+    "alsoForgotten": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Only for `message:<id>`: the other cards of the message that this call forgot, by ID."
+    },
+    "remains": {
+      "$ref": "#/$defs/EngineContractMemoryForgetRemainsData",
+      "description": "What is still there of the message after this call. Absent when nothing is."
     }
   },
   "required": [

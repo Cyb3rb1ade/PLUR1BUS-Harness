@@ -2065,6 +2065,52 @@ The process parity run uses deterministic receipt IDs with its explicitly author
 runs allocate UUIDs normally. The pinned Node recording for list/show/forget matches the Rust process, including
 the receipt, post-delete visibility and the remaining ordered cards.
 
+### What is left of a message (A1, Ü103)
+
+A long message is stored as a whole and in at most twenty pieces, each a card of its own. Whoever
+forgets one of them keeps the others. The answer to `engine.memory.forget` names them in
+`remains`, which is absent when nothing is left:
+
+| Field | Holds |
+|---|---|
+| `cards` | `{"id", "kind"}` for the live cards of the agent. `whole` holds the message, `part` a piece of it, and `merged` was made from one of these and other cards. `original` is the card a shared copy was made from, where the copy was taken back |
+| `copies` | `{"id", "scope"}` for the shared copies of these cards, and of their earlier versions, that can still be read. Each is taken back with `forget` and its own ID |
+| `media` | the IDs in the `media-output-id` markers of the message, from its cards and Neo turns |
+| `withheld` | how many more cards and copies the origin check holds back |
+| `truncated` | there are more than 100 of one kind |
+| `unchecked` | not all of it could be looked up. The deletion stands |
+
+No text is in it, and it names only what the caller may see: the rules are those of
+`memory.list`, with the origin check of a change. It is looked up after the deletion and
+without the mutation gate, so it says how things were at that moment.
+
+Cards are of one message if they have its agent and person, its run, its role and its beginning
+(`evidenceQuote`). A card without a run goes by the moment it was written. Two messages of one
+run that are longer than that beginning can begin alike, so there a whole and a group of pieces
+(`chunkGroupId`) belong together only if the pieces are those that capture cuts from it
+(`capture::one_message`). Newer versions and merged cards are followed over `previousVersion`
+and `mergedFrom`. Imported cards and reminders name no message and stand alone. A file somebody
+sent in a chat of the Harness is not in `media`: the Core keeps it under its session and message,
+and neither a card nor a turn names those.
+
+**`message:<ID of a card>`** in place of the ID forgets the whole message: the named card first,
+then every `whole` and `part` that the caller may see. Each goes like a single card, with its own
+archive, tombstone and audit line, and `alsoForgotten` names them. Merged cards hold more than
+this message and shared copies are for others to read, so both stay and are named. After a failure
+the same call goes on with the rest, also when the named card is gone already. A shared copy and a
+card that is not there are `not-found`, and nothing is changed. As the topic of `memory.list` the
+same words show the message: the whole first, then its pieces, merged cards with the card they
+were made from as `sourceId`, and the shared copies. The Node engine knows neither. It refuses the
+ID and searches for the words of the topic.
+
+**By a query and without a person** (`ops::unreviewed_forget`, Ü100) a single hit above the
+threshold is not enough, because other texts reach that score too. `forget_unreviewed` says yes
+only if the query names the card as well: it is the text or the summary, quotes at least twelve
+characters of them, or has at least three different words of four letters or more, of which four
+in five are in the card. `forget_named` then reads the card again under the mutation gate and
+answers `conflict` if it is not what was found. Nothing asks them yet: the Harness offers its
+models no tool that forgets by a query, and the one of the Hermes host takes the ID of a card.
+
 ### Where a deletion is recorded and looked up (RE-D242)
 
 `forget` records a deletion in `_tombstones/<agent>.jsonl` beside the configured
@@ -4055,6 +4101,10 @@ A new Neo turn names its chat in `captureContext`: `chatKind` (`direct`, `group`
 `memory.forget`, `memory.correct`, `memory.share` and the proposals look a card up with the same check as `memory.show`. **A person can forget each of their cards at least in the chat in which they see it**: with one setting for both, seeing and changing always have the same answer. A card that is held back is answered like one that does not exist (`not-found`), before anything is archived, recorded or written. A forget that was cut off goes on in the chat of its card. If a card cannot be judged, the change fails with `storage`, as `memory.show` does, because `not-found` would say that the card is gone.
 
 `recall.contextWeighting.change` switches this alone; without it `mode` counts. `active` for seeing and `shadow` for changing lets a person forget a card by its ID in a chat that does not show it.
+
+What a list holds back is counted and nothing more is said about it: `withheld` is the number of cards that were found and may not be seen here (Ü98). `memory.show` and the changes stay with `not-found`, because a number would tell there that the card exists.
+
+**In a workspace that is switched off** (`control/workspace-policy.json`) the commands of a person read nothing and change nothing (Ü98). `memory.list`, `show`, `stats`, `forget`, `correct`, `share` and the proposals answer `E_NOT_AVAILABLE` with the reason `workspace-policy-disabled`, before a card is looked at. `memory.state` goes on giving its numbers, and the switch itself can be read and set. A policy that cannot be read refuses with `storage`. What the Core asks as `system` is not refused here; the jobs of the engine look at the policy themselves.
 
 A proposal names the chat it was made in (`chatKey` and `chatOrigin` in its file, in no answer). In `active` it is known only there, and only while its card may be read there: elsewhere it is not listed, and `accept` and `reject` answer `not-found` without marking it `stale`. Its new text and its note were said in its own chat, so this also holds for a card that may be read in both. Two agents that work in one group know each other's proposals there, also when they use different bot accounts and belong to different people, because the key of a group names neither. Two direct chats are two chats, also those of one person with two agents: there, or with the proposal in a chat and the decision at the terminal, `active` lets nobody decide. That waits for the owner's answer whether the direct chats of one person count as one. `recall::origin::relation` asks that in one function, `one_chat`, for reading, changing, proposals, duplicates and merges alike. A proposal from before names no chat. Its text may come from a group, so in `active` it is held back everywhere, and it does not stand in the way of a new one. `plur1bus-engine proposals-without-chat --root <store base>` counts them, pending and resolved, before the switch.
 

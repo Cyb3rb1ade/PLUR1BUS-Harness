@@ -19811,7 +19811,7 @@
             }
           }
         },
-        "description": " targetUserId reads user-scope data only through a live audited Break-Glass grant; not available on write methods."
+        "description": "The topic `message:<id>` lists the cards of the message that this card is from, and their shared copies; engine.implementation node searches for the words instead. targetUserId reads user-scope data only through a live audited Break-Glass grant; not available on write methods."
       },
       "memory.show": {
         "x-stability": "experimental",

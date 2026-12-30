@@ -70,9 +70,10 @@ plur1bus memory proposals reject --agent main <proposal-id> --note "Not correct"
 
 - `memory add` speichert eine Erinnerung für einen Agenten, `memory recall` liefert, was zu einer Anfrage passt. `--joined` gibt die Blöcke als einen Text aus.
 - `memory list` zeigt die Karten eines Agenten: Kennung, Bereich, wer geteilt hat und die Zusammenfassung. `--topic` lässt sich nicht mit `--since` und `--until` kombinieren. Beide nehmen Epochen-Millisekunden oder einen relativen Wert wie `30m`, `12h` oder `7d`. Ohne Zeit-Option umfasst die Liste die gesamte Historie.
-- `memory correct` schreibt eine korrigierte Fassung einer Karte. `memory forget` vergisst eine Karte und gibt den Grabstein (Tombstone) aus, den es geschrieben hat; im Terminal fragt es vorher, in einem Skript übergibst du `--yes`.
+- `memory correct` schreibt eine korrigierte Fassung einer Karte. `memory forget` vergisst eine Karte und gibt den Grabstein (Tombstone) aus, den es geschrieben hat; im Terminal fragt es vorher, in einem Skript übergibst du `--yes`. Die neue Engine (`engine.implementation: rust`) zeigt vorher, welche Karten noch zu derselben Nachricht gehören, und du wählst: nur diese Karte oder die ganze Nachricht. In einem Skript nimmt `--whole-message` die ganze Nachricht. Danach sagt sie, was noch da ist und mit welchem Befehl es geht.
 - `memory share --to` nimmt `workspace` oder `user`. Eine als sensibel markierte Karte wird erst geteilt, wenn eine Person bestätigt: Ein Terminal fragt, ein Skript übergibt `--allow-sensitive`, nachdem die Person zugestimmt hat.
 - `memory state` gibt die Kartenzahlen pro Bereich und die Tombstones aus.
+- Ist das Gedächtnis für den Arbeitsbereich ausgeschaltet, lesen und ändern diese Befehle bei der neuen Engine nichts und nennen den Grund `workspace-policy-disabled`. Nur `memory state` gibt weiter die Zahlen aus.
 - `memory propose` schlägt eine Korrektur einer geteilten Karte vor, statt sie zu ändern. `memory proposals list` filtert mit `--status` (`pending`, `accepted`, `rejected` oder `stale`); `accept` und `reject` erledigen einen Vorschlag, `reject` nimmt optional `--note`.
 - Der Wechsel auf ein anderes Embedding-Modell hat eine eigene Seite, [reembed.md](reembed.md).
 
@@ -114,12 +115,12 @@ Das bleibt:
 - der Text der Karte, in der Datenbank und in einem Archiv auf deinem Rechner,
 - dein Chatverlauf und das Protokoll, das das Gedächtnis von deinen Gesprächen führt,
 - Backups, auch mit diesem Text. Spielst du ein Backup ein, bleibt vergessen, was vergessen war, auch auf einem neuen Rechner. War es beim Backup noch nicht vergessen oder stammt das Backup von einer älteren Version, kommt es auf einem neuen Rechner zurück,
-- geteilte Kopien der Karte,
+- geteilte Kopien der Karte, auch von früheren Fassungen; die neue Engine nennt die, die noch gelesen werden können, und den Befehl, der sie zurücknimmt,
 - was vorher daraus entstanden ist: Träume samt Tagebuch (die neue Engine zeigt sie nicht mehr, behält den Text aber), gelernte Zeilen zu seinem Ton und Notizen zu wiederkehrenden Themen.
 
 Der Inhalt kann deshalb wieder auftauchen:
 
-- Aus einer langen Nachricht werden oft mehrere Karten: eine mit dem Ganzen und weitere mit Stücken. Vergisst du eine, bleiben die anderen.
+- Aus einer langen Nachricht werden oft mehrere Karten: eine mit dem Ganzen und weitere mit Stücken. Vergisst du eine, bleiben die anderen. Die neue Engine nennt sie dir, und mit `--whole-message` vergisst sie alle.
 - Derselbe Inhalt kann in einer anderen Nachricht stehen, zum Beispiel in der Antwort des Agenten. Die wird weiter verwendet.
 - Träume können ihn in anderen Worten enthalten: bei der bisherigen Engine alle, bei der neuen solche, die aus einer anderen Nachricht mit demselben Inhalt entstanden sind.
 - Er kann in der Wissensdatei deines Arbeitsbereichs stehen.

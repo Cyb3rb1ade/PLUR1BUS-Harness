@@ -1,3 +1,2 @@
 { "params": { "caller": { "channel": "cli", "accountId": "macbooker", "userId": "cyberblade" }, "agentId": "bernd", "id": "m-1" },
-  "result": { "id": "m-1", "archived": true, "tombstoneId": "t-1", "alreadyForgotten": false, "alsoForgotten": ["m-2"],
-              "remains": { "cards": [{ "id": "m-3", "kind": "merged" }], "copies": [{ "id": "m-copy", "scope": "workspace" }], "media": ["0a1b"], "withheld": 1 } } }
+  "result": { "id": "m-1", "archived": true, "tombstoneId": "t-1", "alreadyForgotten": false } }

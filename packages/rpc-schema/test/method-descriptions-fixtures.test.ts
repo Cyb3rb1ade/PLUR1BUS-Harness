@@ -14,7 +14,7 @@ const TODO_MISSING_DESCRIPTIONS = [
   "agent.close", "agent.list", "agent.open", "agent.status",
   "core.auth", "core.shutdown", "core.status",
   "events.subscribe", "events.unsubscribe",
-  "memory.capture", "memory.checkpoint", "memory.correct", "memory.forget",
+  "memory.capture", "memory.checkpoint", "memory.correct",
   "memory.proposals.accept", "memory.proposals.list", "memory.proposals.reject", "memory.propose",
   "memory.recall", "memory.share", "memory.state",
   "module.status",
