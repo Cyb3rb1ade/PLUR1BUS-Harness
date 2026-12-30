@@ -2222,5 +2222,7 @@ mod ue9_gate {
     }
 }
 
+#[path = "engine_missing_workspace_tests.rs"]
+mod missing_workspace;
 #[path = "engine_who_decided_tests.rs"]
 mod who_decided;
