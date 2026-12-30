@@ -36,10 +36,10 @@ type Closer = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Copy)]
 enum Bootstrap {
     Normal,
+    /// The Core says that it has this method.
+    Offers(&'static str),
     Hold(&'static str),
     TrickleAuth,
-    /// The peer says what the Core of this version can do.
-    Advertises,
 }
 
 /// The shared native listener gives this fixture Unix UID and Windows PID/DACL behavior.
@@ -160,10 +160,10 @@ impl FakeCore {
                                     == json!({"token":token,"engine":{"clientId":"plur1bus-engine","token":token}})
                         });
                         if authed {
-                            let mut hello = json!({"contract":"1.17.0","rpc":"1.17.0",
-                                "instanceId":"fake-core","pid":std::process::id()});
-                            if matches!(bootstrap, Bootstrap::Advertises) {
-                                hello["capabilities"] = plur1bus_rpc::capabilities("core", &[]);
+                            let mut hello = json!({"contract":"1.17.0","rpc":"1.17.0","instanceId":"fake-core","pid":std::process::id()});
+                            if let Bootstrap::Offers(method) = bootstrap {
+                                hello["capabilities"] = json!({"methods":{method:{"stability":"experimental","since":"1.27.0"}},
+                                    "notifications":{},"extensionPoints":{},"features":["engine"]});
                             }
                             Ok(hello)
                         } else {
@@ -646,8 +646,8 @@ fn the_owner_of_an_agent_is_the_one_person_the_core_names() {
     let home = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let answer = Arc::new(Mutex::new(Err("E_NOT_AVAILABLE")));
     let given = answer.clone();
-    let core = Bootstrap::Advertises;
-    let core = FakeCore::start_bootstrap(home.path(), CORE_TOKEN, core, move |method, params| {
+    let offers = Bootstrap::Offers("host.jobs.authorities");
+    let core = FakeCore::start_bootstrap(home.path(), CORE_TOKEN, offers, move |method, params| {
         assert_eq!(method, "host.jobs.authorities");
         assert_eq!(
             params,
