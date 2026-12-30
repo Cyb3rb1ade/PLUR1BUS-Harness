@@ -17,7 +17,7 @@ use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
@@ -103,12 +103,12 @@ pub(super) fn keep(cards: &mut HashMap<String, MemoryRow>, row: MemoryRow) {
     }
 }
 
-/// How many IDs below `root` more than one row of a table has. Those that are deleted in every row do
-/// not count: nothing is left to say about them. A table that was embedded anew has a copy of each, which
-/// counts once.
-pub fn duplicate_ids(root: &Path) -> Result<usize, StoreError> {
+/// The IDs below `root` that more than one row of a table has, each with the directory of that table: an agent
+/// or a shared pool. Those that are deleted in every row are left out: nothing is left to say about them. A
+/// table that was embedded anew has a copy of each, which counts once.
+pub fn duplicate_ids(root: &Path) -> Result<BTreeMap<String, String>, StoreError> {
     let root = root.canonicalize().map_err(|_| StoreError::Unavailable)?;
-    let mut found = HashSet::new();
+    let mut found = BTreeMap::new();
     let agents = inventory::agent_tables(&root).into_iter();
     for table in agents.chain(inventory::shared_tables(&root)) {
         let store = Store::open(&table, OpenMode::ReadOnly, None)?;
@@ -116,18 +116,21 @@ pub fn duplicate_ids(root: &Path) -> Result<usize, StoreError> {
         if ids.is_empty() {
             continue;
         }
+        let name = table.file_name().and_then(|name| name.to_str());
+        let name = name.ok_or(StoreError::UntrustedPath)?;
         let there = format!(
             "id IN ({}) AND (status IS NULL OR status != 'deleted')",
             listed(ids)
         );
         store.each_batch(&["id"], there, |batch| {
             for row in row::json_rows(batch)? {
-                found.insert(row["id"].as_str().ok_or(StoreError::Corrupt)?.to_owned());
+                let id = row["id"].as_str().ok_or(StoreError::Corrupt)?;
+                found.insert(id.to_owned(), name.to_owned());
             }
             Ok(())
         })?;
     }
-    Ok(found.len())
+    Ok(found)
 }
 
 impl Store {

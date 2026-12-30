@@ -525,6 +525,9 @@ fn ids_with_two_rows_are_counted_until_every_row_is_deleted() {
         assert!(output.status.success(), "{output:?}");
         let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(answer["duplicateIds"], count.clone().unwrap_or(json!(0)));
+        let card = json!({"id":CARD,"table":FRESH_AGENT});
+        let named = count.iter().map(|_| card.clone()).collect::<Vec<_>>();
+        assert_eq!(answer["cards"], json!(named));
         count
     };
     assert_eq!(counted(), None);

@@ -2344,6 +2344,8 @@ composed as well (RE-D154, RE-D157). Start
 notices, session time, persona and other prompt additions, reminders, the
 retrieval ledger and the Neo prelude are not composed yet.
 
+**A recall is not counted.** The plugin counts it on the card (`retrievalCount`, `lastRetrievedAt`, the dynamics) and leaves the number of the booking there (`retrievalOperationId`), so that it can tell after a crash whether it was counted. This engine changes no card in a recall. Nothing can be counted twice, and a card does not get stronger by being recalled. The number a plugin left stays as it is. The only thing that counts is a correction. It does so in one commit with the dynamics of the new card, and is not counted if the process ends before.
+
 ### Query refinement (RE-D151)
 
 At the pin, query refinement is on by default and deterministic
@@ -4026,6 +4028,16 @@ A reminder is not asked about its chat, see the next section.
 
 The normal store path finds duplicates by the same rule and proposes only cards for a merge that a fact of this request may be folded into. In `active` recall keeps the card of the asking chat of two that say nearly the same, wherever it ranked. `memory.propose` answers for a card that is held back as for one that does not exist, whatever text is proposed, and leaves no file, event or log line that a missing card would not leave.
 
+### What comes again from the history of a chat
+
+Before what is new, a turn can hold messages that an earlier turn has stored. The Core never sends such a turn, a client of `memory.capture` can. While the cards of such a message are live, the rule above leaves it out. Cards that were forgotten, corrected or archived since do not count there, and each turn would bring the old text back as a new card.
+
+So capture looks up the messages that stand before the last one of the person (`capture/from_history.rs`). One is left out if a card with its text is there, in whatever state, made in the same chat, in the same role and by the same person. If the host dates its messages (`messageMetadata`), the card must also be from after the message, give or take five seconds. In doubt the message is stored, because its own turn may have been lost. What is said now is never looked up: somebody can say the same thing again, and take a correction back that way. Only a text that was forgotten stays away.
+
+A message longer than `captureMaxChars` is cut or, with `merging.enabled`, summarized, and a summary can read differently each time. A table a plugin has opened since 7.29.5 has the column `sourceTextHash`. There the cards of such a message keep the SHA-256 of all of it, and capture knows it by that, without a new summary.
+
+**Limit.** A table without that column, as the Harness makes them, holds only what the card says. A long message that was cut is known there, one that was summarized is not. A client had better send only what is new.
+
 ### Reminders and whose they are
 
 A reminder belongs to the person who made it. Capture stores agent, person and workspace with it, as with a card. Node stores no person, only the bare directory, and shows a due reminder to whoever asks first, in any chat. A request that proves no person makes no reminder; what was said is kept as a card.
@@ -4298,6 +4310,20 @@ An import takes over the tables of a plugin store and nothing beside them. What 
 - *Verdicts.* Only `personal` and `confidential` go in, and only where they are stricter than what is there. A level that cannot be read counts as `confidential`. A `banal` is left out; it would release nothing here anyway.
 
 **Limits.** If a card is gone from every table and 7.18.4 recorded it with its speaker, the same words without that line can become a card again. Old light dreams and other things the plugin made of a forgotten card are not looked for; native recall shows none of the plugin's dreams. Copies the plugin promoted into `KNOWLEDGE.md` do go, with the next recovery pass ("What was promoted from the card").
+
+### More than one row under one ID
+
+An old version of the plugin changed a card by deleting its row and adding it anew. If the answer to the second step got lost, it put the old row back, and both were there. An import takes such a table over as it is. This engine makes no second row, because it writes by ID.
+
+**One row is the card** (`store/doubled.rs`). A row that can be recalled comes before one that cannot, and a deleted row comes last. Then the first difference in `lastDynamicsAt`, `lastStrengthenedAt`, `updatedAt`, `createdAt`, `retrievalCount` decides, and the larger number wins, as in the plugin and in its repair script. Every read leaves the other rows out: they show no outdated text and take no place in recall, `show`, `list`, the index of terms, the search for duplicates at capture, or the reminders. Only the origin check still looks at all rows of an ID, because the strictest one decides.
+
+**A change is refused.** Correcting, sharing and every other write to one such card answer `E_CONFLICT`, with the reason `duplicate-id` or, from a memory operation, with that cause (`ids.cause`). Nothing is written, because nobody can say which row is meant. Maintenance leaves the card as it is and does the rest of its work. Its run counts such cards as `duplicateIds`, and the log says `store: duplicate-ids-skipped`.
+
+**Forgetting is the exception.** It never refuses and reaches every row: each is archived, its text is recorded, and it is marked as deleted, also a row that is left beside one that was deleted before. The same goes for a deletion that is made up for after a restore, for a shared copy that is taken back and for cards that an import is taken back with. `import deletions` records the texts of all rows.
+
+`plur1bus import verify` and the row `memory.duplicates` of `1staid check` count the IDs. One that is deleted in every row is not counted.
+
+**Limits.** A table is searched for such IDs once, with the first read after it is opened. A second row that another program adds later is noticed after the next start of the engine.
 
 ### A root is known by its ID
 

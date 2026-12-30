@@ -238,7 +238,9 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `configuration`: `manifest-defaults-not-applied` (the engine runs on the configuration as
     written, so unnamed settings are not at their defaults).
   - `store`: `base-not-initialized`; `chat-not-stored-old-format` and
-    `chat-not-stored-columns-not-added` (new cards of a table do not record their chat).
+    `chat-not-stored-columns-not-added` (new cards of a table do not record their chat);
+    `duplicate-ids-skipped` (maintenance left cards as they are that more than one row has, see
+    `docs/engine-stores.md`; the job's counts say how many).
   - `store-compaction`: a table is not being compacted.
   - `jobs`: `root-not-bound`, `session-start-incomplete`, `classify-completion-failed`.
   - `recall`: `imported-verdicts-unreadable` (imported cards stay in their chat),

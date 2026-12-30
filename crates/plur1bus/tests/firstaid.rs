@@ -417,6 +417,7 @@ fn check_json_validates_the_document_shape() {
         "engine.reminders",
         "engine.workspace-keys",
         "memory.neo",
+        "memory.duplicates",
     ];
     let ids: Vec<String> = v["checks"]
         .as_array()
@@ -1068,6 +1069,8 @@ fn check_ids_are_append_only() {
     assert_eq!(v["checks"][41]["status"], "ok", "{v}");
     assert_eq!(ids[42], "memory.neo", "{v}");
     assert_eq!(v["checks"][42]["status"], "skip", "{v}");
+    assert_eq!(ids[43], "memory.duplicates", "{v}");
+    assert_eq!(v["checks"][43]["status"], "skip", "{v}");
     for row in &v["checks"].as_array().unwrap()[36..41] {
         assert_eq!(row["status"], "skip", "{row}");
     }

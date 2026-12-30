@@ -4,13 +4,21 @@ use super::firstaid::Check;
 use crate::engine_process::selected;
 use crate::paths::Layout;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const NEO: &str = "memory.neo";
 /// How long the one-shot may take, within the budget of the pass.
 const TIMEOUT: Duration = Duration::from_millis(1500);
 const REPAIR: &str = "stop the core (`plur1bus daemon stop`) and put the file back from a backup; docs/engine-stores.md, \"A root is known by its ID\", says how without one";
+
+/// Where the engine keeps its tables, from the `engine` part of the configuration.
+pub(super) fn store_base(engine: &Value, layout: &Layout) -> PathBuf {
+    ["baseDbPathOverride", "baseDbPath"]
+        .iter()
+        .find_map(|key| engine[key].as_str())
+        .map_or_else(|| layout.state().join("lancedb"), Into::into)
+}
 
 pub(super) fn check(layout: &Layout, deadline: Instant) -> Check {
     let config = plur1bus_config::read(&layout.config_path()).ok();
@@ -22,10 +30,7 @@ pub(super) fn check(layout: &Layout, deadline: Instant) -> Check {
         );
     };
     let engine = &config["engine"];
-    let base = ["baseDbPathOverride", "baseDbPath"]
-        .iter()
-        .find_map(|key| engine[key].as_str())
-        .map_or_else(|| layout.state().join("lancedb"), Into::into);
+    let base = store_base(engine, layout);
     if !base.is_dir() {
         return Check::ok(NEO, "there is no memory store yet");
     }

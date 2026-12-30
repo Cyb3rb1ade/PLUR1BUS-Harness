@@ -994,6 +994,10 @@ fn one_staid_check_reports_engine_process_store_and_runtime() {
         (&checks[42]["id"], &checks[42]["status"]),
         (&json!("memory.neo"), &json!("ok"))
     );
+    assert_eq!(
+        (&checks[43]["id"], &checks[43]["status"]),
+        (&json!("memory.duplicates"), &json!("ok"))
+    );
     stop(&mut sup, &mut c);
 
     // Selected but not running: the process row fails once, the other two cannot be checked.

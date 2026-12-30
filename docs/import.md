@@ -749,6 +749,7 @@ Per agent and shared pool it reports:
 
 - the state of the table: `ok`, `newer-schema` (unknown columns or a newer `_schema.json`), `schema-mismatch` (known columns in a layout the engine does not accept, listed column by column), `corrupt`, `untrusted-path` or `unreadable`;
 - physical rows and, apart from them, active, archived, superseded, deleted and other rows;
+- IDs with more than one row (`duplicateIds`, only where there are any), as an old version of the plugin left them. The rows above count each of them, `memory list` shows the card once. It can be forgotten, not changed ([`engine-stores.md`](engine-stores.md), "More than one row under one ID");
 - the embedding identity and vector dimension;
 - the grown form of a table: baseline columns that an older plugin version appended to it. The engine reads and writes such a table. Where `halfLifeDays` was appended, it holds whole days only: a fraction is rounded to the nearest day, at least 1, and the engine logs that once per table and process. A fraction for any other such column fails with `store-fractional-value` and changes nothing. A table that lacks columns the current plugin appends is refused; `import verify` then says to open the store once for writing with that plugin;
 - known and unknown columns. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`), unless `imported` opens it for direct chats.

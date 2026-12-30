@@ -40,8 +40,8 @@ enum Command {
         #[arg(long)]
         root: PathBuf,
     },
-    /// Count the IDs of a memory store tree that more than one row has: such a card can be forgotten, not
-    /// changed.
+    /// Count and name the IDs of a memory store tree that more than one row has: such a card can be
+    /// forgotten, not changed.
     DuplicateIds {
         #[arg(long)]
         root: PathBuf,
@@ -243,12 +243,16 @@ fn run(command: Command) -> Result<(), (u8, String)> {
             return Ok(());
         }
         Command::DuplicateIds { root } => {
-            let count = plur1bus_engine::store::duplicate_ids(&root)
+            // So many are named, the others only counted.
+            const NAMED: usize = 50;
+            let found = plur1bus_engine::store::duplicate_ids(&root)
                 .map_err(|error| (2, error.to_string()))?;
+            let cards = found.iter().take(NAMED);
+            let cards = cards.map(|(id, table)| serde_json::json!({"id":id,"table":table}));
             writeln!(
                 io::stdout().lock(),
                 "{}",
-                serde_json::json!({"duplicateIds":count})
+                serde_json::json!({"duplicateIds":found.len(),"cards":cards.collect::<Vec<_>>()})
             )
             .map_err(|error| (2, error.to_string()))?;
             return Ok(());
