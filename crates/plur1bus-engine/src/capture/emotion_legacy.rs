@@ -122,11 +122,14 @@ fn parse_float(value: &str) -> Option<f64> {
     }
     value[..end].parse().ok()
 }
+/// What a text without a feeling was stored as before 7.29.5. It is no feeling when it is read.
+const FORMER_NEUTRAL: &str =
+    "joy:0.14,sadness:0.14,disgust:0.14,anger:0.14,fear:0.14,surprise:0.14";
 /// Read the compact scalar form in dimension order; unknown labels never become columns.
 #[must_use]
 pub fn deserialize(value: &str) -> Json {
     let mut values = [0.; 8];
-    for part in value.split(',') {
+    for part in value.split(',').filter(|_| value != FORMER_NEUTRAL) {
         let mut parts = part.split(':');
         let key = parts.next().unwrap_or_default();
         let value = parts.next().unwrap_or_default();

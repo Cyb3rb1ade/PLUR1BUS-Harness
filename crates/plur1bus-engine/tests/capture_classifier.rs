@@ -182,9 +182,25 @@ fn named(turn: TurnRecord) -> TurnRecord {
     value["principal"]["user"] = json!(harness_user_principal("fixture-person"));
     serde_json::from_value(value).unwrap()
 }
+/// Tier 2 of the recorded engine gives each of its six feelings a share. Since 7.29.5 one without a
+/// word in the text has none: in the recording those with the smallest share.
+fn with_words_only(valence: &str) -> String {
+    let shares: Vec<_> = valence.split(',').collect();
+    let of = |share: &str| share.split(':').nth(1).map(str::to_owned);
+    let least = shares.iter().filter_map(|share| of(share)).min();
+    let stays = |share: &&str| shares.len() != 6 || of(share) != least;
+    shares
+        .iter()
+        .copied()
+        .filter(stays)
+        .collect::<Vec<_>>()
+        .join(",")
+}
 fn compare_columns(actual: &Value, expected: &Value, name: &str) {
     for (key, value) in expected.as_object().unwrap() {
-        if let Some(number) = value.as_f64() {
+        if let (true, Some(valence)) = (key == "emotionalValence", value.as_str()) {
+            assert_eq!(actual[key], with_words_only(valence), "{name}/{key}");
+        } else if let Some(number) = value.as_f64() {
             assert_eq!(actual[key].as_f64(), Some(number), "{name}/{key}");
         } else {
             assert_eq!(&actual[key], value, "{name}/{key}");

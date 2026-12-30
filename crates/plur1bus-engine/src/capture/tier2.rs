@@ -23,6 +23,8 @@ impl Tier2Classifier {
     }
 
     /// Classify exact Unicode-letter words, then preserve Node softmax and stable argmax order.
+    /// As in 7.29.5 a feeling without a word in the text has no share, and a text without any such
+    /// word is neutral. Before, it had some of each, and `joy`, the first of them, moved the mood.
     pub fn classify(
         &self,
         input: &JsString,
@@ -57,7 +59,8 @@ impl Tier2Classifier {
                 }
             }
         }
-        if total_hits == 0.0 {
+        let without_feeling = total_hits == 0.0;
+        if without_feeling {
             if let Some(index) = labels.iter().position(|label| label == "neutral") {
                 counts[index] = 0.1;
             }
@@ -69,15 +72,23 @@ impl Tier2Classifier {
         for score in &exp {
             sum += score;
         }
-        let probabilities: Vec<_> = exp.iter().map(|score| score / sum).collect();
+        let probabilities: Vec<_> = counts
+            .iter()
+            .zip(&exp)
+            .map(|(count, score)| match (*count > 0.0, without_feeling) {
+                (true, true) => 1.0,
+                (true, false) => score / sum,
+                (false, _) => 0.0,
+            })
+            .collect();
         let mut primary = "neutral";
         let mut secondary = None;
-        let mut best = f64::NEG_INFINITY;
-        let mut second = f64::NEG_INFINITY;
+        let mut best = 0.0;
+        let mut second = 0.0;
         for (label, probability) in labels.iter().zip(&probabilities) {
             if *probability > best {
                 second = best;
-                secondary = Some(primary);
+                secondary = (best > 0.0).then_some(primary);
                 best = *probability;
                 primary = label;
             } else if *probability > second {

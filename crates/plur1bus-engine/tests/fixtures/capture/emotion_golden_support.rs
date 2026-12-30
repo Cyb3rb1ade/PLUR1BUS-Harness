@@ -1,5 +1,5 @@
 // Shared by the capture integration suite and the unit tests that control the monotonic deadline.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::engine::{
     capture::{
@@ -54,7 +54,98 @@ pub(super) fn js_string(value: &Json) -> JsString {
     }
 }
 
+/// Tier 2 of the recorded engine gives every class a share. Since 7.29.5 one without a word in the
+/// text has none, and a text without any such word is neutral. In the recording these are the
+/// classes with the smallest share; what else it says stays as it is.
+fn with_words_only(expected: &Json) -> Json {
+    let zero = || parse_json("0").unwrap();
+    let mut dict = parse_json(&string(get(expected, "dictLine"))).unwrap();
+    if write_json(get(&dict, "tier_used")) != "2" {
+        return expected.clone();
+    }
+    let shares: Vec<(JsString, f64)> = array(get(get(expected, "unrounded"), "labels"))
+        .iter()
+        .map(|pair| {
+            let [label, share] = array(pair) else {
+                panic!("a label and its share");
+            };
+            (js_string(label), write_json(share).parse().unwrap())
+        })
+        .collect();
+    let least = shares.iter().map(|(_, share)| *share).fold(1., f64::min);
+    let neutral = string(get(&dict, "primary_emotion")) == "neutral";
+    let stays = |label: &JsString| match neutral {
+        true => label == &JsString::from("neutral"),
+        false => shares
+            .iter()
+            .any(|(of, share)| of == label && *share > least),
+    };
+    let share = |label: &JsString, share: &Json| match (stays(label), neutral) {
+        (true, true) => parse_json("1").unwrap(),
+        (true, false) => share.clone(),
+        (false, _) => zero(),
+    };
+    let second = js_string(get(&dict, "secondary_emotion"));
+    let Json::Object(fields) = &mut dict else {
+        panic!("a score");
+    };
+    for (key, value) in fields {
+        match (key.to_utf8_lossy().as_str(), value) {
+            ("secondary_emotion", value) if !stays(&second) || neutral => *value = Json::Null,
+            ("emotion_labels", Json::Object(labels)) => {
+                for (label, value) in labels {
+                    *value = share(label, value);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut adapted = expected.clone();
+    let Json::Object(fields) = &mut adapted else {
+        panic!("a recorded score");
+    };
+    for (key, value) in fields {
+        match (key.to_utf8_lossy().as_str(), value) {
+            ("dictLine", value) => *value = Json::String(write_json(&dict).as_str().into()),
+            ("activeLine", value) => {
+                let Json::Array(mut active) = parse_json(&string(value)).unwrap() else {
+                    panic!("the active labels");
+                };
+                active.retain(|item| stays(&js_string(get(item, "label"))));
+                for item in &mut active {
+                    let label = js_string(get(item, "label"));
+                    let Json::Object(fields) = item else {
+                        panic!("an active label");
+                    };
+                    for (key, value) in fields {
+                        if key == &JsString::from("intensity") {
+                            *value = share(&label, value);
+                        }
+                    }
+                }
+                *value = Json::String(write_json(&Json::Array(active)).as_str().into());
+            }
+            ("unrounded", Json::Object(fields)) => {
+                for (key, value) in fields {
+                    if key != &JsString::from("labels") {
+                        continue;
+                    }
+                    let labels = array(value).iter().map(|pair| {
+                        let label = js_string(&array(pair)[0]);
+                        let share = share(&label, &array(pair)[1]);
+                        Json::Array(vec![Json::String(label), share])
+                    });
+                    *value = Json::Array(labels.collect());
+                }
+            }
+            _ => {}
+        }
+    }
+    adapted
+}
+
 pub(super) fn compare_score(score: &emotion_score::EmotionScore, expected: &Json, context: &str) {
+    let expected = &with_words_only(expected);
     assert_eq!(
         score.to_dict_json().unwrap(),
         string(get(expected, "dictLine")),

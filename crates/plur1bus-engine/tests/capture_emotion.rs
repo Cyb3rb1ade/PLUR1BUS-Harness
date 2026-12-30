@@ -71,6 +71,54 @@ fn tier2_density_softmax_german_markers_and_confidence_are_byte_identical() {
     }
 }
 
+/// What has no word for a feeling is neutral: it is stored without one, and the mood stays where it
+/// is, however many such messages come. Before 7.29.5 each of them moved it towards joy.
+#[test]
+fn a_text_without_a_feeling_has_none() {
+    use plur1bus_engine::capture::{emotion_legacy as legacy, emotion_state::EmotionalState};
+    let classifier = tier2::Tier2Classifier::new().unwrap();
+    let score = |text: &str| {
+        classifier
+            .classify(&JsString::from(text), "user", NOW)
+            .unwrap()
+    };
+    let mut state = EmotionalState::new(&Json::Null, NOW).unwrap();
+    let before = write_json(&state.snapshot(NOW).unwrap());
+    let plain = [
+        "Der Zug nach Bern hat acht Wagen.",
+        "Die Liste liegt im zweiten Ordner.",
+        "The meeting starts at nine in room four.",
+    ];
+    for text in plain.iter().cycle().take(12) {
+        let score = score(text);
+        assert_eq!(score.primary_emotion, "neutral", "{text}");
+        assert_eq!(score.secondary_emotion, None, "{text}");
+        let felt = legacy::from_score(&score);
+        assert_eq!(legacy::serialize(&felt), "", "{text}");
+        state.apply_emotion(&felt, NOW).unwrap();
+    }
+    assert_eq!(write_json(&state.snapshot(NOW).unwrap()), before);
+    // One that has a word moves it, and only this feeling is in it.
+    let glad = legacy::from_score(&score("happy"));
+    assert!(legacy::serialize(&glad).starts_with("joy:"));
+    assert!(!legacy::serialize(&glad).contains(','));
+    state.apply_emotion(&glad, NOW).unwrap();
+    assert_ne!(write_json(&state.snapshot(NOW).unwrap()), before);
+    let both = score("sad and happy");
+    assert_eq!(both.primary_emotion, "joy");
+    assert_eq!(both.secondary_emotion.as_deref(), Some("sadness"));
+}
+
+/// Cards that were stored before count like new ones.
+#[test]
+fn the_former_neutral_valence_is_no_feeling() {
+    use plur1bus_engine::capture::emotion_legacy as legacy;
+    let former = "joy:0.14,sadness:0.14,disgust:0.14,anger:0.14,fear:0.14,surprise:0.14";
+    assert_eq!(legacy::deserialize(former), legacy::deserialize(""));
+    let less = "joy:0.14,sadness:0.14";
+    assert_ne!(legacy::deserialize(less), legacy::deserialize(""));
+}
+
 #[test]
 fn every_blend_rule_keeps_trigger_threshold_transition_and_tie_order() {
     for case in array(get(get(&fixture(), "results"), "blends")) {
