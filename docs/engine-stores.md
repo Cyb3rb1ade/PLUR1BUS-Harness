@@ -965,7 +965,7 @@ recoverable reminder effects; NativeNeoCaptureHook uses its source-bound journal
 Known partial primary outcomes retain their Node result/keep-partial behavior; recovery does
 not silently turn `capture-incomplete` into a successful full capture.
 
-Each selected-message reminder receipt freezes the chosen row, ID and deadline before its
+Each reminder receipt of a message freezes the chosen row, ID and deadline before its
 upsert. On replay the original time and source are checked again. Existing original lifecycle
 updates, including acknowledgement/cancellation, are retained without another insert. Changed
 body/vector/authority/time, a missing previously existing target or a tombstone refuses replay.
@@ -4028,17 +4028,39 @@ The normal store path finds duplicates by the same rule and proposes only cards 
 
 ### Reminders and whose they are
 
+Capture reads the messages of a person for a request, in German and English (`capture::reminder_request`). A reminder is set only where nothing is left open: someone asks to be reminded or woken, says when, and says of what. An alarm or a timer needs no topic. The time counts from the moment the message was written, which the Core passes on, and in the configured `timezone`, else in that of the computer. For a part of the day it is 8 in the morning, 10 in the forenoon, 12, 15 in the afternoon and 19 in the evening. A message too short to be a memory is read as well ("Weck mich um 7").
+
+A request that leaves something open sets nothing. That is one without a time or with one that can be meant in two ways ("um 3", "next Tuesday" on a Monday, "der Termin morgen um 9"), with a condition, a repetition or several times in it, without a topic, or taken back in the next sentence. No request at all is what happened, what somebody else said or is quoted, what is refused and what is only supposed. Node sets a reminder for every sentence with a length of time in it. In a group nobody is reminded of what they said there, and a scheduled turn sets no reminder either.
+
 A reminder belongs to the person who made it. Capture stores agent, person and workspace with it, as with a card. Node stores no person, only the bare directory, and shows a due reminder to whoever asks first, in any chat. A request that proves no person makes no reminder; what was said is kept as a card.
 
 A due reminder comes up in the `reminder` block of a recall by its person in a direct chat: never for somebody else, never in a group, never for a speaker nobody can name. The chat it was made in does not matter, also in `active`, because only the person who made it can see it there. This exemption is the block's alone. The card with the same text follows the origin check like any other.
 
-A reminder comes up once. Recall marks it `presented` with `remindedAt`, as Node does, provided it is still as it was read. Recall does not wait for another change of the store: if the mark cannot be set at once, the reminder comes up again. A reminder shown while its webhook delivery is on the way counts as settled. If the webhook took the request and never answered, the job ends as `incomplete` with `reminder_delivery_unconfirmed` and does not send again; `reminder_status_write_failed` is left for a status that could not be written.
+A reminder comes up once. Recall marks it `presented` with `remindedAt`, as Node does, provided it is still as it was read. Recall does not wait for another change of the store: if the mark cannot be set at once, the reminder comes up again. A reminder shown while its webhook delivery is on the way counts as settled.
+
+**Delivery** goes to the direct chat the reminder was asked for in, and at most once (D142). Capture keeps the address in `sourceUrl`, channel, account and chat as the channel names them: `chat:["telegram","main","4711"]`. The session key does not do for that, it is in lower case. With `reminders.deliveryMode: host_callback` the Core asks `engine.reminders.claim` for what is due on the channels it can write to, sends the finished `message`, and says with `engine.reminders.settle` what became of it. Only the connected Core may, and only for the people it names for `reminder-dispatch`.
+
+| `reminderStatus` | The reminder | What comes next |
+| --- | --- | --- |
+| `scheduled`, `due` | waits for its time | a claim, or the next conversation |
+| `dispatching` | was handed over at `lastDispatchAttemptAt`, attempt `dispatchCount` | the report of the Core; without one, after two minutes, the next conversation, which says that it may have been delivered already |
+| `dispatched` | arrived | nothing |
+| `failed` with `nextDispatchAttemptAt` | was refused | another claim from then on |
+| `failed` without | was refused to the last, after five attempts or two hours | the next conversation |
+| `pending` | was given to a webhook that did not say no, or to nobody (`pending_only`) | the next conversation |
+| `presented` | was shown in a conversation | nothing |
+
+A claim writes `dispatching` before it answers. From then on only a reported refusal opens the reminder again. If the Core or the engine dies between sending and reporting, or the channel does not know, nothing is sent a second time. A report counts for its own attempt, may be repeated, and may come late as long as nobody was told of the doubt; anything else is `stale` and changes nothing. A webhook follows the same rule: a 4xx other than 408 is a refusal, a redirect, 408, 5xx or no answer is none. The job then ends as `incomplete` with `reminder_delivery_unconfirmed`; `reminder_status_write_failed` is left for a status that could not be written.
+
+More than 120 minutes late a reminder disturbs nobody any more, also not by another attempt. The next conversation mentions it. As long as the Core asks, the last time less than five minutes ago, recall leaves it the due reminders of its channels, so that no other chat takes them away.
+
+Requests that leave something open are kept in memory for the Core, five for a person in twelve hours, and handed over once with a claim as `questions`: the chat, the words, what is open, and the likelier moment where there is one.
 
 The key of a reminder is made of agent, directory, text and due time. The due time is in milliseconds, counted from when the text was said, so the key catches a turn that is captured again and hardly ever two requests for the same thing. It names no person, so capture also compares the person: the same reminder of two people is two.
 
 **Reminders without a person** come from Node and from earlier versions of this engine. One that says in which direct chat it was made comes up in that chat, which only one person has. Any other is shown to nobody. It is not deleted either: `reminder-dispatch` reports the number as `withoutPerson`, and `plur1bus 1staid check` warns in the row `engine.reminders`. Assigning them to a person is not part of this. Node does not find reminders made by this engine after a change back, because it looks for the bare directory.
 
-Neither engine runs `reminder-dispatch` on a schedule. Without it a reminder comes up the next time its person writes.
+The Core does not ask for reminders yet, and neither engine runs `reminder-dispatch` on a schedule. Until then a reminder comes up the next time its person writes.
 
 ### Patterns and the voice, learned from several chats (RS2-7e)
 

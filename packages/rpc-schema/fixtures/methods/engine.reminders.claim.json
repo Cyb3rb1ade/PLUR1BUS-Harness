@@ -1,0 +1,35 @@
+{
+  "params": {
+    "agentId": "default",
+    "channels": [
+      "telegram",
+      "discord"
+    ]
+  },
+  "result": {
+    "deliveries": [
+      {
+        "id": "6f1c8a52-3d1e-4b7a-9c55-0a2f4d6e8b10",
+        "attempt": 1,
+        "user": "user:v1:0000000000000000000000000000000000000000000000000000000000000000",
+        "channel": "telegram",
+        "accountId": "main",
+        "chatId": "4711",
+        "remindAt": 1798642800000,
+        "notAfter": 1798642920000,
+        "text": "Remind me in two hours to call mom",
+        "message": "⏰ You asked to be reminded: “Remind me in two hours to call mom”"
+      }
+    ],
+    "questions": [
+      {
+        "channel": "telegram",
+        "accountId": "main",
+        "chatId": "4711",
+        "reason": "time",
+        "text": "Remind me tomorrow to call mom",
+        "suggestedAt": 1798704000000
+      }
+    ]
+  }
+}

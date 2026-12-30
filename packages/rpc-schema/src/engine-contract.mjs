@@ -378,6 +378,44 @@ export function engineRpcSurface() {
     "1.28.0",
   );
 
+  const epoch = { type: "integer", minimum: 0 };
+  const directChat = { channel: string, accountId: string, chatId: string };
+  const attempt = { type: "integer", minimum: 1, maximum: 1000000 };
+  const reminderId = { ...string, pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" };
+  const reminded = { ...string, minLength: 1, maxLength: 512 };
+  add(
+    "engine.reminders.claim",
+    {
+      agentId: { $ref: "#/$defs/AgentId" },
+      channels: { type: "array", maxItems: 64, items: { ...string, minLength: 1, maxLength: 64 } },
+    },
+    ["agentId", "channels"],
+    object({
+      deliveries: { type: "array", items: object({
+        id: reminderId, attempt, user: reminded, ...directChat, remindAt: epoch, notAfter: epoch, text: string, message: string,
+      }, ["id", "attempt", "user", "channel", "accountId", "chatId", "remindAt", "notAfter", "text", "message"]) },
+      questions: { type: "array", items: object({
+        ...directChat, reason: { ...string, enum: ["time", "past", "topic", "condition", "repeats", "several", "unclear"] }, text: string, suggestedAt: epoch,
+      }, ["channel", "accountId", "chatId", "reason", "text"]) },
+    }, ["deliveries", "questions"]),
+    "Take the reminders of an agent that are due now and go to a direct chat on one of these channels, over the verified Core link. What is returned is marked as being delivered: send `message` once, to that chat and not after `notAfter`, and report it with engine.reminders.settle. It is never returned again unless the delivery is reported as refused. Questions are requests that were not clear enough to set a reminder; each is returned once. Both lists are empty unless `reminders.deliveryMode` is `host_callback`.",
+    "1.28.0",
+  );
+  add(
+    "engine.reminders.settle",
+    {
+      agentId: { $ref: "#/$defs/AgentId" },
+      user: reminded,
+      id: reminderId,
+      attempt,
+      outcome: { ...string, enum: ["delivered", "refused", "unknown"] },
+    },
+    ["agentId", "user", "id", "attempt", "outcome"],
+    object({ state: { ...string, enum: ["dispatched", "failed", "unconfirmed", "stale"] }, nextAt: epoch }, ["state"]),
+    "Report what became of a claimed reminder over the verified Core link. Only `refused`, a plain no or nothing sent, opens it for another attempt from `nextAt` on; without `nextAt` the next conversation mentions it. `unknown` leaves it unconfirmed: it is not sent again. `stale` means that the report changed nothing. The same report may be repeated.",
+    "1.28.0",
+  );
+
   from("engine.stores", "StoreOps");
   add(
     "engine.snapshot.create",

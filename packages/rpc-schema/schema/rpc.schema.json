@@ -8820,6 +8820,212 @@
       }
     },
     "methods": {
+      "engine.reminders.settle": {
+        "x-server": "engine",
+        "x-stability": "experimental",
+        "x-since": "1.28.0",
+        "description": "Report what became of a claimed reminder over the verified Core link. Only `refused`, a plain no or nothing sent, opens it for another attempt from `nextAt` on; without `nextAt` the next conversation mentions it. `unknown` leaves it unconfirmed: it is not sent again. `stale` means that the report changed nothing. The same report may be repeated.",
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "agentId",
+            "user",
+            "id",
+            "attempt",
+            "outcome"
+          ],
+          "properties": {
+            "agentId": {
+              "$ref": "#/$defs/AgentId"
+            },
+            "user": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            "attempt": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000000
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "delivered",
+                "refused",
+                "unknown"
+              ]
+            }
+          }
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "dispatched",
+                "failed",
+                "unconfirmed",
+                "stale"
+              ]
+            },
+            "nextAt": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "engine.reminders.claim": {
+        "x-server": "engine",
+        "x-stability": "experimental",
+        "x-since": "1.28.0",
+        "description": "Take the reminders of an agent that are due now and go to a direct chat on one of these channels, over the verified Core link. What is returned is marked as being delivered: send `message` once, to that chat and not after `notAfter`, and report it with engine.reminders.settle. It is never returned again unless the delivery is reported as refused. Questions are requests that were not clear enough to set a reminder; each is returned once. Both lists are empty unless `reminders.deliveryMode` is `host_callback`.",
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "agentId",
+            "channels"
+          ],
+          "properties": {
+            "agentId": {
+              "$ref": "#/$defs/AgentId"
+            },
+            "channels": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            }
+          }
+        },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deliveries",
+            "questions"
+          ],
+          "properties": {
+            "deliveries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "attempt",
+                  "user",
+                  "channel",
+                  "accountId",
+                  "chatId",
+                  "remindAt",
+                  "notAfter",
+                  "text",
+                  "message"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+                  },
+                  "attempt": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000
+                  },
+                  "user": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "channel": {
+                    "type": "string"
+                  },
+                  "accountId": {
+                    "type": "string"
+                  },
+                  "chatId": {
+                    "type": "string"
+                  },
+                  "remindAt": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "notAfter": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "questions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "channel",
+                  "accountId",
+                  "chatId",
+                  "reason",
+                  "text"
+                ],
+                "properties": {
+                  "channel": {
+                    "type": "string"
+                  },
+                  "accountId": {
+                    "type": "string"
+                  },
+                  "chatId": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "time",
+                      "past",
+                      "topic",
+                      "condition",
+                      "repeats",
+                      "several",
+                      "unclear"
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "suggestedAt": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "engine.dreams.import": {
         "x-server": "engine",
         "x-stability": "experimental",

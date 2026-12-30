@@ -1374,6 +1374,66 @@ fn media_index_is_core_only_and_has_no_unbound_runtime_fallback() {
     assert!(unbound.get("result").is_none());
 }
 
+/// Due reminders go to the connected Core alone, and only where it is the one that delivers them.
+#[test]
+fn reminders_are_handed_to_the_core_that_delivers_them() {
+    let _guard = process_test();
+    let claim = json!({"agentId":"a1","channels":["telegram"]});
+    let settle = json!({
+        "agentId":"a1","user":"user:v1:nobody","attempt":1,"outcome":"delivered",
+        "id":"6f1c8a52-3d1e-4b7a-9c55-0a2f4d6e8b10",
+    });
+    for delivers in [false, true] {
+        let home = home();
+        if delivers {
+            let path = home.path().join("config.json");
+            let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            config["engine"]["reminders"] = json!({"deliveryMode":"host_callback"});
+            fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        }
+        let engine = EngineProcess::start_with_seam(home.path(), "flat-embedder");
+        let mut client = RawConnection::connect(engine.address());
+        let auth = json!({"token":engine.token(),"clientId":"reminder-fixture"});
+        assert!(client.call(1, "engine.auth", auth)["result"].is_object());
+        for (id, method, params) in [
+            (2, "engine.reminders.claim", &claim),
+            (3, "engine.reminders.settle", &settle),
+        ] {
+            let refused = client.call(id, method, params.clone());
+            assert_unauthorized(&refused);
+            assert_eq!(refused["error"]["data"]["reason"], "core-link-required");
+        }
+
+        let mut core = core_peer(&engine, home.path());
+        let claimed = core.call(2, "engine.reminders.claim", claim.clone());
+        if delivers {
+            // There is no Core here that could say whose reminders may be read.
+            let reason = &claimed["error"]["data"]["reason"];
+            assert_eq!(reason, "job-authority-unbound", "{claimed}");
+        } else {
+            let nothing = json!({"deliveries":[],"questions":[]});
+            assert_eq!(claimed["result"], nothing, "{claimed}");
+        }
+        let mut lost = settle.clone();
+        lost["outcome"] = json!("lost");
+        for (id, method, params) in [
+            (3, "engine.reminders.claim", json!({"agentId":"a1"})),
+            (
+                4,
+                "engine.reminders.claim",
+                json!({"agentId":"a1","channels":[""]}),
+            ),
+            (5, "engine.reminders.settle", lost),
+        ] {
+            let refused = core.call(id, method, params);
+            assert_eq!(
+                refused["error"]["data"]["code"], "E_INVALID_PARAMS",
+                "{refused}"
+            );
+        }
+    }
+}
+
 const CHECKPOINT_GET: &str = "engine.admin.reembedding.checkpoint.get";
 const CHECKPOINT_PUT: &str = "engine.admin.reembedding.checkpoint.put";
 

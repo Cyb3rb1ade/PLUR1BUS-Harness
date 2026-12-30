@@ -536,6 +536,14 @@ fn every_method_fixture_round_trips_and_checks_serde_contracts() {
                 types::EngineDreamsStatusParams,
                 types::EngineDreamsStatusResult,
             >(name, fixture, &root_schema),
+            "engine.reminders.claim" => check_pair::<
+                types::EngineRemindersClaimParams,
+                types::EngineRemindersClaimResult,
+            >(name, fixture, &root_schema),
+            "engine.reminders.settle" => check_pair::<
+                types::EngineRemindersSettleParams,
+                types::EngineRemindersSettleResult,
+            >(name, fixture, &root_schema),
             "engine.media.index" => check_pair::<
                 types::EngineMediaIndexParams,
                 types::EngineMediaIndexResult,
