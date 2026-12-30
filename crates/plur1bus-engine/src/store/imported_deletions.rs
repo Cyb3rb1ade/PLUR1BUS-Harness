@@ -8,7 +8,7 @@
 //!
 //! ```json
 //! {"schemaVersion":1,"at":1796083200000,"tables":["agent-alpha",".plur1bus-shared/workspaces/w-1f"],
-//!  "deletions":[{"agentId":"alpha","rows":12}],"verdictLines":3}
+//!  "deletions":[{"agentId":"alpha","rows":12}],"verdictLines":3,"cardsUntil":{"agent-alpha":1796080000000}}
 //! ```
 //!
 //! `tables` are the tables it speaks for, as directories below the root of the layout, with `/`. That is
@@ -17,6 +17,10 @@
 //! `"adopted":1`, and `verdictLines` how many lines `_sensitivity/verdicts.jsonl` got. The registries lie
 //! beside the store and can be left behind when it is copied, so the numbers are compared with what is
 //! there. The import replaces the store as a whole, `control/` with it, and so begins without the file.
+//!
+//! `cardsUntil` says for a table with cards from before session keys when the newest card was stored that
+//! both stores have. A card that is not newer was there before the takeover, so the Harness did not write
+//! it (R-RS27-2). A table that is not named has no card of which that is known.
 //!
 //! The engine only reads it. Whatever is wrong with it counts as no word. `import verify` asks here as
 //! well, so it cannot say yes to a store that recall refuses.
@@ -29,7 +33,7 @@ use super::{
 use crate::contract::StoreError;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::SystemTime,
@@ -54,6 +58,9 @@ pub(crate) struct Record {
     pub(crate) deletions: Vec<Deletions>,
     /// How many lines the file with the verdicts has at least.
     pub(crate) verdict_lines: usize,
+    /// By table: when the newest card was stored that both stores have.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) cards_until: BTreeMap<String, u64>,
 }
 
 /// How many deletions of one agent were taken over: different `tombstoneId` in rows with the mark.
@@ -84,27 +91,37 @@ struct Known {
     base: PathBuf,
     files: Vec<(PathBuf, Stamp)>,
     /// None where something that was taken over is missing.
-    tables: Arc<BTreeSet<String>>,
+    tables: Arc<Tables>,
 }
 
+/// Each table that was taken over, and until when its cards are known to be from before that.
+type Tables = BTreeMap<String, Option<u64>>;
+
 /// Whether the deletion records of all these tables were taken over and are still there. The one place
-/// that answers it, and without a word about a table the answer is no. `base` is the configured store
+/// that answers it, and without a word about a table the answer is `None`. `base` is the configured store
 /// base, `root` the root of its layout.
-pub(crate) fn taken_over(base: &Path, root: &Path, stores: &[Arc<Store>]) -> bool {
+///
+/// The answer names the tables of which it is known until when their cards are from before the takeover.
+pub(crate) fn taken_over(
+    base: &Path,
+    root: &Path,
+    stores: &[Arc<Store>],
+) -> Option<BTreeMap<PathBuf, f64>> {
     let tables = tables(base).unwrap_or_default();
-    stores.iter().all(|store| {
-        let Ok(place) = store.location().strip_prefix(root) else {
-            return false;
-        };
+    let mut cards_until = BTreeMap::new();
+    for store in stores {
+        let place = store.location().strip_prefix(root).ok()?;
         let parts = place.components().map(|part| part.as_os_str().to_str());
-        parts
-            .collect::<Option<Vec<_>>>()
-            .is_some_and(|parts| tables.contains(&parts.join("/")))
-    })
+        let name = parts.collect::<Option<Vec<_>>>()?.join("/");
+        if let Some(until) = tables.get(&name)? {
+            cards_until.insert(store.location().to_owned(), *until as f64);
+        }
+    }
+    Some(cards_until)
 }
 
 /// The tables of the record, if all it says is there. Read anew only when one of the files has changed.
-fn tables(base: &Path) -> Result<Arc<BTreeSet<String>>, StoreError> {
+fn tables(base: &Path) -> Result<Arc<Tables>, StoreError> {
     static KNOWN: Mutex<Vec<Known>> = Mutex::new(Vec::new());
     let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     let unchanged = |known: &&Known| {
@@ -130,9 +147,13 @@ fn look(base: &Path) -> Result<Known, StoreError> {
     let mut files = vec![(path.clone(), stamp(&path))];
     let record = record(base)?.ok_or(StoreError::Corrupt)?;
     let tables = if is_there(base, &record, &mut files)? {
-        record.tables
+        let until = |name: String| {
+            let until = record.cards_until.get(&name).copied();
+            (name, until)
+        };
+        record.tables.iter().cloned().map(until).collect()
     } else {
-        BTreeSet::new()
+        Tables::new()
     };
     Ok(Known {
         base: base.to_owned(),

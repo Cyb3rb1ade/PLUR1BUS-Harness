@@ -11,7 +11,10 @@ use arrow_array::{cast::AsArray, RecordBatch};
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use serde_json::Value;
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 /// What the origin filter reads. `sourceMemoryId` ties a shared copy to a verdict about its original.
 const COLUMNS: [&str; 5] = [
@@ -137,9 +140,25 @@ impl Store {
     pub(crate) fn versions(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
         let names = ["id", "text", "summary", "previousVersion"]
             .into_iter()
+            .chain(["createdAt", "ownerUserId"])
             .chain(MESSAGE)
             .chain(COLUMNS);
         self.read_by("id", ids, names)
+    }
+
+    /// When each card was stored, by its id.
+    pub(crate) fn stored_at(&self) -> Result<HashMap<String, i64>, StoreError> {
+        let mut stored = HashMap::new();
+        self.each_batch(&["id", "createdAt"], "true".into(), |batch| {
+            for row in row::json_rows(batch)? {
+                let (Some(id), Some(at)) = (row["id"].as_str(), row["createdAt"].as_f64()) else {
+                    continue;
+                };
+                stored.insert(id.to_owned(), at as i64);
+            }
+            Ok(())
+        })?;
+        Ok(stored)
     }
 
     /// The cards that hold a part of a message, in whatever state they are, as [`Self::versions`]. `turns` and

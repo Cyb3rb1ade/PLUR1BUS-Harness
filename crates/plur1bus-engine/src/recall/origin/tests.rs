@@ -34,13 +34,11 @@ fn rel(session_key: &str, origin: &str, request: &str) -> Relation {
     relation(&RowOrigin::new(session_key, origin), &asked(request), None)
 }
 
-/// The relation with an owner proof, as far as the request chat can carry one.
+/// The relation of a row from before the takeover with an owner proof for this chat. What it takes to get
+/// one, `owner_tests` checks.
 fn rel_owner(row: &RowOrigin, request: &RequestChat) -> Relation {
-    relation(
-        row,
-        request,
-        OwnerDirect::for_proved_owner(request).as_ref(),
-    )
+    let row = row.clone().before_takeover("");
+    relation(&row, request, Some(&OwnerDirect::given(request)))
 }
 
 const DIRECT: &str = "agent:main:telegram:default:direct:alpha";
@@ -387,7 +385,8 @@ fn a_legacy_row_is_the_same_chat_only_with_an_owner_proof_in_a_direct_chat() {
         Relation::SameChat
     );
     // Not in a group, not in a channel, not without a chat; a proof made elsewhere counts for nothing.
-    let proof = OwnerDirect::for_proved_owner(&direct);
+    let legacy = legacy.before_takeover("");
+    let proof = Some(OwnerDirect::given(&direct));
     for request in [asked(GROUP), asked(CHANNEL)] {
         assert_eq!(
             relation(&legacy, &request, proof.as_ref()),
@@ -451,26 +450,27 @@ fn no_text_in_a_row_or_a_request_can_make_a_legacy_row_the_same_chat() {
     }
 }
 
-/// R-RS2-i: the proof exists for a known direct chat only, and never for the command line.
+/// R-RS2-i: the proof exists for a known direct chat with a person only, and never for the command line.
 #[test]
 fn only_a_known_direct_chat_can_carry_an_owner_proof() {
-    for eligible in [DIRECT, "p:a:dm:alpha"] {
+    for eligible in [
+        "agent:main:telegram:4711:direct:42",
+        "signal:+4912:dm:+4913",
+    ] {
         assert!(asked(eligible).owner_direct_eligible(), "{eligible}");
-        assert!(OwnerDirect::for_proved_owner(&asked(eligible)).is_some());
     }
     // The shared command-line surface is the main session of the host; it is never a person's chat.
     for other in [
         GROUP,
         CHANNEL,
+        DIRECT,
         "",
-        "agent:main:cli:default:direct:alpha",
-        "cli:default:dm:alpha",
+        "agent:main:telegram:direct:42",
+        "agent:main:telegram:4711:group:42",
+        "agent:main:cli:default:direct:cli:alpha",
+        "cli:default:dm:42",
     ] {
         assert!(!asked(other).owner_direct_eligible(), "{other}");
-        assert!(
-            OwnerDirect::for_proved_owner(&asked(other)).is_none(),
-            "{other}"
-        );
     }
 }
 

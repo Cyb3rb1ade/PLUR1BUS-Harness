@@ -179,6 +179,25 @@ pub(super) fn is_user(provider: &str, peer: &str) -> bool {
     provider == "telegram" && digits(peer, 1, 20)
 }
 
+/// Whether the id of a direct chat is the one its channel gives the person it is with, as the adapter of the
+/// Harness writes it. A name, a placeholder and the id of a group or of another channel are none.
+pub(super) fn names_person(provider: &str, peer: &str) -> bool {
+    let number = |text: &str, most| digits(text, 1, most) && !text.starts_with('0');
+    match provider {
+        "telegram" => number(peer, 20),
+        "signal" => {
+            uuid(peer)
+                || peer
+                    .strip_prefix('+')
+                    .is_some_and(|phone| number(phone, 15))
+        }
+        // The key a person signs with.
+        "buzz" => peer.len() == 64 && peer.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        // Discord and Slack name the conversation, Matrix the room, e-mail the thread.
+        _ => false,
+    }
+}
+
 fn digits(text: &str, least: usize, most: usize) -> bool {
     (least..=most).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
 }

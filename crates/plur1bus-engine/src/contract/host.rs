@@ -35,6 +35,11 @@ pub trait HostServices: Send + Sync {
     fn platform(&self) -> &PlatformCapabilities;
     /// Return the journal backlog, or None when the host reports no journal.
     fn journal_backlog(&self) -> Option<JournalBacklog>;
+    /// The principal of the person this agent belongs to. `None` where the host names nobody, more than one
+    /// person, or cannot say.
+    fn agent_owner(&self, _agent: &AgentId, _cancel: &Cancel) -> Option<String> {
+        None
+    }
 }
 
 /// `baseDbPath`, when it is set.

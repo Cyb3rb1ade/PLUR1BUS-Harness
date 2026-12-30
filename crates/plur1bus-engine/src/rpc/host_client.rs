@@ -694,6 +694,16 @@ impl HostServices for RpcHost {
         &self.platform
     }
 
+    /// Who may run the job that only the owner of an agent has. The host answers with nobody where the owner
+    /// has not agreed to such jobs.
+    fn agent_owner(&self, agent: &AgentId, cancel: &Cancel) -> Option<String> {
+        let people = self.job_principals(agent, JobName::KnowledgeUpdate, false, cancel);
+        let [owner] = <[Principal; 1]>::try_from(people.ok()??).ok()?;
+        let owner = serde_json::to_value(owner).ok()?;
+        let proved = owner["agentId"] == agent.as_str() && owner["trust"] == "proved";
+        owner["user"].as_str().filter(|_| proved).map(str::to_owned)
+    }
+
     fn journal_backlog(&self) -> Option<JournalBacklog> {
         self.call("host.journalBacklog", json!({}), None)
             .ok()

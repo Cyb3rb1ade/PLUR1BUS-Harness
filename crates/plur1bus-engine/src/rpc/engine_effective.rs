@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::Value;
 
 use crate::contract::{
-    AgentId, EgressGate, EngineConfig, HostError, HostServices, JournalBacklog, LlmPort,
+    AgentId, Cancel, EgressGate, EngineConfig, HostError, HostServices, JournalBacklog, LlmPort,
     PlatformCapabilities, SecretPort,
 };
 
@@ -86,6 +86,9 @@ impl HostServices for EffectiveHost {
     }
     fn platform(&self) -> &PlatformCapabilities {
         self.inner.platform()
+    }
+    fn agent_owner(&self, agent: &AgentId, cancel: &Cancel) -> Option<String> {
+        self.inner.agent_owner(agent, cancel)
     }
     fn journal_backlog(&self) -> Option<JournalBacklog> {
         self.inner.journal_backlog()

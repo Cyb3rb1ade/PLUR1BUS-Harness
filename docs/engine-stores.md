@@ -4172,7 +4172,8 @@ The read lock on tables with plugin columns (`native-recall-origin-unverified`) 
 
 **What comes up in such a chat.**
 
-- Cards certainly made in it: same provider, bot account and peer, with the rules above. Cards of other chats stay away whoever judged them, also those of the same person in another direct chat, and so do cards whose key is missing, contradicts `origin` or names the account by a name that nobody has assigned to this bot (next section).
+- Cards certainly made in it: same provider, bot account and peer, with the rules above. Cards of other chats stay away whoever judged them, also those of the same person in another direct chat, and so do cards whose key is missing, contradicts `origin` or names the account by a name that nobody has assigned to this bot ("Account names of a plugin" below).
+- For the owner of the agent, cards from before session keys ("The owner's own direct chat", next).
 - Patterns that rest on cards of this chat only, and lines of the learned voice profile that are known to come from it. The part of the voice that a person wrote stays.
 - The reminders of the person who asks, wherever they made them.
 - No knowledge file at all, neither `memory/KNOWLEDGE.md` nor the private one. A text without a card in it names no chat (the import puts the old `MEMORY.md` there), and a section with one is the copy of a card that the search finds itself.
@@ -4184,6 +4185,20 @@ Capture follows: beside such a table only a text this chat can find makes a new 
 **The deletion records have to be here first.** What was forgotten in the plugin stands in `_tombstones`, which the import leaves behind. The engine cannot see that they are missing: an agent that never forgot anything has no such file either. So `plur1bus import deletions` takes them over and says so in `<store base>/control/imported-deletions.json` ("Taken over deletions" below). Without it, or if it does not name every plugin's table of the request, or if the registries or imported verdicts hold less than it says, recall in that direct chat is refused with `native-recall-deletions-unverified`. The answer is kept until one of these files changes.
 
 **Back:** set `recall` to `shadow` or remove it. Recall changes no card; reminders it has shown stay marked as shown.
+
+### The owner's own direct chat (RS2-5)
+
+A card from before session keys has no key and says only `dm`: it was made in a direct chat, and not in whose. The plugin counts it as one of the agent owner's direct chat. With `imported` recall does the same, if two things are proved.
+
+**The chat is the owner's** (`recall::origin::OwnerDirect`, a value that only the origin model can build). All of this has to hold, and anything else is a no:
+
+- the request is proved, a person writes in a direct chat, and the bot account is known;
+- the chat is with whoever writes. The engine does not get the ID of the sender. It needs none where the ID of a direct chat is that of the person: Telegram (a number that is not negative), Signal (a phone number or a UUID) and Buzz. A name, a placeholder and the ID of a group are none. The adapters for Discord, Slack, Matrix and e-mail name the conversation, the room or the thread, so there is no proof there. The terminal is the main session of the host and nobody's own chat;
+- the host names exactly one owner for this agent, and it is the person who asks. It is asked as for `knowledge-update`, which only the owner has (`host.jobs.authorities`), so it answers only as long as the owner agrees to such jobs. It is asked at most once in a recall, and only if the table has such cards and all the rest is proved.
+
+**The card was there before the takeover.** The Harness itself once stored cards of groups as `dm`, and nothing in such a card tells it from one of the plugin. `plur1bus import deletions` has both stores in hand and writes down, for each table with such cards, when the newest one was stored that both have (`cardsUntil`, "Taken over deletions" below). A card that is not newer counts. A table without that word has none, and neither has a store that was a store of the Harness before (`control/` in it or beside it).
+
+A card that names another person stays back also then. A name from before the principals of the Harness, a hash of channel, bot account and user ID, counts as another person. Two direct chats of the owner, with two bots of one agent, both show these cards. `memory.list`, `memory.show` and every other path stay shut as before, and `origin-forecast`, which knows no owner, counts these cards as `noChat`.
 
 ### Account names of a plugin (RS2-12c)
 
@@ -4292,12 +4307,13 @@ An import takes over the tables of a plugin store and nothing beside them. What 
 
 ```json
 {"schemaVersion":1,"at":1796169600000,"tables":["agent-alpha",".plur1bus-shared/workspaces/w-1f"],
- "deletions":[{"agentId":"agent-alpha","rows":12}],"verdictLines":3}
+ "deletions":[{"agentId":"agent-alpha","rows":12}],"verdictLines":3,"cardsUntil":{"agent-alpha":1796080000000}}
 ```
 
 - `tables`: the directories of the tables it speaks for, relative to the store, as in the flat layout. A table below `generations/<g>/` is the same table embedded anew: the part behind that counts.
 - `deletions`: for each agent, how many different `tombstoneId` the rows with `"adopted":1` in `_tombstones/<agent>.jsonl` have. There is always at least one: the move writes a row with `sourceOp: "import-receipt"` and the status `failed`, which hides nothing.
 - `verdictLines`: how many lines that are not empty `_sensitivity/verdicts.jsonl` has.
+- `cardsUntil`: for a table with cards from before session keys, when the newest card was stored that both stores have. It proves nothing about deletions; "The owner's own direct chat" above needs it. It is left out where there is no such card, where the old store cannot be compared, and where the old store was one of the Harness. A record from before this field is written anew by the next `import deletions --apply`.
 
 **It holds** only if the file can be read, is this user's and open to nobody else (Unix), has this version, names the table, and at least as many rows and lines are there as it says. More is fine: records are only ever added. Otherwise the deletions of the table are not proved, and a reader that needs the proof refuses. Recall and `import verify` ask the same function (`store/imported_deletions.rs`). A proof that cannot be used is written anew by the next `import deletions --apply`.
 

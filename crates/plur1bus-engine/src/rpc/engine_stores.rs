@@ -313,12 +313,14 @@ impl EngineStores {
     ///
     /// The one place where the lock opens (RS2-11a). A table that a plugin wrote is admitted if `origin`,
     /// the check of this request, says that it takes it on, and if its deletion records are here. The
-    /// recall has to be served through the same `origin`.
+    /// recall has to be served through the same `origin`. `owner` names the person the agent belongs to; it
+    /// is asked only if a card needs it.
     pub(super) fn admit_recall(
         &self,
         pools: &Arc<NamespaceStores>,
         context: &RequestContext,
         origin: &mut OriginFilter,
+        owner: impl Fn() -> Option<String> + Send + Sync + 'static,
     ) -> Result<(CheckedPrivate, RequestTables), EngineError> {
         let sources = Self::leased_private(pools, context)?;
         let mut locked = Vec::new();
@@ -344,9 +346,10 @@ impl EngineStores {
             }
             let base = self.base.as_deref().ok_or(StoreError::Unavailable)?;
             let known = imported_deletions::taken_over(base, pools.base(), &locked);
-            if !known || !origin.open_imported() {
+            let Some(taken_over) = known.filter(|_| origin.open_imported()) else {
                 return Err(deletions_refusal());
-            }
+            };
+            origin.owner_from(taken_over, context, owner);
         }
         Ok((CheckedPrivate(reminders), sources))
     }

@@ -12,26 +12,12 @@
 //!   present but unreadable are never milder than `unknown` (R-RS2-o, R-RS2-f).
 //! - A direct chat without a bot account is never the same chat (R-RS2-g).
 //!
-//! The owner's own direct chat is a proof, not a flag (R-RS2-i). Nothing outside the origin model
-//! can build one:
-//!
-//! ```compile_fail,E0624
-//! use plur1bus_engine::recall::origin::{OwnerDirect, RequestChat};
-//!
-//! fn forge(asked: &RequestChat) -> Option<OwnerDirect> {
-//!     OwnerDirect::for_proved_owner(asked)
-//! }
-//! ```
-//!
-//! ```compile_fail,E0308
-//! use plur1bus_engine::recall::origin::{relation, RequestChat, RowOrigin};
-//!
-//! fn claim(asked: &RequestChat) {
-//!     relation(&RowOrigin::new("", "dm"), asked, true);
-//! }
-//! ```
+//! The owner's own direct chat is a proof, not a flag (R-RS2-i, [`OwnerDirect`]).
 
-use super::chat::{ChatKey, ChatKind, RequestChat};
+use super::{
+    chat::{ChatKey, ChatKind, RequestChat},
+    owner::OwnerDirect,
+};
 use crate::text::js::{js_to_lower_case, js_trim};
 use serde_json::Value;
 
@@ -87,29 +73,6 @@ impl Relation {
     }
 }
 
-/// Proof that the asking chat is the agent owner's own direct chat (R8).
-///
-/// Only code of the origin model can build one, and nothing does yet: where the owner is read from is
-/// open (O2, RS2-5). A proof is bound to the chat it was made for and counts for no other.
-#[derive(Debug)]
-pub struct OwnerDirect {
-    chat: RequestChat,
-}
-
-impl OwnerDirect {
-    /// The one way in. The caller has proved that the sender is the peer and the agent's owner. A chat
-    /// that cannot be a person's own direct chat (group, channel, unknown, `cli`) gets no proof.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "RS2-5 calls this once the owner port (V5) exists")
-    )]
-    pub(super) fn for_proved_owner(request: &RequestChat) -> Option<Self> {
-        request.owner_direct_eligible().then(|| Self {
-            chat: request.clone(),
-        })
-    }
-}
-
 /// The `origin` column of a plugin row.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum OriginColumn {
@@ -132,6 +95,8 @@ pub struct RowOrigin {
     /// `sessionKey` holds something, readable or not.
     stamped: bool,
     origin: OriginColumn,
+    /// Whom the row names, where it is proved that it was there before the Harness had its table.
+    before_takeover: Option<String>,
 }
 
 impl RowOrigin {
@@ -147,7 +112,26 @@ impl RowOrigin {
                 "group" => OriginColumn::Group,
                 _ => OriginColumn::Unreadable,
             },
+            before_takeover: None,
         }
+    }
+
+    /// The same row, proved to be older than the takeover of its table (R-RS27-2). `person` is who it names,
+    /// empty for nobody. Without this a row with no key is of an unknown chat, whoever asks: the Harness
+    /// itself once stored cards of groups as `dm`, and they look the same.
+    pub(super) fn before_takeover(mut self, person: &str) -> Self {
+        self.before_takeover = Some(person.to_owned());
+        self
+    }
+
+    /// Whether an owner proof would tell where it is from.
+    pub(super) fn asks_whose_chat(&self) -> bool {
+        self.before_takeover.is_some() && self.says_direct_only()
+    }
+
+    /// Whether all it says is that it was made in some direct chat, as a card from before session keys does.
+    pub(crate) fn says_direct_only(&self) -> bool {
+        !self.stamped && self.origin == OriginColumn::Dm
     }
 
     /// From a row as the store reads it (a JSON object keyed by column name). A column that is absent
@@ -160,6 +144,7 @@ impl RowOrigin {
                 chat: ChatKey::unknown(),
                 stamped: true,
                 origin: OriginColumn::Unreadable,
+                before_takeover: None,
             };
         };
         let column = |name: &str| match row.get(name) {
@@ -269,7 +254,7 @@ fn by_origin(origin: OriginColumn, asked: ChatKind) -> Relation {
 /// The relation of a row to the chat of a request.
 ///
 /// `owner` is the result of a separate owner proof (R8, RS2-5). It lets a legacy `dm` row with no key
-/// count as this chat and does nothing else.
+/// count as this chat and does nothing else: one that was there before the takeover and names nobody else.
 ///
 /// The answer restricts; it never grants. The request ACL decides what a request may read, and a
 /// relation is only ever applied to a row the ACL has already shown.
@@ -292,8 +277,10 @@ pub fn relation(row: &RowOrigin, request: &RequestChat, owner: Option<&OwnerDire
         return column.stricter(Relation::Unknown);
     }
     // No key at all: a store from before session keys.
-    let proved = owner.is_some_and(|proof| proof.chat == *request);
-    if proved && row.origin == OriginColumn::Dm && asked.kind() == ChatKind::Direct {
+    let own = owner
+        .zip(row.before_takeover.as_ref())
+        .is_some_and(|(proof, person)| proof.covers(request, person));
+    if own && row.says_direct_only() && asked.kind() == ChatKind::Direct {
         Relation::SameChat
     } else {
         column

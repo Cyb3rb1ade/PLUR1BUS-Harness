@@ -500,7 +500,10 @@ fn serve(
         let (reminders, sources) = match &pools {
             Ok(pools) => {
                 let stores = &engine.live_stores;
-                stores.admit_recall(pools, context, &mut origin)?
+                let (operations, cancel) = (engine.operations.clone(), control.cancel.clone());
+                let agent = context.agent_id.clone();
+                let owner = move || operations.host().agent_owner(&agent, &cancel);
+                stores.admit_recall(pools, context, &mut origin, owner)?
             }
             Err(_) => (CheckedPrivate::none(), None),
         };

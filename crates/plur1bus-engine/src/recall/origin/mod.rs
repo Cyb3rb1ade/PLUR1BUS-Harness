@@ -17,6 +17,7 @@ mod channels;
 mod chat;
 mod filter;
 pub(crate) mod forecast;
+mod owner;
 mod parts;
 mod relation;
 pub mod sensitivity;
@@ -31,8 +32,9 @@ pub(crate) use filter::{
     is_foreign, places, recall_is_active, Batch, Ranked, Refused, RequestTables, Surface,
 };
 pub use forecast::forecast;
+pub use owner::OwnerDirect;
 pub(crate) use relation::elsewhere;
-pub use relation::{relation, OwnerDirect, Relation, RowOrigin};
+pub use relation::{relation, Relation, RowOrigin};
 pub use stamp::CardOrigin;
 
 #[cfg(test)]
@@ -53,3 +55,7 @@ mod channel_tests;
 #[cfg(test)]
 #[expect(clippy::unwrap_used, reason = "a broken fixture stops the test")]
 mod session_key_tests;
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a broken fixture stops the test")]
+mod owner_tests;

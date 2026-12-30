@@ -342,13 +342,19 @@ impl RequestChat {
 
     /// Whether this chat may carry an owner proof at all (R8, the structural part only).
     ///
-    /// True for a known direct chat that is not the shared command-line surface, which stands for the
-    /// host's main session and is never a person's own chat. This is necessary and never sufficient:
-    /// the sender must be proved to be the peer and the person the agent's owner (RS2-5). Nothing in
-    /// a key, a name or a transport's text proves that.
+    /// True for a known direct chat whose id is that of the person it is with. The shared command-line
+    /// surface stands for the host's main session and is never a person's own chat. This is necessary and
+    /// never sufficient: the person must be proved to be the agent's owner ([`super::OwnerDirect`]).
+    /// Nothing in a key, a name or a transport's text proves that.
     #[must_use]
     pub fn owner_direct_eligible(&self) -> bool {
-        self.chat.kind == ChatKind::Direct && self.chat.place.provider != "cli"
+        let Place {
+            kind,
+            provider,
+            account,
+            peer,
+        } = &self.chat.place;
+        *kind == ChatKind::Direct && !account.is_empty() && channels::names_person(provider, peer)
     }
 }
 

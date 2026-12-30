@@ -44,7 +44,8 @@
 
 use super::sensitivity::{self, Card, ImportedVerdicts, Origins, SensitivityColumns};
 use super::{
-    accounts::ChatAccounts, parts::Message, relation, ChatKind, Relation, RequestChat, RowOrigin,
+    accounts::ChatAccounts, parts::Message, relation, ChatKind, OwnerDirect, Relation, RequestChat,
+    RowOrigin,
 };
 use crate::{
     capture::row_defaults::schema_defaults,
@@ -61,7 +62,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
@@ -289,6 +290,13 @@ const FETCH_ROWS: usize = 2_000;
 /// How many earlier versions and originals of one card are looked at for a verdict.
 const LINEAGE: usize = 64;
 
+/// The latest time a card of a table was stored at that both this store and the one it was taken from have.
+/// A card that is not newer was there before the Harness had the table. By the place of the table.
+pub(crate) type TakenOver = BTreeMap<PathBuf, f64>;
+
+/// Asks the host for the proof that this chat is that of the agent's owner.
+type AskOwner = Box<dyn Fn(&RequestChat) -> Option<OwnerDirect> + Send + Sync>;
+
 /// The private and shared tables of one request, in which one card may lie more than once. `None` when
 /// one is there and cannot be opened: it could hold a stricter copy, so `active` then serves nothing.
 pub(crate) type RequestTables = Option<Vec<Arc<Store>>>;
@@ -380,6 +388,11 @@ pub struct OriginFilter {
     tables: Mutex<HashMap<PathBuf, OriginColumns>>,
     /// [`Self::written_here`] of each table, asked once per request.
     written: Mutex<HashMap<PathBuf, Option<Arc<WrittenIn>>>>,
+    /// Which tables of a plugin have cards that are known to be from before the takeover.
+    taken_over: TakenOver,
+    ask_owner: Option<AskOwner>,
+    /// What was asked, once and only when a card needs it.
+    owner: OnceLock<Option<OwnerDirect>>,
 }
 
 impl OriginFilter {
@@ -453,7 +466,30 @@ impl OriginFilter {
             sources: OnceLock::new(),
             tables: Mutex::default(),
             written: Mutex::default(),
+            taken_over: TakenOver::new(),
+            ask_owner: None,
+            owner: OnceLock::new(),
         }
+    }
+
+    /// Which cards are known to be from before the takeover of their table, and how to prove whose chat this
+    /// is. Without either, a card that names no chat is of an unknown one.
+    pub(crate) fn owner_from(
+        &mut self,
+        taken_over: TakenOver,
+        context: &RequestContext,
+        owner: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) {
+        let context = context.clone();
+        self.taken_over = taken_over;
+        self.ask_owner = Some(Box::new(move |chat| {
+            OwnerDirect::ask(&context, chat, &owner)
+        }));
+    }
+
+    fn owner(&self) -> Option<&OwnerDirect> {
+        let ask = || self.ask_owner.as_ref()?(&self.request);
+        self.owner.get_or_init(ask).as_ref()
     }
 
     /// The same check, but it only counts.
@@ -542,10 +578,15 @@ impl OriginFilter {
                 unstamped: columns == OriginColumns::Own,
                 ..WrittenIn::default()
             };
+            // Which of the cards without a key are old enough is told by each of them.
+            let legacy = self.taken_over.contains_key(store.location());
             for (key, origin) in texts {
-                let row = json!({"sessionKey":key,"origin":origin});
-                if self.relation_of(&row) == Relation::SameChat {
+                let said = RowOrigin::from_json_row(&json!({"sessionKey":key,"origin":origin}));
+                if self.relation_of(&said) == Relation::SameChat
+                    || (legacy && said.says_direct_only() && self.owner().is_some())
+                {
                     here.without_origin |= origin.is_none();
+                    here.unstamped |= key.is_none();
                     keys.extend(key);
                     origins.extend(origin);
                 }
@@ -783,8 +824,8 @@ impl OriginFilter {
                 .filter_map(|copy| versions.get(copy.row["sourceMemoryId"].as_str()?))
                 .flatten();
             let mut verdict: Option<Verdict> = None;
-            let mut hear = |columns: &Value| {
-                let heard = self.decide(row, columns, enforced);
+            let mut hear = |said: &RowOrigin, columns: &Value| {
+                let heard = self.decide_about(row, said, columns, enforced);
                 verdict = Some(verdict.map_or(heard, |known| known.stricter(heard)));
             };
             // The row the caller holds is gone or has another content by now: its columns are not known.
@@ -793,17 +834,17 @@ impl OriginFilter {
                     *copy.table == *store.location() && chat_evidence::same_content(&copy.row, row)
                 })
             {
-                hear(&Value::Null);
+                hear(&RowOrigin::from_json_row(&Value::Null), &Value::Null);
             }
             for copy in copies.iter().chain(originals).filter(|copy| copy.speaks) {
                 if chat_evidence::same_content(&copy.row, row) {
-                    hear(&copy.row);
+                    hear(&self.said_by(copy), &copy.row);
                 } else {
                     // The chat is that of the card. The judgment is about another text.
                     let mut columns = Value::clone(&copy.row);
                     columns["sensitivity"] = "".into();
                     columns["sensitivitySource"] = "".into();
-                    hear(&columns);
+                    hear(&self.said_by(copy), &columns);
                 }
             }
             // No table says anything about the card.
@@ -1014,14 +1055,42 @@ impl OriginFilter {
         Ok(!ids.is_empty() && ids.iter().all(|id| found.contains(*id)))
     }
 
+    /// What a row says about its chat, and whether it is from before the takeover of its table.
+    fn said_by(&self, version: &Version) -> RowOrigin {
+        let said = RowOrigin::from_json_row(&version.row);
+        let person = match &version.row["ownerUserId"] {
+            Value::Null => Some(""),
+            person => person.as_str(),
+        };
+        let until = self.taken_over.get(&*version.table);
+        let stored = version.row["createdAt"].as_f64();
+        match (until, stored, person) {
+            (Some(until), Some(stored), Some(person)) if stored > 0. && stored <= *until => {
+                said.before_takeover(person)
+            }
+            _ => said,
+        }
+    }
+
     /// How what a row says about its chat relates to the one that asks.
-    fn relation_of(&self, columns: &Value) -> Relation {
-        // The owner's direct chat needs a proof nobody can give yet (RS2-5).
-        relation(&RowOrigin::from_json_row(columns), &self.request, None)
+    fn relation_of(&self, said: &RowOrigin) -> Relation {
+        let owner = said.asks_whose_chat().then(|| self.owner()).flatten();
+        relation(said, &self.request, owner)
     }
 
     fn decide(&self, row: &MemoryRow, columns: &Value, enforced: bool) -> Verdict {
-        let relation = self.relation_of(columns);
+        self.decide_about(row, &RowOrigin::from_json_row(columns), columns, enforced)
+    }
+
+    /// `said` is what is known about the chat, `columns` holds the judgment.
+    fn decide_about(
+        &self,
+        row: &MemoryRow,
+        said: &RowOrigin,
+        columns: &Value,
+        enforced: bool,
+    ) -> Verdict {
+        let relation = self.relation_of(said);
         Verdict {
             outcome: if relation == Relation::SameChat {
                 Outcome::SameChat

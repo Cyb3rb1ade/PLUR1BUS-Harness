@@ -38,6 +38,8 @@ enum Bootstrap {
     Normal,
     Hold(&'static str),
     TrickleAuth,
+    /// The peer says what the Core of this version can do.
+    Advertises,
 }
 
 /// The shared native listener gives this fixture Unix UID and Windows PID/DACL behavior.
@@ -158,9 +160,12 @@ impl FakeCore {
                                     == json!({"token":token,"engine":{"clientId":"plur1bus-engine","token":token}})
                         });
                         if authed {
-                            Ok(
-                                json!({"contract":"1.17.0","rpc":"1.17.0","instanceId":"fake-core","pid":std::process::id()}),
-                            )
+                            let mut hello = json!({"contract":"1.17.0","rpc":"1.17.0",
+                                "instanceId":"fake-core","pid":std::process::id()});
+                            if matches!(bootstrap, Bootstrap::Advertises) {
+                                hello["capabilities"] = plur1bus_rpc::capabilities("core", &[]);
+                            }
+                            Ok(hello)
                         } else {
                             Err("E_UNAUTHORIZED")
                         }
@@ -623,6 +628,47 @@ fn wait_for(mut predicate: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "fixture deadline");
         thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// The owner of an agent is the one person the Core names for the job that only an owner has. Nobody, more than
+/// one, somebody for another agent, a person who is not proved and a Core that cannot say are no answer.
+#[test]
+fn the_owner_of_an_agent_is_the_one_person_the_core_names() {
+    let owner = plur1bus_engine::context::harness_user_principal("ann");
+    let person = |changes: Value| {
+        let mut person = json!({"agentId":"alice","workspace":"workspace:v1:fixture","user":owner,
+            "channel":"telegram","accountId":"4711","chat":{"id":"","kind":"direct"},"trust":"proved"});
+        for (name, value) in changes.as_object().unwrap() {
+            person[name] = value.clone();
+        }
+        person
+    };
+    let home = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let answer = Arc::new(Mutex::new(Err("E_NOT_AVAILABLE")));
+    let given = answer.clone();
+    let core = Bootstrap::Advertises;
+    let core = FakeCore::start_bootstrap(home.path(), CORE_TOKEN, core, move |method, params| {
+        assert_eq!(method, "host.jobs.authorities");
+        assert_eq!(
+            params,
+            &json!({"agentId":"alice","job":"knowledge-update","dryRun":false})
+        );
+        given.lock().unwrap().clone()
+    });
+    let host = host(home.path(), ENGINE_TOKEN);
+    let ask = || host.agent_owner(&agent(), &Cancel::never());
+    assert_eq!(ask(), None);
+    for (people, expected) in [
+        (vec![person(json!({}))], Some(owner.clone())),
+        (vec![], None),
+        (vec![person(json!({})), person(json!({}))], None),
+        (vec![person(json!({"agentId":"bob"}))], None),
+        (vec![person(json!({"trust":"inferred"}))], None),
+    ] {
+        *answer.lock().unwrap() = Ok(json!({"principals":people}));
+        assert_eq!(ask(), expected, "{people:?}");
+    }
+    assert_eq!(core.count("host.jobs.authorities"), 6);
 }
 
 fn host(home: &Path, engine_token: &str) -> RpcHost {

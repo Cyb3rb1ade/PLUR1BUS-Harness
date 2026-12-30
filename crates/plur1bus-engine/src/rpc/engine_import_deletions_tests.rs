@@ -183,7 +183,7 @@ impl World {
             |table: &PathBuf| Arc::new(Store::open(table, OpenMode::ReadOnly, None).unwrap());
         let stores: Vec<_> = tables.iter().map(open).collect();
         let recall = taken_over(&self.store(), &self.store(), &stores);
-        assert_eq!(recall, answer == "yes", "{answer}");
+        assert_eq!(recall.is_some(), answer == "yes", "{answer}");
         answer
     }
     fn registry(&self) -> TombstoneRegistry {
@@ -294,6 +294,53 @@ fn a_second_run_adds_nothing_and_a_later_one_adds_what_is_new() {
     assert_eq!(more["applied"], true);
     assert!(world.lines() > lines);
     assert!(world.blocks("one more", "agent-private", "", ""));
+    assert_eq!(world.state(), "yes");
+}
+
+/// The record says until when the cards of a table are known to be from before the takeover: as long as the
+/// newest one is that both stores have, and nothing that was stored since on either side.
+#[test]
+fn the_record_says_how_old_the_newest_card_of_both_stores_is() {
+    let world = World::new();
+    let (there, here) = (world.fixture.base.join(AGENT), world.store().join(AGENT));
+    let until = || {
+        let record = fs::read_to_string(world.store().join(NOTE)).unwrap();
+        serde_json::from_str::<Value>(&record).unwrap()["cardsUntil"][AGENT].clone()
+    };
+    let newest = |table: &Path| {
+        let store = Store::open(table, OpenMode::ReadOnly, None).unwrap();
+        store.stored_at().unwrap().into_values().max().unwrap()
+    };
+    // One more card without a key, as the Harness or the plugin stores it later.
+    let later = |table: &Path, number: u32, at: i64| {
+        let store = Store::open(table, OpenMode::ReadWrite, None).unwrap();
+        let mut row = store
+            .get(&card_id(plugin_7293::TOOL_SAVED))
+            .unwrap()
+            .unwrap();
+        row.id = card_id(number);
+        row.created_at = at.into();
+        store.upsert(&[row]).unwrap();
+    };
+    let taken = newest(&here);
+    assert!(taken < NOW - 10);
+    world.takes_over();
+    assert_eq!(until(), json!(taken));
+    later(&here, 900, NOW - 5);
+    later(&there, 901, NOW - 5);
+    let again = world.takes_over().value;
+    assert_eq!(again["changes"], false, "{again}");
+    assert_eq!(until(), json!(taken));
+    // A card from both stores whose time has not come yet tells nothing.
+    later(&here, 902, NOW + 5);
+    later(&there, 902, NOW + 5);
+    world.takes_over();
+    assert_eq!(until(), json!(taken));
+    // The Harness had the old store before. What it stored there looks like a card of the plugin.
+    fs::create_dir(world.fixture.base.join("control")).unwrap();
+    let again = world.takes_over().value;
+    assert_eq!(again["applied"], true, "{again}");
+    assert_eq!(until(), Value::Null);
     assert_eq!(world.state(), "yes");
 }
 

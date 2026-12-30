@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
@@ -29,6 +29,8 @@ pub struct FakeHost {
     egress: Mutex<Decision>,
     platform: PlatformCapabilities,
     journal_backlog: Mutex<Option<JournalBacklog>>,
+    owners: Mutex<BTreeMap<String, String>>,
+    owner_asks: AtomicUsize,
 }
 
 impl FakeHost {
@@ -51,6 +53,8 @@ impl FakeHost {
             }),
             platform: PlatformCapabilities::default(),
             journal_backlog: Mutex::new(None),
+            owners: Mutex::new(BTreeMap::new()),
+            owner_asks: AtomicUsize::new(0),
         }
     }
 
@@ -100,6 +104,16 @@ impl FakeHost {
     /// Supply the native platform callbacks used by this host.
     pub fn set_platform(&mut self, platform: PlatformCapabilities) {
         self.platform = platform;
+    }
+
+    /// Name the principal of the person this agent belongs to.
+    pub fn set_agent_owner(&self, agent: &AgentId, principal: &str) {
+        lock(&self.owners).insert(agent.to_string(), principal.to_owned());
+    }
+
+    /// How often the owner of an agent was asked for.
+    pub fn owner_asks(&self) -> usize {
+        self.owner_asks.load(Ordering::Acquire)
     }
 
     /// Set the backlog reported by the optional host journal.
@@ -157,6 +171,11 @@ impl HostServices for FakeHost {
 
     fn journal_backlog(&self) -> Option<JournalBacklog> {
         lock(&self.journal_backlog).clone()
+    }
+
+    fn agent_owner(&self, agent: &AgentId, _: &Cancel) -> Option<String> {
+        self.owner_asks.fetch_add(1, Ordering::AcqRel);
+        lock(&self.owners).get::<str>(agent).cloned()
     }
 }
 

@@ -921,7 +921,7 @@ fn a_generation_keeps_the_names_of_its_tables() {
     let width = usize::try_from(space.dimension.as_u64().unwrap()).unwrap();
     let covered = |place: &str| {
         let store = Arc::new(Store::create(&root.join(place), &space, width).unwrap());
-        crate::store::imported_deletions::taken_over(&base, &root, &[store])
+        crate::store::imported_deletions::taken_over(&base, &root, &[store]).is_some()
     };
     assert!(covered("current/agent"));
     assert!(!covered("current/beta"));
@@ -983,3 +983,6 @@ mod chat_accounts;
 
 #[path = "engine_imported_table_tests.rs"]
 mod table;
+
+#[path = "engine_owner_direct_tests.rs"]
+mod owner_direct;

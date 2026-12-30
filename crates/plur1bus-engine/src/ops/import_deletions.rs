@@ -16,6 +16,7 @@
 
 use crate::{
     contract::StoreError,
+    recall::origin::RowOrigin,
     store::{
         directory::TrustedDirectory,
         imported_deletions::{self, Deletions, Record, NAME as NOTE},
@@ -365,9 +366,20 @@ fn verdict(line: &str) -> Option<(String, Option<Level>, Value)> {
     Some((id, level, row["at"].clone()))
 }
 
-/// The tables of the store that a plugin wrote: those the source has, and the others.
-fn tables(root: &Path, from: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>), Failure> {
-    let (mut here, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
+/// The tables of the store that a plugin wrote.
+#[derive(Default)]
+struct Tables {
+    /// The source has them.
+    here: BTreeSet<String>,
+    elsewhere: BTreeSet<String>,
+    /// [`cards_until`] of those that are here.
+    cards_until: BTreeMap<String, u64>,
+}
+fn tables(root: &Path, from: &Path, now_ms: i64) -> Result<Tables, Failure> {
+    let mut tables = Tables::default();
+    // A store the Harness had before is no proof of age: it once stored cards of groups as `dm` as well.
+    let mut places = from.parent().into_iter().chain([from]);
+    let from_harness = places.any(|place| fs::symlink_metadata(place.join("control")).is_ok());
     let all = inventory::agent_tables(root)
         .into_iter()
         .chain(inventory::shared_tables(root));
@@ -384,12 +396,36 @@ fn tables(root: &Path, from: &Path) -> Result<(BTreeSet<String>, BTreeSet<String
             .fold(from.to_owned(), |at, part| at.join(part));
         let table = fs::symlink_metadata(in_source.join("memories.lance"));
         if table.is_ok_and(|table| table.is_dir()) {
-            here.insert(name);
+            let until = (!from_harness).then(|| cards_until(&store, &in_source, now_ms));
+            if let Some(until) = until.flatten() {
+                let known = tables.cards_until.entry(name.clone()).or_default();
+                *known = until.max(*known);
+            }
+            tables.here.insert(name);
         } else {
-            elsewhere.insert(name);
+            tables.elsewhere.insert(name);
         }
     }
-    Ok((here, elsewhere))
+    Ok(tables)
+}
+/// When the newest card was stored that both stores have. What is not newer was there before the Harness had
+/// the table. Asked only of a table with cards from before session keys, which do not say so themselves.
+/// `None` also where it cannot be told; then they stay cards of an unknown chat.
+fn cards_until(store: &Store, source: &Path, now_ms: i64) -> Option<u64> {
+    let legacy = |(key, origin): &(Option<String>, Option<String>)| {
+        let text = |text: &Option<String>| text.clone().unwrap_or_default();
+        RowOrigin::new(&text(key), &text(origin)).says_direct_only()
+    };
+    if !store.chats_written().ok()??.iter().any(legacy) {
+        return None;
+    }
+    let source = Store::open(source, OpenMode::ReadOnly, None).ok()?;
+    let theirs = source.stored_at().ok()?;
+    let ours = store.stored_at().ok()?;
+    let both = ours.iter().filter(|(id, at)| theirs.get(*id) == Some(*at));
+    // A time that has not come yet would let in what the Harness stores until then.
+    let until = both.map(|(_, at)| *at).filter(|at| *at <= now_ms).max()?;
+    u64::try_from(until).ok().filter(|until| *until > 0)
 }
 /// Where the table lies in the flat layout; a generation is the same table embedded anew.
 fn flat_name(root: &Path, table: &Path) -> Option<String> {
@@ -496,8 +532,8 @@ fn existing_verdicts(root: &Path) -> Result<String, Failure> {
     content.map_err(target("the file with the verdicts"))
 }
 impl Plan {
-    fn of(request: &Request, source: &Source, tables: &BTreeSet<String>) -> Result<Self, Failure> {
-        let root = &request.root;
+    fn of(request: &Request, source: &Source, found: &Tables) -> Result<Self, Failure> {
+        let (root, tables) = (&request.root, &found.here);
         let mut agents: BTreeSet<&str> = source.deletions.keys().map(String::as_str).collect();
         // Every agent with a table, so that there is always something the proof can count.
         agents.extend(tables.iter().filter_map(|table| {
@@ -550,6 +586,7 @@ impl Plan {
             tables: tables.clone(),
             deletions,
             verdict_lines: full_lines(&verdicts).count(),
+            cards_until: found.cards_until.clone(),
         };
         // One that cannot be used is written anew.
         let before = imported_deletions::record(root).ok().flatten();
@@ -658,8 +695,8 @@ pub(crate) fn run_with(request: &Request, step: Step<'_>) -> Result<Outcome, Fai
         skip_unreadable: request.skip_unreadable,
         now_ms: request.now_ms,
     };
-    let (tables, elsewhere) = tables(&request.root, &request.from)?;
-    if tables.is_empty() && !elsewhere.is_empty() {
+    let tables = tables(&request.root, &request.from, request.now_ms)?;
+    if tables.here.is_empty() && !tables.elsewhere.is_empty() {
         return Err(failure(
             "E_INVALID_PARAMS",
             "source-has-no-such-table",
@@ -680,11 +717,11 @@ pub(crate) fn run_with(request: &Request, step: Step<'_>) -> Result<Outcome, Fai
             ),
         ));
     }
-    let changes = plan.changes() && !tables.is_empty();
+    let changes = plan.changes() && !tables.here.is_empty();
     if request.apply && changes {
         plan.write(&request.root, step)?;
     }
-    Ok(outcome(request, &source, &plan, &elsewhere, changes))
+    Ok(outcome(request, &source, &plan, &tables.elsewhere, changes))
 }
 fn files(unreadable: &BTreeMap<String, usize>) -> String {
     let files = unreadable
