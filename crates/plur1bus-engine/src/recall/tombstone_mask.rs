@@ -115,7 +115,13 @@ impl TombstoneMask {
         &self.base
     }
 
-    fn masks_id(&self, id: &str, agent_id: &str, stored_by: &str) -> Result<bool, StoreError> {
+    /// [`Self::masks`] for a row that is read in a few columns.
+    pub(crate) fn masks_id(
+        &self,
+        id: &str,
+        agent_id: &str,
+        stored_by: &str,
+    ) -> Result<bool, StoreError> {
         // The owner exactly as `MemoryReader::source_visible` resolves it.
         let owner = if agent_id.is_empty() {
             stored_by

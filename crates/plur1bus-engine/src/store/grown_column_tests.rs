@@ -253,3 +253,46 @@ fn stale_criticals_and_their_expiry_work_on_every_grown_form() {
         assert!(store.get(&stale[0].id).unwrap().unwrap().confirmed);
     }
 }
+
+/// Upkeep of the cards that name no person writes its two columns in the type the table has them in, and
+/// leaves every other value as it is.
+#[test]
+fn ownerless_cards_fade_and_go_on_every_grown_form() {
+    const NOW: i64 = 1_900_000_000_000;
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let (identity, tables) = grown(&root);
+    for table in tables {
+        let store = Store::open(&table.path, OpenMode::ReadWrite, Some(&identity)).unwrap();
+        let rows = || {
+            let mut rows = store.scan(&RowFilter::default(), 100).unwrap();
+            rows.sort_by(|a, b| a.id.cmp(&b.id));
+            rows.iter()
+                .map(|row| serde_json::to_value(row).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let mut expected = rows();
+        let read = store.ownerless_cards(&RowFilter::default(), NOW).unwrap();
+        let due: Vec<_> = read
+            .cards
+            .iter()
+            .filter_map(|card| Some((card.access.id.as_str(), card.faded?)))
+            .collect();
+        assert_eq!(due.len(), plugin_7293::GROWN_ACTIVE, "{}", table.stage);
+        assert_eq!(store.fade_ownerless(&read, &due, NOW).unwrap(), due.len());
+        for row in &mut expected {
+            if let Some((_, strength)) = due.iter().find(|(id, _)| row["id"] == *id) {
+                row["memoryStrength"] = json!(strength);
+                let whole = row["lastDynamicsAt"].is_i64() || row["lastDynamicsAt"].is_u64();
+                row["lastDynamicsAt"] = if whole { json!(NOW) } else { json!(NOW as f64) };
+            }
+        }
+        assert_eq!(rows(), expected, "{}", table.stage);
+        let read = store.ownerless_cards(&RowFilter::default(), NOW).unwrap();
+        assert!(read.cards.iter().all(|card| card.faded.is_none()));
+        let first = read.cards[0].access.id.clone();
+        assert_eq!(store.delete_ownerless(&read, &[&first]).unwrap(), 1);
+        expected.retain(|row| row["id"] != *first);
+        assert_eq!(rows(), expected, "{}", table.stage);
+    }
+}

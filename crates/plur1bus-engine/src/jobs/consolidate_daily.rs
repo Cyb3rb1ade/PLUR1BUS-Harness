@@ -69,6 +69,20 @@ impl JobBody for ConsolidateDaily {
             }
             Ok(())
         };
+        if let Some(upkeep) = super::ownerless::run(
+            &self.scope,
+            authority,
+            &self.base,
+            context.now_ms,
+            &cancel,
+            &check,
+        )? {
+            context.note_count("ownerlessExpired", upkeep.expired)?;
+            context.note_count("ownerlessDecayed", upkeep.faded)?;
+            if upkeep.doubled > 0 {
+                context.note_count("ownerlessAmbiguous", upkeep.doubled)?;
+            }
+        }
         let propose = || -> Result<(), EngineError> {
             if withheld.is_some() {
                 return Ok(());

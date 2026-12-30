@@ -43,6 +43,34 @@ pub struct RowFilter {
     pub min_importance: Option<f64>,
     /// Only what one chat wrote.
     pub written_in: Option<Arc<WrittenIn>>,
+    /// Only the private cards of an agent that name no person.
+    pub ownerless: Option<Ownerless>,
+}
+
+/// The private cards of an agent that say of no person that they are theirs. The Node engine names the
+/// agent in `storedBy` alone, the plugin in one of the two columns or in both, and either may leave the
+/// workspace out. A card that names another agent or another workspace anywhere is none of them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Ownerless {
+    /// The agent whose table it is.
+    pub agent_id: String,
+    /// The workspace the agent works in.
+    pub workspace_key: String,
+}
+
+impl Ownerless {
+    fn to_sql(&self) -> String {
+        let [agent, workspace] = [&self.agent_id, &self.workspace_key].map(|text| sql_string(text));
+        format!(
+            "(scope IS NULL OR scope IN ('', 'agent-private')) \
+             AND (ownerUserId IS NULL OR ownerUserId = '') \
+             AND (agentId = {agent} OR storedBy = {agent}) \
+             AND (agentId IS NULL OR agentId IN ('', {agent})) \
+             AND (storedBy IS NULL OR storedBy IN ('', {agent})) \
+             AND (workspaceId IS NULL OR workspaceId IN ('', {workspace})) \
+             AND (workspaceKey IS NULL OR workspaceKey IN ('', {workspace}))"
+        )
+    }
 }
 
 /// The rows of one chat, by what their origin columns hold. A chat is written in many ways, and no
@@ -167,6 +195,9 @@ impl RowFilter {
         }
         if let Some(chat) = &self.written_in {
             clauses.push(chat.to_sql());
+        }
+        if let Some(ownerless) = &self.ownerless {
+            clauses.push(ownerless.to_sql());
         }
         Ok(if clauses.is_empty() {
             "true".into()

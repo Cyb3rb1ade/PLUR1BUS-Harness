@@ -688,19 +688,21 @@ impl Shared {
             if principals.is_empty() || (!crate::jobs::each_person(job) && principals.len() > 1) {
                 return Err(refuse().into());
             }
-            let promotion_owner = if job == JobName::ConsolidateDaily && !dry_run {
-                // The owner is first only when admitted to the daily job. Confirm
-                // the identity against the independently owner-only promotion job.
-                host.job_principals(&agent, JobName::KnowledgeUpdate, true, &connection.cancel)
-                    .ok()
-                    .flatten()
-                    .filter(|candidates| candidates.len() == 1)
-                    .and_then(|candidates| candidates.into_iter().next())
-                    .and_then(|owner| owner.user)
-                    .is_some_and(|owner| principals[0].user.as_ref() == Some(&owner))
-            } else {
-                false
-            };
+            let owner_first =
+                if matches!(job, JobName::ConsolidateDaily | JobName::GcRun) && !dry_run {
+                    // The owner is first only when admitted to this job. Confirm
+                    // the identity against the independently owner-only promotion job.
+                    host.job_principals(&agent, JobName::KnowledgeUpdate, true, &connection.cancel)
+                        .ok()
+                        .flatten()
+                        .filter(|candidates| candidates.len() == 1)
+                        .and_then(|candidates| candidates.into_iter().next())
+                        .and_then(|owner| owner.user)
+                        .is_some_and(|owner| principals[0].user.as_ref() == Some(&owner))
+                } else {
+                    false
+                };
+            let promotion_owner = owner_first && job == JobName::ConsolidateDaily;
             let mut authorities = Vec::new();
             let mut seen = std::collections::HashSet::new();
             for principal in principals {
@@ -720,6 +722,11 @@ impl Shared {
                 if !seen.insert(authority.request().owner_user_id.clone()) {
                     return Err(refuse().into());
                 }
+                let authority = if owner_first && authorities.is_empty() {
+                    authority.with_agent_owner()
+                } else {
+                    authority
+                };
                 authorities.push(rechecked(
                     authority.with_private_diary(),
                     host,

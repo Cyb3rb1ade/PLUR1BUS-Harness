@@ -3855,8 +3855,8 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `proactive-check` | Owned recent foreground turns and owner-local cooldown state | Private patterns and bounded nudge intents |
 | `auto-accept-stale`, `classify-recent` | Active, bound Lance cards and current visibility policy | Conditional critical expiry or type update. The configured direct classifier may cache validated labels by exact owner and route |
 | `emotion-refine` | Scoped staged emotional facts and conditional row state | Importance verdict and publication through the existing staging writer |
-| `gc-run` | Owned Lance candidates and protection flags | Private archive first, then conditional archived status |
-| `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates | TTL, decay, retained journal archives, graph prune and workspace-budgeted private promotion |
+| `gc-run` | Owned Lance candidates and protection flags; for the agent's owner also the private cards without a person | Private archive first, then conditional archived status |
+| `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates; for the agent's owner also the private cards without a person | TTL, decay, retained journal archives, graph prune and workspace-budgeted private promotion |
 | `knowledge-update` | Owned Neo candidates, exact private source cards, tombstones and workspace promotion timestamps | Existing knowledge publication transaction, workspace-wide 24-hour reservations and pending-queue state |
 | `discover-semantic-links` | Live owned Lance source vectors and tombstones | Private `_semantic/<binding>/link-index.json` |
 | `reminder-dispatch` | Live owned reminders and scoped delivery receipts; the number of open reminders without a person | Idempotency-keyed egress and durable acknowledgement/retry state |
@@ -3881,7 +3881,23 @@ remains open.
 Agent ownership is recorded separately from administrative rights. For a legacy agent with no unambiguous owner, an Owner or Admin can use `plur1bus agent assign-owner <agent> <person>`. The selected person must be active and able to use the agent. The command only assigns the initial owner. For locally authenticated Rust CLI captures, the person key is the same as for Desktop and job authorization. An unassigned or unverifiable agent cannot run private background jobs.
 
 Rust stores the mood of a proved local person under a file name derived from their owner, agent and workspace binding. An existing workspace mood is read as a starting point only when the complete binding matches; with a fixed workspace key the directory is no part of it ("Mood goes with the directory" below). A replayed legacy offline CLI entry keeps its historical identity and uses the older capture path.
-On a copied physical Lance store, `plur1bus-engine ownerless-inventory --store <directory>` counts NULL and empty owner keys without reading memory content or writing anything. Run it once per physical store, including old read namespaces. An absent owner column counts all rows. For historical repair, review the source turn's authenticated person and exact workspace against the row's original capture provenance. Keep rows without a unique proved mapping unchanged. Agent ownership or a local username alone cannot prove who made the capture.
+On a copied physical Lance store, `plur1bus-engine ownerless-inventory --store <directory>` counts NULL and empty owner keys without reading memory content or writing anything. Run it once per physical store, including old read namespaces. An absent owner column counts all rows. For historical repair, review the source turn's authenticated person and exact workspace against the row's original capture provenance. Write no person into a row without a unique proved mapping. Agent ownership or a local username alone cannot prove who made the capture. Such rows are looked after as they are ("Private cards without a person" below).
+
+### Private cards without a person (Z5)
+
+A private card the Node engine wrote names its agent in `storedBy` and nothing else: no `agentId`, no person, no workspace. The plugin writes its automatic captures the same way; its tool names the agent in both columns. This engine writes such a card too when a request brings no proved person. Everybody who may use the agent can read them, as before.
+
+**The run of the agent's owner looks after them**, under his consent to `consolidate-daily` and `gc-run`, as the Node engine did for the whole table. The server takes the first person of a run for the owner only if the Core also names him, and nobody else, for `knowledge-update`. Without that, and in the run of anybody else, they stay as they are.
+
+- `consolidate-daily` deletes those that have expired and lets the strength of the others fade by their half-life. Neither needs Neo.
+- `gc-run` counts them for `maxMemoryCount`, `maxDbSizeMb` and `minMemoryStrength` together with the owner's own cards and archives the weakest of all, each in full before its status changes.
+- Nothing else. They go into no dream, skill, knowledge, merge or semantic link, no model classifies them or reads an emotion into them, and an unconfirmed critical card stays unconfirmed. Nothing in a row says afterwards who looked after it: only `memoryStrength`, `lastDynamicsAt` and `status` ever change.
+
+A card is one of them if its scope is private or empty, `ownerUserId` is empty, `agentId` or `storedBy` names this agent and neither names another, and it names no workspace or the one the agent works in. Reminders and dream narratives are none. After a move the cards under the earlier workspace come along with `workspace-key set`.
+
+**Many cards, one commit (`store/ownerless.rs`).** A table that is taken over holds nothing but such cards. They are read in 17 columns without text or vector, the strengths are computed in Rust, and up to 10,000 cards are written at once: Lance puts the two changed columns beside the files that hold the rest. The write is bound to the version that was read. If another process changed one of these cards meanwhile, nothing is written and they are read again, ten times at most. A run ends after a minute and the next one goes on with those that waited longest. A card at the lowest strength is not written again. Where two rows have one ID, nobody can say which of them a change means, so both stay as they are.
+
+The run counts them apart from the cards of its person: `ownerlessExpired`, `ownerlessDecayed`, and `ownerlessAmbiguous` for rows that share an ID.
 
 ### RE-D229 · Scoped jobs and private diaries
 

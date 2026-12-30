@@ -33,6 +33,7 @@ pub struct JobAuthority {
     request: RequestContext,
     recheck: Option<Recheck>,
     private_diary: bool,
+    agent_owner: bool,
 }
 
 impl std::fmt::Debug for JobAuthority {
@@ -74,6 +75,7 @@ impl JobAuthority {
             request,
             recheck: None,
             private_diary: false,
+            agent_owner: false,
         })
     }
 
@@ -92,6 +94,17 @@ impl JobAuthority {
 
     pub(crate) fn private_diary(&self) -> bool {
         self.private_diary
+    }
+
+    /// The host confirmed that this person owns the agent.
+    pub(crate) fn with_agent_owner(mut self) -> Self {
+        self.agent_owner = true;
+        self
+    }
+
+    /// Whether this run also looks after what names nobody (`jobs::ownerless`).
+    pub(crate) fn agent_owner(&self) -> bool {
+        self.agent_owner
     }
 
     pub(crate) fn check(&self, cancel: &Cancel) -> Result<(), EngineError> {

@@ -36,6 +36,8 @@ type Closer = Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Copy)]
 enum Bootstrap {
     Normal,
+    /// The Core says that it has this method.
+    Offers(&'static str),
     Hold(&'static str),
     TrickleAuth,
 }
@@ -158,9 +160,11 @@ impl FakeCore {
                                     == json!({"token":token,"engine":{"clientId":"plur1bus-engine","token":token}})
                         });
                         if authed {
-                            Ok(
-                                json!({"contract":"1.17.0","rpc":"1.17.0","instanceId":"fake-core","pid":std::process::id()}),
-                            )
+                            let mut hello = json!({"contract":"1.17.0","rpc":"1.17.0","instanceId":"fake-core","pid":std::process::id()});
+                            if let Bootstrap::Offers(method) = bootstrap {
+                                hello["capabilities"] = json!({"methods":{method:"1.27.0"}});
+                            }
+                            Ok(hello)
                         } else {
                             Err("E_UNAUTHORIZED")
                         }
@@ -299,6 +303,106 @@ fn process_job_requires_a_core_peer_and_a_live_reverse_authority() {
     assert!(root
         .join("state/lancedb/_jobs/alpha/ledger.jsonl")
         .is_file());
+    drop(peer);
+    engine.close_stdin();
+    assert!(engine.wait_for_exit().success());
+}
+
+/// The cards that name no person are looked after in the run of the person whom the Core names as the
+/// owner of the agent. Being first in the list is not enough, and nobody else's run does it for them.
+#[test]
+fn process_daily_run_looks_after_ownerless_cards_for_the_confirmed_owner_only() {
+    use plur1bus_engine::context::harness_user_principal;
+
+    let _serial = rpc_process_support::process_test();
+    let home = rpc_process_support::home();
+    let root = home.path();
+    let config = root.join("config.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    value["engine"]["dailyConsolidation"] = json!({"enabled":true});
+    value["engine"]["schicht15"] = json!({"enabled":false});
+    std::fs::write(config, serde_json::to_vec(&value).unwrap()).unwrap();
+    let workspace = root.join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let workspace_key = format!("workspace-dir:v1:{}", workspace.display());
+    let person = |name: &str| {
+        json!({"agentId":"alpha","workspace":workspace_key,"user":harness_user_principal(name),
+            "channel":"telegram","accountId":"fixture","chat":{"id":"","kind":"direct"},"trust":"proved"})
+    };
+    let (owner, member) = (person("agent-owner"), person("agent-member"));
+    // Whom the Core admits to the daily run, and whom to the job that is the owner's alone.
+    let admitted = Arc::new(Mutex::new((json!([]), json!([]))));
+    let answer = admitted.clone();
+    let _core = FakeCore::start_bootstrap(
+        root,
+        CORE_TOKEN,
+        Bootstrap::Offers("host.jobs.authorities"),
+        move |method, params| match method {
+            "host.jobs.authorities" => {
+                let (daily, owners) = answer.lock().unwrap().clone();
+                Ok(json!({"principals":match params["job"].as_str() {
+                    Some("consolidate-daily") => daily,
+                    Some("knowledge-update") => owners,
+                    _ => json!([]),
+                }}))
+            }
+            "host.workspaceDir" => Ok(json!({"path":workspace})),
+            "host.event" => Ok(json!({})),
+            _ => Err("E_NOT_AVAILABLE"),
+        },
+    );
+    std::fs::write(
+        root.join("run/core.pid"),
+        format!("{} {}\n", std::process::id(), uuid::Uuid::from_u128(1)),
+    )
+    .unwrap();
+    let mut engine = rpc_process_support::EngineProcess::start_with_seam(root, "flat-embedder");
+    let mut peer = rpc_process_support::RawConnection::connect(engine.address());
+    peer.set_read_timeout(Duration::from_secs(30));
+    assert!(peer.call(
+        1,
+        "engine.auth",
+        json!({"token":engine.token(),"clientId":"core-fixture"})
+    )["result"]
+        .is_object());
+    // A turn of nobody in particular: its card names the agent alone.
+    let accepted = peer.call(
+        2,
+        "engine.capture",
+        json!({"turn":{"agentId":"alpha","principal":{"agentId":"alpha","channel":"telegram",
+                "accountId":"fixture","chat":{"id":"direct","kind":"direct"},"trust":"inferred"},
+            "agent":{"origin":"user","background":false},"runId":"run","sessionKey":"session",
+            "incognito":false,"messages":[{"role":"user",
+                "content":"Please remember that the harbour office opens at seven in the morning."}]}}),
+    );
+    assert!(accepted["result"]["id"].is_string(), "{accepted}");
+    loop {
+        let event = peer.response().unwrap().unwrap();
+        if event["method"] == "engine.capture.done" {
+            assert_eq!(event["params"]["result"]["stored"], 1, "{event}");
+            break;
+        }
+    }
+    let nobody = json!([]);
+    let cases = [
+        (json!([member]), json!([owner]), None),
+        (json!([owner, member]), nobody.clone(), None),
+        (json!([member, owner]), json!([owner]), None),
+        (json!([owner, member]), json!([owner]), Some(1)),
+    ];
+    for (at, (daily, owners, decayed)) in cases.into_iter().enumerate() {
+        *admitted.lock().unwrap() = (daily, owners);
+        let id = 10 + at as u64;
+        let run = peer.call(
+            id,
+            "engine.jobs.run",
+            json!({"agentId":"alpha","job":"consolidate-daily"}),
+        );
+        assert_eq!(run["result"]["outcome"], "completed", "{at} {run}");
+        let counts = &run["result"]["counts"];
+        assert_eq!(counts["ownerlessDecayed"].as_u64(), decayed, "{at} {run}");
+        assert_eq!(counts["dynamicsDecayed"], 0, "{at} {run}");
+    }
     drop(peer);
     engine.close_stdin();
     assert!(engine.wait_for_exit().success());

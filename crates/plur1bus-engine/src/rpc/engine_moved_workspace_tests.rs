@@ -4,7 +4,8 @@
 //!
 //! Z1 and Z2 are there: an entry in `control/workspace-keys.json` keeps the old key, and the
 //! engine writes the entry of an agent it knew before the move. After an import an operator does
-//! (`workspace_key`, Z3). KNOWN-GAP Z4 (`user:v1:` persons), Z5 (cards that name no person or workspace).
+//! (`workspace_key`, Z3). So is Z5: the run of the agent's owner maintains the private cards that name
+//! no person. KNOWN-GAP Z4 (`user:v1:` persons).
 //!
 //! The read lock of R-Ü9-5 refuses a plugin table before any of this. "Served" is measured with the
 //! test-only switch that lifts it on this thread; what ships refuses all of these cards
@@ -253,9 +254,10 @@ impl Moved {
         store.upsert(&[row]).unwrap();
     }
 
-    /// Run `consolidate-daily` for `person` and report which of `numbers` it decayed. The read
-    /// lock stays in place: this part of the job runs on a plugin table (R-Ü9-8).
-    fn maintained(&self, person: Person, numbers: &[u32]) -> Vec<u32> {
+    /// Run `consolidate-daily` for `person`, as the owner of the agent or not, and report which of
+    /// `numbers` it decayed. The read lock stays in place: this part of the job runs on a plugin table
+    /// (R-Ü9-8).
+    fn maintained(&self, person: Person, owner: bool, numbers: &[u32]) -> Vec<u32> {
         let before: Vec<_> = numbers
             .iter()
             .map(|&number| self.row(number).last_dynamics_at)
@@ -269,6 +271,11 @@ impl Moved {
             crate::context::RouteVocabulary::shared(),
         )
         .unwrap();
+        let authority = if owner {
+            authority.with_agent_owner()
+        } else {
+            authority
+        };
         self.engine
             .run_authorized_job(
                 authority,
@@ -406,21 +413,30 @@ fn what_is_readable_after_a_move_nobody_recorded() {
     );
 }
 
-/// KNOWN-GAP Z5: no row the plugin wrote is maintained, moved or not, for either person.
+/// The private cards the plugin filed under the agent alone are maintained by the run of the agent's
+/// owner and by nobody else's. They name no workspace, so a move changes nothing. What is shared, a
+/// reminder and a dream are maintained by no run (KNOWN-GAP Z4 for those of a person).
 #[test]
-fn background_jobs_maintain_no_plugin_row() {
+fn background_jobs_maintain_the_cards_without_a_person_for_the_owner_alone() {
     for moved in [Move::None, Move::Unrecorded, Move::Fixed] {
         for person in [Person::Harness, Person::Linked] {
-            let installation = installation(moved);
-            installation.add_control(plugin_7293::TOOL_SAVED, person);
-            let mut numbers: Vec<_> = ROWS.iter().map(|&(_, number)| number).collect();
-            numbers.push(CONTROL);
-            assert_eq!(
-                installation.maintained(person, &numbers),
-                [CONTROL],
-                "{moved:?} linked={}",
-                person == Person::Linked
-            );
+            for owner in [false, true] {
+                let installation = installation(moved);
+                installation.add_control(plugin_7293::TOOL_SAVED, person);
+                let mut numbers: Vec<_> = ROWS.iter().map(|&(_, number)| number).collect();
+                numbers.push(CONTROL);
+                let without_a_person: &[u32] = if owner {
+                    &[plugin_7293::AUTO_CAPTURED, plugin_7293::TOOL_SAVED]
+                } else {
+                    &[]
+                };
+                assert_eq!(
+                    installation.maintained(person, owner, &numbers),
+                    [without_a_person, &[CONTROL]].concat(),
+                    "{moved:?} linked={} owner={owner}",
+                    person == Person::Linked
+                );
+            }
         }
     }
 }
@@ -472,7 +488,7 @@ fn a_plugin_reminder_without_a_person_comes_up_in_its_chat() {
     }
 }
 
-/// KNOWN-GAP Z5: the plugin's reminder that names a person names no workspace in `workspaceId` and
+/// KNOWN-GAP Z4: the plugin's reminder that names a person names no workspace in `workspaceId` and
 /// no agent, so it is a readable card but never a due reminder, moved or not. Delivery asks for the
 /// same fields (`jobs/reminder_dispatch.rs`, `filter`).
 #[test]

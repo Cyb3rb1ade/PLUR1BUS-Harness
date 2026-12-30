@@ -51,7 +51,7 @@ impl FiledRow {
 }
 
 /// Empty for a missing column, a NULL and anything that is no text.
-fn text<'a>(batch: &'a RecordBatch, column: &str, row: usize) -> &'a str {
+pub(super) fn text<'a>(batch: &'a RecordBatch, column: &str, row: usize) -> &'a str {
     let Some(values) = batch.column_by_name(column).filter(|c| c.is_valid(row)) else {
         return "";
     };

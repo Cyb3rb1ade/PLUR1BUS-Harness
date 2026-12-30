@@ -277,7 +277,7 @@ pub(super) fn default_predicate(name: &str) -> Option<String> {
     Some(format!("{name} = {value}"))
 }
 
-fn same_layout(current: &lance::Dataset, opened: &Schema) -> Result<(), StoreError> {
+pub(super) fn same_layout(current: &lance::Dataset, opened: &Schema) -> Result<(), StoreError> {
     let actual = Schema::from(current.schema());
     row::validate_open_schema(&actual, false)?;
     if actual.fields() != opened.fields() {
@@ -599,7 +599,7 @@ pub(super) fn clear_context_header(schema: &Schema) -> Vec<(String, String)> {
     .collect()
 }
 
-fn lance_error(error: &lance::Error) -> StoreError {
+pub(super) fn lance_error(error: &lance::Error) -> StoreError {
     match error {
         lance::Error::CommitConflict { .. }
         | lance::Error::RetryableCommitConflict { .. }

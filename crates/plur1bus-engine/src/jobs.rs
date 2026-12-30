@@ -21,6 +21,7 @@ pub(crate) mod meta_reflect;
 pub mod metadata;
 pub mod migration;
 pub mod outcome;
+mod ownerless;
 pub(crate) mod persona_evolve;
 pub mod persona_locale;
 pub(crate) mod post_turn_refine;

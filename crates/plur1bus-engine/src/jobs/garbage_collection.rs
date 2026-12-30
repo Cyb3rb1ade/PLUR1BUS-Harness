@@ -66,27 +66,31 @@ impl JobBody for GarbageCollection {
         let Some(store) = self.scope.stores.existing_private(request)? else {
             return Ok(JobReport::completed());
         };
-        let filter = LanceScope::filter(authority);
+        let own = LanceScope::filter(authority);
+        // They count for the limits as well, and no other run looks after them.
+        let ownerless = super::ownerless::filter(authority);
         let size = if policy.max_size.is_some() {
             size_mib(&store, &cancel)?
         } else {
             0.
         };
         let mut candidates = Candidates::default();
-        let mut offset = 0;
-        loop {
-            cancel.check()?;
-            let page = store.gc_rows(&filter, offset, PAGE_SIZE)?;
-            let read = page.len();
-            for row in page {
-                if acl::allowed(&row, request).is_ok() {
-                    candidates.observe(row, &policy, context.now_ms);
+        for filter in std::iter::once(&own).chain(&ownerless) {
+            let mut offset = 0;
+            loop {
+                cancel.check()?;
+                let page = store.gc_rows(filter, offset, PAGE_SIZE)?;
+                let read = page.len();
+                for row in page {
+                    if acl::allowed(&row, request).is_ok() {
+                        candidates.observe(row, &policy, context.now_ms);
+                    }
                 }
+                if read < PAGE_SIZE {
+                    break;
+                }
+                offset = offset.checked_add(read).ok_or(StoreError::Unavailable)?;
             }
-            if read < PAGE_SIZE {
-                break;
-            }
-            offset = offset.checked_add(read).ok_or(StoreError::Unavailable)?;
         }
         let (rows, remaining) = candidates.select(&policy, size);
         if rows.is_empty() {
@@ -109,7 +113,11 @@ impl JobBody for GarbageCollection {
             if let Some(skip) = self.scope.check(authority, &cancel)? {
                 return Ok(skip);
             }
-            archived += store.archive_gc_row(&filter, &row)?;
+            let filter = match &ownerless {
+                Some(ownerless) if row.owner_user_id.is_empty() => ownerless,
+                _ => &own,
+            };
+            archived += store.archive_gc_row(filter, &row)?;
         }
         context.note_count("archived", archived)?;
         Ok(if remaining {
