@@ -45,7 +45,7 @@ test("password login handles the existing TOTP challenge without storing credent
       return true;
     });
     await app.page.getByRole("button", { name: "Use username and password", exact: true }).click(); await app.page.getByLabel("Username", { exact: true }).fill("alice"); await app.page.getByLabel("Password", { exact: true }).fill(password); await app.page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await app.page.getByLabel("TOTP or backup code").fill(code); await app.page.getByRole("button", { name: "Sign in", exact: true }).click(); await app.page.locator(".sidebar").waitFor(); assert.equal(attempts, 2);
+    await app.page.getByLabel("TOTP or backup code").fill(code); await app.page.getByRole("button", { name: "Sign in", exact: true }).click(); await app.page.locator(".s-side").waitFor(); /* a new person starts in the simple view */ assert.equal(attempts, 2);
     const storage = await app.page.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, href: location.href })); for (const marker of [password, challenge, code]) assert.equal(storage.includes(marker), false);
   });
 });

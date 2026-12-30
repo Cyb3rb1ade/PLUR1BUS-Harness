@@ -155,7 +155,7 @@ export async function signIn(page: Page, token = TOKEN, lang: "en" | "de" = "en"
 /** Sign in and open a (gallery or page) route by hash; resolves when the shell is up. */
 export async function openRoute(page: Page, hash: string, lang: "en" | "de" = "en"): Promise<void> {
   await signIn(page, TOKEN, lang);
-  await page.locator(".sidebar").waitFor();
+  await page.locator(".sidebar, .s-side").first().waitFor(); // the simple frame when the choice could not be stored (blocked storage)
   await page.locator("main h1").first().waitFor();
   await page.evaluate((h) => { location.hash = h; }, hash);
 }
