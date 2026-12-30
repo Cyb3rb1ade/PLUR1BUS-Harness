@@ -92,6 +92,49 @@ pub(super) fn unsigned(value: &Json) -> Result<usize, StoreError> {
         Err(StoreError::Corrupt)
     }
 }
+/// Begin an empty sidecar if the one here holds the vectors of another space (Ü78). They are derived:
+/// the drain makes them again, from the latest revision of every record. The manifest goes first, so a
+/// cut between the two files leaves a sidecar without vectors, which is begun once more.
+///
+/// A sidecar without a mark, or with that of another workspace, is left to [`Snapshot::open`].
+/// The caller holds the workspace lease, and no prepared publication is open.
+pub(super) fn renew(
+    dir: &TrustedDirectory,
+    proof: &Ownership,
+    space: &str,
+    dimensions: usize,
+    cancel: &Cancel,
+    check: &dyn Fn() -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let old = load(dir, SPACE, cancel)?;
+    let next = marker(proof, space, dimensions)?;
+    let here = ["workspaceIdentity", "neoRootId"]
+        .iter()
+        .all(|key| old != Json::Null && field(&old, key).ok() == field(&next, key).ok());
+    if !here || old == next {
+        return Ok(());
+    }
+    let last = match load(dir, MANIFEST, cancel)? {
+        Json::Null => 0,
+        manifest => Generation::from_json(manifest)?.number()?,
+    };
+    let mut empty = Generation::new(last);
+    while empty.file == Generation::new(last).file || dir.path().join(&empty.file).exists() {
+        let number = empty.number()?.checked_add(1).ok_or(StoreError::Corrupt)?;
+        empty = Generation::new(number);
+    }
+    check()?;
+    StateFile::store(&dir.path().join(MANIFEST), &empty.to_json()?)?;
+    check()?;
+    StateFile::store(&dir.path().join(SPACE), &next)?;
+    dir.assert_unchanged()?;
+    // A reader may still be at the file that was in use until now. An older one has none any more.
+    for number in (0..last).rev().take(8) {
+        let _ = dir.remove_file(&Generation::new(number).file);
+    }
+    Ok(())
+}
+
 pub(super) struct Snapshot {
     old_manifest: Json,
     old_space: Json,
@@ -149,6 +192,14 @@ impl Snapshot {
             prefix,
             suffix: vec![],
         })
+    }
+    /// The records that have a vector here.
+    pub(super) fn ids(&self) -> std::collections::HashSet<String> {
+        self.generation
+            .entries
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect()
     }
     pub(super) fn push(&mut self, id: &JsString, vector: &[f32]) -> Result<(), StoreError> {
         let id_utf8 = id.to_utf8_lossy();

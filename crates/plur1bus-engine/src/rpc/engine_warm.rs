@@ -426,6 +426,9 @@ impl NeoPrelude for NeoWarm<'_> {
             }
             Err(_) => return Err(unavailable("Neo source unavailable")),
         };
+        let space = try_identity_id(self.embedder.identity())
+            .map_err(|_| unavailable("Neo vector space unavailable"))?;
+        let reader = reader.of_space(space);
         let global = &self.config["recall"]["global"];
         let prelude = prelude::NativePrelude::new(
             &reader,

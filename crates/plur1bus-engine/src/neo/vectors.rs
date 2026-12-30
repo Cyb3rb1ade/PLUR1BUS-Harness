@@ -1,5 +1,6 @@
 //! Authenticated record projection onto held, bounded Node generation sidecars.
 use super::{
+    embedding_vectors::SPACE,
     merged::{optional, Record, RecordKind},
     merged_order::{field, record_id, Sourced},
 };
@@ -74,9 +75,28 @@ fn inline(row: &Json) -> Result<Option<Vec<f64>>, StoreError> {
         _ => Err(StoreError::Corrupt),
     }
 }
+/// Whether the sidecar says that its vectors are of another space than `space`. After a change of the
+/// model they stay until the drain comes by, and with equal widths nobody could tell them apart.
+/// Without a mark a sidecar says nothing.
+fn of_another_space(dir: &TrustedDirectory, space: Option<&str>) -> Result<bool, StoreError> {
+    const MAX_MARK: u64 = 64 * 1024;
+    let (Some(space), Some(file)) = (space, optional(dir.open_file(SPACE))?) else {
+        return Ok(false);
+    };
+    if ordinary(&file)?.len() > MAX_MARK {
+        return Err(StoreError::InvalidInput);
+    }
+    let mut text = String::new();
+    file.take(MAX_MARK)
+        .read_to_string(&mut text)
+        .map_err(|_| StoreError::Corrupt)?;
+    let mark = parse_json(&text).map_err(|_| StoreError::Corrupt)?;
+    Ok(!matches!(field(&mark, "spaceId"), Some(Json::String(own)) if *own == space.into()))
+}
 fn source_vectors(
     dir: Option<&TrustedDirectory>,
     ids: &[String],
+    space: Option<&str>,
     budget: &mut usize,
 ) -> Result<HashMap<String, Vec<f64>>, StoreError> {
     let mut out = HashMap::new();
@@ -86,6 +106,9 @@ fn source_vectors(
     let Some(dir) = dir else {
         return Ok(out);
     };
+    if of_another_space(dir, space)? {
+        return Ok(out);
+    }
     let Some(index) = generation(dir)? else {
         return Ok(out);
     };
@@ -142,6 +165,7 @@ pub(super) fn attach(
     rows: Vec<Sourced>,
     canonical: Option<&TrustedDirectory>,
     legacy: Option<&TrustedDirectory>,
+    space: Option<&str>,
 ) -> Result<Vec<Record>, StoreError> {
     let vectors = matches!(
         kind,
@@ -167,8 +191,8 @@ pub(super) fn attach(
             .collect::<Vec<_>>()
     };
     let mut budget = 0;
-    let new_vectors = source_vectors(canonical, &collect(false), &mut budget)?;
-    let old_vectors = source_vectors(legacy, &collect(true), &mut budget)?;
+    let new_vectors = source_vectors(canonical, &collect(false), space, &mut budget)?;
+    let old_vectors = source_vectors(legacy, &collect(true), space, &mut budget)?;
     rows.into_iter()
         .zip(ids)
         .map(|(row, id)| {

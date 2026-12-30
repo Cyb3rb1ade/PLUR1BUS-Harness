@@ -126,6 +126,8 @@ pub struct MetadataReader {
     pub(super) index_cache: Mutex<super::index::Cache>,
     /// `None` for a reader that must not read messages.
     forgotten: Option<Forgotten>,
+    /// The vector space that the reader compares in, if it says so.
+    pub(super) space: Option<String>,
 }
 impl MetadataReader {
     /// Bind a trusted existing Neo root and a host-proven workspace storage key. No row of a
@@ -144,7 +146,15 @@ impl MetadataReader {
             layout: Layout::for_key(key),
             index_cache: Mutex::new(super::index::Cache::default()),
             forgotten: None,
+            space: None,
         })
+    }
+    /// Read the vectors of this space only. A record whose vector was made by another model counts as
+    /// one without a vector.
+    #[must_use]
+    pub fn of_space(mut self, id: String) -> Self {
+        self.space = Some(id);
+        self
     }
     /// The deletions this reader knows, for a journal of this kind.
     pub(super) fn forgotten(&self, kind: RecordKind) -> Result<&Forgotten, StoreError> {
@@ -186,6 +196,7 @@ impl MetadataReader {
             window.rows,
             window.canonical.as_ref(),
             window.legacy.as_ref(),
+            self.space.as_deref(),
         )?;
         self.root.assert_unchanged()?;
         Ok(rows)

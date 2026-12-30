@@ -180,12 +180,44 @@ fn queue_of(
 fn is_pending(item: &Json) -> bool {
     optional(item, "status") == Some(&text("pending"))
 }
+/// The targets whose vector is gone although their entry is done: they were made in another vector
+/// space, and the sidecar was begun anew for this one. Their entries are worked off once more. Several
+/// entries of one target count once.
+#[derive(Default)]
+struct Lost {
+    /// The records with a vector; `None` without a provider, who could not make one either.
+    known: Option<HashSet<String>>,
+    seen: HashSet<(usize, JsString)>,
+}
+impl Lost {
+    fn of(vectors: Option<&Snapshot>) -> Self {
+        Self {
+            known: vectors.map(Snapshot::ids),
+            seen: HashSet::new(),
+        }
+    }
+    fn is(&mut self, item: &Json, target: Option<(usize, &Json)>) -> Result<bool, StoreError> {
+        let (Some(known), Some((kind, target))) = (&self.known, target) else {
+            return Ok(false);
+        };
+        let says = |row, key, value| optional(row, key) == Some(&text(value));
+        let inline = optional(target, "embedding").is_some_and(|v| v != &Json::Null);
+        let id = journal_io::id(target)?;
+        Ok(says(item, "status", "done")
+            && says(target, "embeddingStatus", "fresh")
+            && says(target, "embeddingStore", "sidecar")
+            && !inline
+            && !known.contains(&id.to_utf8_lossy())
+            && self.seen.insert((kind, id)))
+    }
+}
 fn dimensions(provider: &dyn EmbeddingProvider) -> Result<usize, StoreError> {
     let dimension = provider.identity().dimension.as_u64();
     usize::try_from(dimension.ok_or(StoreError::InvalidInput)?)
         .map_err(|_| StoreError::InvalidInput)
 }
-/// The vector sidecar as it is now; refused if it belongs to another vector space.
+/// The vector sidecar as it is now; refused if it belongs to another vector space, which [`choose`]
+/// has begun anew by then.
 fn vectors(
     session: &Session<'_>,
     provider: Option<&dyn EmbeddingProvider>,
@@ -218,8 +250,12 @@ pub(super) fn choose(
 ) -> Result<(Vec<Chosen>, usize), EngineError> {
     (session.check)()?;
     let (rows, queue) = queue_of(session, cancel)?;
-    // Another vector space is refused before any text goes out.
-    vectors(session, provider, space, cancel)?;
+    // The vectors of another model are begun anew before any text goes out.
+    if let (Some(provider), Some(space)) = (provider, space) {
+        let (dir, proof, width) = (session.dir, session.proof, dimensions(provider)?);
+        embedding_vectors::renew(dir, proof, space, width, cancel, session.check)?;
+    }
+    let mut lost = Lost::of(vectors(session, provider, space, cancel)?.as_ref());
     let target_rows = TARGETS
         .iter()
         .map(|file| journal_io::shared_rows(session.dir, file, cancel))
@@ -230,18 +266,11 @@ pub(super) fn choose(
         .collect::<Result<Vec<_>, _>>()?;
     let limit = options.limit();
     let mut chosen = Vec::new();
+    let mut remade = 0;
     for item in queue.iter().map(|&at| &rows[at]) {
         cancel.check()?;
         let impact = impact(item);
         let status = optional(item, "status").map(string).unwrap_or_default();
-        if chosen.len() >= limit
-            || !options.impact.accepts(&impact)
-            || (!status.is_empty()
-                && status != JsString::from("pending")
-                && !(status == JsString::from("deferred") && provider.is_some() && !again))
-        {
-            continue;
-        }
         let kind = target_index(item);
         let id = match optional(item, "targetId") {
             Some(Json::String(id)) => Some(id.clone()),
@@ -251,6 +280,17 @@ pub(super) fn choose(
             .zip(id.as_ref())
             .and_then(|(kind, id)| Some((kind, *targets[kind].get(id)?)))
             .filter(|(_, target)| live(target, session.ctx));
+        let remake = lost.is(item, target)?;
+        remade += usize::from(remake);
+        if chosen.len() >= limit
+            || !options.impact.accepts(&impact)
+            || (!status.is_empty()
+                && status != JsString::from("pending")
+                && !(status == JsString::from("deferred") && provider.is_some() && !again)
+                && !remake)
+        {
+            continue;
+        }
         let target = match target {
             None => Err("missing_target"),
             Some((kind, target)) if forgotten(session.journal, session.ctx, kind, target)? => {
@@ -267,7 +307,7 @@ pub(super) fn choose(
         });
     }
     let pending = queue.iter().filter(|&&at| is_pending(&rows[at])).count();
-    Ok((chosen, pending))
+    Ok((chosen, pending + remade))
 }
 
 /// Whether the row that carries this ID now is still exactly `before`. A row of somebody
@@ -423,6 +463,7 @@ pub(super) fn plan(
         .map(|rows| journal_io::latest_refs(rows))
         .collect::<Result<Vec<_>, _>>()?;
     let mut vectors = vectors(session, provider, space, cancel)?;
+    let mut lost = Lost::of(vectors.as_ref());
     let mut result = DrainResult::default();
     let mut updates: [Vec<Json>; 3] = std::array::from_fn(|_| vec![]);
     let mut vector_groups: [Vec<(JsString, Vec<f32>)>; 3] = std::array::from_fn(|_| vec![]);
@@ -494,7 +535,14 @@ pub(super) fn plan(
         }
     }
     for item in queue.iter().map(|&at| &rows[at]) {
-        if is_pending(item) && !processed.contains(&journal_io::id(item)?) {
+        let target = target_index(item).and_then(|kind| {
+            let Some(Json::String(id)) = optional(item, "targetId") else {
+                return None;
+            };
+            Some((kind, *targets[kind].get(id)?)).filter(|(_, row)| live(row, session.ctx))
+        });
+        let waits = is_pending(item) || lost.is(item, target)?;
+        if waits && !processed.contains(&journal_io::id(item)?) {
             result.pending += 1;
         }
     }

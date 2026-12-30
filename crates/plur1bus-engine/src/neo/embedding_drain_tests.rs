@@ -1006,3 +1006,154 @@ fn a_drain_looks_once_more_for_entries_that_came_beside_it() {
     assert_eq!((result.deferred, result.pending), (1, late));
     assert_eq!((f.count("deferred"), f.count("pending")), (1, late));
 }
+
+/// A model with vectors of its own width.
+struct Other(Arc<Provider>, usize);
+impl EmbeddingProvider for Other {
+    fn identity(&self) -> &VectorSpaceIdentity {
+        self.0.identity()
+    }
+    fn embed(
+        &self,
+        texts: &[String],
+        kind: EmbedKind,
+        cancel: &Cancel,
+    ) -> Result<Vec<Vec<f32>>, EmbedError> {
+        let vectors = self.0.embed(texts, kind, cancel)?;
+        Ok(vec![vec![0.25; self.1]; vectors.len()])
+    }
+}
+fn model(name: &str, width: usize) -> Arc<Other> {
+    let provider = Fixture::provider(|_, _| Ok(()));
+    let mut provider = Arc::into_inner(provider).unwrap();
+    provider.identity.model = name.into();
+    provider.identity.dimension = width.into();
+    Arc::new(Other(Arc::new(provider), width))
+}
+impl Fixture {
+    fn drain_by(&self, model: &Arc<Other>, max_items: usize) -> DrainResult {
+        let options = DrainOptions {
+            max_items,
+            impact: Impact::All,
+        };
+        EmbeddingDrain::bind(self.episodes(), Some(model.clone()))
+            .unwrap()
+            .drain(
+                &self.turn.principal,
+                &self.turn.agent,
+                &options,
+                &Cancel::never(),
+            )
+            .unwrap()
+    }
+    /// The records of the sidecar with the width of their vectors, and its file.
+    fn sidecar(&self) -> (BTreeMap<String, u64>, String) {
+        let index = std::fs::read(self.file("vector-index.json")).unwrap();
+        let index: Value = serde_json::from_slice(&index).unwrap();
+        let entries = index["entries"].as_object().unwrap();
+        let widths = entries
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry["dims"].as_u64().unwrap()));
+        (widths.collect(), index["file"].as_str().unwrap().to_owned())
+    }
+    /// How many cards and behaviours have a vector for a reader of this model.
+    fn read_by(&self, model: &Arc<Other>) -> usize {
+        use crate::neo::merged::{MetadataReader, RecordKind};
+        let (principal, agent) = (&self.turn.principal, &self.turn.agent);
+        let context = RequestContext::build(principal, agent, self.host.as_ref()).unwrap();
+        let forgotten = Forgotten::of_texts("agent", &[]);
+        let reader = MetadataReader::open(self.root.path(), &context.workspace_key, forgotten)
+            .unwrap()
+            .of_space(try_identity_id(model.identity()).unwrap());
+        [RecordKind::Candidates, RecordKind::Behavior]
+            .iter()
+            .flat_map(|kind| reader.read_records(*kind, 500, &context).unwrap())
+            .filter(|record| record.embedding.is_some())
+            .count()
+    }
+}
+
+/// Ü78: after a change of the model every vector is made again, from the latest revision of its
+/// record and in as many drains as it takes. Until then a reader finds no vector of the other model,
+/// not even one of the same width.
+#[test]
+fn another_model_gets_its_vectors_from_the_latest_revision_of_every_record() {
+    let f = fixture();
+    let old = model("synthetic-old", 3);
+    f.drain_by(&old, 1000);
+    let (before, file) = f.sidecar();
+    let cards = f.read_by(&old);
+    assert!(before.len() > 3 && cards > 0, "{before:?}");
+    assert_eq!(f.count("done"), f.statuses().len());
+    // A record that was corrected since; its text is another one, and its entry is done.
+    let (_, target, id) = entries(&f)
+        .into_iter()
+        .find(|(_, file, _)| *file == "memory-candidates.jsonl")
+        .unwrap();
+    let corrected = "The corrected project has a green door.";
+    let mut change: Vec<_> = ["content", "text", "statement"]
+        .map(|key| (key, json!(corrected)))
+        .into();
+    change.extend(["createdAt", "updatedAt"].map(|key| (key, json!(LATER))));
+    revise(&f.file(target), &id, &change);
+
+    let new = model("synthetic-new", 3);
+    assert_eq!(f.read_by(&new), 0);
+    let (mut drains, mut waiting) = (0, before.len());
+    while waiting > 0 {
+        let result = f.drain_by(&new, 3);
+        drains += 1;
+        assert!(result.processed <= 3, "{result:?}");
+        assert!(result.pending < waiting, "{result:?}");
+        waiting = result.pending;
+        let (now, begun) = f.sidecar();
+        assert_ne!(begun, file);
+        assert_eq!(now.len() + waiting, before.len());
+    }
+    assert!(drains > 1);
+    let (after, _) = f.sidecar();
+    assert!(after.keys().eq(before.keys()), "{after:?} {before:?}");
+    // Each record once. An episode and the card made of it have the same words.
+    let asked = new.0.texts.lock().unwrap().clone();
+    assert_eq!(asked.len(), before.len(), "{asked:?}");
+    assert!(asked.contains(&corrected.to_owned()), "{asked:?}");
+    assert_eq!(f.count("done"), f.statuses().len());
+    assert_eq!((f.read_by(&new), f.read_by(&old)), (cards, 0));
+    // Nothing is left to do, and nothing is asked for again.
+    assert_eq!(f.drain_by(&new, 1000), DrainResult::default());
+    assert_eq!(new.0.texts.lock().unwrap().len(), asked.len());
+}
+
+/// The mark of the space and the manifest are two files. A process that ends between them leaves a
+/// sidecar without vectors, for either model.
+#[test]
+fn a_sidecar_cut_off_between_its_manifest_and_its_mark_is_begun_once_more() {
+    for back in [false, true] {
+        let f = fixture();
+        let (old, new) = (model("synthetic-old", 3), model("synthetic-new", 5));
+        f.drain_by(&old, 1000);
+        let (whole, _) = f.sidecar();
+        let empty = json!({"version":1,"endian":"LE","file":"vectors.1.f32","entries":{}});
+        std::fs::write(f.file("vector-index.json"), empty.to_string()).unwrap();
+        let (selected, width) = if back { (&old, 3) } else { (&new, 5) };
+        assert_eq!(f.read_by(selected), 0);
+        let result = f.drain_by(selected, 1000);
+        assert_eq!(result.processed, whole.len(), "{result:?}");
+        let (after, file) = f.sidecar();
+        assert!(after.keys().eq(whole.keys()), "{after:?} {whole:?}");
+        assert!(after.values().all(|dims| *dims == width), "{after:?}");
+        let expected = if back {
+            "vectors.1.f32"
+        } else {
+            "vectors.2.f32"
+        };
+        assert_eq!(file, expected);
+        if !back {
+            // The file that a reader may still be at stays, and an older one goes with the change.
+            f.drain_by(&old, 1000);
+            assert_eq!(f.sidecar().1, "vectors.3.f32");
+            assert!(!f.file("vectors.0.f32").exists());
+            assert!(f.file("vectors.2.f32").exists());
+        }
+    }
+}

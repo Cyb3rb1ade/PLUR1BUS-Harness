@@ -184,6 +184,7 @@ impl MetadataReader {
             window.rows,
             window.canonical.as_ref(),
             window.legacy.as_ref(),
+            self.space.as_deref(),
         )?;
         for (record, typed) in records.into_iter().zip(typed) {
             cancel.check()?;
