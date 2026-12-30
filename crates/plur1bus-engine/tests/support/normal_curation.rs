@@ -39,7 +39,8 @@ fn ordinary_curation_is_original_operation_bound_and_exactly_once() {
     let event: Value = serde_json::from_str(bytes.trim()).unwrap();
     assert_eq!(event["event"], "memory.stored");
     assert_eq!(event["memoryId"], operation().to_string());
-    assert_eq!(event["text"], "A synthetic decision");
+    assert_eq!(event["textLength"], "A synthetic decision".len());
+    assert!(!bytes.contains("synthetic"));
     assert_eq!(event["timestamp"], "2025-01-01T00:00:00.000Z");
     assert!(!f
         .base

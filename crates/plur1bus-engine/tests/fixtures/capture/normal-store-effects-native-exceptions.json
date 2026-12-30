@@ -1,14 +1,8 @@
 {
   "nodeGoldenSha256": "fee7c36932d75acbc50462ba1de1757ae1c91a46fbffb39398df150f87bd9d8f",
-  "reason": "F3: outward curation text drops only the dangling surrogate at the pinned 200-unit cut; pure Node output remains unchanged. No A1 importance-policy decision or durable queue implementation.",
-  "cases": [
-    {
-      "name": "ordinary-cut",
-      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-    },
-    {
-      "name": "duplicate-cut",
-      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-    }
-  ]
+  "reason": "As plugin 7.29.5: a curation entry holds the length of the text in UTF-16 units instead of its first 200, and a merge names the replaced card without the words of the model. No A1 importance-policy decision or durable queue implementation.",
+  "fields": {
+    "text": "textLength",
+    "reason": "merged_with:<id>"
+  }
 }

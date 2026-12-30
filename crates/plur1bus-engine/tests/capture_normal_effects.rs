@@ -48,6 +48,8 @@ fn actual_node_effects_match_for_stored_merged_and_duplicate_outcomes() {
         exceptions["nodeGoldenSha256"],
         format!("{:x}", Sha256::digest(bytes))
     );
+    let field = |of: &str| exceptions["fields"][of].as_str().unwrap().to_owned();
+    let (length, merged_with) = (field("text"), field("reason"));
     for case in array(get(&golden, "cases")) {
         let scenario = get(case, "scenario");
         let name = text(get(scenario, "name"));
@@ -95,7 +97,29 @@ fn actual_node_effects_match_for_stored_merged_and_duplicate_outcomes() {
         let effects = assessed
             .effects(outcome, 1735689600000, threshold, &Cancel::never())
             .unwrap();
-        assert_eq!(effects.curation, array(get(case, "curation"))[0], "{name}");
+        // The pin repeats the first 200 units of the text and, after a merge, the words of the model.
+        // The entry of the engine is the same but for these two, which it does not repeat.
+        let mut curation = array(get(case, "curation"))[0].clone();
+        let whole = match action.as_str() {
+            "stored" | "duplicate" => text(get(get(case, "params"), "text")),
+            _ => merged_text.clone(),
+        };
+        let whole = JsString::from(whole.as_str());
+        let Json::Object(fields) = &mut curation else {
+            panic!("object")
+        };
+        for (key, value) in fields {
+            if key == &JsString::from("text") {
+                assert_eq!(value, &Json::String(whole.utf16_slice(0, 200)), "{name}");
+                *key = JsString::from(length.as_str());
+                *value = Json::Number(whole.as_utf16_units().len().to_string());
+            } else if key == &JsString::from("reason") && action == "merged" {
+                let said = merged_with.replace("<id>", &source);
+                assert_eq!(text(value), format!("{said} ({reason})"), "{name}");
+                *value = Json::String(JsString::from(said.as_str()));
+            }
+        }
+        assert_eq!(effects.curation, curation, "{name}");
         let expected_pending = get(case, "knowledgePending");
         assert_eq!(
             effects.knowledge_pending.as_ref(),
@@ -107,22 +131,6 @@ fn actual_node_effects_match_for_stored_merged_and_duplicate_outcomes() {
             "{name}"
         );
         let external = effects.into_external().unwrap();
-        let mut curation = array(get(case, "curation"))[0].clone();
-        if let Some(patch) = exceptions["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"] == name)
-        {
-            let Json::Object(fields) = &mut curation else {
-                panic!("object")
-            };
-            fields
-                .iter_mut()
-                .find(|(k, _)| k == &JsString::from("text"))
-                .unwrap()
-                .1 = Json::String(JsString::from(patch["text"].as_str().unwrap()));
-        }
         assert_eq!(external.curation_json, write_json(&curation), "{name}");
         assert_eq!(
             external.curation,

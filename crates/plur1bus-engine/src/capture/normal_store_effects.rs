@@ -1,9 +1,7 @@
 //! Frozen normal-store curation and knowledge proposals; no publication or authority is implied.
+//! A curation entry says how long the text of a card is, never what it says. The card has the text.
 use super::*;
-use crate::capture::{
-    fact_quality::{explain_fact_quality, should_promote_memory},
-    output_unicode::external,
-};
+use crate::capture::fact_quality::{explain_fact_quality, should_promote_memory};
 use chrono::{SecondsFormat, TimeZone, Utc};
 
 /// An outcome verified by the eventual caller-bound storage coordinator.
@@ -25,7 +23,7 @@ pub enum StoreOutcome<'a> {
         importance: f64,
         /// Original source ID.
         source_id: &'a str,
-        /// Original provider reason, retained for retries.
+        /// Original provider reason. It may quote the cards, so the entry does not repeat it.
         reason: &'a str,
     },
     /// An authorized exact duplicate; never proposes knowledge work.
@@ -36,36 +34,25 @@ pub enum StoreOutcome<'a> {
         score: f64,
     },
 }
-/// Pure Node projection. Text cuts preserve UTF-16, including a dangling surrogate until outward conversion.
+/// Pure projection of one outcome.
 pub struct StoreEffects {
     /// One ordered curation-log entry.
     pub curation: Json,
     /// Optional one-entry knowledge proposal, not the whole mutable pending queue.
     pub knowledge_pending: Option<Json>,
 }
-/// F3-safe outward fields. An adapter must still authorize and durably publish these proposals.
+/// The outward fields. An adapter must still authorize and durably publish these proposals.
 pub struct ExternalStoreEffects {
     /// Ordered outward JSON for an eventual append; excludes the trailing newline.
     pub curation_json: String,
-    /// Curation entry with complete Unicode codepoints at the text cut.
+    /// The same entry, parsed.
     pub curation: serde_json::Value,
     /// Optional knowledge proposal; does not activate a job or bypass A1 policy.
     pub knowledge_pending: Option<serde_json::Value>,
 }
 impl StoreEffects {
-    /// Apply the F3 outward cut only; preserve the pure form for Node comparison and identities.
-    pub fn into_external(mut self) -> Result<ExternalStoreEffects, EngineError> {
-        let Json::Object(fields) = &mut self.curation else {
-            return Err(StoreError::InvalidInput.into());
-        };
-        let (_, Json::String(text)) = fields
-            .iter_mut()
-            .find(|(k, _)| k == &JsString::from("text"))
-            .ok_or(StoreError::InvalidInput)?
-        else {
-            return Err(StoreError::InvalidInput.into());
-        };
-        *text = JsString::from(external(text));
+    /// The same fields as JSON; refuses what is no Unicode text.
+    pub fn into_external(self) -> Result<ExternalStoreEffects, EngineError> {
         let curation_json = write_json(&self.curation);
         Ok(ExternalStoreEffects {
             curation: serde_json::from_str(&curation_json).map_err(|_| StoreError::InvalidInput)?,
@@ -147,7 +134,7 @@ impl AssessedStore {
                     "memory.merged",
                     id,
                     text,
-                    format!("merged_with:{source_id} ({reason})"),
+                    format!("merged_with:{source_id}"),
                     string(source_id),
                     Some(importance),
                 )
@@ -160,8 +147,8 @@ impl AssessedStore {
             ("agentId", string(&self.agent)),
             ("memoryId", string(id)),
             (
-                "text",
-                Json::String(JsString::from(text).utf16_slice(0, 200)),
+                "textLength",
+                Json::Number(text.encode_utf16().count().to_string()),
             ),
             ("category", string(&self.category)),
             ("origin", string(&self.origin)),

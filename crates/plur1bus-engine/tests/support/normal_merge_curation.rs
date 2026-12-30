@@ -4,7 +4,7 @@ fn log(root: &Path) -> PathBuf {
     root.join("workspace/.adaptive-learning/curation-log.jsonl")
 }
 #[test]
-fn normal_merge_publishes_the_original_reason_and_final_text_as_separate_curation() {
+fn normal_merge_publishes_a_separate_curation_without_the_text_or_the_words_of_the_model() {
     let f = setup();
     let result = run(&f, &Cancel::never()).unwrap().unwrap();
     let bytes = std::fs::read_to_string(log(f.base.root.path())).unwrap();
@@ -13,11 +13,10 @@ fn normal_merge_publishes_the_original_reason_and_final_text_as_separate_curatio
     assert_eq!(event["event"], "memory.merged");
     assert_eq!(event["memoryId"], result.replacement_id);
     assert_eq!(event["relatedId"], SOURCE);
-    assert_eq!(event["reason"], format!("merged_with:{SOURCE} (fixture)"));
-    assert_eq!(
-        event["text"],
-        "A synthetic decision with additional context"
-    );
+    assert_eq!(event["reason"], format!("merged_with:{SOURCE}"));
+    let text = "A synthetic decision with additional context";
+    assert_eq!(event["textLength"], text.len());
+    assert!(!bytes.contains("synthetic") && !bytes.contains("fixture"));
     assert_eq!(event["category"], "decision");
     assert_eq!(f.host.calls.load(Ordering::SeqCst), 1);
     assert_eq!(f.embed.calls.load(Ordering::SeqCst), 1);
@@ -46,7 +45,7 @@ fn primary_complete_gap_and_curation_boundaries_recover_without_model_replay() {
         let bytes = std::fs::read_to_string(log(f.base.root.path())).unwrap();
         assert_eq!(bytes.lines().count(), 1);
         let event: Value = serde_json::from_str(bytes.trim()).unwrap();
-        assert_eq!(event["reason"], format!("merged_with:{SOURCE} (fixture)"));
+        assert_eq!(event["reason"], format!("merged_with:{SOURCE}"));
         assert_eq!(
             event["timestamp"],
             if point == "complete" {
@@ -98,7 +97,7 @@ fn completed_merged_curation_evidence_is_required_on_exact_primary_replay() {
         let original = std::fs::read_to_string(&path).unwrap();
         match mode {
             "missing" => std::fs::remove_file(&path).unwrap(),
-            "changed" => std::fs::write(&path, original.replace("fixture", "changed")).unwrap(),
+            "changed" => std::fs::write(&path, original.replace("merged_with", "changed")).unwrap(),
             _ => std::fs::write(&path, format!("{original}{{\"event\":\"unrelated\"}}\n")).unwrap(),
         }
         let before = std::fs::read(&path).ok();
@@ -302,7 +301,7 @@ fn actual_sigkill_merge_curation_recovers_retained_reason_without_providers() {
         let bytes = std::fs::read_to_string(log(f.base.root.path())).unwrap();
         assert_eq!(bytes.lines().count(), 1);
         let event: Value = serde_json::from_str(bytes.trim()).unwrap();
-        assert_eq!(event["reason"], format!("merged_with:{SOURCE} (fixture)"));
+        assert_eq!(event["reason"], format!("merged_with:{SOURCE}"));
         assert_eq!(p.host.calls.load(Ordering::SeqCst), 0);
         assert_eq!(p.embed.calls.load(Ordering::SeqCst), 0);
     }
