@@ -151,6 +151,25 @@ impl MemoryWriter {
         }
         Ok(Some(origin))
     }
+    /// `tombstone`, and one more for each other text that a row of the card has: a text is kept from
+    /// coming back by its fingerprint.
+    fn for_each_text(&self, tombstone: &Value, rows: &[MemoryRow], status: &str) -> Vec<Value> {
+        let mut records = vec![tombstone.clone()];
+        for row in rows {
+            let print = json!(fingerprint(row));
+            if records
+                .iter()
+                .all(|record| record["contentFingerprint"] != print)
+            {
+                let mut record = tombstone.clone();
+                record["tombstoneId"] = json!((self.tombstone_id)());
+                record["contentFingerprint"] = print;
+                records.push(record);
+            }
+        }
+        set_status(&mut records, status);
+        records
+    }
     /// Forget an owned private-pool card with the host clock.
     pub fn forget(
         &self,
@@ -180,16 +199,18 @@ impl MemoryWriter {
             .stores
             .existing_private(ctx)
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
-        let row = store
+        // More than one row can have this ID (`store/doubled.rs`). Whichever the caller knows, all go.
+        let rows = store
             .as_ref()
-            .map(|store| store.get(id))
+            .map(|store| store.rows_of(id))
             .transpose()
             .map_err(|_| error(MemoryOpErrorCode::Storage))?
-            .flatten()
-            .filter(|row| {
-                acl::allowed(row, ctx).is_ok()
-                    && (row.status == "deleted" || is_recall_entry_live(row, now, None))
-            });
+            .unwrap_or_default();
+        let known = rows.iter().position(|row| {
+            acl::allowed(row, ctx).is_ok()
+                && (row.status == "deleted" || is_recall_entry_live(row, now, None))
+        });
+        let row = known.map(|known| rows[known].clone());
         let row = readable(origin.as_ref(), store.as_deref(), id, row, |row| row)?;
         let Some(row) = row else {
             let card = self.require_shared(id, ctx, now, origin.as_ref())?;
@@ -198,6 +219,8 @@ impl MemoryWriter {
         let store = store.ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
         let registry = TombstoneRegistry::new(&self.base, ctx.agent_id.as_str())
             .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+        // A row beside a deleted one that nobody could forget on its own, such as an archived one.
+        let left = rows.iter().any(|row| row.status != "deleted");
         let deleted = row.status == "deleted";
         let mut already_committed = false;
         let archive_path;
@@ -214,7 +237,15 @@ impl MemoryWriter {
             } else {
                 tombstone = build_tombstone(&row, ctx, "", now, (self.tombstone_id)())?;
                 tombstone["refs"] = self.refs(&row, &store, ctx);
-                append(&registry, &tombstone)?;
+                append(
+                    &registry,
+                    &self.for_each_text(&tombstone, &rows, "committed"),
+                )?;
+            }
+            if left {
+                store
+                    .patch(id, &forgotten())
+                    .map_err(|_| error(MemoryOpErrorCode::Storage))?;
             }
         } else {
             archive_path = archive::archive(
@@ -225,31 +256,27 @@ impl MemoryWriter {
             )?
             .to_string_lossy()
             .into_owned();
+            for (number, other) in rows.iter().enumerate() {
+                if Some(number) != known {
+                    let state = self.context.host().state_dir();
+                    archive::another(other, number, ctx.agent_id.as_str(), state, now)?;
+                }
+            }
             tombstone = build_tombstone(&row, ctx, &archive_path, now, (self.tombstone_id)())?;
             tombstone["refs"] = self.refs(&row, &store, ctx);
-            tombstone["status"] = json!("attempted");
-            append(&registry, &tombstone)?;
-            if store
-                .patch(
-                    id,
-                    &RowPatch {
-                        status: Some("deleted".into()),
-                        epistemic_status: Some("invalidated".into()),
-                        ..RowPatch::default()
-                    },
-                )
-                .is_err()
-            {
-                tombstone["status"] = json!("failed");
-                append(&registry, &tombstone)?;
+            let mut records = self.for_each_text(&tombstone, &rows, "attempted");
+            append(&registry, &records)?;
+            if store.patch(id, &forgotten()).is_err() {
+                set_status(&mut records, "failed");
+                append(&registry, &records)?;
                 archive::audit(
                     &workspace,
                     &json!({"event":"memory.deleted","source":"telegram_forget","agentId":ctx.agent_id,"memoryId":id,"via":"id","archivePath":archive_path,"tombstoneId":tombstone["tombstoneId"],"result":"failed","errorClass":"Error","timestamp":archive::iso(now)?}),
                 )?;
                 return Err(error(MemoryOpErrorCode::Storage));
             }
-            tombstone["status"] = json!("committed");
-            append(&registry, &tombstone)?;
+            set_status(&mut records, "committed");
+            append(&registry, &records)?;
             self.clear_diaries(&tombstone);
             self.clear_copies(ctx.agent_id.as_str(), &lineage(&row, &store), &tombstone);
         }
@@ -282,10 +309,22 @@ pub(super) fn readable<T>(
     Ok(found)
 }
 /// The card and the cards of this caller it replaced or was merged from, as far as they are
-/// still in its table.
+/// still in its table. A card with more than one row comes with each of them.
 pub(super) fn lineage(row: &MemoryRow, store: &Store) -> Vec<MemoryRow> {
     const MOST: usize = 64;
+    let rows_of = |id: &str| store.rows_of(id).unwrap_or_default();
+    let says = |card: &MemoryRow| {
+        [
+            &card.text,
+            &card.evidence_quote,
+            &card.previous_version,
+            &card.merged_from,
+        ]
+        .map(String::clone)
+    };
     let mut cards = vec![row.clone()];
+    let others = rows_of(&row.id).into_iter();
+    cards.extend(others.filter(|other| says(other) != says(row)));
     let mut at = 0;
     while at < cards.len() && cards.len() < MOST {
         let merged = serde_json::from_str::<Vec<Value>>(&cards[at].merged_from).unwrap_or_default();
@@ -296,11 +335,9 @@ pub(super) fn lineage(row: &MemoryRow, store: &Store) -> Vec<MemoryRow> {
             .filter(|id| valid_id(id) && cards.iter().all(|card| card.id != *id))
             .map(str::to_owned)
             .collect();
-        for id in earlier {
-            if let Ok(Some(card)) = store.get(&id) {
-                if card.owner_user_id == row.owner_user_id && card.agent_id == row.agent_id {
-                    cards.push(card);
-                }
+        for card in earlier.iter().flat_map(|id| rows_of(id)) {
+            if card.owner_user_id == row.owner_user_id && card.agent_id == row.agent_id {
+                cards.push(card);
             }
         }
         at += 1;
@@ -308,12 +345,35 @@ pub(super) fn lineage(row: &MemoryRow, store: &Store) -> Vec<MemoryRow> {
     cards.truncate(MOST);
     cards
 }
-fn append(registry: &TombstoneRegistry, value: &Value) -> Result<(), EngineError> {
-    let value = parse_json(&value.to_string()).map_err(|_| error(MemoryOpErrorCode::Storage))?;
+fn append(registry: &TombstoneRegistry, records: &[Value]) -> Result<(), EngineError> {
+    let records = records
+        .iter()
+        .map(|record| parse_json(&record.to_string()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| error(MemoryOpErrorCode::Storage))?;
     registry
-        .append(&value)
+        .append_all(&records)
         .map_err(|_| error(MemoryOpErrorCode::Storage))?;
     Ok(())
+}
+fn set_status(records: &mut [Value], status: &str) {
+    for record in records {
+        record["status"] = json!(status);
+    }
+}
+fn fingerprint(row: &MemoryRow) -> String {
+    content_fingerprint(if row.text.is_empty() {
+        &row.summary
+    } else {
+        &row.text
+    })
+}
+fn forgotten() -> RowPatch {
+    RowPatch {
+        status: Some("deleted".into()),
+        epistemic_status: Some("invalidated".into()),
+        ..RowPatch::default()
+    }
 }
 fn build_tombstone(
     row: &MemoryRow,
@@ -324,7 +384,7 @@ fn build_tombstone(
 ) -> Result<Value, EngineError> {
     // Node's human adapter projects out sourceTurnId/evidenceQuote/previousVersion;
     // retain that exact record shape, rather than manufacturing extra provenance.
-    let mut tombstone = json!({"schemaVersion":1,"tombstoneId":tombstone_id,"memoryId":row.id,"canonicalOriginId":row.id,"agentId":ctx.agent_id,"scope":row.scope,"workspaceId":if row.workspace_id.is_empty() { &row.workspace_key } else { &row.workspace_id },"workspaceKey":row.workspace_key,"ownerUserId":row.owner_user_id,"storedBy":row.stored_by,"deletedAt":archive::iso(now)?,"actor":if ctx.owner_user_id.is_empty() { format!("principal:{}",ctx.agent_id.as_str()) } else { ctx.owner_user_id.clone() },"actorType":"human","reason":"MemoryOps.forget","sourceOp":"forget","archiveRef":archive,"previousVersion":"","contentFingerprint":content_fingerprint(if row.text.is_empty(){ &row.summary }else{ &row.text }),"sourceFingerprint":"","refs":{},"status":"committed"});
+    let mut tombstone = json!({"schemaVersion":1,"tombstoneId":tombstone_id,"memoryId":row.id,"canonicalOriginId":row.id,"agentId":ctx.agent_id,"scope":row.scope,"workspaceId":if row.workspace_id.is_empty() { &row.workspace_key } else { &row.workspace_id },"workspaceKey":row.workspace_key,"ownerUserId":row.owner_user_id,"storedBy":row.stored_by,"deletedAt":archive::iso(now)?,"actor":if ctx.owner_user_id.is_empty() { format!("principal:{}",ctx.agent_id.as_str()) } else { ctx.owner_user_id.clone() },"actorType":"human","reason":"MemoryOps.forget","sourceOp":"forget","archiveRef":archive,"previousVersion":"","contentFingerprint":fingerprint(row),"sourceFingerprint":"","refs":{},"status":"committed"});
     if row.origin == "dream" && row.memory_class == "dream" {
         tombstone["origin"] = "dream".into();
         tombstone["memoryClass"] = "dream".into();

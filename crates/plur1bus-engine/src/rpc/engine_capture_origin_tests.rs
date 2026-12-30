@@ -876,6 +876,8 @@ fn a_reminder_names_its_chat() {
 mod changes;
 #[path = "engine_channel_tests.rs"]
 mod channels;
+#[path = "engine_doubled_tests.rs"]
+mod doubled;
 #[path = "engine_duplicate_tests.rs"]
 mod duplicates;
 #[path = "engine_forecast_tests.rs"]

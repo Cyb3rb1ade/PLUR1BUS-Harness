@@ -44,7 +44,7 @@ pub mod state_file;
 pub mod tombstone;
 pub use filter::RowFilter;
 pub(crate) use lance::FiledRow;
-pub use lance::{IdentityStatus, OpenMode, Store};
+pub use lance::{duplicate_ids, IdentityStatus, OpenMode, Store};
 pub use schema_version::StoreSchemaVersion;
 
 pub use row::{RowPatch, Scored};

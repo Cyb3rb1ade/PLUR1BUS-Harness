@@ -28,6 +28,8 @@ impl Store {
         self.validate_vector(vector)?;
         let quote = super::super::filter::sql_string;
         let filter=format!("{} AND agentId = {} AND storedBy = {} AND scope = 'agent-private' AND ownerUserId = {} AND workspaceKey = {}",super::super::filter::CAPTURE_DUPLICATE_FILTER,quote(agent),quote(agent),quote(owner),quote(workspace));
+        // A card with two rows cannot be merged or replaced, so it is no candidate.
+        let filter = self.single(filter)?;
         let table = self.table.clone();
         let vector = vector.to_vec();
         self.executor.run(async move {

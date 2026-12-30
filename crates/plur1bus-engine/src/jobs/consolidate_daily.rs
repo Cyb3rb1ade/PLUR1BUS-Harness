@@ -94,6 +94,7 @@ impl JobBody for ConsolidateDaily {
         };
         let graph = match self.scope.stores.existing_private(authority.request())? {
             Some(store) => {
+                LanceScope::note_doubled(context, &store, &LanceScope::agent_rows(authority))?;
                 let decayed = dynamics::decay(
                     &store,
                     authority.request(),

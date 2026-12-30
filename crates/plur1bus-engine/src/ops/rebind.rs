@@ -221,6 +221,7 @@ impl Rebinder {
                 if row.owner_user_id == from
                     && row.scope == "user"
                     && live(&row)
+                    && !store.is_doubled(&card_id).map_err(storage)?
                     && registry
                         .find_by_origin(&card_id, false)
                         .map_err(storage)?
@@ -243,9 +244,11 @@ impl Rebinder {
             let Some(current) = store.get(&row.id).map_err(storage)? else {
                 continue;
             };
+            // One with more than one row stays where it is and counts as skipped.
             if current.owner_user_id != from
                 || current.scope != "user"
                 || !live(&current)
+                || store.is_doubled(&row.id).map_err(storage)?
                 || registry
                     .find_by_origin(&row.id, false)
                     .map_err(storage)?
@@ -339,6 +342,12 @@ impl Rebinder {
                     skipped += 1;
                     continue;
                 };
+                let doubled = store
+                    .as_ref()
+                    .map(|store| store.is_doubled(&card_id))
+                    .transpose()
+                    .map_err(storage)?
+                    .unwrap_or_default();
                 if row.owner_user_id == from {
                     skipped += 1;
                     continue;
@@ -360,6 +369,7 @@ impl Rebinder {
                 // Ownership reversal must not re-authorize a deleted or scope-moved card.
                 if row.scope != "user"
                     || !live(&row)
+                    || doubled
                     || registry
                         .find_by_origin(&card_id, false)
                         .map_err(storage)?

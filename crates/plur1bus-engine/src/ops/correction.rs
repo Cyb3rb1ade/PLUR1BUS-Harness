@@ -1,5 +1,10 @@
 //! Archive-first foreground correction; persist the successor before superseding the source.
-use super::{archive, context::error, memory::valid_id, write::MemoryWriter};
+use super::{
+    archive,
+    context::{duplicate_id, error},
+    memory::valid_id,
+    write::MemoryWriter,
+};
 use crate::{
     context::RequestContext,
     contract::{
@@ -104,6 +109,9 @@ impl MemoryWriter {
                 .map_err(|_| error(MemoryOpErrorCode::Storage));
         };
         let store = store.ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;
+        if store.is_doubled(id).map_err(storage)? {
+            return Err(duplicate_id());
+        }
         // A restored live copy remains forgotten even before startup reconciliation.
         let owner = if old.agent_id.is_empty() {
             &old.stored_by

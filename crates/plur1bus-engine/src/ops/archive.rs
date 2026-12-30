@@ -28,6 +28,22 @@ pub(super) fn archive(
 ) -> Result<PathBuf, EngineError> {
     archive_value(&row.id, agent, state, now, &project(row)?)
 }
+/// Another row of a card that has more than one, beside the archive of the first.
+pub(super) fn another(
+    row: &MemoryRow,
+    number: usize,
+    agent: &str,
+    state: &Path,
+    now: i64,
+) -> Result<PathBuf, EngineError> {
+    archive_value(
+        &format!("{}.{number}", row.id),
+        agent,
+        state,
+        now,
+        &project(row)?,
+    )
+}
 // Unimport receives the authoritative database row, unlike human card projections.
 pub(super) fn raw(
     row: &MemoryRow,

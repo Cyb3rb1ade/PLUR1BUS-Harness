@@ -33,6 +33,8 @@ pub enum StoreError {
     },
     /// A committed deletion fingerprint blocks a content write.
     TombstoneBlocked,
+    /// More than one row has the ID of the card to change.
+    DuplicateId,
     /// A filesystem operation failed with this bounded standard-library error kind.
     Io {
         /// The filesystem error category, without paths or operating-system messages.
@@ -52,6 +54,7 @@ impl fmt::Display for StoreError {
             Self::NewerSchema => "newer store schema",
             Self::Busy => "store is busy",
             Self::TombstoneBlocked => "content write is blocked by a tombstone",
+            Self::DuplicateId => "more than one row has this memory ID",
             Self::ReadOnly => "store is read-only",
             Self::InvalidInput => "invalid store argument",
             Self::UntrustedPath => "store path is not trusted",

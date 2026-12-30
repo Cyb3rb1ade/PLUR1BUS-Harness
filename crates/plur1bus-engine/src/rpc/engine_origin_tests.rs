@@ -2692,9 +2692,12 @@ fn the_chain_of_another_copy_counts() {
 #[test]
 fn the_strict_twin_of_a_doubled_id_counts_when_it_is_dead() {
     let twin = |level| {
+        // The two of this chat are always readable: a warm-up ranks no single text.
         let cards = [
+            CASES[0],
             CASES[1],
             Card(3, "Banal bicycle note", OTHER_DIRECT, "dm", level, "llm"),
+            Card(12, "Own orchard note", OWN, "dm", "", ""),
         ];
         let fixture = plugin_with(&weighting("active"), &cards, &|number, row| {
             if number == 3 {
@@ -2708,7 +2711,11 @@ fn the_strict_twin_of_a_doubled_id_counts_when_it_is_dead() {
         let fixture = twin(level);
         for entry in ["recall", "compare", "warm", "topic", "window"] {
             let served = without_read_lock(|| fixture.served(entry, &fixture.direct()));
-            assert_eq!(!served.is_empty(), readable, "{level} {entry}: {served:?}");
+            assert!(
+                [1, 12].iter().any(|own| served.contains(own)),
+                "{level} {entry}: {served:?}"
+            );
+            assert_eq!(served.contains(&2), readable, "{level} {entry}: {served:?}");
         }
     }
 }

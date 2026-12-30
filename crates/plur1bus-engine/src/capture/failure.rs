@@ -99,6 +99,7 @@ pub fn classify(error: &EngineError) -> FailureClass {
             StoreError::FractionalValue { .. } => Terminal("store-fractional-value"),
             StoreError::UntrustedPath => Terminal("untrusted-path"),
             StoreError::TombstoneBlocked => Terminal("tombstone-blocked"),
+            StoreError::DuplicateId => Terminal("duplicate-id"),
         },
         EngineError::Embedding(error) => match error {
             EmbedError::Cancelled(_) | EmbedError::Unavailable => Transient,

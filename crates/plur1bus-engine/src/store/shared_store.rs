@@ -74,28 +74,31 @@ impl Store {
         self.schema = schema;
         Ok(())
     }
-    /// Read the common fields and share provenance together from the same Lance snapshot.
+    /// Read the common fields and share provenance together from the same Lance snapshot. Of several rows
+    /// with this ID it is the one [`Store::get`] gives.
     pub fn get_record(&self, id: &str) -> Result<Option<MemoryRecord>, StoreError> {
         self.trusted()?;
-        let table = self.table.clone();
         let filter = format!("id = {}", crate::store::filter::sql_string(id));
-        self.executor.run(async move {
-            let batches = table
-                .query()
-                .only_if(filter)
-                .limit(1)
-                .execute()
-                .await
-                .map_err(backend_error)?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(backend_error)?;
-            for batch in batches {
-                if let Some(value) = row::json_rows(&batch)?.into_iter().next() {
-                    return MemoryRecord::decode(value).map(Some);
+        self.current(filter, |filter| {
+            let table = self.table.clone();
+            self.executor.run(async move {
+                let batches = table
+                    .query()
+                    .only_if(filter)
+                    .limit(1)
+                    .execute()
+                    .await
+                    .map_err(backend_error)?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(backend_error)?;
+                for batch in batches {
+                    if let Some(value) = row::json_rows(&batch)?.into_iter().next() {
+                        return MemoryRecord::decode(value).map(Some);
+                    }
                 }
-            }
-            Ok(None)
+                Ok(None)
+            })
         })
     }
     /// Look up at most two active copies so duplicate idempotency keys fail closed.
@@ -104,29 +107,31 @@ impl Store {
         if self.schema.field_with_name("shareIdempotencyKey").is_err() {
             return Err(StoreError::Corrupt);
         }
-        let table = self.table.clone();
         let predicate = format!(
             "shareIdempotencyKey = {} AND status = 'active'",
             crate::store::filter::sql_string(key)
         );
-        self.executor.run(async move {
-            let batches = table
-                .query()
-                .only_if(predicate)
-                .limit(2)
-                .execute()
-                .await
-                .map_err(backend_error)?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(backend_error)?;
-            let mut rows = Vec::new();
-            for batch in batches {
-                for value in row::json_rows(&batch)? {
-                    rows.push(MemoryRecord::decode(value)?);
+        self.current(predicate, |predicate| {
+            let table = self.table.clone();
+            self.executor.run(async move {
+                let batches = table
+                    .query()
+                    .only_if(predicate)
+                    .limit(2)
+                    .execute()
+                    .await
+                    .map_err(backend_error)?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(backend_error)?;
+                let mut rows = Vec::new();
+                for batch in batches {
+                    for value in row::json_rows(&batch)? {
+                        rows.push(MemoryRecord::decode(value)?);
+                    }
                 }
-            }
-            Ok(rows)
+                Ok(rows)
+            })
         })
     }
     /// Any live shared copy prevents rollback of its origin, regardless of deleted-row prefixes.

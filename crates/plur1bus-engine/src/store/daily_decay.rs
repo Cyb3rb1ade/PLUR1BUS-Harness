@@ -17,7 +17,7 @@ impl Store {
         let agent = sql_string(request.agent_id.as_str());
         let owner = sql_string(&request.owner_user_id);
         let workspace = sql_string(&request.workspace_key);
-        self.scan_page(format!(
+        self.scan_page(self.single(format!(
             "(scope IN ('agent-private', 'workspace', 'user', '') OR scope IS NULL) \
              AND agentId = {agent} AND storedBy = {agent} AND ownerUserId = {owner} \
              AND workspaceKey = {workspace} AND workspaceId = {workspace} \
@@ -25,7 +25,7 @@ impl Store {
              AND (memoryClass IS NULL OR memoryClass <> 'core') AND COALESCE(neverForget, 0) = 0 \
              AND id LIKE '________-____-____-____-____________' AND COALESCE(lastDynamicsAt, 0) < {now} \
              AND COALESCE(lastStrengthenedAt, 0) <= {now} AND COALESCE(createdAt, 0) <= {now}"
-        ), offset, limit)
+        ))?, offset, limit)
     }
 
     pub(crate) fn write_daily_decay(
@@ -39,6 +39,7 @@ impl Store {
         if !uuid(&expected.id) || !strength.is_finite() || !(0.01..=1.).contains(&strength) {
             return Err(StoreError::InvalidInput);
         }
+        self.refuse_doubled(&expected.id)?;
         let keys = [
             ("id", &expected.id),
             ("agentId", &expected.agent_id),

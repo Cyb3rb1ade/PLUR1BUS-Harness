@@ -2,8 +2,8 @@
 use crate::{
     context::{workspace_keys::KeyGate, RequestContext},
     contract::{
-        AgentContext, AgentId, Cancel, EngineError, HostServices, MemoryOpError, MemoryOpErrorCode,
-        Principal,
+        AgentContext, AgentId, Cancel, EngineError, ErrorId, HostServices, MemoryOpError,
+        MemoryOpErrorCode, Principal,
     },
 };
 use std::{
@@ -398,6 +398,17 @@ pub struct Operation<'a> {
 pub(super) fn error(code: MemoryOpErrorCode) -> EngineError {
     MemoryOpError::new(code).into()
 }
+/// A card with more than one row cannot be changed, only forgotten (`store/doubled.rs`). `cause` tells
+/// it from the other conflicts, and the answer says it in words ([`crate::rpc::methods`]).
+pub(super) fn duplicate_id() -> EngineError {
+    let mut failure = MemoryOpError::new(MemoryOpErrorCode::Conflict);
+    if let (Some(name), Some(cause)) = (ErrorId::new("cause"), ErrorId::new(DUPLICATE_ID)) {
+        failure = failure.with_detail(name, cause);
+    }
+    failure.into()
+}
+/// Why a change of a card with more than one row is refused.
+pub(crate) const DUPLICATE_ID: &str = "duplicate-id";
 
 #[cfg(test)]
 mod tests {

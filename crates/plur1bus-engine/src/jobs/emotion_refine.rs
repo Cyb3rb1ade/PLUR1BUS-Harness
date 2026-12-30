@@ -103,6 +103,7 @@ impl JobBody for EmotionRefine {
         {
             return Err(StoreError::Corrupt.into());
         }
+        LanceScope::note_doubled(context, &store, &scope)?;
         let mut rows = Vec::new();
         let mut offset = 0;
         while rows.len() <= MAX_ROWS {

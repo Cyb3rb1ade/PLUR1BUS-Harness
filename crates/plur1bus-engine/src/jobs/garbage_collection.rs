@@ -67,6 +67,7 @@ impl JobBody for GarbageCollection {
             return Ok(JobReport::completed());
         };
         let filter = LanceScope::filter(authority);
+        LanceScope::note_doubled(context, &store, &filter)?;
         let size = if policy.max_size.is_some() {
             size_mib(&store, &cancel)?
         } else {

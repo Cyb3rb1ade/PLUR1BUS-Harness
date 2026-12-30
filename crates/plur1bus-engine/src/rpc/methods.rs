@@ -5,10 +5,14 @@ use crate::contract::{
     MaintenanceGrant, MaintenanceMethod, MaintenanceOps, MemoryCurationAction, MemoryOpErrorCode,
     Principal, RunOptions, SnapshotFailure, SnapshotGrant, SnapshotMethod, SnapshotOps, StoreError,
 };
-use crate::ops::snapshot::SnapshotError;
+use crate::ops::{context::DUPLICATE_ID, snapshot::SnapshotError};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+
+/// What somebody can do about a card with more than one row (`store/doubled.rs`).
+const DUPLICATE_ID_MESSAGE: &str = "this memory is stored more than once under the same ID, so it \
+     cannot be changed; it can be forgotten, which removes every copy";
 
 /// A JSON-RPC failure containing only fixed diagnostic vocabulary.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -232,6 +236,9 @@ impl From<EngineError> for WireError {
                     "tombstone-blocked",
                     "engine write blocked by tombstone",
                 ),
+                StoreError::DuplicateId => {
+                    Self::application("E_CONFLICT", DUPLICATE_ID, DUPLICATE_ID_MESSAGE)
+                }
                 StoreError::Io { .. } => {
                     Self::application("E_STORAGE", "store-io", "engine store operation failed")
                 }
@@ -302,7 +309,16 @@ impl From<EngineError> for WireError {
                         ("E_CONFLICT", "EMBEDDING_IDENTITY_MISMATCH")
                     }
                 };
-                let mut wire = Self::application(code, reason, "engine memory operation failed");
+                let duplicate = error
+                    .detail()
+                    .values()
+                    .any(|detail| detail.as_str() == DUPLICATE_ID);
+                let message = if duplicate {
+                    DUPLICATE_ID_MESSAGE
+                } else {
+                    "engine memory operation failed"
+                };
+                let mut wire = Self::application(code, reason, message);
                 if code == "E_INVALID_PARAMS" {
                     wire.code = -32602;
                 }

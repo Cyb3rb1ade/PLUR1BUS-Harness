@@ -54,7 +54,10 @@ impl Run<'_> {
         for ids in ids.chunks(MAX_IDS) {
             let mut filter = super::LanceScope::agent_rows(self.authority);
             filter.ids = Some(ids.iter().map(|id| (*id).into()).collect());
-            for row in self.store.scan(&filter, ids.len().saturating_add(1))? {
+            for row in self
+                .store
+                .scan_single(&filter, ids.len().saturating_add(1))?
+            {
                 if rows.insert(row.id.clone(), row).is_some() {
                     return Err(StoreError::Corrupt);
                 }
@@ -141,7 +144,8 @@ fn compact_scope(
     filter.scope = Some(scope);
     filter.since = Some(now.saturating_sub(LOOKBACK));
     filter.until = Some(now);
-    let rows = run.store.scan(&filter, MAX_SCAN + 1)?;
+    // A proposal about a card with more than one row could not be carried out.
+    let rows = run.store.scan_single(&filter, MAX_SCAN + 1)?;
     if rows.len() > MAX_SCAN {
         return Err(StoreError::Unavailable.into());
     }

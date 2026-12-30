@@ -90,18 +90,20 @@ impl Store {
 
     /// The ids of the rows a filter lets through.
     pub(crate) fn ids_of(&self, filter: &RowFilter) -> Result<HashSet<String>, StoreError> {
-        let mut ids = HashSet::new();
-        self.each_batch(&["id"], filter.to_sql()?, |batch| {
-            for id in texts(batch, "id")? {
-                ids.insert(id.ok_or(StoreError::Corrupt)?.to_owned());
-            }
-            Ok(())
-        })?;
-        Ok(ids)
+        self.current(filter.to_sql()?, |filter| {
+            let mut ids = HashSet::new();
+            self.each_batch(&["id"], filter, |batch| {
+                for id in texts(batch, "id")? {
+                    ids.insert(id.ok_or(StoreError::Corrupt)?.to_owned());
+                }
+                Ok(())
+            })?;
+            Ok(ids)
+        })
     }
 
     /// A read of a few columns that goes over the arrays instead of over one JSON object for each row.
-    fn each_batch(
+    pub(super) fn each_batch(
         &self,
         columns: &[&str],
         filter: String,
@@ -142,8 +144,10 @@ impl Store {
             return Ok(OriginStamp::default());
         }
         let versions = self.versions(&[&card.id])?;
-        let [version] = versions.as_slice() else {
-            return Err(StoreError::Corrupt);
+        let version = match versions.as_slice() {
+            [version] => version,
+            [] => return Err(StoreError::Corrupt),
+            _ => return Err(StoreError::DuplicateId),
         };
         if !same_content(version, card) {
             return Err(StoreError::Busy);
@@ -235,33 +239,36 @@ impl Store {
     ) -> Result<Vec<Value>, StoreError> {
         self.trusted()?;
         self.validate_vector(vector)?;
-        let (table, vector) = (self.table.clone(), vector.to_vec());
-        self.executor.run(async move {
-            let schema = table.schema().await.map_err(backend_error)?;
-            let columns = ["id", "origin", "sessionKey"]
-                .into_iter()
-                .filter(|name| schema.index_of(name).is_ok())
-                .chain(["_distance"])
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            let batches = table
-                .vector_search(vector)
-                .map_err(backend_error)?
-                .distance_range(None, Some(distance))
-                .select(Select::columns(&columns))
-                .only_if(super::super::filter::CAPTURE_DUPLICATE_FILTER)
-                .limit(limit)
-                .execute()
-                .await
-                .map_err(backend_error)?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(backend_error)?;
-            let mut rows = Vec::new();
-            for batch in &batches {
-                rows.extend(row::json_rows(batch)?);
-            }
-            Ok(rows)
+        let active = super::super::filter::CAPTURE_DUPLICATE_FILTER.to_owned();
+        self.current(active, |active| {
+            let (table, vector) = (self.table.clone(), vector.to_vec());
+            self.executor.run(async move {
+                let schema = table.schema().await.map_err(backend_error)?;
+                let columns = ["id", "origin", "sessionKey"]
+                    .into_iter()
+                    .filter(|name| schema.index_of(name).is_ok())
+                    .chain(["_distance"])
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                let batches = table
+                    .vector_search(vector)
+                    .map_err(backend_error)?
+                    .distance_range(None, Some(distance))
+                    .select(Select::columns(&columns))
+                    .only_if(active)
+                    .limit(limit)
+                    .execute()
+                    .await
+                    .map_err(backend_error)?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(backend_error)?;
+                let mut rows = Vec::new();
+                for batch in &batches {
+                    rows.extend(row::json_rows(batch)?);
+                }
+                Ok(rows)
+            })
         })
     }
 

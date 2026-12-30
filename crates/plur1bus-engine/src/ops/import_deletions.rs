@@ -429,10 +429,13 @@ fn rows_to_add(root: &Path, agent: &str, theirs: &[Json]) -> Result<Vec<Json>, F
     // that names its speaker. The card is still there, so both are recorded.
     let mut both = Vec::new();
     for row in &theirs {
-        let Some(card) = texts.get(&string(row, "memoryId")) else {
+        let Some(cards) = texts.get(&string(row, "memoryId")) else {
             continue;
         };
-        for words in std::iter::once(card.as_str()).chain(without_speaker(card)) {
+        let words = cards
+            .iter()
+            .flat_map(|card| std::iter::once(card.as_str()).chain(without_speaker(card)));
+        for words in words {
             let print = content_fingerprint(words);
             if words.trim().is_empty() || print == string(row, "contentFingerprint") {
                 continue;
@@ -455,10 +458,15 @@ fn rows_to_add(root: &Path, agent: &str, theirs: &[Json]) -> Result<Vec<Json>, F
     }
     Ok(add)
 }
-/// The words of the forgotten cards, as far as they are still in a table.
-fn texts(root: &Path, agent: &str, rows: &[Json]) -> Result<HashMap<String, String>, Failure> {
+/// The words of the forgotten cards, as far as they are still in a table. A card with more than one row
+/// has those of each.
+fn texts(
+    root: &Path,
+    agent: &str,
+    rows: &[Json],
+) -> Result<HashMap<String, BTreeSet<String>>, Failure> {
     let ids: Vec<String> = rows.iter().map(|row| string(row, "memoryId")).collect();
-    let mut texts = HashMap::new();
+    let mut texts = HashMap::<String, BTreeSet<String>>::new();
     if ids.is_empty() {
         return Ok(texts);
     }
@@ -468,8 +476,13 @@ fn texts(root: &Path, agent: &str, rows: &[Json]) -> Result<HashMap<String, Stri
         let store = Store::open(&path, OpenMode::ReadOnly, None).map_err(target("a table"))?;
         for part in ids.chunks(500) {
             let part: Vec<&str> = part.iter().map(String::as_str).collect();
-            for (id, card) in store.get_many(&part).map_err(target("a table"))? {
-                texts.entry(id).or_insert(card.text);
+            for row in store.versions(&part).map_err(target("a table"))? {
+                if let (Some(id), Some(text)) = (row["id"].as_str(), row["text"].as_str()) {
+                    texts
+                        .entry(id.to_owned())
+                        .or_default()
+                        .insert(text.to_owned());
+                }
             }
         }
     }

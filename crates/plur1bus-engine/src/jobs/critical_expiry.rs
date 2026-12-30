@@ -36,6 +36,7 @@ impl JobBody for CriticalExpiry {
         };
         let mut scope = LanceScope::filter(authority);
         scope.status = Some("active".into());
+        LanceScope::note_doubled(context, &store, &scope)?;
         let cutoff = context.now_ms.saturating_sub(AGE_MS);
         let tombstones = TombstoneMask::new(&self.base);
         let mut expired = 0;

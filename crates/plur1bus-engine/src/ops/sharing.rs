@@ -220,6 +220,12 @@ impl MemoryWriter {
             services.reader.find_readable_record(id, ctx, now, origin)?;
             return Err(error(MemoryOpErrorCode::Denied));
         };
+        if let Some(store) = &private {
+            // Nobody can tell which row says where the card comes from and how private it is.
+            if store.is_doubled(id).map_err(storage)? {
+                return Err(super::context::duplicate_id());
+            }
+        }
         let source = record.row;
         if source.origin == "dream" && source.memory_class == "dream" {
             return Err(error(MemoryOpErrorCode::Denied));

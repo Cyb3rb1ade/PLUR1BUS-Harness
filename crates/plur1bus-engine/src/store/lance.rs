@@ -42,6 +42,9 @@ mod capture_compare;
 pub(crate) mod chat_evidence;
 #[path = "daily_decay.rs"]
 mod daily_decay;
+#[path = "doubled.rs"]
+mod doubled;
+pub use doubled::duplicate_ids;
 /// Bounded fragment statistics and compaction (RE-D161).
 #[path = "fragment_optimize.rs"]
 pub mod fragment_optimize;
@@ -181,6 +184,7 @@ pub struct Store {
     /// Bases whose sibling registries hold the deletions of this table. Empty for a table
     /// opened on its own, which then has only the registry beside its parent directory.
     registry_bases: Vec<PathBuf>,
+    doubled: doubled::Doubled,
 }
 impl Store {
     /// Open an existing physical store without migrating its schema.
@@ -306,6 +310,7 @@ impl Store {
             directory,
             pinned_roots: Vec::new(),
             registry_bases: Vec::new(),
+            doubled: doubled::Doubled::default(),
         };
         if mode == OpenMode::ReadWrite && path.join("_lexical.lance").exists() {
             store.sync_lexical_index(true)?;
@@ -634,7 +639,10 @@ impl Store {
         cutoff: i64,
     ) -> Result<Vec<MemoryRow>, StoreError> {
         let open = super::grown_columns::confirmed_literal(&self.schema, false);
-        self.scan_where(stale_critical_predicate(scope, cutoff, open)?, 500)
+        self.scan_where(
+            self.single(stale_critical_predicate(scope, cutoff, open)?)?,
+            500,
+        )
     }
 
     /// Expire the same row only if its live scope, type and unconfirmed status still match.
@@ -646,6 +654,7 @@ impl Store {
     ) -> Result<usize, StoreError> {
         use super::filter::sql_string;
         self.writable()?;
+        self.refuse_doubled(&row.id)?;
         let open = super::grown_columns::confirmed_literal(&self.schema, false);
         let predicate = format!(
             "{} AND id = {} AND type = {} AND agentId = {} AND storedBy = {} AND workspaceKey = {}",
@@ -675,7 +684,7 @@ impl Store {
         &self,
         scope: &RowFilter,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_where(unclassified_predicate(scope)?, 500)
+        self.scan_where(self.single(unclassified_predicate(scope)?)?, 500)
     }
 
     pub(crate) fn classify_critical_row(
@@ -693,6 +702,7 @@ impl Store {
         {
             return Err(StoreError::InvalidInput);
         }
+        self.refuse_doubled(&row.id)?;
         let binding = [
             ("id", row.id.as_str()),
             ("agentId", row.agent_id.as_str()),
@@ -731,7 +741,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<MemoryRow>, StoreError> {
         self.scan_page(
-            format!("{} AND {REFINE_PENDING}", scope.to_sql()?),
+            self.single(format!("{} AND {REFINE_PENDING}", scope.to_sql()?))?,
             offset,
             limit,
         )
@@ -748,6 +758,7 @@ impl Store {
         if !uuid(&row.id) {
             return Err(StoreError::InvalidInput);
         }
+        self.refuse_doubled(&row.id)?;
         let binding = [
             ("id", row.id.as_str()),
             ("agentId", row.agent_id.as_str()),
@@ -788,7 +799,7 @@ impl Store {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_page(gc_predicate(scope)?, offset, limit)
+        self.scan_page(self.single(gc_predicate(scope)?)?, offset, limit)
     }
 
     pub(crate) fn archive_gc_row(
@@ -797,6 +808,7 @@ impl Store {
         row: &MemoryRow,
     ) -> Result<usize, StoreError> {
         self.writable()?;
+        self.refuse_doubled(&row.id)?;
         use super::filter::sql_string;
         let binding = [
             ("id", row.id.as_str()),
@@ -841,25 +853,31 @@ impl Store {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let table = self.table.clone();
-        self.executor.run(async move {
-            let batches = table
-                .query()
-                .only_if(filter)
-                .offset(offset)
-                .limit(limit)
-                .execute()
-                .await
-                .map_err(backend_error)?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(backend_error)?;
-            row::from_batches(&batches)
+        self.current(filter, |filter| {
+            let table = self.table.clone();
+            self.executor.run(async move {
+                let batches = table
+                    .query()
+                    .only_if(filter)
+                    .offset(offset)
+                    .limit(limit)
+                    .execute()
+                    .await
+                    .map_err(backend_error)?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(backend_error)?;
+                row::from_batches(&batches)
+            })
         })
     }
-    /// Read one row by its exact persisted identifier.
+    /// Read one row by its exact persisted identifier. Of several with this ID it is the one that counts
+    /// (`doubled.rs`), and a deleted one only where all are deleted.
     pub fn get(&self, id: &str) -> Result<Option<MemoryRow>, StoreError> {
         self.trusted()?;
+        if self.may_be_doubled(id)? {
+            return Ok(self.rows_of(id)?.into_iter().next());
+        }
         let table = self.table.clone();
         let filter = format!("id = {}", super::filter::sql_string(id));
         self.executor.run(async move {
@@ -878,8 +896,7 @@ impl Store {
     }
     /// Read the rows with these exact persisted identifiers, two hundred per table pass
     /// instead of one pass each. An identifier without a row is absent from the result; the
-    /// caller keeps its own order. Each row is what [`Store::get`] returns for its identifier;
-    /// were a table ever to hold two rows under one identifier, either call returns one of them.
+    /// caller keeps its own order. Each row is what [`Store::get`] returns for its identifier.
     pub fn get_many(&self, ids: &[&str]) -> Result<HashMap<String, MemoryRow>, StoreError> {
         // No identifier, no read: the same as no `get` call at all.
         if ids.is_empty() {
@@ -917,7 +934,7 @@ impl Store {
             for row in found {
                 // The filter is exact; a row outside the asked set would be a backend fault.
                 if seen.contains(row.id.as_str()) {
-                    rows.entry(row.id.clone()).or_insert(row);
+                    doubled::keep(&mut rows, row);
                 }
             }
         }
@@ -1055,35 +1072,38 @@ impl Store {
         }
         self.trusted()?;
         self.validate_vector(vector)?;
-        let table = self.table.clone();
-        let vector = vector.to_vec();
-        self.executor.run(async move {
-            let batches = table
-                .vector_search(vector)
-                .map_err(backend_error)?
-                .only_if(filter)
-                .limit(limit)
-                .execute()
-                .await
-                .map_err(backend_error)?
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(backend_error)?;
-            let mut rows = Vec::new();
-            for batch in batches {
-                for mut value in row::json_rows(&batch)? {
-                    let distance = value
-                        .as_object_mut()
-                        .and_then(|row| row.remove("_distance"))
-                        .and_then(|value| value.as_f64())
-                        .ok_or(StoreError::Corrupt)? as f32;
-                    rows.push(Scored {
-                        row: row::decode_row(value)?,
-                        distance,
-                    });
+        self.current(filter, |filter| {
+            let table = self.table.clone();
+            let vector = vector.to_vec();
+            self.executor.run(async move {
+                let batches = table
+                    .vector_search(vector)
+                    .map_err(backend_error)?
+                    .only_if(filter)
+                    .limit(limit)
+                    .execute()
+                    .await
+                    .map_err(backend_error)?
+                    .try_collect::<Vec<_>>()
+                    .await
+                    .map_err(backend_error)?;
+                let mut rows = Vec::new();
+                for batch in batches {
+                    for mut value in row::json_rows(&batch)? {
+                        let distance = value
+                            .as_object_mut()
+                            .and_then(|row| row.remove("_distance"))
+                            .and_then(|value| value.as_f64())
+                            .ok_or(StoreError::Corrupt)?
+                            as f32;
+                        rows.push(Scored {
+                            row: row::decode_row(value)?,
+                            distance,
+                        });
+                    }
                 }
-            }
-            Ok(rows)
+                Ok(rows)
+            })
         })
     }
     fn validate_vector(&self, vector: &[f32]) -> Result<(), StoreError> {
@@ -1204,7 +1224,7 @@ impl Store {
                 let mut matching = found.iter().filter(|row| row["id"] == *id);
                 let row = matching.next().ok_or(StoreError::InvalidInput)?;
                 if matching.next().is_some() {
-                    return Err(StoreError::Corrupt);
+                    return Err(StoreError::DuplicateId);
                 }
                 Ok(MergeColumns {
                     session_key: text(row, "sessionKey"),
@@ -1280,6 +1300,7 @@ impl Store {
     }
 
     fn insert_new(&self, row: &MemoryRow, values: &[serde_json::Value]) -> Result<(), StoreError> {
+        self.refuse_doubled(&row.id)?;
         self.note_rounding(row.half_life_days.as_f64());
         let batch = row::values_to_batch(std::slice::from_ref(row), values, self.schema.clone())?;
         self.merge_batch(batch)
@@ -1326,6 +1347,7 @@ impl Store {
         // Values stay within one unchanged binding: same scope, owner, writer
         // and workspace. User and workspace cards in the agent's own store
         // are corrected like private ones (R-Ü9-1).
+        self.refuse_doubled(&old.id)?;
         if !self
             .schema
             .fields()
@@ -1355,6 +1377,14 @@ impl Store {
         values: Vec<serde_json::Value>,
         predecessor: Option<&MemoryRow>,
     ) -> Result<(), StoreError> {
+        let mut ids = HashSet::with_capacity(rows.len());
+        for row in rows {
+            self.refuse_doubled(&row.id)?;
+            // Two new rows with one ID would both be inserted.
+            if !ids.insert(row.id.as_str()) {
+                return Err(StoreError::InvalidInput);
+            }
+        }
         self.note_rounding(rows.iter().filter_map(|row| row.half_life_days.as_f64()));
         let table = self.table.clone();
         let schema = self.schema.clone();
@@ -1394,8 +1424,16 @@ impl Store {
         }))
     }
     /// Patch selected columns without dropping the row's other persisted values.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::DuplicateId`] where more than one row has this ID, unless the patch marks the card as
+    /// deleted: that reaches every row.
     pub fn patch(&self, id: &str, patch: &RowPatch) -> Result<(), StoreError> {
         self.writable()?;
+        if patch.status.as_deref() != Some("deleted") {
+            self.refuse_doubled(id)?;
+        }
         let content = patch.text.is_some() || patch.summary.is_some();
         let previous = if content { self.get(id)? } else { None };
         if let Some(existing) = previous.as_ref() {

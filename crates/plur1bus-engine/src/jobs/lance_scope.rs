@@ -1,7 +1,7 @@
 //! Binding for unattended Lance work. Foreground memory authority is never inferred here.
 use super::{
     authority::{self, JobAuthority},
-    registry::JobReport,
+    registry::{JobContext, JobReport},
 };
 use crate::{
     capture::shared_scope::{CapturePolicy, PolicyDecision},
@@ -9,7 +9,7 @@ use crate::{
     contract::{Cancel, EngineError, JobOutcome, MemoryRow, MemoryScope},
     ops::{context::OperationContext, write::MutationStores},
     recall::acl,
-    store::RowFilter,
+    store::{RowFilter, Store},
 };
 use std::sync::Arc;
 
@@ -91,6 +91,21 @@ impl LanceScope {
             memory_kind: Some("memory".into()),
             ..RowFilter::default()
         }
+    }
+
+    /// Say how many of the cards in `filter` this run leaves alone, because more than one row has their ID
+    /// and nobody can say which of them a change means (`store/doubled.rs`).
+    pub fn note_doubled(
+        context: &JobContext,
+        store: &Store,
+        filter: &RowFilter,
+    ) -> Result<(), EngineError> {
+        let doubled = store.count_doubled(filter)?;
+        if doubled > 0 {
+            context.note_count("duplicateIds", doubled)?;
+            crate::rpc::diagnostics::degraded("store", "duplicate-ids-skipped");
+        }
+        Ok(())
     }
 
     pub fn owns_agent_row(row: &MemoryRow, request: &RequestContext) -> bool {

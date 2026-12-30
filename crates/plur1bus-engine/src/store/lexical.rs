@@ -91,6 +91,8 @@ impl Store {
             .map_err(|error| StoreError::Io { kind: error.kind() })?;
         let exists = self.path.join("_lexical.lance").is_dir();
         let memories = self.table.clone();
+        // One text for each ID: two would replace each other with every run, or stop it.
+        let cards = self.every_current()?;
         self.executor.run(async move {
             let version = memories.version().await.map_err(backend_error)?;
             let marker =
@@ -145,6 +147,7 @@ impl Store {
             let mut stream = memories
                 .query()
                 .select(Select::columns(&["id", "text", "summary", "status"]))
+                .only_if(cards)
                 .execute()
                 .await
                 .map_err(backend_error)?;

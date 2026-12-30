@@ -68,6 +68,7 @@ impl JobBody for ClassifyRecent {
             .filter(|value| value.is_finite() && *value > 0.)
             .unwrap_or(DEFAULT_WINDOW_MINUTES);
         filter.since = Some((context.now_ms as f64 - minutes * 60_000.).ceil() as i64);
+        LanceScope::note_doubled(context, &store, &filter)?;
         let tombstones = TombstoneMask::new(&self.base);
         let mut rows = Vec::new();
         for row in store.recent_unclassified(&filter)? {
