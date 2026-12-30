@@ -510,7 +510,7 @@ OpenClaw adapter, offers no engine model tools and passes no engine commands thr
 |---|---|
 | `runtime.recallCacheTtlMs`, `runtime.recallCacheMaxEntries` | Not ported: every recall reads current data, which also honours a deletion at once. |
 | `recallMinScore` | Sets the threshold of the `memory_recall` model tool, which the harness does not offer. |
-| `criticalPush.maxPerDay`, `.buttons`, `.hideTypes` | Shape push messages that the harness neither schedules nor delivers. |
+| `criticalPush.maxPerDay`, `.buttons` | Shape push messages that the harness neither schedules nor delivers. |
 | `replyOutcomeTracking` | Only the OpenClaw adapter evaluates the replies that recall notes down. |
 | `security.allow*` | Guards engine commands and model tools; the core's own access rules apply instead. |
 | `groupReasoningFilter` | An OpenClaw dispatch hook; filtering bot reasoning in groups belongs to the harness channels. |
@@ -3853,7 +3853,7 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `feedback-report`, `persona-evolve` | Owned foreground Neo turns and same-session user replies | Private aggregate report and validated persona voice, the voice from direct chats only |
 | `meta-reflect` | Latest owned foreground session and bounded owned Neo candidates | Private coverage report. Recall-dependent metrics require recall evidence |
 | `proactive-check` | Owned recent foreground turns and owner-local cooldown state | Private patterns and bounded nudge intents |
-| `auto-accept-stale`, `classify-recent` | Active, bound Lance cards and current visibility policy | Conditional critical expiry or type update. The configured direct classifier may cache validated labels by exact owner and route |
+| `auto-accept-stale`, `classify-recent` | Active, bound Lance cards and current visibility policy | Conditional critical expiry or type update by the rule of [critical cards](#critical-cards-one-rule-from-the-type-to-the-answer), and the time of each critical type in `_critical-review/<agent>.json`. The configured direct classifier may cache validated labels by exact owner and route |
 | `emotion-refine` | Scoped staged emotional facts and conditional row state | Importance verdict and publication through the existing staging writer |
 | `gc-run` | Owned Lance candidates and protection flags | Private archive first, then conditional archived status |
 | `consolidate-daily` | Scoped Lance rows, canonical Capture Neo journals, episode checkpoints, pending targets, graph edges and owned promotion candidates | TTL, decay, retained journal archives, graph prune and workspace-budgeted private promotion |
@@ -3888,6 +3888,50 @@ On a copied physical Lance store, `plur1bus-engine ownerless-inventory --store <
 The Core supplies the owner or authorized maintenance principals over its authenticated reverse connection. Opaque partition and due keys are stored in the job ledger. Back up the complete engine database directory, including `_jobs/partition.key`. Losing the key leaves the earlier ledger readable without individual attribution and allows at most one extra successful completion per affected scheduled due and person. The physical capture compactor remains a store operation shared by the agent. It is not run inside each person's maintenance body.
 
 New Rust dream diary entries are stored under `state/dream-diaries/<agent>/<person digest>/DREAMS.md`. The Core grants diary read access to the recorded owner. The shared workspace may still contain historical files. These entries are not automatically copied because their ownership cannot be established from the file.
+
+## Critical cards: one rule from the type to the answer
+
+Some cards say what their person has to confirm: something about a person, a relationship, a birthday, money, health or
+access data (`person`, `beziehung`, `geburtstag`, `geld_konto`, `gesundheit`, `zugang_passwort`). Which of them wait for
+that is said in one place, `capture/critical_review.rs`, and everything in the table below asks there. The SQL beside
+the rule only saves reads. It never leaves out a card the rule takes; a test compares both in a table of the engine and
+in those of older plugins.
+
+**Undecided** is a card with one of these types that is not `confirmed`, as long as it is current. Reminders are not,
+nor are cards that are archived, replaced, deleted, refuted or past their `expiresAt`. The row alone says so. There is
+no second flag that could say something else.
+
+**It waits** for 24 hours from the moment it got its type, however old it is. That moment is noted in
+`<store>/_critical-review/<agent>.json` before the type is written. No job has to run for the time to pass: from then on
+the card is a plain note for everybody who asks. `auto-accept-stale` writes that into the row (`type: note`, `confirmed`)
+when it runs. Despite its name it never accepts anything.
+
+| Who asks | What happens |
+|---|---|
+| `classify-recent` | Current cards without a type (empty or `memory`) get one, but no dream and no disputed card. A critical type sets `confirmed` to false, whatever a writer put there. A message and its parts get one type in one write: with another type a part would tell in recall what its message may not. |
+| Recall and warm-up | A card that waits is left out of every source: vector, exact and word search, the graph and the private knowledge file. A search does not even bring those made less than a day ago, so they take no place. The decision trace says `waits for an answer`. |
+| List and decision (`ops/critical.rs`) | `critical_reviews` names the cards that wait, `decide_critical` takes the answer, both only for the person in their own proved private chat. With a yes the card keeps its type and is recalled, with a no it becomes a note. A second answer and one that comes too late are `not-found`. What access data says is never shown, nor what the types in `criticalPush.hideTypes` say. No method and no command calls the two yet (RE-13). |
+| Merges, semantic links, REM, skill miner, `KNOWLEDGE.md` | Nothing is made from a card that waits, and nothing from one with `epistemicStatus: disputed`. Promotion skips both as `importance-pending` and keeps them in its queue. The conflict resolver goes on reading disputed cards, because that is what it is for. |
+| Sharing | Refused while the card waits. After that all these types need `allowSensitive`. |
+| Listing, showing, forgetting and correcting, the check for duplicates | As for any card: a person sees and changes what is theirs. |
+
+**A disputed card stays in recall**, further back, and says `action="review_required"` beside its status. So does a Neo
+record with the status `conflict`.
+
+**When the times are damaged** no card loses its day. Nobody knows then when it got its type, so it waits as long as it
+can have to: a day more than the largest window, from when it was made. The next classification replaces the file, and
+every earlier card gets a new day. Both are reported (`critical-review`: `times-unusable`, `times-replaced`). A card that
+simply has no time counts from when it was made. Cards from a plugin import are like that.
+
+`criticalPush.lookbackHours` (1 to 168, 24 without the key) says how far back a run looks, `criticalPush.maxCardsPerRun`
+(1 to 500, 100 without the key) how many cards it asks the model about, the newest first. After 240 seconds it asks no
+new question. The rest is counted as `deferred` and comes with the next run, as long as it is inside the window then.
+Only the Rust engine has these two keys. The Node engine does not start with them.
+
+**Not covered.** Nothing in the harness starts `classify-recent` on its own yet, so cards get a critical type only when
+the job is run or when they come from a plugin. A section that was promoted into the workspace's `KNOWLEDGE.md` before
+its card got a critical type stays readable there. The harness sends no messages about critical cards; there is no
+counter for a day, and `criticalPush.maxPerDay` has no effect.
 
 ## Foreground recall latency (2026-11-15)
 

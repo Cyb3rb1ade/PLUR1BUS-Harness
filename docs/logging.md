@@ -241,6 +241,9 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
     `chat-not-stored-columns-not-added` (new cards of a table do not record their chat).
   - `store-compaction`: a table is not being compacted.
   - `jobs`: `root-not-bound`, `session-start-incomplete`, `classify-completion-failed`.
+  - `critical-review`: `times-unusable` (nobody can tell when critical cards got their type, so they wait for their
+    person's answer as long as they can have to), `times-replaced` (the file was damaged and is made anew; every card
+    that waited gets a new day).
   - `recall`: `imported-verdicts-unreadable` (imported cards stay in their chat),
     `chat-accounts-unusable` (imported cards under an account name stay back),
     `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`,
