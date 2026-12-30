@@ -1509,7 +1509,7 @@ fn reminder_dispatch_reserves_once_and_caps_http_retries_for_the_bound_owner() {
         capture::row_defaults::schema_defaults,
         context::{harness_user_principal, RouteVocabulary},
         contract::{AddressRules, Decision},
-        jobs::{authority::JobAuthority, reminder_dispatch},
+        jobs::{authority::JobAuthority, reminder_delivery::ReminderDesk, reminder_dispatch},
         ops::write::MutationStores,
         recall::tombstone_mask::TombstoneMask,
     };
@@ -1638,7 +1638,7 @@ fn reminder_dispatch_reserves_once_and_caps_http_retries_for_the_bound_owner() {
             let status = if expected[key].0 == 1 {
                 "200 OK"
             } else {
-                "503 Unavailable"
+                "429 Too Many Requests"
             };
             // An accepted delivery must complete without waiting for this body.
             write!(
@@ -1691,11 +1691,14 @@ fn reminder_dispatch_reserves_once_and_caps_http_retries_for_the_bound_owner() {
         engine.live_stores.as_ref(),
         grant.request(),
         &TombstoneMask::new(&base),
+        &ReminderDesk::default(),
         NOW + 600_001,
         &Cancel::never(),
     )
     .unwrap();
-    assert!(found.due.is_empty());
+    // What the webhook refused to the last is not lost: it comes up here.
+    assert_eq!(found.due.len(), 1);
+    assert_eq!(found.due[0]["id"], failed.id);
     assert_eq!(found.pending.len(), 1);
     assert_eq!(found.pending[0]["id"], future.id);
     let denied = row(30, &owner, "Never sent", NOW + 600_001);

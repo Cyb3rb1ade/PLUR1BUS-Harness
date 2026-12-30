@@ -8,7 +8,7 @@ use crate::{
     rpc::diagnostics::reported,
 };
 
-const SAID: &str = "Bitte Testbericht in 2 Minuten prüfen.";
+const SAID: &str = "Bitte erinnere mich in 2 Minuten an den Testbericht.";
 const DUE_IN: i64 = 120_000;
 const MODES: [&str; 2] = ["shadow", "active"];
 /// The direct chat of somebody else with the same agent.
@@ -30,7 +30,10 @@ enum Who {
 use Who::{Claimed, Me, Nobody, Them};
 
 fn turn(root: &Path, who: Who, chat: Chat, run: &str) -> Value {
-    let mut turn = chat.turn(root, run, &json!([{"role":"user","content":SAID}]));
+    turn_with(root, who, chat, run, SAID)
+}
+fn turn_with(root: &Path, who: Who, chat: Chat, run: &str, text: &str) -> Value {
+    let mut turn = chat.turn(root, run, &json!([{"role":"user","content":text}]));
     match who {
         Me => {}
         Them => turn["principal"]["user"] = json!(harness_user_principal("somebody-else")),
@@ -49,8 +52,12 @@ fn say(engine: &ProcessEngine, root: &Path, who: Who, chat: Chat, run: &str) {
     );
     assert_eq!(done["stored"], 1, "{who:?} {chat:?}: {done}");
 }
-/// The reminder block of a recall by `who` in `chat`.
+/// Whether the reminder block of a recall by `who` in `chat` names the reminder.
 fn reminded(engine: &ProcessEngine, root: &Path, who: Who, chat: Chat) -> bool {
+    nudge(engine, root, who, chat).contains("Testbericht")
+}
+/// The reminder block of a recall by `who` in `chat`.
+fn nudge(engine: &ProcessEngine, root: &Path, who: Who, chat: Chat) -> String {
     let asked = turn(root, who, chat, "ask");
     let query =
         json!({"query":"Was steht an?","principal":asked["principal"],"agent":asked["agent"]});
@@ -58,7 +65,7 @@ fn reminded(engine: &ProcessEngine, root: &Path, who: Who, chat: Chat) -> bool {
     let result = call(engine, "engine.recall", &request).unwrap();
     let mut blocks = result["blocks"].as_array().unwrap().iter();
     let block = blocks.find(|block| block["name"] == "reminder");
-    block.is_some_and(|block| block["text"].as_str().unwrap().contains("Testbericht"))
+    block.map_or_else(String::new, |block| block["text"].as_str().unwrap().into())
 }
 fn reminders(root: &Path) -> Vec<MemoryRow> {
     let mut rows = rows(root, "agent");
@@ -73,39 +80,74 @@ fn setup(root: &Path, mode: &str) -> (Arc<FakeHost>, ProcessEngine) {
 fn wait_until_due(host: &FakeHost) {
     host.set_now_ms(host.now_ms() + DUE_IN + 1);
 }
-/// Run the dispatch job for the person who speaks in `chat`.
-fn dispatch(engine: &ProcessEngine, host: &FakeHost, root: &Path) -> Value {
+/// What the host proves of `who` for the reminders of the agent.
+fn grant(host: &FakeHost, root: &Path, who: Who) -> JobAuthority {
+    let chat = if who == Them { THEIRS } else { DIRECT };
     let principal: Principal =
-        serde_json::from_value(asks(root, DIRECT, &json!({}))["p"].clone()).unwrap();
+        serde_json::from_value(turn(root, who, chat, "job")["principal"].clone()).unwrap();
     let agent: AgentContext =
         serde_json::from_value(json!({"origin":"cron","background":true})).unwrap();
     let selected = principal.agent_id.clone();
     let job = JobName::ReminderDispatch;
     let vocabulary = RouteVocabulary::shared();
-    let grant =
-        JobAuthority::from_host(host, job, &selected, principal, agent, vocabulary).unwrap();
+    JobAuthority::from_host(host, job, &selected, principal, agent, vocabulary).unwrap()
+}
+/// Run the dispatch job for the person of the tests.
+fn dispatch(engine: &ProcessEngine, host: &FakeHost, root: &Path) -> Value {
     let options = serde_json::from_value(json!({"trigger":"harness"})).unwrap();
-    let run = engine.run_authorized_job(grant, options, &Cancel::never());
+    let run = engine.run_authorized_job(grant(host, root, Me), options, &Cancel::never());
     serde_json::to_value(run.unwrap()).unwrap()
 }
-/// Make the reminders of the table what an earlier version left: no person, no agent, the bare directory.
-fn unname(root: &Path, with_chat: bool) {
-    let directory = fs::canonicalize(root.join("workspace-agent")).unwrap();
-    let directory = format!("'{}'", directory.display());
+/// Set these columns of the reminders in the table.
+fn rewrite(root: &Path, columns: &[(&str, &str)]) {
     let path = root.join("db/current/agent");
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let database = lancedb::connect(path.to_str().unwrap()).execute().await;
         let table = database.unwrap().open_table("memories").execute().await;
         let mut update = table.unwrap().update().only_if("memoryKind = 'reminder'");
-        for column in ["ownerUserId", "agentId", "workspaceId"] {
-            update = update.column(column, "''");
-        }
-        update = update.column("workspaceKey", directory);
-        if !with_chat {
-            update = update.column("sessionKey", "''");
+        for (column, value) in columns {
+            update = update.column(*column, format!("'{value}'"));
         }
         update.execute().await.unwrap();
     });
+}
+/// Make the reminders of the table what an earlier version left: no person, no agent, the bare directory.
+fn unname(root: &Path, with_chat: bool) {
+    let directory = fs::canonicalize(root.join("workspace-agent")).unwrap();
+    let directory = directory.display().to_string();
+    let mut columns = vec![
+        ("ownerUserId", ""),
+        ("agentId", ""),
+        ("workspaceId", ""),
+        ("workspaceKey", directory.as_str()),
+        ("sourceUrl", ""),
+    ];
+    if !with_chat {
+        columns.push(("sessionKey", ""));
+    }
+    rewrite(root, &columns);
+}
+/// Have `who` be reminded of what they said in `made`. An earlier version did that in a group too, which is
+/// why there are such reminders; now one is made of a reminder from a direct chat.
+fn say_as_before(
+    engine: ProcessEngine,
+    root: &Path,
+    host: &Arc<FakeHost>,
+    made: Chat,
+) -> ProcessEngine {
+    if made.kind == "direct" {
+        say(&engine, root, Me, made, "run");
+        return engine;
+    }
+    say(&engine, root, Me, DIRECT, "run");
+    drop(engine);
+    let chat = [
+        ("sessionKey", made.key),
+        ("origin", made.origin),
+        ("sourceUrl", ""),
+    ];
+    rewrite(root, &chat);
+    ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap()
 }
 
 /// What a person asks to be reminded of comes up in their direct chat once it is due, whether or not the
@@ -179,7 +221,7 @@ fn a_reminder_comes_up_for_its_person_and_nobody_else() {
             let scratch = scratch();
             let root = scratch.path();
             let (host, engine) = setup(root, mode);
-            say(&engine, root, Me, made, "run");
+            let engine = say_as_before(engine, root, &host, made);
             wait_until_due(&host);
             let others = [
                 (Them, THEIRS),
@@ -348,8 +390,7 @@ fn a_reminder_without_a_person_comes_up_in_its_own_direct_chat_or_is_counted() {
             let scratch = scratch();
             let root = scratch.path();
             let (host, engine) = setup(root, mode);
-            say(&engine, root, Me, made, "run");
-            drop(engine);
+            drop(say_as_before(engine, root, &host, made));
             unname(root, with_chat);
             let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
             wait_until_due(&host);
@@ -479,7 +520,7 @@ fn a_reminder_shown_during_its_delivery_is_settled() {
                 if answers {
                     write!(
                         socket,
-                        "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
                     )
                     .unwrap();
                 }
@@ -525,3 +566,129 @@ fn a_reminder_without_an_answer_from_its_webhook_comes_up_once_in_the_chat() {
     assert!(!reminded(&engine, root, Me, DIRECT));
     assert_eq!(reminders(root).remove(0).reminder_status, "presented");
 }
+
+/// Answer the next request to `listener` with this status line.
+fn answering<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    listener: &'scope std::net::TcpListener,
+    answer: &'static str,
+) -> std::thread::ScopedJoinHandle<'scope, ()> {
+    use std::io::Write;
+    scope.spawn(move || {
+        let mut socket = delivery(listener);
+        write!(socket, "HTTP/1.1 {answer}\r\nContent-Length: 0\r\n\r\n").unwrap();
+    })
+}
+
+/// A webhook that breaks down over a reminder, answers too late or sends it on to somewhere else may have
+/// delivered it all the same. It is not asked again; the next direct chat mentions the reminder.
+#[test]
+fn a_webhook_that_does_not_plainly_refuse_is_not_asked_again() {
+    for answer in [
+        "503 Unavailable",
+        "500 Error",
+        "408 Timeout",
+        "302 Found\r\nLocation: /b",
+    ] {
+        let scratch = scratch();
+        let root = scratch.path();
+        let (host, engine, listener) = with_webhook(root);
+        let run = std::thread::scope(|scope| {
+            answering(scope, &listener, answer);
+            dispatch(&engine, &host, root)
+        });
+        assert_eq!(
+            run["reason"], "reminder_delivery_unconfirmed",
+            "{answer}: {run}"
+        );
+        assert_eq!(run["counts"]["failed"], 0, "{answer}: {run}");
+        host.set_now_ms(host.now_ms() + 600_000);
+        let next = dispatch(&engine, &host, root);
+        assert_eq!(next["counts"]["dispatched"], 0, "{answer}: {next}");
+        assert!(reminded(&engine, root, Me, DIRECT), "{answer}");
+        assert!(!reminded(&engine, root, Me, DIRECT), "{answer}");
+    }
+}
+
+/// A webhook that refuses to the last leaves the reminder to the next direct chat. Until then nobody else is
+/// told, and it is not lost.
+#[test]
+fn a_reminder_refused_to_the_last_comes_up_in_the_chat() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let (host, engine, listener) = with_webhook(root);
+    for attempt in 1..=5 {
+        let run = std::thread::scope(|scope| {
+            answering(scope, &listener, "403 Forbidden");
+            dispatch(&engine, &host, root)
+        });
+        assert_eq!(run["counts"]["failed"], 1, "{attempt}: {run}");
+        host.set_now_ms(host.now_ms() + 300_000);
+    }
+    let run = dispatch(&engine, &host, root);
+    assert_eq!(run["counts"]["dispatched"], 0, "{run}");
+    assert!(reminded(&engine, root, Me, DIRECT));
+    assert!(!reminded(&engine, root, Me, DIRECT));
+}
+
+/// Two hours late a reminder disturbs nobody any more. It waits for the next conversation.
+#[test]
+fn what_is_long_past_goes_to_no_webhook() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let (host, engine, listener) = with_webhook(root);
+    host.set_now_ms(host.now_ms() + 120 * 60_000);
+    let run = dispatch(&engine, &host, root);
+    assert_eq!(run["counts"]["dispatched"], 0, "{run}");
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err());
+    assert!(reminded(&engine, root, Me, DIRECT));
+    assert!(!reminded(&engine, root, Me, DIRECT));
+}
+
+/// "Weck mich um 7" is too short to be a memory, and it is a request all the same.
+#[test]
+fn a_message_too_short_to_be_a_memory_still_sets_a_reminder() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let (host, engine) = setup(root, "active");
+    for (run, text) in [
+        ("run-1", "Weck mich in 2 min"),
+        ("run-2", "Wie geht es dir?"),
+    ] {
+        let said = turn_with(root, Me, DIRECT, run, text);
+        let done = capture(&engine, serde_json::from_value(said).unwrap());
+        assert_eq!(done["stored"], 0, "{text}: {done}");
+        assert_eq!(pending_admissions(root), 0, "{text}");
+    }
+    let found = rows(root, "agent");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].memory_kind, "reminder");
+    assert_eq!(found[0].text, "Weck mich in 2 min");
+    wait_until_due(&host);
+    assert!(nudge(&engine, root, Me, DIRECT).contains("Weck mich"));
+}
+
+/// What the Core says about when a message was written decides, and not when its turn ended.
+#[test]
+fn a_length_of_time_counts_from_the_message() {
+    let scratch = scratch();
+    let root = scratch.path();
+    let (host, engine) = setup(root, "active");
+    let said_at = host.now_ms() - 60_000;
+    let metadata = json!([{"timestamp":said_at,"isError":false}]);
+    let handle = engine
+        .capture_host_turn(
+            serde_json::from_value(turn(root, Me, DIRECT, "run")).unwrap(),
+            serde_json::from_value(json!({})).unwrap(),
+            Some(serde_json::from_value(metadata).unwrap()),
+        )
+        .unwrap();
+    let done = handle.done.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert_eq!(serde_json::to_value(done).unwrap()["stored"], 1);
+    let due = reminders(root).remove(0).remind_at.as_i64();
+    assert_eq!(due, Some(said_at + DUE_IN));
+}
+
+#[path = "engine_reminder_delivery_tests.rs"]
+mod delivery_by_the_host;

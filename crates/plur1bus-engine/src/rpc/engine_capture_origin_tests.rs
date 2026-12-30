@@ -849,10 +849,11 @@ fn a_take_back_of_stamped_rows_killed_half_way_is_finished() {
     assert_eq!(pending_admissions(root), 0);
 }
 
-/// A reminder names the chat it was asked for in, beside the card of the same message.
+/// A reminder names the chat it was asked for in, beside the card of the same message. In a group nobody is
+/// reminded of what they said there.
 #[test]
 fn a_reminder_names_its_chat() {
-    const TEXT: &str = "Bitte Testbericht in 2 Minuten prüfen.";
+    const TEXT: &str = "Bitte erinnere mich in 2 Minuten an den Testbericht.";
     for chat in CHATS {
         let scratch = plugin_scratch();
         let root = scratch.path();
@@ -863,9 +864,10 @@ fn a_reminder_names_its_chat() {
             .iter()
             .filter(|row| row.memory_kind == "reminder")
             .count();
-        assert_eq!(reminders, 1, "{chat:?}");
+        let expected = usize::from(chat.kind == "direct");
+        assert_eq!(reminders, expected, "{chat:?}");
         let found = stored(root);
-        assert_eq!(found.len(), 2, "{chat:?}");
+        assert_eq!(found.len(), 1 + expected, "{chat:?}");
         for (_, columns) in found {
             assert_eq!(columns, stamp(chat.key, chat.origin, "banal", "rules"));
         }

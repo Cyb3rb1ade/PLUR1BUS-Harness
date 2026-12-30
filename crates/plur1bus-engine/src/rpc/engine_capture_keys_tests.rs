@@ -823,7 +823,7 @@ fn a_reminder_is_recognised_and_comes_up_after_a_move() {
 
 fn reminder_after_a_move(unnamed: bool, gone: bool, job: bool) {
     let case = format!("unnamed={unnamed} gone={gone} job={job}");
-    let text = "Bitte Testbericht in 2 Minuten prüfen.";
+    let text = "Bitte erinnere mich in 2 Minuten an den Testbericht.";
     let reminder = |root: &Path, run: &str| {
         let mut turn = user_turn(root, "owner-a", run);
         turn.messages.truncate(1);

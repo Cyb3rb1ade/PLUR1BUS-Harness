@@ -1135,6 +1135,13 @@ impl CapturePostStore for Admission<'_> {
     fn reference_time(&self) -> i64 {
         self.record.post_at_ms.unwrap_or(self.record.at_ms)
     }
+    fn said_at(&self, message: usize) -> Option<i64> {
+        self.record
+            .message_metadata
+            .as_ref()?
+            .get(message)?
+            .timestamp_ms
+    }
     fn reminder(&self, position: usize) -> Option<ReminderEffect> {
         self.record.reminders.get(&position).cloned()
     }

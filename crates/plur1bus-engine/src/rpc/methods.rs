@@ -1031,6 +1031,8 @@ mod tests {
                         | "engine.dreams.status"
                         | "engine.dreams.log"
                         | "engine.dreams.diary"
+                        | "engine.reminders.claim"
+                        | "engine.reminders.settle"
                         | "engine.tokens.count"
                         | "engine.tokens.families"
                         | "engine.tokens.observe"

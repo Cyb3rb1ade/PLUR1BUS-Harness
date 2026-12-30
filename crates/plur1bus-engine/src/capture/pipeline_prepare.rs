@@ -62,6 +62,35 @@ pub(crate) fn strip_media_leading(text: &str) -> &str {
     tail.strip_prefix('\n').unwrap_or(tail)
 }
 
+/// The messages of the person that may ask for a reminder, with their place in the turn: the last eight, and
+/// also those too short to be a memory. "Weck mich um 7" is one.
+pub(in crate::capture) fn person_messages(
+    turn: &TurnRecord,
+) -> Result<Vec<(usize, JsString)>, EngineError> {
+    let mut found = Vec::<(usize, JsString)>::new();
+    for (at, message) in turn.messages.iter().enumerate() {
+        let text = JsString::from(strip_media_leading(&message.content));
+        if message.role == MessageRole::User
+            && !is_injected_context(&text)?
+            && !found.iter().any(|(_, said)| *said == text)
+        {
+            found.push((at, text));
+        }
+    }
+    Ok(found.split_off(found.len().saturating_sub(8)))
+}
+
+/// Whether one of them asks for a reminder, whatever is open about it.
+pub(in crate::capture) fn asks_for_a_reminder(turn: &TurnRecord) -> Result<bool, EngineError> {
+    use super::super::reminder_request::{read, Reading};
+    let mut messages = person_messages(turn)?.into_iter();
+    // Neither the moment nor the time zone decides whether it is a request.
+    Ok(
+        messages
+            .any(|(_, text)| read(&text.to_utf8_lossy(), 0, chrono_tz::UTC) != Reading::Nothing),
+    )
+}
+
 pub(in crate::capture) fn select_items(turn: &TurnRecord) -> Result<Vec<CaptureItem>, EngineError> {
     let mut items = Vec::new();
     for message in &turn.messages {

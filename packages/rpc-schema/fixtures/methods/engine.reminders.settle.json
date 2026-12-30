@@ -1,0 +1,13 @@
+{
+  "params": {
+    "agentId": "default",
+    "user": "user:v1:0000000000000000000000000000000000000000000000000000000000000000",
+    "id": "6f1c8a52-3d1e-4b7a-9c55-0a2f4d6e8b10",
+    "attempt": 1,
+    "outcome": "refused"
+  },
+  "result": {
+    "state": "failed",
+    "nextAt": 1798643100000
+  }
+}

@@ -1015,6 +1015,18 @@ impl CapturePipeline {
         }
         let items = prepare::select_items(turn)?;
         if items.is_empty() {
+            // Too short to be a memory, and all the same a request: "weck mich um 7". The rest of what
+            // follows a stored turn is not for it.
+            if prepare::asks_for_a_reminder(turn)? {
+                admission.record.phase = Phase::PostStore;
+                admission.record.post_at_ms = Some(self.host.now_ms());
+                admission.record.result = Some(counts(0, 0, None));
+                admission.record.whole = false;
+                admission.record.neo_done = true;
+                admission.save(cancel)?;
+                let options = admission.record.options.clone();
+                return self.finish_post(turn, context, &options, replay, admission, cancel);
+            }
             replay.on_rows_settled()?;
             admission.complete(cancel)?;
             return Ok(counts(0, 0, None));

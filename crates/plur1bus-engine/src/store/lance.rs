@@ -520,12 +520,49 @@ impl Store {
             sql_string(agent), workspaces.collect::<Vec<_>>().join(", "), sql_string(key)), 20)
     }
 
+    /// What `scope` has due since then.
     pub(crate) fn reminders_for_dispatch(
         &self,
         scope: &RowFilter,
+        since: i64,
         now: i64,
     ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_where(format!("{} AND {}", scope.to_sql()?, reminder_due(now)), 50)
+        self.scan_where(
+            format!(
+                "{} AND remindAt >= {since} AND {}",
+                scope.to_sql()?,
+                reminder_due(now)
+            ),
+            50,
+        )
+    }
+
+    /// The same of what goes to a chat whose address begins like one of `addresses`, a few at a time.
+    pub(crate) fn reminders_to_deliver(
+        &self,
+        scope: &RowFilter,
+        addresses: &[String],
+        since: i64,
+        now: i64,
+    ) -> Result<Vec<MemoryRow>, StoreError> {
+        if addresses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let to = addresses.iter().map(|address| {
+            format!(
+                "starts_with(sourceUrl, {})",
+                super::filter::sql_string(address)
+            )
+        });
+        self.scan_where(
+            format!(
+                "{} AND remindAt >= {since} AND {} AND ({})",
+                scope.to_sql()?,
+                reminder_due(now),
+                to.collect::<Vec<_>>().join(" OR ")
+            ),
+            10,
+        )
     }
 
     pub(crate) fn rem_candidates(
@@ -580,9 +617,12 @@ impl Store {
             let within = format!("sessionKey = {chat} OR starts_with(sessionKey, {chat} || ':')");
             whose = format!("({whose} OR ({UNNAMED_REMINDER} AND ({within})))");
         }
+        // Beside what is due: what a delivery left open, and what it was refused with to the last.
         self.scan_where(
             format!(
-                "{whose} AND ({} OR (reminderStatus = 'pending' AND remindAt > 0 AND remindAt <= {now}))",
+                "{whose} AND ({} OR (remindAt > 0 AND remindAt <= {now} AND
+                (reminderStatus IN ('pending', 'dispatching') OR
+                  (reminderStatus = 'failed' AND COALESCE(nextDispatchAttemptAt, 0) = 0))))",
                 reminder_due(now)
             ),
             50,

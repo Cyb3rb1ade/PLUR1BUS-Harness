@@ -4,11 +4,12 @@
 mod capture_pipeline_support;
 use plur1bus_engine::{
     capture::{
-        reminder_store::{reminder_key, ReminderCapture, ReminderStore},
+        reminder_request::Why,
+        reminder_store::{reminder_key, ReminderCapture, ReminderInput, ReminderStore},
         row_builder,
     },
     context::harness_user_principal,
-    contract::{AgentContext, Cancel, EngineError, MemoryRow, Principal, StoreError},
+    contract::{AgentContext, Cancel, EmbedKind, EngineError, MemoryRow, Principal, StoreError},
     embedding::EmbeddingProvider,
     store::{
         tombstone::{content_fingerprint, TombstoneRegistry},
@@ -18,7 +19,10 @@ use plur1bus_engine::{
 };
 use serde_json::{json, Value};
 use std::{fs, sync::Arc};
-const TEXT: &str = "Bitte Testbericht in 2 Minuten prüfen.";
+const TEXT: &str = "Bitte erinnere mich in 2 Minuten an den Testbericht.";
+/// Node takes any sentence with a length of time in it for a reminder, and so its recorded case is one
+/// nobody asked for.
+const NODE_TEXT: &str = "Bitte Testbericht in 2 Minuten prüfen.";
 const NOW: i64 = 1_710_000_000_000;
 struct Fixture {
     dir: tempfile::TempDir,
@@ -27,13 +31,16 @@ struct Fixture {
     service: ReminderStore,
 }
 fn fixture() -> Fixture {
+    configured(json!({}))
+}
+fn configured(config: Value) -> Fixture {
     let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
     let workspace = dir.path().join("workspace");
     fs::create_dir(&workspace).unwrap();
     let host = Arc::new(capture_pipeline_support::Host::new(
         dir.path().join("state"),
         workspace.clone(),
-        serde_json::from_value(json!({})).unwrap(),
+        serde_json::from_value(config).unwrap(),
     ));
     let embedder = Arc::new(capture_pipeline_support::HashEmbedder::new(false));
     let stores = Arc::new(
@@ -73,7 +80,8 @@ fn stored(result: ReminderCapture) -> (MemoryRow, bool) {
         _ => panic!("expected reminder"),
     }
 }
-/// The row as Node would have stored it: it leaves out whose reminder it is (R3 of the delivery).
+/// The row as Node would have stored it: it leaves out whose reminder it is (R3 of the delivery) and where it
+/// goes, and what follows from the text is that of its own case.
 fn normalized(f: &Fixture, mut row: MemoryRow) -> String {
     let workspace = format!(
         "workspace-dir:v1:{}",
@@ -82,15 +90,23 @@ fn normalized(f: &Fixture, mut row: MemoryRow) -> String {
     assert_eq!(row.owner_user_id, harness_user_principal("fixture-user"));
     assert_eq!(row.agent_id, "alpha");
     assert_eq!([&row.workspace_id, &row.workspace_key], [&workspace; 2]);
+    assert_eq!(row.source_url, r#"chat:["telegram","fixture","fixture"]"#);
+    assert_eq!(row.text, TEXT);
     row.owner_user_id.clear();
     row.agent_id.clear();
     row.workspace_id.clear();
+    row.source_url.clear();
     row.id = "volatile-id".into();
     row.workspace_key = "/fixture-workspace".into();
+    row.text = NODE_TEXT.into();
+    row.vector = capture_pipeline_support::HashEmbedder::new(false)
+        .embed(&[NODE_TEXT.into()], EmbedKind::Query, &Cancel::never())
+        .unwrap()
+        .remove(0);
     row.reminder_key = reminder_key(
         "alpha",
         "/fixture-workspace",
-        &JsString::from(TEXT),
+        &JsString::from(NODE_TEXT),
         NOW + 120_000,
     );
     row_builder::to_node_json(&row).unwrap()
@@ -157,7 +173,7 @@ fn source_key_matches_node_and_parallel_native_captures_commit_only_one_row() {
         reminder_key(
             "alpha",
             "/fixture-workspace",
-            &JsString::from(TEXT),
+            &JsString::from(NODE_TEXT),
             NOW + 120_000
         ),
         expected["reminderKey"]
@@ -249,7 +265,7 @@ fn failed_identity_cancel_and_ineligible_items_do_not_create_a_store() {
                     &Cancel::never()
                 )
                 .unwrap(),
-            ReminderCapture::Skipped("not_user_role")
+            ReminderCapture::Skipped("not_from_a_person")
         ));
     }
     let cancel = Cancel::never();
@@ -279,6 +295,135 @@ fn failed_identity_cancel_and_ineligible_items_do_not_create_a_store() {
         )
         .is_err());
     assert!(!f.dir.path().join("stores").exists());
+}
+
+/// Only a clear request that a person makes alone with the agent sets a reminder, and a store is not even
+/// opened for anything else.
+#[test]
+fn nothing_but_a_clear_request_of_a_person_alone_with_the_agent_is_stored() {
+    let f = fixture();
+    let capture = |text: &str, chat: &str, origin: &str| {
+        let mut principal = serde_json::to_value(&f.principal).unwrap();
+        principal["chat"]["kind"] = json!(chat);
+        let agent = json!({"origin":origin,"background":origin != "user"});
+        f.service
+            .capture(
+                &JsString::from(text),
+                "user",
+                true,
+                &serde_json::from_value(principal).unwrap(),
+                &serde_json::from_value(agent).unwrap(),
+                &Cancel::never(),
+            )
+            .unwrap()
+    };
+    for (text, chat, origin, reason) in [
+        (NODE_TEXT, "direct", "user", "no_request"),
+        (
+            "Ich hab dich gestern in 2 Minuten erinnert.",
+            "direct",
+            "user",
+            "no_request",
+        ),
+        (TEXT, "group", "user", "group"),
+        (TEXT, "channel", "user", "group"),
+        (TEXT, "direct", "cron", "not_from_a_person"),
+        (TEXT, "direct", "heartbeat", "not_from_a_person"),
+    ] {
+        match capture(text, chat, origin) {
+            ReminderCapture::Skipped(why) => assert_eq!(why, reason, "{text} {chat} {origin}"),
+            _ => panic!("{text} {chat} {origin}"),
+        }
+    }
+    for (text, open, suggested) in [
+        ("Erinnere mich an den Testbericht.", Why::Time, None),
+        (
+            "Erinnere mich in 2 Minuten.",
+            Why::Topic,
+            Some(NOW + 120_000),
+        ),
+        (
+            "Erinnere mich in 2 Minuten an den Testbericht, falls ich da bin.",
+            Why::Condition,
+            Some(NOW + 120_000),
+        ),
+    ] {
+        match capture(text, "direct", "user") {
+            ReminderCapture::Asked { why, at } => {
+                assert_eq!((why, at), (open, suggested), "{text}")
+            }
+            _ => panic!("{text}"),
+        }
+    }
+    assert!(!f.dir.path().join("stores").exists());
+}
+
+/// Lengths of time count from the message and not from the end of the turn, and days are those of the
+/// configured time zone. It is 2024-03-09 16:00 UTC; New York changes its clocks in the night that follows.
+#[test]
+fn a_reminder_is_due_when_the_person_who_wrote_the_message_expects_it() {
+    const MINUTE: i64 = 60_000;
+    let morning = "Erinnere mich morgen um 9 an den Testbericht.";
+    for (zone, text, said_at, due) in [
+        (
+            "Europe/Zurich",
+            TEXT,
+            Some(NOW - 10 * MINUTE),
+            Some(NOW - 8 * MINUTE),
+        ),
+        ("Europe/Zurich", TEXT, None, Some(NOW + 2 * MINUTE)),
+        // A clock that runs ahead proves nothing.
+        (
+            "Europe/Zurich",
+            TEXT,
+            Some(NOW + 60 * MINUTE),
+            Some(NOW + 2 * MINUTE),
+        ),
+        ("Europe/Zurich", morning, None, Some(NOW + 16 * 60 * MINUTE)),
+        (
+            "America/New_York",
+            morning,
+            None,
+            Some(NOW + 21 * 60 * MINUTE),
+        ),
+        // An old conversation that is only now taken in sets off nothing.
+        (
+            "Europe/Zurich",
+            TEXT,
+            Some(NOW - 8 * 24 * 60 * MINUTE),
+            None,
+        ),
+    ] {
+        let f = configured(json!({ "timezone": zone }));
+        let mut journal = EffectJournal {
+            at: NOW,
+            effects: Default::default(),
+            stop_after_plan: false,
+        };
+        let input = ReminderInput {
+            text: &JsString::from(text),
+            role: "user",
+            enabled: true,
+            said_at,
+            principal: &f.principal,
+            agent: &agent(),
+        };
+        let found = f
+            .service
+            .capture_recoverable(input, 0, &mut journal, &Cancel::never())
+            .unwrap();
+        match (found, due) {
+            (ReminderCapture::Stored { row, .. }, Some(due)) => {
+                assert_eq!(
+                    row.remind_at.as_i64(),
+                    Some(due),
+                    "{zone} {text} {said_at:?}"
+                );
+            }
+            (ReminderCapture::Skipped("long_past"), None) => {}
+            _ => panic!("{zone} {text} {said_at:?}"),
+        }
+    }
 }
 
 struct EffectJournal {
@@ -318,6 +463,7 @@ fn prepared_reminder_replays_one_original_id_and_preserves_terminal_acknowledgem
     for terminal in [
         "scheduled",
         "pending",
+        "dispatching",
         "failed",
         "presented",
         "acknowledged",
@@ -331,10 +477,11 @@ fn prepared_reminder_replays_one_original_id_and_preserves_terminal_acknowledgem
         };
         let call = |journal: &mut EffectJournal| {
             f.service.capture_recoverable(
-                plur1bus_engine::capture::reminder_store::ReminderInput {
+                ReminderInput {
                     text: &JsString::from(TEXT),
                     role: "user",
                     enabled: true,
+                    said_at: None,
                     principal: &f.principal,
                     agent: &agent(),
                 },
@@ -393,10 +540,11 @@ fn a_prepared_reminder_without_a_person_is_finished_as_it_was_prepared() {
     };
     let call = |journal: &mut EffectJournal| {
         f.service.capture_recoverable(
-            plur1bus_engine::capture::reminder_store::ReminderInput {
+            ReminderInput {
                 text: &JsString::from(TEXT),
                 role: "user",
                 enabled: true,
+                said_at: None,
                 principal: &f.principal,
                 agent: &agent(),
             },
@@ -431,10 +579,11 @@ fn a_reminder_prepared_for_somebody_else_is_refused() {
     };
     let call = |journal: &mut EffectJournal| {
         f.service.capture_recoverable(
-            plur1bus_engine::capture::reminder_store::ReminderInput {
+            ReminderInput {
                 text: &JsString::from(TEXT),
                 role: "user",
                 enabled: true,
+                said_at: None,
                 principal: &f.principal,
                 agent: &agent(),
             },
@@ -477,10 +626,11 @@ fn a_forgotten_reminder_is_neither_replayed_nor_reused() {
         };
         let call = |journal: &mut EffectJournal| {
             f.service.capture_recoverable(
-                plur1bus_engine::capture::reminder_store::ReminderInput {
+                ReminderInput {
                     text: &JsString::from(TEXT),
                     role: "user",
                     enabled: true,
+                    said_at: None,
                     principal: &f.principal,
                     agent: &agent(),
                 },
@@ -626,10 +776,11 @@ fn a_prepared_reminder_replays_the_chat_it_was_prepared_with() {
         };
         let call = |principal: &Principal, journal: &mut EffectJournal| {
             f.service.capture_recoverable(
-                plur1bus_engine::capture::reminder_store::ReminderInput {
+                ReminderInput {
                     text: &JsString::from(TEXT),
                     role: "user",
                     enabled: true,
+                    said_at: None,
                     principal,
                     agent: &agent(),
                 },

@@ -34,6 +34,7 @@ use crate::{
         normalize::normalize_embedding_config,
         service::{Service, ServiceOptions},
     },
+    jobs::reminder_delivery::{host_delivers, Outcome, ReminderDelivery, ReminderDesk},
     ops::{
         import::Importer, import_ledger::ImportLedger, memory::MemoryReader, rebind::Rebinder,
         sharing::ShareServices, write::MemoryWriter,
@@ -66,6 +67,10 @@ pub struct ProcessEngine {
     capture: engine_capture::ProcessCapture,
     keys: Option<engine_keys::KeyRecorder>,
     jobs: Arc<engine_jobs::ProcessJobs>,
+    /// What capture leaves for the host to ask about, and recall leaves it to deliver.
+    reminders: Arc<ReminderDesk>,
+    /// The host's side of reminders, composed when a store base is configured.
+    delivery: Option<ReminderDelivery>,
     operations: Arc<crate::ops::context::OperationContext>,
     checkpoints: crate::store::checkpoint::CheckpointStore,
     system_supplement: Vec<String>,
@@ -215,6 +220,61 @@ impl ProcessEngine {
             .tables(pool)
             .optimize(agent.as_str(), &plan, &budget);
         Some(result == OptimizeResult::Compacted)
+    }
+
+    /// Whether the host delivers the reminders of this engine. Then it is noted that it asks for them, and
+    /// recall leaves it those it is about to deliver.
+    pub(super) fn host_delivers_reminders(&self, agent: &AgentId, channels: &[String]) -> bool {
+        let host = self.operations.host();
+        let config = serde_json::to_value(host.config()).unwrap_or_default();
+        let delivers = !self.closed.load(Ordering::Acquire)
+            && self.delivery.is_some()
+            && host_delivers(&config);
+        if delivers {
+            let now = host.now_ms();
+            self.reminders.note_asked(agent.as_str(), channels, now);
+        }
+        delivers
+    }
+
+    /// Reserve what is due for a person on these channels ([`ReminderDelivery::claim`]).
+    pub(super) fn claim_reminders(
+        &self,
+        person: &crate::jobs::authority::JobAuthority,
+        channels: &[String],
+        cancel: &Cancel,
+    ) -> Result<Vec<Value>, EngineError> {
+        let delivery = self.delivery.as_ref();
+        delivery.map_or_else(|| Ok(vec![]), |it| it.claim(person, channels, cancel))
+    }
+
+    /// The requests of a person that were not clear enough to set a reminder.
+    pub(super) fn reminder_questions(
+        &self,
+        person: &crate::jobs::authority::JobAuthority,
+        channels: &[String],
+    ) -> Vec<Value> {
+        let now = self.operations.host().now_ms();
+        self.reminders.questions(person.request(), channels, now)
+    }
+
+    /// Note what became of a delivery ([`ReminderDelivery::settle`]).
+    pub(super) fn settle_reminder(
+        &self,
+        person: &crate::jobs::authority::JobAuthority,
+        id: &str,
+        attempt: i64,
+        outcome: Outcome,
+        cancel: &Cancel,
+    ) -> Result<Value, EngineError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(self.unavailable.error());
+        }
+        let delivery = self
+            .delivery
+            .as_ref()
+            .ok_or_else(|| self.unavailable.error())?;
+        delivery.settle(person, id, attempt, outcome, cancel)
     }
 
     pub(super) fn capture_host_turn(
@@ -383,6 +443,14 @@ impl ProcessEngine {
         let operations = Arc::new(crate::ops::context::OperationContext::new(
             effective.clone(),
         ));
+        let delivery = base.as_ref().map(|base| ReminderDelivery {
+            scope: crate::jobs::lance_scope::LanceScope {
+                operations: operations.clone(),
+                stores: live_stores.clone(),
+                policy: engine_capture::workspace_capture_policy(base),
+            },
+            base: base.clone(),
+        });
         let scoped_jobs = base.as_ref().map_or_else(Vec::new, |base| {
             let scope = Arc::new(crate::jobs::lance_scope::LanceScope {
                 operations: operations.clone(),
@@ -631,6 +699,8 @@ impl ProcessEngine {
             capture: engine_capture::ProcessCapture::default(),
             keys,
             jobs,
+            reminders: Arc::default(),
+            delivery,
             operations,
             checkpoints,
             system_supplement: crate::recall::system_supplement::build(

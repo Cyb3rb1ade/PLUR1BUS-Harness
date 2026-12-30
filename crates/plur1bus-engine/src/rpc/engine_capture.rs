@@ -433,11 +433,10 @@ fn compose(
     let embedder = engine.embedding.pipeline_embedder();
     let policy = workspace_capture_policy(base);
     let mood = engine.mood.pool();
-    let reminders = Arc::new(ReminderStore::new(
-        host.clone(),
-        writer.clone(),
-        embedder.clone(),
-    ));
+    let reminders = Arc::new(
+        ReminderStore::new(host.clone(), writer.clone(), embedder.clone())
+            .with_desk(engine.reminders.clone()),
+    );
     let classifier = Arc::new(
         NativeCaptureClassifier::new(
             host.clone(),

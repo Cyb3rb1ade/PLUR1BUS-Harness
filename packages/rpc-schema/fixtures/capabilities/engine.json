@@ -1,5 +1,13 @@
 {
   "methods": {
+    "engine.reminders.settle": {
+      "stability": "experimental",
+      "since": "1.28.0"
+    },
+    "engine.reminders.claim": {
+      "stability": "experimental",
+      "since": "1.28.0"
+    },
     "engine.dreams.import": {
       "stability": "experimental",
       "since": "1.28.0"
