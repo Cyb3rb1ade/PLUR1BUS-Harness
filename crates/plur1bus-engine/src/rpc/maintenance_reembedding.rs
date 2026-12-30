@@ -281,11 +281,11 @@ impl Reembedding {
         cancel: &Cancel,
     ) -> Result<Value, EngineError> {
         let coordinator = self.coordinator(grant, MaintenanceMethod::Switch, Some(id), cancel)?;
-        value(
-            &coordinator
-                .switch_selection(grant, id, proof, cancel)
-                .map_err(|error| failure(error, grant, cancel))?,
-        )
+        let selection = coordinator
+            .switch_selection(grant, id, proof, cancel)
+            .map_err(|error| failure(error, grant, cancel))?;
+        activation::note_look(&self.base, &self.composed()?.generation, self.host.now_ms())?;
+        value(&selection)
     }
 
     pub(super) fn rollback_plan(

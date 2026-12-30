@@ -32,14 +32,29 @@ use std::{
 pub(crate) const LEGACY: &str = "legacy-active";
 /// How many cards are carried over in one commit. Their vectors pass through JSON.
 const CARRIED: usize = 100;
+/// The columns that say when something was done to a card. An imported one keeps its old date and has
+/// the time of the import in `sourceTimestamp`.
+const TIMES: [&str; 9] = [
+    "createdAt",
+    "versionCreatedAt",
+    "updatedAt",
+    "sourceTimestamp",
+    "lastRetrievedAt",
+    "lastReplayed",
+    "lastStrengthenedAt",
+    "lastDynamicsAt",
+    "epistemicStatusUpdatedAt",
+];
 
 /// What becomes of a card that the source no longer has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Gone {
     /// The target is a copy in the making, and the source is still there: the card goes.
     Remove,
-    /// The target was in use itself: the card is closed as a forgotten one is, and stays on disk.
-    Close,
+    /// The target was in use itself: the card is closed as a forgotten one is, and stays on disk. What
+    /// was written here since `before` (in milliseconds) stays as it is: a process that did not say so
+    /// had the target in use.
+    Close { before: i64 },
 }
 
 /// The vector space of a target, for tables that it does not have yet.
@@ -77,6 +92,8 @@ struct Card {
     fields: String,
     text: [u8; 32],
     closed: bool,
+    /// The latest of its [`TIMES`] in milliseconds; 0 where nobody knows.
+    written: i64,
 }
 
 fn card(row: &Value) -> Result<(String, Card), StoreError> {
@@ -89,6 +106,7 @@ fn card(row: &Value) -> Result<(String, Card), StoreError> {
         fields: row_hash(&fields).map_err(|_| StoreError::Corrupt)?,
         text: Sha256::digest(row["text"].as_str().unwrap_or_default()).into(),
         closed: is_closed(row),
+        written: written(row),
     };
     Ok((id, card))
 }
@@ -110,6 +128,11 @@ fn by_id(cards: Vec<(String, Card)>, closed: bool) -> (BTreeMap<String, Card>, b
         }
     }
     (out, repeated)
+}
+#[allow(clippy::cast_possible_truncation, reason = "milliseconds since 1970")]
+fn written(row: &Value) -> i64 {
+    let times = TIMES.iter().filter_map(|name| row[name].as_f64());
+    times.fold(0.0, f64::max) as i64
 }
 fn is_closed(row: &Value) -> bool {
     row["status"] == "deleted"
@@ -340,6 +363,10 @@ impl GenerationBackend {
         // A copy in the making can wait until duplicates are repaired. A store that has to be opened
         // cannot: of two rows under one ID the closed one counts at the source, and here the open one.
         let strict = gone == Gone::Remove;
+        let since = |card: &Card| match gone {
+            Gone::Remove => false,
+            Gone::Close { before } => card.written >= before,
+        };
         let table = self.table(id, Some(target), cancel)?;
         let (mut ours, repeated) = by_id(table.project(None, None, card, cancel)?, false);
         if repeated && strict {
@@ -360,6 +387,8 @@ impl GenerationBackend {
                 part.rows += 1;
                 match own {
                     Some(own) if own.fields == card.fields => {}
+                    // A closed card is never the older one.
+                    Some(own) if since(&own) && own.written >= card.written && !card.closed => {}
                     Some(own) if own.text == card.text || card.closed => part.carry.push_back(id),
                     _ => part.embed.push_back(id),
                 }
@@ -367,7 +396,7 @@ impl GenerationBackend {
         }
         part.gone = ours
             .into_iter()
-            .filter(|(_, card)| gone == Gone::Remove || !card.closed)
+            .filter(|(_, card)| gone == Gone::Remove || !(card.closed || since(card)))
             .map(|(id, _)| id)
             .collect();
         Ok(part)
@@ -392,7 +421,7 @@ impl GenerationBackend {
                     table.delete(id_filter(&ids)?, cancel)?;
                     lease.held()?;
                 }
-                Gone::Close => {
+                Gone::Close { .. } => {
                     let mut rows: Vec<_> = self
                         .rows(&table, None, &ids, cancel)?
                         .into_values()

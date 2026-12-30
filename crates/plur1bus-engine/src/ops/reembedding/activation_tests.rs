@@ -7,7 +7,9 @@
 use super::*;
 use crate::{
     contract::{EmbedError, MemoryRow},
-    store::{tombstone::TombstoneRegistry, RowFilter, Store},
+    store::{
+        lance::migration_table::MigrationAccess, tombstone::TombstoneRegistry, RowFilter, Store,
+    },
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -162,6 +164,17 @@ impl World {
         let identity = &self.model(generation).identity;
         Store::open(&self.agent(generation), OpenMode::ReadWrite, Some(identity)).unwrap()
     }
+    /// The number of the last write to a generation.
+    fn version(&self, generation: &str) -> u64 {
+        let never = Cancel::never();
+        let table = MigrationAccess::new().unwrap().open(
+            &self.agent(generation),
+            "memories",
+            OpenMode::ReadOnly,
+            &never,
+        );
+        table.unwrap().version(&never).unwrap()
+    }
     fn capture(&self, generation: &str, id: usize) {
         let row = row(id, self.model(generation));
         self.store(generation).upsert(&[row]).unwrap();
@@ -174,7 +187,7 @@ impl World {
     /// Record a deletion as `forget` does, beside the configured base.
     fn register(&self, id: usize) {
         let registry = TombstoneRegistry::new(&self.base, "agent").unwrap();
-        crate::store::paths::secure_dir(registry.path().parent().unwrap()).unwrap();
+        secure_dir(registry.path().parent().unwrap()).unwrap();
         let line = json!({"schemaVersion":1,"tombstoneId":card(id),"memoryId":card(id),
             "agentId":"agent","scope":"agent-private","contentFingerprint":"a".repeat(64),
             "status":"committed"});
@@ -351,7 +364,7 @@ fn a_way_back_that_fails_is_none() {
     ready(&world.start(NEXT)).unwrap();
     world.capture(NEXT, 3);
     world.forget(NEXT, 2);
-    let version = world.store(NEXT).version().unwrap();
+    let version = world.version(NEXT);
     // The former model does not answer.
     world.old.down.store(true, Ordering::Release);
     let back = world.start(LEGACY);
@@ -364,13 +377,14 @@ fn a_way_back_that_fails_is_none() {
     // The new generation is selected again: it is whole, and in use at once.
     world.start(NEXT).ready(Duration::ZERO).unwrap();
     assert_eq!(world.open(NEXT), [1, 3]);
-    assert_eq!(world.store(NEXT).version().unwrap(), version);
+    assert_eq!(world.version(NEXT), version);
     // A registry of deletions that cannot be read ends a way back in the same way.
     world.old.down.store(false, Ordering::Release);
     let registry = TombstoneRegistry::new(&world.base, "agent").unwrap();
-    crate::store::paths::secure_dir(registry.path().parent().unwrap()).unwrap();
+    secure_dir(registry.path().parent().unwrap()).unwrap();
     std::fs::write(registry.path(), b"broken-record\n").unwrap();
-    assert!(is_not_in_use(&ready(&world.start(LEGACY))));
+    let refused = ready(&world.start(LEGACY)).unwrap_err();
+    assert!(catch_up::is_refusal(&refused), "{refused:?}");
     assert_eq!(world.used().as_deref(), Some(NEXT));
     std::fs::remove_file(registry.path()).unwrap();
     ready(&world.start(LEGACY)).unwrap();
@@ -464,11 +478,48 @@ fn a_former_generation_that_was_taken_away_closes_nothing() {
     assert_eq!(world.used().as_deref(), Some(LEGACY));
 }
 
+/// An older version writes no note, and a restore brings an older one back. What was written into the
+/// selected generation since the note is new there, and nothing that the other one lost or knows better.
+#[test]
+fn what_is_newer_than_the_note_stays_as_it_is() {
+    for selected in [NEXT, LEGACY] {
+        let world = World::new();
+        let last = if selected == NEXT { LEGACY } else { NEXT };
+        note(&world.base, last, NOW).unwrap();
+        // Cards 3 and 4 are only here, and the other generation has 1 and 2 without a category.
+        for (id, time) in [(1, NOW - 1), (2, NOW + 1), (3, NOW - 1), (4, NOW + 1)] {
+            let mut row = row(id, world.model(selected));
+            row.category = "changed".into();
+            row.updated_at = time.into();
+            world.store(selected).upsert(&[row]).unwrap();
+        }
+        ready(&world.start(selected)).unwrap();
+        assert_eq!(world.open(selected), [1, 2, 4], "{selected}");
+        let store = world.store(selected);
+        let categories = [1, 2].map(|id| store.get(&card(id)).unwrap().unwrap().category);
+        assert_eq!(categories, ["", "changed"], "{selected}");
+    }
+}
+
+/// Whoever cannot read the records does not know of a migration. That holds up captures and
+/// maintenance, as before, and nobody who reads.
+#[test]
+fn records_that_cannot_be_read_hold_up_no_reader() {
+    let world = World::new();
+    let control = world.base.join("control");
+    std::fs::remove_file(control.join(NOTE)).unwrap();
+    std::fs::write(control.join("reembedding-state.json"), b"{").unwrap();
+    world.start(LEGACY).ready(Duration::ZERO).unwrap();
+    assert_eq!(world.used(), None);
+    note(&world.base, LEGACY, NOW).unwrap();
+    world.start(LEGACY).ready(Duration::ZERO).unwrap();
+}
+
 #[test]
 fn another_model_than_that_of_the_selected_tables_is_refused_before_a_write() {
     let world = World::new();
     world.capture(LEGACY, 3);
-    let version = world.store(NEXT).version().unwrap();
+    let version = world.version(NEXT);
     let mut other = World::new();
     std::mem::swap(&mut other.new, &mut Model::new("synthetic-third", 9));
     other.base = world.base.clone();
@@ -477,7 +528,7 @@ fn another_model_than_that_of_the_selected_tables_is_refused_before_a_write() {
         refused,
         Err(EngineError::Store(StoreError::IdentityMismatch))
     ));
-    assert_eq!(world.store(NEXT).version().unwrap(), version);
+    assert_eq!(world.version(NEXT), version);
     assert_eq!(world.used().as_deref(), Some(LEGACY));
     assert!(other.temp.path().exists());
 }
@@ -486,7 +537,12 @@ fn another_model_than_that_of_the_selected_tables_is_refused_before_a_write() {
 fn a_note_that_cannot_be_read_keeps_the_store_closed() {
     let world = World::new();
     let path = world.base.join("control").join(NOTE);
-    for broken in ["", "{}", r#"{"schemaVersion":1,"generation":"../next"}"#] {
+    for broken in [
+        "",
+        "{}",
+        r#"{"schemaVersion":1,"generation":"next"}"#,
+        r#"{"schemaVersion":1,"generation":"../next","at":1}"#,
+    ] {
         std::fs::write(&path, broken).unwrap();
         let refused = ready(&world.start(LEGACY));
         assert!(matches!(

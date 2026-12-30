@@ -634,7 +634,7 @@ RE-D170 (Controller F9): the engine process serves the three existing wire metho
 
 **Verify.** Read-only, not audited, no gate; the existing verifier with cancellation between files and per 64 KiB read (`verify_snapshot_cancellable`). Result `{id, files, bytes}` with an integral `bytes` written as an integer, as Node writes it.
 
-**Reapply.** The wire call means `apply = true`; the report is the unchanged `ReapplyReport`. `NamespaceReapplyTarget` uses the process's own namespace routes after S5 recovery (the same pools as recall and `forget`), so the active generation of every agent is hit, in namespace mode and after a re-embedding switch; without a store root every committed tombstone is `notFound` and nothing is created. The engine neither reads nor removes the CLI marker `state/.restore-reapply-tombstones` (it belongs to Core and CLI). A reapply changes source versions, so a running re-embedding then stops with drift, as after any `forget`.
+**Reapply.** The wire call means `apply = true`; the report is the unchanged `ReapplyReport`. `NamespaceReapplyTarget` uses the process's own namespace routes after S5 recovery (the same pools as recall and `forget`), so the active generation of every agent is hit, in namespace mode and after a re-embedding switch; without a store root every committed tombstone is `notFound` and nothing is created. The engine neither reads nor removes the CLI marker `state/.restore-reapply-tombstones` (it belongs to Core and CLI). A running re-embedding carries over what a reapply changed, as after any `forget`.
 
 **Gate decision.** `forget` patches its row under the engine-wide mutation gate (`ops/write.rs`: `let _mutation = self.context.mutation()?` before `store.patch`). Reapply therefore takes the same gate for each row patch only (same `MUTATION_WAIT` budget, same `MAX_MUTATION_WAITERS` limit, released after the one write). A gate still held after its wait becomes an `errors` entry with the fixed category `"busy"` for that id; the run continues, `failed()` is true and a repeat is idempotent. The target is built per run and latches the first `busy`: every further id of the same run is `"busy"` at once, without another gate attempt, so a run waits for the gate at most once (one `MUTATION_WAIT`), whatever the registry size, and holds at most one waiter place for that long. After close the verification loop reads no further row (`"verify: storage"`). A store lock `Busy` from the existing generation target is reported `"busy"` as well (previously `"storage"`). After `close` the gate refuses, which is a `"storage"` entry, never a write.
 
@@ -3558,9 +3558,12 @@ binds the existing library and adds no outcome of its own:
   unchanged; policy snapshot from `control/workspace-policy.json`; free space of
   the base) and the `engine-maintenance.jsonl` audit that `admin.migrate` uses.
   The backend roots follow the pin's composition root
-  (`createLanceGenerationBackend` in `engine/create-engine.js`): state root is
-  `baseDbPath`; the active data root and shared base follow the namespace layout
-  of the process routes (`writer_layout`), inside the selected generation when
+  (`createLanceGenerationBackend` in `engine/create-engine.js`): the active data
+  root and shared base follow the namespace layout of the process routes
+  (`writer_layout`), and generations are made below that layout's parent, where a
+  start looks for them. The pin makes them below `baseDbPath`, which is another
+  place when its last segment names the writer namespace. The active root is
+  inside the selected generation when
   `reembedding` is configured (its manifest is checked as in RE-D141); the active
   generation is `legacy-active` without a selection; the active fingerprint,
   its redacted SecretRef and the config revision
@@ -3599,41 +3602,69 @@ binds the existing library and adds no outcome of its own:
   by the Rust unit and process tests and by
   `packages/core/test/embedding-migrate/rust-wire-errors.test.ts`). The source
   version drift text omits the pin's `: <tableId>` suffix; the driver's pattern
-  matches it either way. Every other failure keeps its class's generic text.
-- `rollback`, `switch` and the person-bound `AdminOps.reembedding` ports stay
-  fail closed (F7). The Core keeps RBAC and the privacy acknowledgment; the
-  engine stores none.
+  matches it either way. `REEMBEDDING_NOTICES` holds the engine's own texts in the
+  same way, for what stops one call or refuses a plan (below); none of them is
+  final for the driver. Every other failure keeps its class's generic text.
+- The person-bound `AdminOps.reembedding` ports stay fail closed (F7). The Core
+  keeps RBAC and the privacy acknowledgment; the engine stores none.
 - Test seam: under an authorized process seam (`--test-internals`), the target
   provider is the pin's flat `reembeddingTargetProvider` (unit vector of the
   target width, identity from the target fingerprint), so no target model is
   loaded. `PLUR1BUS_TEST_REEMBEDDING_HOLD=<dir>` (read only with such a seam)
   holds a target passage batch while `<dir>/hold` exists, bounded by 60 s and the
   call's cancellation; the process tests use it instead of timing.
+  `<dir>/hold-<step>` holds the process behind a durable step in the same way.
 
-Running work. `apply`/`resume` read the active tables through read-only Lance
-handles at their latest version and write only `<base>/generations/<target>`.
-They never take the memory mutation gate (RE-D165), the per-table compaction
-claim (RE-D161) or a capture admission or recovery lease (RE-D162), and none of
-those takes the re-embedding locks; nothing waits on the other. Recall, capture,
-the capture recovery worker and memory writes go on against the active
-generation. A write by any of them changes a source table version; the
-coordinator compares every source table version before each batch
-(`assert_source(record, true)`) and before `validate`, and refuses with
-`conflict` and the pin's drift text: nothing of the changed source reaches the
-target unnoticed.
+Running work (Ü78). The copy reads one fixed version of every active table, the
+one that the plan named, through read-only Lance handles, and writes only
+`generations/<target>`. It never takes the memory mutation gate (RE-D165), the
+per-table compaction claim (RE-D161) or a capture admission or recovery lease
+(RE-D162), and none of those takes the re-embedding locks; nothing waits on the
+other. Recall, capture, the capture recovery worker and memory writes go on
+against the active generation, and what they write is carried over
+(`ops/reembedding/delta.rs`). Both sides are compared card by card, by ID and by a
+digest of all fields but the vector and what says how it was made: a new card and
+one with another text are embedded, one with other fields keeps its vector, and
+one that is gone leaves the copy. A new agent and a new column reach the copy; a
+table that was taken away leaves it. This happens three times:
 
-Re-embedding belongs in a quiet window. Any write to the active generation
-(capture, correct, forget, the recovery worker) ends a running migration for
-good: `resume` performs the same check and does not pick up piecewise, the
-Core's driver records `failed/source-drift`, and the engine record stays
-`running` and refuses new plans (`another reembedding migration is active`)
-until its confirmation expires (the Core plans with one hour). A store of N
-rows needs N/8 write-free calls in a row (one batch of 8 per call, the Core
-pausing 250 ms between them). This is the reference's behavior.
+1. while the copy runs, once every planned card is copied: one provider batch per
+   call, and another pass as long as one carries over more than 200 cards (30
+   passes at most);
+2. in `switch`, for what came since `validate`: 300 s at most, otherwise
+   `the last changes are not carried over yet; switch again`;
+3. in the process that opens the new generation, for what came between `switch`
+   and its start (below).
+
+Nobody is held up in the first two. `validate` compares the copy with the source
+versions that its manifest names; what is written meanwhile is left to `switch`. A
+copy that differs goes back to `running` (`the copy differs from its source; …`),
+and the next `resume` repairs what differs. A source version that a cleanup removed
+is no obstacle: the comparison finds what is missing.
+
+A forgotten text does not go to the provider: a card that is forgotten or removed
+before its turn is left out, and so is one that came and went between two
+comparisons. A card that was forgotten before the plan is copied as at the pin.
+
+A plan is refused before the provider is asked for anything (Ü117) when an ID
+stands for several cards of a table, because the copy has one row for each, or when
+recall reads a namespace beside the writer's that holds a table, because a
+migration moves only the latter.
+
+What stops one call and not the migration: the provider answers 408, 429 or 5xx
+(`… temporarily unavailable …`, which the Core's driver repeats by itself), or not
+at all (`embedding-unavailable`); less than an eighth of what the copied tables
+take is free, or less than 256 MiB (`insufficient disk space …`); a file cannot be
+read or written; the deadline of 1 h (`timeout`); a lock is held (`lock-busy`). The
+record stays `running`, the active generation is untouched, and the next `resume`
+goes on. Cards that are in the copy already are not embedded again, so at most the
+batch that was cut off between its embedding and its write is paid twice. Final are
+only another active generation or configuration (the pin's drift texts) and an
+invalid confirmation.
 
 Compaction pause (deviation in favor of operation, R2). Fragment compaction
 changes the table version without changing a row, so a due compaction alone
-would end a quiet run. While a run is in progress, from `apply` until `validate`
+would cause another comparison. While a run is in progress, from `apply` until `validate`
 ends, a step fails or the lease of 5 minutes after the last `apply`/`resume`
 runs out (longer than the Core's largest pause between batches, 60 s), the
 process's compactor skips the tables below the run's active data root as
@@ -3661,14 +3692,11 @@ Close and crash. Server close cancels every connection, which revokes the
 grants; the coordinator checks the grant before every step and write, so no step
 starts after close, and the durable cursor stays at the last committed batch.
 After close or SIGKILL, `resume` continues from that cursor; a batch that was
-written but not recorded is replayed idempotently (`write_target` accepts an
-identical existing row).
+written but not recorded is found in the copy and not embedded again.
 
-Policy. The start of a run (`apply`/`resume`, `coordinator.rs:659-664`)
-takes over a changed workspace policy and records it; within the call each
-batch compares it and refuses a change with the policy text. `validate`
-does not compare it (`assert_source(record, false)`). This is the C2 fix's
-behavior (RE-D168); at `9f34008c` a changed policy also refuses `validate`.
+Policy. The start of a run (`apply`/`resume`) takes over a changed workspace
+policy and records it. A change within the call is taken up by the next one; the
+pin refuses it with the policy text, which its driver takes for final.
 
 Lock files after SIGKILL. A kill inside a state write (`state.rs`, `mutate`)
 or a target write (`backend.rs`, `write_target`) leaves its `JobLock` file
@@ -3690,23 +3718,96 @@ writes the markers `held` and `cancelled` into the directory the variable
 names, without a trust check of that directory; a production start never reads
 it.
 
-`apply` without `switch`. The library ends a complete copy in `validating`;
-`validate` moves it to `ready_to_switch`. Nothing in the engine activates the new
-generation in RX: `switch` and `rollback` are fail closed (F7). Activation is the
-Core's own half (`SwitchPort`, `packages/core/src/embedding-migrate/switch.ts`):
-it writes the `engine.reembedding` selection and restarts, and the next process
-opens the selected generation (RE-D141). The engine record stays
-`ready_to_switch`; the next plan retires it once its confirmation expired, as at
-the pin.
+`switch` and `rollback`. `switch` checks the receipt of `validate`, carries over
+what came since and returns the selection. Activation is the Core's own half
+(`SwitchPort`, `packages/core/src/embedding-migrate/switch.ts`): it writes the
+`engine.reembedding` selection and restarts. If the configuration cannot be written,
+the old generation is in use as before, the record stays `ready_to_switch`, and
+`switch` can be asked for again. `rollback` returns a reverse plan from the active
+generation (`docs/embedding-migration.md`).
+
+Another generation comes into use (Ü78, Ü117, `ops/reembedding/activation.rs`).
+`<base>/control/active-generation.json` (`{"schemaVersion":1,"generation":
+"legacy-active" or its ID,"at":…}`) notes the generation that was in use last, and the
+time in milliseconds from which on nothing was written into any other. The first
+`apply` writes it, before there is another one to select, and every `switch` moves its
+time to that of its last look. A process that is configured with another generation
+than the noted one carries over what separates them, from the noted one to the
+selected one, before anything reads or writes the store. That is the same after a
+switch and after a way back, which is therefore just the former configuration:
+
+1. The model of the selected tables has to be the configured one
+   (`identity-mismatch` otherwise, before a write).
+2. Both are compared as above. A card that the noted generation has no more is
+   closed in the selected one as a forgotten card is (`deleted`, `invalidated`); it
+   stays on disk, because this generation was in use itself. What was written there
+   after the time of the note stays as it is, new cards and changed ones: a process
+   that leaves no note, for example an older version or the Node engine, had it in use.
+   A table that the noted one does not have is left alone. The last comparison has to
+   find nothing.
+3. Every record of a deletion or a withdrawal is applied to every table of the
+   selected generation (`catch_up::before_going_back`, `ops/catch_up.rs`), whatever
+   the comparison found. A record that is damaged or missing keeps the generation from
+   being used (`deletion-records-unverified`).
+4. The note changes. This is the turning point.
+5. The migration records are settled (below).
+
+Until step 4 is done, every way to the tables answers `startup-recovery-incomplete`
+(on the wire `operation-unavailable`). A request waits 2 s for it, a turn to be
+captured 20 s, a maintenance call 10 s. The process begins at its start, on a thread
+of its own. An attempt has 300 s, its comparisons included; one that fails (provider
+or registry not available, time over) is repeated after 5 s at the earliest, keeps
+what it did and says `selected-generation-not-in-use` on stderr. The noted
+generation is not written to meanwhile: with the former configuration the store is
+back at once, as it was. So a way back that cannot be completed is none.
+
+Without a note, as in a store from before it, the selected generation counts as in
+use: only steps 3 to 5 run, because nobody can say what became of it since. A noted
+generation that was removed from disk is not compared, and nothing is closed
+(`former-generation-missing`). A note that cannot be read keeps the store closed.
+Migration records that cannot be read hold up captures and maintenance, and no reader.
+
+A store that was restored from a backup does the same with the note that came with it.
+The start does not wait for it: the store opens only behind both, the generation and
+the deletions that the restore marker asks for, and the marker goes with the next
+start. A backup that is made meanwhile takes the note before the tables ("A backup
+holds both", below).
+
+States, what is durable, and what a cut leaves (`tests/rpc_reembedding.rs`, `steps`,
+kills the process at each):
+
+| State | Durable | A cut here leaves | Goes on with |
+|---|---|---|---|
+| `planned`, `confirmed` | the record | the store as it is, no generation | `apply` |
+| `running` | the record with its cursor, `generations/<id>` with `generation.json` | the store as it is, a part of the copy | `resume` |
+| `running`, behind the planned cards | also the versions carried over, first in the manifest, then in the record | the store as it is; both sides are compared anew | `resume` |
+| `validating` | the record | the store as it is, a whole copy | `validate`, or `running` if the copy differs |
+| `ready_to_switch` | the record with its receipt | the store as it is; the copy lacks what came since | `switch`, as often as needed |
+| start, note unchanged | cards in the selected generation | the noted generation whole | the next start, with either configuration |
+| start, note changed | the note | the selected generation whole | the next start settles the records |
+| `completed`, `rolled_back`, `failed` | the record | | |
+
+The graph has three transitions that the pin refuses: `validating → running` for a
+copy that differs, and `rollback_planned → completed` and `rolling_back → completed`
+for a way back that never took effect. A start settles every record of the selected
+generation. If it is the target: `ready_to_switch → switching → completed`, and
+`switching`, `rollback_planned` and `rolling_back → completed`. If it is the source:
+`completed → rollback_planned → rolling_back → rolled_back`, from wherever a way back
+stopped, and `switching → failed` (`switch_target_not_activated`). A record in
+`switching` holds up every capture, so none is left behind. If the state file is
+locked or cannot be written, the store opens all the same and the records are tried
+again for a minute.
+
+Neo vectors follow the model in use. The sidecar of a workspace belongs to one
+vector space (`native-vector-space.json`). The first embedding drain with another
+model begins an empty one, `vector-index.json` first and the mark second, so a cut
+between them only means to begin once more. Then it makes every vector again, from
+the latest revision of its record and within the limits of a drain; queue entries
+that are `done` count as pending while their record has no vector. A reader takes no
+vector of another space, also when both have the same width.
 
 RX known gaps → RY (RE-D166):
 
-- Writes to the active generation between `validate` and the Core's switch and
-  restart are not in the new generation; the pin's Harness-owned switch has the
-  same window (its engine-owned switch would hold the maintenance gate).
-- New generations are created below `baseDbPath/generations`, a selected one is
-  opened below the namespace parent's `generations` (as at the pin); with a
-  `baseDbPath` whose last segment is the writer namespace the two differ.
 - No parity scenario: the confirmation proof is random per run, the plan digest
   covers the free bytes of the disk, and the parity runner's steps have static
   arguments, so `apply` cannot use the proof `plan` returned.
@@ -4228,7 +4329,7 @@ The process log gets one `engine.status.degraded` record per category and minute
 
 **Unfinished work that was begun under an earlier key** is not dropped as long as no entry says which key the agent keeps. It waits as during maintenance, and new turns go on. No attempt is counted, also not when the engine closes in the middle of one. After `workspace-key set` with that key the next start finishes it. If the agent is to keep the key of its directory, the earlier one has to be set first, because the command does not give up unfinished work (`captures-pending`); the message names it. The seven-day limit on retained text still applies.
 
-**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, `reembedding-state.json`, because a newer one could name a generation that was not copied, and `imported-deletions.json`, because a newer one could vouch for deletion records that are not in the copy. For `chat-accounts.json` the place does not matter: it says nothing about the age of the data, and where an entry is missing the cards stay back. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
+**A backup holds both**, as parts of the store, and a restore replaces both, so that none of the replaced store is left beside them. Capture is not stopped for a backup, so the files are copied in an order: everything else first, then the notes, and `control/workspace-keys.json` last. Whatever was copied therefore finds its key in the copy. `control/active-generation.json` comes before all of that, because it says which generation has every card, and a newer one could say it of tables that did not have them yet when they were copied. The other files in `control/` keep their place before the data: `workspace-policy.json`, because a newer one could allow more than the data it comes with, `reembedding-state.json`, because a newer one could name a generation that was not copied, and `imported-deletions.json`, because a newer one could vouch for deletion records that are not in the copy. For `chat-accounts.json` the place does not matter: it says nothing about the age of the data, and where an entry is missing the cards stay back. On another computer the home and with it every directory has another path. The agents then keep the keys of the old one, and their cards, journals and reminders are found as before.
 
 To find a conflict the engine asks the Core for the directories of the other agents it knows, which are those the file names and those with a folder in the store or in one of its namespaces. It does so once per agent and version of the file and keeps only the good answer; if the Core does not answer, the request fails as for any other missing host answer. An agent that comes into the directory later is judged on its own request.
 

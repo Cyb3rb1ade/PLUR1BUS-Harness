@@ -84,11 +84,17 @@ plur1bus config set engine.embedding.local.model google/embeddinggemma-2 [--yes]
 
 ## Phases
 
-`planned → running → validating → ready-to-switch → switched`, plus `aborted` (stopped, resumable) and `failed` (final: source
-drift, an invalid or expired confirmation; plan again). In `validating` the engine (`admin.reembedding.validate`, contract
-1.17.0) checks the source versions and the target generation and recalls one source memory from the copy with the target
-model; an agent table without memories is validated on the generation check alone. A failed validation stops the run in
-`validating` (or `aborted`/`failed`, classified like any engine error) with the engine's reason, and the old model stays active.
+`planned → running → validating → ready-to-switch → switched`, plus `aborted` (stopped, resumable) and `failed` (final: another
+active generation or configuration, an invalid or expired confirmation; plan again). In `validating` the engine
+(`admin.reembedding.validate`, contract 1.17.0) checks the target generation against the copied source versions and recalls one
+source memory from the copy with the target model; an agent table without memories is validated on the generation check alone.
+A failed validation stops the run in `validating` (or `aborted`/`failed`, classified like any engine error) with the engine's
+reason, and the old model stays active.
+
+With the Rust process the store is used as before during all of this. What is captured, corrected or forgotten meanwhile is
+carried over: at the end of the copy, at the switch and at the start of the new generation. A run that stopped (provider or
+disk, a restart, the end of its time) goes on with `--run` where it was, and a copy that the validation finds different is
+repaired by the next `--run`. States and cut points: `docs/engine-stores.md`, "Re-embedding in the process".
 `validating` with the error `engine-validate-unavailable` only appears with an engine before 1.17.0. The checkpoint is
 `<home>/state/reembed/migration.json` (atomic replace, 0600, validated). A corrupt file is refused and left in place. For
 Rust, the engine reads and replaces this file over the authenticated Core maintenance link. An update requires the observed
@@ -123,11 +129,25 @@ Before writing, the guard derives the fingerprint the engine will derive from th
 `create-engine.js` calls at start) and refuses on any difference, because a mismatch would make the core refuse to start. No
 supervisor (config is just the file) → `switch-unavailable`, nothing written. The **old generation is kept** on disk.
 
-With the Rust process, `engine.admin.reembedding.switch` returns the prepared selection to the authenticated Core
-after checking the plan proof, semantic validation receipt and current source. The Core checks that selection
-against its checkpoint before the supervisor writes it. `engine.admin.reembedding.rollback` returns a reverse plan
-only once that generation and fingerprint are active. The reverse plan re-embeds from the active generation so
-captures since the switch are included.
+With the Rust process, `engine.admin.reembedding.switch` carries over what changed since the validation and returns the
+prepared selection to the authenticated Core, after checking the plan proof and the semantic validation receipt. The Core
+checks that selection against its checkpoint before the supervisor writes it. The start that opens the new generation first
+gives it what was written between the switch and that start; until then memory answers `operation-unavailable`, for seconds
+as a rule. If the configuration cannot be written, nothing has changed: the old generation is in use, and the switch can be
+asked for again.
+
+### The way back
+
+- **By `config set` of the former model.** That is a migration like any other (above): it copies the active generation, with
+  everything since the switch, into another new one.
+- **By the configuration file**, with the former `engine.embedding` and `engine.reembedding` in it. No copy is made. Before the
+  former generation is used, the start gives it every capture, correction and deletion since the switch, new texts embedded
+  with the former model. If that fails, for example because the former provider does not answer, the former generation is not
+  used: memory stays unavailable until it succeeds, or until the file names the new generation again, which has the store
+  back at once.
+- **By a reverse migration.** `engine.admin.reembedding.rollback` returns a reverse plan only once that generation and
+  fingerprint are active. It re-embeds from the active generation into a third one, so everything since the switch is
+  included.
 
 ## Guards
 
@@ -155,7 +175,7 @@ bounds the load on the provider and the machine.
 | `E_CONFLICT` `migration-active` / `migration-running` / `not-abortable` | a plan or a switch is in flight and another plan, start, switch or abort arrives (one at a time per core); a plan during a run is `migration-running` |
 | `E_CONFLICT` `not-ready-to-switch` | also when the engine's finished target (generation, provider, model, dimensions) differs from the planned one; nothing is written |
 | `E_NOT_FOUND` `no-migration` | `run`/`abort` without a plan |
-| `E_INVALID_PARAMS` `plan-refused` | the engine refused the plan (e.g. not enough free disk) |
+| `E_INVALID_PARAMS` `plan-refused` | the engine refused the plan (e.g. not enough free disk, several memories under one ID, a second namespace that recall reads and a migration does not move); the message says which |
 | `E_NOT_AVAILABLE` `switch-unavailable` | no supervisor, a target the engine start would refuse (missing acknowledgment, `privacy.localOnly`, missing details), or a fingerprint the engine would not derive; nothing is written and the old configuration stays active |
 | `E_DENIED` `privacy-acknowledgment-required` / `local-only` / `egress-denied` | `plan` or `run` of a cloud target the provider rules refuse; the engine is not asked |
 | `E_INVALID_PARAMS` `engine-provider-config-incomplete` | a cloud target without model, dimensions, apiKeyEnv or (except openai) baseUrl |
@@ -168,13 +188,14 @@ bounds the load on the provider and the machine.
   engine in-process (`packages/core/test/embedding-migrate/core-stack.test.ts`) and through the supervisor
   (`tests/system/reembed.test.ts`: `plur1bus config set engine.embedding.local.model google/embeddinggemma-2 --yes` on a store
   with data reaches `switched`, foreground and `--background`, the core restarts on the new generation and recall answers).
-- **Engine prerequisite, still open:** the engine's own `switch`/`rollback` need a host config-mutation capability this host
-  does not have (the Harness owns its switch), and the engine's post-switch `completed` transition and rollback are engine
-  work; the engine record stays `ready_to_switch` after the Harness switch.
+- **The Node engine's own `switch`/`rollback`** need a host config-mutation capability this host does not have (the Harness
+  owns its switch), and its record stays `ready_to_switch` after the Harness switch. The Rust process settles the record at the
+  start that puts the new generation into use (`completed`), so the next plan is not held up by it.
 - **Confirming the switch / discarding the old generation** is a later explicit step, not part of this package.
 - **A plan holds the engine for up to an hour.** An unstarted plan for one target blocks a plan for another until its
-  confirmation expires ("Planning again"); the same target reuses it. A run that fails with source drift (the store changed
-  after the plan) leaves its engine record `running`, which likewise blocks the next plan until that expiry. Retiring a
+  confirmation expires ("Planning again"); the same target reuses it. A run that fails with source drift (another active
+  generation or configuration than at the plan; with the Node engine also any write to the store) leaves its engine record
+  `running`, which likewise blocks the next plan until that expiry. Retiring a
   record earlier needs an engine call the pinned contract does not have (a coordinator `discard` on
   `admin.reembedding`).
 - A live run with real models belongs to the nightly (`PLUR1BUS_REAL_MODELS`), not to CI.

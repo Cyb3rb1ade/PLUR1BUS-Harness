@@ -586,6 +586,7 @@ impl CreatePlan<'_> {
             if let Some(progress) = self.request.progress {
                 copier.set_progress(progress);
             }
+            copier.copy_first(&TrustedDirectory::open(self.request.base)?)?;
             for source in &self.sources {
                 step()?;
                 let from = TrustedDirectory::open(&source.path)?;

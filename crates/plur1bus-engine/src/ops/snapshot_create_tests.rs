@@ -192,6 +192,36 @@ fn a_snapshot_has_the_proof_and_the_verdicts_of_a_move_from_a_plugin() {
     }
 }
 
+/// While another generation is brought into use, its tables grow, and the note that names it is written
+/// at the end. A copy with the note and with tables from before it would lose what came between them.
+#[test]
+fn a_snapshot_takes_the_note_of_the_generation_in_use_before_the_tables() {
+    let temp = temp();
+    let (state, base) = state(temp.path());
+    let note = base.join("control/active-generation.json");
+    private(note.parent().unwrap());
+    fs::write(&note, "before").unwrap();
+    let copied = std::cell::RefCell::new(Vec::new());
+    let progress = |path: &str| {
+        if path.starts_with("store/") {
+            fs::write(&note, "after").unwrap();
+        }
+        copied.borrow_mut().push(path.to_owned());
+        Ok(())
+    };
+    let roots = SnapshotRoots::new(&state);
+    let out = state.join("memory/.snapshots");
+    let mut request = make_request(&state, &base, &out);
+    request.progress = Some(&progress);
+    let made = prepare(&roots, request).unwrap();
+    let report = made.execute(&Cancel::never()).unwrap();
+    let copied = copied.into_inner();
+    assert_eq!(copied[0], "store/control/active-generation.json");
+    assert!(copied.len() > 1 && !copied[1..].contains(&copied[0]));
+    let kept = fs::read_to_string(report.dir.join(&copied[0])).unwrap();
+    assert_eq!(kept, "before");
+}
+
 #[test]
 fn create_publishes_once_and_names_collisions_as_the_pin() {
     let temp = temp();

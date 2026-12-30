@@ -876,10 +876,14 @@ mod steps {
                     Some("ready_to_switch") => "switch",
                     other => panic!("{other:?}: {record}"),
                 };
+                let params = if method == "validate" {
+                    json!({"request":{"id":MIGRATION}})
+                } else {
+                    token_params(MIGRATION, &token)
+                };
                 let id = id + 1000;
                 peer.send(json!({"jsonrpc":"2.0","id":id,
-                    "method":format!("engine.admin.reembedding.{method}"),
-                    "params":token_params(MIGRATION, &token)}));
+                    "method":format!("engine.admin.reembedding.{method}"),"params":params}));
                 let Some(answer) = answer(&mut peer, id) else {
                     return;
                 };

@@ -1016,6 +1016,14 @@ mod tests {
             ("memory", &["export-incomplete", "break-glass-incomplete"]),
             ("knowledge", &["card-without-proved-person"]),
             (
+                "reembedding",
+                &[
+                    "selected-generation-not-in-use",
+                    "former-generation-missing",
+                    "migration-record-not-settled",
+                ],
+            ),
+            (
                 "store",
                 &[
                     "deletions-not-counted",

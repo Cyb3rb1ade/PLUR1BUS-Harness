@@ -7,10 +7,11 @@
 //! over what separates them ([`super::backend::delta`]), before anything reads or writes the store.
 //! That is the same in both directions.
 //!
-//! The generation that was in use last is noted in `control/active-generation.json`. The note changes
-//! only when the selected one has everything. Until then the store is not available, and an attempt
-//! that failed or was cut off is repeated and keeps what it did. The noted generation stays whole all
-//! the while: whoever selects it again has the store as it was.
+//! The generation that was in use last is noted in `control/active-generation.json`, with the time from
+//! which on nothing was written into any other. The note names another one only when that has
+//! everything. Until then the store is not available, and an attempt that failed or was cut off is
+//! repeated and keeps what it did. The noted generation stays whole all the while: whoever selects it
+//! again has the store as it was.
 use super::{
     backend::{
         delta::{Difference, Gone, Space, LEGACY},
@@ -22,10 +23,7 @@ use super::{
 use crate::{
     contract::{Cancel, EmbedKind, EngineConfig, EngineError, StoreError, VectorSpaceIdentity},
     embedding::EmbeddingProvider,
-    ops::{
-        import_primitives::field,
-        tombstone_reapply::{reapply, GenerationReapplyTarget},
-    },
+    ops::{catch_up, import_primitives::field},
     recall::namespaces::writer_layout,
     rpc::diagnostics,
     store::{
@@ -33,7 +31,7 @@ use crate::{
         directory::TrustedDirectory,
         identity::canonical_identity,
         paths::{assert_trusted_path, secure_dir},
-        OpenMode,
+        Store,
     },
     text::json::TolerantJsonValue as Json,
 };
@@ -71,12 +69,17 @@ enum Refusal {
     NotInUse,
     /// The configured model is not the one of the selected tables: waiting does not help.
     OtherModel,
+    /// Nobody can say what was deleted, as a record of it is damaged or missing.
+    Unverified,
 }
 impl Refusal {
     fn error(self) -> EngineError {
         match self {
             Self::NotInUse => not_in_use(),
             Self::OtherModel => StoreError::IdentityMismatch.into(),
+            Self::Unverified => EngineError::NotAvailable {
+                reason: catch_up::UNVERIFIED.into(),
+            },
         }
     }
 }
@@ -91,6 +94,11 @@ fn fault(error: BackendError) -> EngineError {
 
 /// The generation that was in use last. `None` where no migration was ever begun.
 pub(crate) fn in_use(base: &Path) -> Result<Option<String>, StoreError> {
+    Ok(noted(base)?.map(|(generation, _)| generation))
+}
+
+/// The generation in use, and since when nothing was written into another one, in milliseconds.
+fn noted(base: &Path) -> Result<Option<(String, i64)>, StoreError> {
     let control = base.join("control");
     let path = control.join(NOTE);
     assert_trusted_path(&path)?;
@@ -110,7 +118,8 @@ pub(crate) fn in_use(base: &Path) -> Result<Option<String>, StoreError> {
         .as_str()
         .filter(|name| note["schemaVersion"] == 1 && generation(name).is_ok())
         .ok_or(StoreError::Corrupt)?;
-    Ok(Some(name.to_owned()))
+    let at = note["at"].as_i64().ok_or(StoreError::Corrupt)?;
+    Ok(Some((name.to_owned(), at)))
 }
 
 fn note(base: &Path, generation: &str, now_ms: i64) -> Result<(), StoreError> {
@@ -137,6 +146,13 @@ pub(crate) fn note_in_use(base: &Path, generation: &str, now_ms: i64) -> Result<
         note(base, generation, now_ms)?;
     }
     Ok(())
+}
+
+/// Note the time of the last look of a migration: up to now its target got all that `generation` had,
+/// and from now on nobody writes into the target until it is brought into use.
+pub(crate) fn note_look(base: &Path, generation: &str, now_ms: i64) -> Result<(), EngineError> {
+    assert_in_use(base, generation)?;
+    Ok(note(base, generation, now_ms)?)
 }
 
 /// Called between two durable steps. An authorized test process stops there.
@@ -270,6 +286,7 @@ fn work(selected: &Selected, shared: &Shared) {
         }
         let refusal = match error {
             EngineError::Store(StoreError::IdentityMismatch) => Refusal::OtherModel,
+            error if catch_up::is_refusal(&error) => Refusal::Unverified,
             _ => Refusal::NotInUse,
         };
         shared.lock().failed = Some((refusal, Instant::now() + PAUSE));
@@ -312,25 +329,30 @@ impl Selected {
                     .any(|record| !steps(record, &last).is_empty())
             }),
             Some(_) => true,
-            None => self.config.reembedding.is_some() || !self.records()?.1.is_empty(),
+            // Records that cannot be read hold up captures and maintenance, but no reader.
+            None => {
+                let begun = || self.records().is_ok_and(|store| !store.1.is_empty());
+                self.config.reembedding.is_some() || begun()
+            }
         })
     }
 
     fn activate(&self) -> Result<(), EngineError> {
         let cancel = self.cancel.limited_to(Instant::now() + ATTEMPT);
         let selected = self.generation();
-        let last = in_use(&self.base)?;
-        if last.as_deref() == Some(selected) {
+        let last = noted(&self.base)?;
+        if last.as_ref().is_some_and(|(last, _)| last == selected) {
             return Ok(());
         }
         (self.step)("activate", &cancel);
         let (root, namespace) = writer_layout(&self.base, &self.config)?;
         // Without a note the selected generation counts as the one in use: it cannot be said what
         // became of it since a switch that nobody noted.
-        if let Some(last) = &last {
-            self.carry_over(last, &root, namespace.clone(), &cancel)?;
+        if let Some((last, since)) = &last {
+            let gone = Gone::Close { before: *since };
+            self.carry_over(last, gone, &root, namespace, &cancel)?;
         }
-        self.repeat_deletions(&root, namespace, &cancel)?;
+        self.repeat_deletions(&cancel)?;
         (self.step)("deleted", &cancel);
         cancel.check()?;
         note(&self.base, selected, (self.clock)())?;
@@ -342,6 +364,7 @@ impl Selected {
     fn carry_over(
         &self,
         last: &str,
+        gone: Gone,
         root: &Path,
         namespace: Option<String>,
         cancel: &Cancel,
@@ -389,14 +412,14 @@ impl Selected {
         };
         for _ in 0..PASSES {
             let mut parts = backend
-                .compare(selected, &space, &BTreeMap::new(), Gone::Close, cancel)
+                .compare(selected, &space, &BTreeMap::new(), gone, cancel)
                 .map_err(fault)?;
             if parts.iter().all(Difference::is_empty) {
                 return Ok(());
             }
             for part in &mut parts {
                 backend
-                    .carry_over(selected, part, Gone::Close, cancel)
+                    .carry_over(selected, part, gone, cancel)
                     .map_err(fault)?;
             }
             (self.step)("aligned", cancel);
@@ -432,19 +455,13 @@ impl Selected {
             .map_err(fault)
     }
 
-    /// The registry of deletions outlives every generation. What it names is closed in the selected
-    /// one too, whatever the comparison found.
-    fn repeat_deletions(
-        &self,
-        root: &Path,
-        namespace: Option<String>,
-        cancel: &Cancel,
-    ) -> Result<(), EngineError> {
-        let root = below(&data_root(root, self.generation()), namespace.as_deref());
-        let target = GenerationReapplyTarget::open(&root, &self.identity, OpenMode::ReadWrite)?;
-        if reapply(&self.base, &target, true, cancel)?.failed() {
-            return Err(not_in_use());
-        }
+    /// The records of what was forgotten or taken back outlive every generation. They hold in the
+    /// selected one too, whatever the comparison found.
+    fn repeat_deletions(&self, cancel: &Cancel) -> Result<(), EngineError> {
+        let selected = self.config.reembedding.as_ref();
+        let generation = selected.map(|selected| selected.active_generation.as_str());
+        let close = |store: &Store, ids: &[String]| store.close(ids);
+        catch_up::before_going_back(&self.base, &self.config, generation, None, &close, cancel)?;
         Ok(())
     }
 

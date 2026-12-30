@@ -10,6 +10,8 @@ use std::{path::PathBuf, sync::Arc};
 const TABLE: &str = "agent-a/memories";
 const OLD: [f64; 2] = [1.0, 0.0];
 const NEW: [f64; 2] = [0.0, 1.0];
+/// The number of a card is also the time when it was written.
+const CLOSE: Gone = Gone::Close { before: 1000 };
 
 fn root() -> tempfile::TempDir {
     tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap()
@@ -333,7 +335,7 @@ fn two_cards_under_one_id_hold_up_a_copy_but_never_an_opening() {
     };
     assert_eq!(compare(Gone::Remove), Err(BackendError::Duplicate));
     // Of the two the forgotten one counts, so it does not come back.
-    assert!(all_empty(&compare(Gone::Close).unwrap()));
+    assert!(all_empty(&compare(CLOSE).unwrap()));
 }
 
 #[test]
@@ -422,14 +424,11 @@ fn a_former_generation_gets_new_cards_and_closes_forgotten_ones() {
         dimensions: 3,
         identity: Some((format!(r#"{{"model":"{model}"}}"#), model.to_owned())),
     };
-    let compare =
-        |space: &Space| backend.compare(LEGACY, space, &BTreeMap::new(), Gone::Close, &never());
+    let compare = |space: &Space| backend.compare(LEGACY, space, &BTreeMap::new(), CLOSE, &never());
     let former = space("former");
     let mut texts = Vec::new();
     for part in &mut compare(&former).unwrap() {
-        backend
-            .carry_over(LEGACY, part, Gone::Close, &never())
-            .unwrap();
+        backend.carry_over(LEGACY, part, CLOSE, &never()).unwrap();
         while !part.embed.is_empty() {
             let rows = backend.next_batch(part, 8, &never()).unwrap();
             texts.extend(rows.iter().map(|r| r["text"].as_str().unwrap().to_owned()));

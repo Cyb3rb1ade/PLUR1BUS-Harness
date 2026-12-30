@@ -23,6 +23,9 @@ const TABLE_TRIES: usize = 3;
 /// together with data that is not older. `chat-accounts.json` could stand anywhere: it says nothing
 /// about the age of the data, and without an entry the cards of a chat stay back.
 const LAST: [&str; 2] = ["store/_workspace-keys", "store/control/workspace-keys.json"];
+/// What names the generation that has every card. It is copied before all of them: while another one is
+/// brought into use, a copy never says that this is done with tables from before.
+const FIRST: [&str; 1] = ["store/control/active-generation.json"];
 const TABLE_ORDER: [&str; 4] = ["data", "_indices", "_deletions", "_transactions"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -355,9 +358,20 @@ impl<'a> Copier<'a> {
         self.separated(source)?;
         self.copy_directory_inner(source, relative, false)
     }
-    /// Copy what [`Self::copy_directory`] left out of the store, once everything else is copied.
+    /// Copy what [`Self::copy_directory`] leaves out of the store, before everything else is copied.
+    pub(crate) fn copy_first(&mut self, store: &TrustedDirectory) -> Result<(), SnapshotError> {
+        self.copy_named(store, &FIRST)
+    }
+    /// The same for what is copied once everything else is.
     pub(crate) fn copy_last(&mut self, store: &TrustedDirectory) -> Result<(), SnapshotError> {
-        for relative in LAST {
+        self.copy_named(store, &LAST)
+    }
+    fn copy_named(
+        &mut self,
+        store: &TrustedDirectory,
+        named: &[&str],
+    ) -> Result<(), SnapshotError> {
+        for relative in named {
             check(self.cancel)?;
             let path = relative.strip_prefix("store/").unwrap_or(relative);
             let copied = match path.rsplit_once('/') {
@@ -415,7 +429,8 @@ impl<'a> Copier<'a> {
         relative: &str,
         in_table: bool,
     ) -> Result<(), SnapshotError> {
-        if derived_cache(relative) || write_lock(relative) || LAST.contains(&relative) {
+        let named = FIRST.contains(&relative) || LAST.contains(&relative);
+        if derived_cache(relative) || write_lock(relative) || named {
             return Ok(());
         }
         let kind = match fs::symlink_metadata(source.path().join(name)) {
