@@ -128,6 +128,45 @@ pub(crate) fn wait(base: &Path, agent: &str, person: &str, deadline: Instant) ->
     }
 }
 
+/// The drains that failed for something that passes, at most one per owner, with whose they are.
+/// The recovery runs them again; a drain works off the owner's whole backlog, so the newest one
+/// stands for all.
+pub(crate) struct Unfinished<T> {
+    left: Mutex<Vec<(Owner, T)>>,
+    wake: OnceLock<super::retained::Wake>,
+}
+impl<T> Default for Unfinished<T> {
+    fn default() -> Self {
+        Self {
+            left: Mutex::default(),
+            wake: OnceLock::new(),
+        }
+    }
+}
+impl<T> Unfinished<T> {
+    /// Have `wake` called whenever a drain is left from now on.
+    pub(crate) fn on_left(&self, wake: super::retained::Wake) {
+        let _ = self.wake.set(wake);
+    }
+    /// `owner`'s drain ended: with what it takes to run it again, or finished.
+    pub(crate) fn ended(&self, owner: Owner, again: Option<T>) {
+        let mut left = lock(&self.left);
+        left.retain(|(one, _)| *one != owner);
+        let Some(again) = again else { return };
+        left.push((owner, again));
+        drop(left);
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+    pub(crate) fn take(&self) -> Vec<(Owner, T)> {
+        std::mem::take(&mut *lock(&self.left))
+    }
+    pub(crate) fn any(&self) -> bool {
+        !lock(&self.left).is_empty()
+    }
+}
+
 /// A drain: it gets the lane's stop signal and takes its own time limit from its start.
 pub(crate) type Job = Box<dyn FnOnce(&Cancel) + Send>;
 

@@ -69,12 +69,82 @@ fn row(state: Option<Value>) -> Check {
         let hint = "it is finished at the next start or with the next message; if it stays, look at `workspace-keys` above and at `engine.status.degraded` in the log";
         return Check::warn(NEO, text, Some(state), Some(hint.into()));
     }
+    if let Some(text) = standing(&state) {
+        let hint = "what waits is taken up at the next start of the engine and by itself; if it stays, look at `capture` and `neo` in the engine's log. What was set aside is kept for seven days and then removed";
+        return Check::warn(NEO, text, Some(state), Some(hint.into()));
+    }
+    if let Some(text) = nearly_full(&state) {
+        let hint = "the daily consolidation job shortens the journals; look at `plur1bus jobs` whether it runs. A full journal takes no further message; those are then set aside for seven days";
+        return Check::warn(NEO, text, Some(state), Some(hint.into()));
+    }
     if let Some(count @ 1..) = state["givenUp"].as_u64() {
         let text = format!("{count} decision(s) about a memory were cut off and could not be finished in the last seven days; the entries are as they were");
         let hint = "decide again under Memory > Curation if the entry is still listed";
         return Check::warn(NEO, text, Some(state), Some(hint.into()));
     }
     Check::ok(NEO, "Neo and the open captures know their store")
+}
+
+/// Which journals are nearly full.
+fn nearly_full(state: &Value) -> Option<String> {
+    let journals = state["nearlyFull"]
+        .as_array()
+        .filter(|all| !all.is_empty())?;
+    let told: Vec<_> = journals
+        .iter()
+        .take(5)
+        .map(|journal| {
+            let name = journal["journal"].as_str().unwrap_or("?");
+            let agent = journal["agent"].as_str().unwrap_or("an agent");
+            format!("{name} of {agent}")
+        })
+        .collect();
+    Some(format!(
+        "{} Neo journal(s) are nearly full: {}",
+        journals.len(),
+        told.join(", ")
+    ))
+}
+
+/// Which agents' Neo does not go on, and why.
+fn standing(state: &Value) -> Option<String> {
+    let agents = state["standing"].as_array().filter(|all| !all.is_empty())?;
+    let told: Vec<_> = agents
+        .iter()
+        .take(5)
+        .map(|agent| {
+            let mut why = Vec::new();
+            if let Some(count @ 1..) = agent["waiting"].as_u64() {
+                why.push(format!("{count} message(s) wait to be finished"));
+            }
+            for (reason, count) in agent["setAside"].as_object().into_iter().flatten() {
+                why.push(format!("{count} message(s) set aside ({reason})"));
+            }
+            for plan in agent["plans"].as_array().into_iter().flatten() {
+                why.push(format!(
+                    "a prepared {} step is open",
+                    plan.as_str().unwrap_or("Neo")
+                ));
+            }
+            let since = agent["sinceMs"].as_u64();
+            let since = since.map_or_else(String::new, |at| {
+                format!(", since {}", crate::ext::iso8601(at))
+            });
+            let name = agent["agent"].as_str().unwrap_or("?");
+            format!("{name}: {}{since}", why.join(", "))
+        })
+        .collect();
+    let more = agents.len() - told.len();
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Neo does not go on for {} agent(s): {}{more}",
+        agents.len(),
+        told.join("; ")
+    ))
 }
 
 #[cfg(test)]
@@ -99,6 +169,27 @@ mod tests {
         let cut_off = of(Value::Null, Value::Null, 1, 2);
         assert_eq!(cut_off.status, Status::Warn);
         assert!(cut_off.summary.contains("cut off and is not finished"));
+        let mut still = json!({"root":null,"captures":null,"cutOff":0,"givenUp":2,"standing":[
+            {"agent":"bernd","waiting":6,"setAside":{"recovery-exhausted":2},"plans":["embedding"],
+                "sinceMs":1_798_265_688_558_i64}]});
+        let told = row(Some(still.clone()));
+        assert_eq!(told.status, Status::Warn);
+        assert_eq!(
+            told.summary,
+            "Neo does not go on for 1 agent(s): bernd: 6 message(s) wait to be finished, 2 message(s) set \
+             aside (recovery-exhausted), a prepared embedding step is open, since 2026-12-26T06:14:48.558Z"
+        );
+        assert!(told.hint.is_some());
+        still["standing"] = json!([]);
+        still["nearlyFull"] = json!([{"agent":"bernd","journal":"turn-journal.jsonl"}]);
+        let full = row(Some(still.clone()));
+        assert_eq!(full.status, Status::Warn);
+        assert_eq!(
+            full.summary,
+            "1 Neo journal(s) are nearly full: turn-journal.jsonl of bernd"
+        );
+        still["nearlyFull"] = json!([]);
+        assert!(row(Some(still)).summary.starts_with("2 "));
         let lost = of(json!("root-id-missing"), json!("root-id-damaged"), 1, 2);
         assert_eq!(lost.status, Status::Fail);
         assert!(lost.summary.contains("is gone"), "{}", lost.summary);

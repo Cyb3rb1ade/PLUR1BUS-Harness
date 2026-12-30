@@ -341,6 +341,7 @@ fn run(
                 rows.iter()
                     .zip(&keep)
                     .filter_map(|(row, keep)| (!*keep).then_some(row)),
+                now,
                 cancel,
                 check,
             )?;

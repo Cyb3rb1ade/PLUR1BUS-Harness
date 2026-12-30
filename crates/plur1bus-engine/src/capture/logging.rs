@@ -4,6 +4,10 @@
 //! `capture-turn.js:622` and `runtime-scheduler.js:575`; results remain unchanged.
 
 use serde::Serialize;
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use crate::contract::{EngineError, HostError};
 
@@ -156,6 +160,55 @@ impl SafeCaptureLog {
             code,
             count,
         }
+    }
+}
+
+/// How long what holds work up is told only once.
+const TOLD: Duration = Duration::from_secs(60 * 60);
+
+/// What holds work up is a state. It is told when it begins and then once an hour, not with every
+/// attempt that runs into it.
+#[derive(Default)]
+pub(super) struct HeldUp {
+    told: Mutex<Vec<(CaptureLogStage, CaptureErrorCode, Instant)>>,
+    /// Test support: how often somebody ran into it, and how often that was told.
+    #[cfg(test)]
+    counts: Mutex<(usize, usize)>,
+}
+impl HeldUp {
+    /// Whether this failure is to be told now.
+    pub(super) fn tells(&self, stage: CaptureLogStage, error: &EngineError) -> bool {
+        if !super::failure::held_up(error) {
+            return true;
+        }
+        let code = SafeCaptureLog::from_error(stage, error, 1).code;
+        let now = Instant::now();
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.retain(|(_, _, at)| now.saturating_duration_since(*at) < TOLD);
+        let new = !told
+            .iter()
+            .any(|(of, what, _)| (*of, *what) == (stage, code));
+        if new {
+            told.push((stage, code, now));
+        }
+        #[cfg(test)]
+        {
+            let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+            counts.0 += 1;
+            counts.1 += usize::from(new);
+        }
+        new
+    }
+    /// Nothing is held up any more: the next time is a new state.
+    pub(super) fn over(&self) {
+        self.told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> (usize, usize) {
+        *self.counts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

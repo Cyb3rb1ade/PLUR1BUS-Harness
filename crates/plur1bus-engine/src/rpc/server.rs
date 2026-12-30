@@ -1800,6 +1800,15 @@ pub(super) fn serve_with_options(
         validators,
     });
     let mut workers = Vec::new();
+    if let Some(process) = options.process.clone() {
+        // Beside serving. Without a thread the next turn starts it, as it always does.
+        if let Ok(worker) = state
+            .starter
+            .spawn("engine-resume", move || process.resume_left_behind())
+        {
+            workers.push(worker);
+        }
+    }
     let result = run(&state, &listener, layout, lifeline, &mut workers);
     if !state.stopping.load(Ordering::Acquire) {
         state.stop(STOP_BUDGET, Reason::StartupFailed);
