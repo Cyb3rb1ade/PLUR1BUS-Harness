@@ -1,6 +1,6 @@
 //! Shared-copy proposals, pool-bound authorization, durable resolution and host events.
 use super::{
-    archive,
+    actor, archive,
     context::error,
     memory::valid_id,
     proposal_store::{Proposal, ProposalStore},
@@ -34,13 +34,6 @@ fn detail(pairs: &[(&str, &str)]) -> EngineError {
         }
     }
     failure.into()
-}
-fn actor(ctx: &RequestContext) -> String {
-    if ctx.owner_user_id.is_empty() {
-        format!("principal:{}", ctx.agent_id.as_str())
-    } else {
-        ctx.owner_user_id.clone()
-    }
 }
 fn check_note(note: Option<&str>) -> Result<(), EngineError> {
     if note.is_some_and(|s| s.encode_utf16().count() > 500) {
@@ -203,7 +196,10 @@ impl Proposals {
         store.save(&proposal)?;
         archive::audit(
             &workspace,
-            &json!({"op":"memory-propose","proposalId":proposal.text("id"),"sharedId":id,"actor":actor(ctx),"at":archive::iso(now)?}),
+            &actor::sign(
+                json!({"op":"memory-propose","proposalId":proposal.text("id"),"sharedId":id,"at":archive::iso(now)?}),
+                ctx,
+            ),
         )?;
         self.emit(&proposal);
         serde_json::from_value(json!({"proposalId":proposal.text("id"),"sharedId":id,"sharerAgentId":share.source_agent_id})).map_err(|_|storage())
@@ -274,7 +270,7 @@ impl Proposals {
         self.store()?
             .save(&proposal)
             .map_err(|_| detail(&recovery))?;
-        archive::audit(&workspace,&json!({"op":"memory-proposal-accept","proposalId":id,"resultId":refreshed.shared_id,"actor":actor(ctx),"at":archive::iso(now)?})).map_err(|_|detail(&recovery))?;
+        archive::audit(&workspace,&actor::sign(json!({"op":"memory-proposal-accept","proposalId":id,"resultId":refreshed.shared_id,"at":archive::iso(now)?}), ctx)).map_err(|_|detail(&recovery))?;
         self.emit(&proposal);
         serde_json::from_value(
             json!({"proposalId":id,"id":refreshed.shared_id,"sourceId":refreshed.source_id}),
@@ -304,7 +300,14 @@ impl Proposals {
         proposal.set("resolutionNote", json!(options.note))?;
         self.writer.context.assert_open()?;
         self.store()?.save(&proposal)?;
-        archive::audit(&workspace,&json!({"op":"memory-proposal-reject","proposalId":id,"actor":actor(ctx),"at":archive::iso(now)?})).map_err(|_|detail(&[("proposalId",id)]))?;
+        archive::audit(
+            &workspace,
+            &actor::sign(
+                json!({"op":"memory-proposal-reject","proposalId":id,"at":archive::iso(now)?}),
+                ctx,
+            ),
+        )
+        .map_err(|_| detail(&[("proposalId", id)]))?;
         self.emit(&proposal);
         serde_json::from_value(json!({"proposalId":id,"status":"rejected"})).map_err(|_| storage())
     }

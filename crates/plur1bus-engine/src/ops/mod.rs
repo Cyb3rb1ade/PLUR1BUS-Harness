@@ -92,6 +92,7 @@ mod safe_update_row;
 /// Bounded caller-authorized version-chain reads.
 pub mod history;
 
+mod actor;
 pub(crate) mod conflict_evidence;
 mod conflict_file;
 mod conflict_summary;

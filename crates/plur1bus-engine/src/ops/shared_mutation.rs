@@ -114,9 +114,11 @@ impl MemoryWriter {
                 .unwrap_or("");
             archive::audit(
                 &workspace,
-                &json!({"op":"share-retract","id":card.row.id,"scope":card.row.scope,"sourceMemoryId":source,
-                "actor":if ctx.owner_user_id.is_empty(){format!("principal:{}",ctx.agent_id.as_str())}else{ctx.owner_user_id.clone()},
+                &super::actor::sign(
+                    json!({"op":"share-retract","id":card.row.id,"scope":card.row.scope,"sourceMemoryId":source,
                 "at":archive::iso(now)?,"reason":reason}),
+                    ctx,
+                ),
             )?;
         }
         serde_json::from_value(

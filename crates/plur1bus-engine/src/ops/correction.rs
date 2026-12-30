@@ -1,5 +1,5 @@
 //! Archive-first foreground correction; persist the successor before superseding the source.
-use super::{archive, context::error, memory::valid_id, write::MemoryWriter};
+use super::{actor, archive, context::error, memory::valid_id, write::MemoryWriter};
 use crate::{
     context::RequestContext,
     contract::{
@@ -151,12 +151,14 @@ impl MemoryWriter {
         } else {
             &old.text
         };
-        let evidence = if before.is_empty() {
-            "User correction via /correct".to_owned()
-        } else {
+        let evidence = |who: &str| {
+            if before.is_empty() {
+                return format!("{who} correction via /correct");
+            }
+            let before = memory_sanitize::evidence(&JsString::from(before.as_str()), 300);
             format!(
-                "User corrected \"{}\" to \"{new_text}\"",
-                memory_sanitize::evidence(&JsString::from(before.as_str()), 300).to_utf8_lossy()
+                "{who} corrected \"{}\" to \"{new_text}\"",
+                before.to_utf8_lossy()
             )
         };
         let first = new_text.split_once('\n').map_or(new_text, |(line, _)| {
@@ -165,12 +167,19 @@ impl MemoryWriter {
         // Stored Arrow strings and the raw-string hash use Node's UTF-8/U+FFFD boundary,
         // unlike F3's visible prompt output. Do not use presentation normalization here.
         let summary = JsString::from(first).utf16_slice(0, 200).to_utf8_lossy();
+        // The key is that of the pin. The same correction is the same whoever asks for it once more.
+        let same = evidence("User");
         let key = format!(
             "{:x}",
             Sha256::digest(
-                format!("{id}\nuser_correction\n{evidence}\n{new_text}\n{summary}\n\n").as_bytes()
+                format!("{id}\nuser_correction\n{same}\n{new_text}\n{summary}\n\n").as_bytes()
             )
         );
+        let evidence = evidence(if actor::is_operator(ctx) {
+            "Operator"
+        } else {
+            "User"
+        });
         let skipped = services
             .effects
             .as_ref()
@@ -229,8 +238,11 @@ impl MemoryWriter {
         // D129: audit failure cannot masquerade as a fully completed human operation.
         archive::audit(
             &workspace,
-            &json!({"event":"memory.updated","source":"telegram_correct","agentId":ctx.agent_id,"memoryId":id,
+            &actor::sign(
+                json!({"event":"memory.updated","source":"telegram_correct","agentId":ctx.agent_id,"memoryId":id,
             "archivePath":archive.to_str().ok_or_else(||error(MemoryOpErrorCode::Storage))?,"timestamp":archive::iso(now)?}),
+                ctx,
+            ),
         )?;
         serde_json::from_value(json!({"id":new_id,"archived":true}))
             .map_err(|_| error(MemoryOpErrorCode::Storage))

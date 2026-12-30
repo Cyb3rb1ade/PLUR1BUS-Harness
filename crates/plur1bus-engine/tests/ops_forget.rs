@@ -128,6 +128,12 @@ fn actual_node_forget_archive_audit_and_retry_oracles() {
         } else {
             Vec::new()
         };
+        // The pin leaves open who it was.
+        let mut audit = audit;
+        for line in &mut audit {
+            let actor = line.as_object_mut().unwrap().remove("actor");
+            assert_eq!(actor, Some(json!("principal:agent")), "{}", case["name"]);
+        }
         let mut actual = json!({"results":results,"row":store.get(&original.id).unwrap().unwrap(),"archives":archives,"registry":registry,"audit":audit});
         // Normalize only random tombstone UUIDs, the scratch root and numeric representation.
         normalize(

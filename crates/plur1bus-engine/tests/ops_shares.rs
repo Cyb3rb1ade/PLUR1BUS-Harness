@@ -643,6 +643,13 @@ fn shared_mutations_match_node_including_partial_failure_recovery_and_archives()
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+        // The pin leaves open who it was, but for a copy that was taken back.
+        let mut audit = audit;
+        for line in audit.iter_mut().filter(|line| line["op"].is_null()) {
+            let actor = line.as_object_mut().unwrap().remove("actor");
+            let person = Some(case["principal"]["user"].clone());
+            assert_eq!(actor, person, "{}", case["name"]);
+        }
         let archives = std::fs::read_dir(state.join("memory/_archive/agent"))
             .map(|entries| {
                 entries

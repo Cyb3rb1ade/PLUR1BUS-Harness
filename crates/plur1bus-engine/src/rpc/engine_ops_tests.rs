@@ -2221,3 +2221,6 @@ mod ue9_gate {
         assert_eq!(read(None), [Ok(true), Ok(true)], "without a lock");
     }
 }
+
+#[path = "engine_who_decided_tests.rs"]
+mod who_decided;

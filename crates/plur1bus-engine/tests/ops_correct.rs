@@ -316,6 +316,12 @@ fn corrections_preserve_versions_archives_acl_and_event_oracles() {
         } else {
             Vec::new()
         };
+        // The pin leaves open who it was.
+        let mut audit = audit;
+        for line in &mut audit {
+            let actor = line.as_object_mut().unwrap().remove("actor");
+            assert_eq!(actor, Some(json!("principal:agent")), "{}", case["name"]);
+        }
         let mut actual = json!({"results":[result],"rows":rows,"archives":archives,"audit":audit,"events":events,"edgeWrites":effects.edges.lock().unwrap().clone(),"embeddingCalls":provider.calls.lock().unwrap().clone()});
         normalize(&mut actual, root.path().to_str().unwrap(), &ids);
         let mut expected = json!({"results":case["results"],"rows":case["rows"],"archives":case["archives"],"audit":case["audit"],"events":case["events"],"edgeWrites":case["edgeWrites"],"embeddingCalls":case["embeddingCalls"]});
