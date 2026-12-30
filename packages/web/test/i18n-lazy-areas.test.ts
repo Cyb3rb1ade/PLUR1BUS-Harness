@@ -12,7 +12,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const EAGER = new Set(["surfaces", "core", "memory", "mediasearch", "models", "palette", "shared", "settings"]);
-const AREA_FILES: Record<string, string> = { homeHelpLibrary: "home-help-library" };
+/** An area is named after its file: `home-help-library.ts` -> homeHelpLibrary, `simple-today.ts` -> simpleToday. */
+const areaOf = (file: string): string => file.replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
 
 const stripComments = (s: string): string => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 const all: string[] = [];
@@ -24,8 +25,7 @@ const keyArea = new Map<string, string>();
 for (const f of readdirSync(join(SRC, "i18n"))) {
   if (f === "index.ts" || !f.endsWith(".ts")) continue;
   const m = await import(pathToFileURL(join(SRC, "i18n", f)).href) as { en: Record<string, string> };
-  const base = f.slice(0, -3);
-  const area = Object.entries(AREA_FILES).find(([, v]) => v === base)?.[0] ?? base;
+  const area = areaOf(f.slice(0, -3));
   for (const k of Object.keys(m.en)) keyArea.set(k, area);
 }
 

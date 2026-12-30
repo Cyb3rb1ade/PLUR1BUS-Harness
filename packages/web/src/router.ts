@@ -1,5 +1,7 @@
 import { computed, signal } from "@preact/signals";
-import { ALL_ITEMS, GALLERY_ENABLED, GALLERY_ITEM, HIDDEN_ITEMS, LANDING, type NavItem } from "./nav.ts";
+import { ALL_ITEMS, GALLERY_ENABLED, GALLERY_ITEM, HIDDEN_ITEMS, type NavItem } from "./nav.ts";
+import { simpleItem, type SimpleItem } from "./simple/nav.ts";
+import { landing } from "./ui-mode.ts";
 
 export type Route =
   | { kind: "login" }
@@ -7,6 +9,8 @@ export type Route =
   | { kind: "consent" }
   /** `sub` is the path after the first segment (`/memories/dreams` -> "dreams", `/chat/ses_1` -> "ses_1"), absent when empty. */
   | { kind: "page"; item: NavItem; sub?: string }
+  /** A page of the simple view (`/simple/<page>`, simple/nav.ts); `sub` is what follows the page, as above. */
+  | { kind: "simple"; item: SimpleItem; sub?: string }
   | { kind: "not-found"; path: string };
 
 /** Longest route path that is looked at; anything longer is not a route (a crafted link must not make every render carry megabytes). */
@@ -99,12 +103,18 @@ export function resolve(p: string): Route {
   if (segs.some(badSegment)) return { kind: "not-found", path: p };
   const [rawFirst = "", ...rest] = segs;
   const first = decodeSegment(rawFirst);
+  if (first === "simple") {
+    const [page = "today", ...more] = rest;
+    const own = simpleItem(decodeSegment(page));
+    if (own === undefined) return { kind: "not-found", path: p };
+    return more.length === 0 ? { kind: "simple", item: own } : { kind: "simple", item: own, sub: more.join("/") };
+  }
   const found = ALL_ITEMS.find((i) => i.path === `/${first}`) ?? HIDDEN_ITEMS.find((i) => i.path === `/${first}`) ?? (GALLERY_ENABLED && first === GALLERY_ITEM.id ? GALLERY_ITEM : undefined);
   if (found) return rest.length === 0 ? { kind: "page", item: found } : { kind: "page", item: found, sub: rest.join("/") };
   return { kind: "not-found", path: p };
 }
 
-export const route = computed<Route>(() => resolve(path.value === "/" ? LANDING : path.value));
+export const route = computed<Route>(() => resolve(path.value === "/" ? landing() : path.value));
 
 /** Asked before the route changes: false keeps the person where they are. `to` is the target as `navigate` takes it (path and query). */
 export type LeaveGuard = (to: string) => boolean;

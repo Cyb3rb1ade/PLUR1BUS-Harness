@@ -1,0 +1,2 @@
+/* The page with all building blocks (gallery builds only). */
+.gallery-faces { display: flex; flex-wrap: wrap; gap: 16px; }

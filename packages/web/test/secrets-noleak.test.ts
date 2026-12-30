@@ -2,7 +2,7 @@
 // secret.set request body: not in the DOM (markup, attributes, input values), console, storage, URL/history, or other requests.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { browserSkip, openRoute, setup, teardown, withApp, type App } from "./harness.ts";
+import { browserSkip, openRoute, SEEDED_STORAGE, setup, teardown, withApp, type App } from "./harness.ts";
 import { rpcError } from "./mock-rpc.ts";
 import { seedSecrets } from "./secrets-fixtures.ts";
 
@@ -109,7 +109,7 @@ describe("secrets: the value never leaks", opts, () => {
       const alert = await dlg.getByRole("alert").innerText();
       assert.ok(!alert.includes(CANARY), "the error text repeats the value");
       assert.ok(!(await app.page.content()).includes(CANARY));
-      assert.equal(await app.page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+      assert.deepEqual(await app.page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)]), SEEDED_STORAGE);
       assert.ok(consoleLines.every((l) => !l.includes(CANARY)));
     });
   });
@@ -124,7 +124,7 @@ describe("secrets: the value never leaks", opts, () => {
       const note = app.page.locator(".secrets-notice");
       await app.page.getByText(/updated on /).waitFor();
       assert.match(await note.innerText(), /^anthropic\.apiKey: updated on .+\.$/);
-      assert.equal(await app.page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+      assert.deepEqual(await app.page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)]), SEEDED_STORAGE);
     });
   });
 });

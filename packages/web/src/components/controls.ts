@@ -2,8 +2,11 @@ import { h } from "preact";
 import type { View } from "../view.ts";
 import { langPref, setLangPref, t, type LangPref } from "../i18n.ts";
 import { icon } from "../icons.ts";
+import { route } from "../router.ts";
+import { simplePathOf } from "../ui-mode.ts";
 import { compact } from "../layout.ts";
 import { sessionState, signOut } from "../session.ts";
+import { ModeLink } from "./mode-link.ts";
 import { MoreMenu } from "./more-menu.ts";
 import { setThemePref, themePref, type ThemePref } from "../theme.ts";
 
@@ -31,9 +34,14 @@ function UserBlock(): View | null {
     h("button", { type: "button", class: "btn btn-quiet", onClick: () => { void signOut(); } }, t("user.signOut")));
 }
 
+/** The way back to the simple view (D143), to the same subject when it has one there. */
+function SimpleViewLink(): View {
+  return h(ModeLink, { to: "simple", path: simplePathOf(route.value), class: "btn btn-quiet mode-link" }, icon("simple", 18), h("span", { class: "label" }, t("mode.simple")));
+}
+
 /** Header actions. Compact: everything except the page itself moves into a "More" disclosure (rule 5, step 6). */
 export function HeaderActions(): View {
   const isCompact = compact.value;
-  if (!isCompact) return h("div", { class: "header-actions" }, h(PreferenceControls, { idPrefix: "hdr" }), h(UserBlock, {}));
-  return h(MoreMenu, { id: "more-panel", label: t("app.more"), class: "header-actions" }, h(PreferenceControls, { idPrefix: "more" }), h(UserBlock, {}));
+  if (!isCompact) return h("div", { class: "header-actions" }, h(SimpleViewLink, {}), h(PreferenceControls, { idPrefix: "hdr" }), h(UserBlock, {}));
+  return h(MoreMenu, { id: "more-panel", label: t("app.more"), class: "header-actions" }, h(SimpleViewLink, {}), h(PreferenceControls, { idPrefix: "more" }), h(UserBlock, {}));
 }

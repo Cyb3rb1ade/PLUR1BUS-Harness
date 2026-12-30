@@ -68,6 +68,11 @@ input[aria-invalid="true"] { border-color: var(--err-ink); }
 .header-actions, .prefs, .user { display: flex; align-items: center; gap: var(--gap); flex-wrap: wrap; }
 .header-actions { justify-content: flex-end; }
 .user-name { color: var(--ink-2); font-size: 13px; }
+/* The way back to the simple view. Between 1024 and 1240 px the words would push the header onto a second line: there only the icon shows, the words stay for assistive technology. */
+@media (min-width: 1024px) and (max-width: 1239.98px) {
+  .mode-link { min-width: var(--control-h); padding: 0; }
+  .mode-link .label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
 .more { position: relative; }
 .more-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 10; display: grid; gap: 12px; width: min(320px, calc(100vw - 32px)); padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow); }
 .more-panel .inline-field { display: grid; gap: 4px; }

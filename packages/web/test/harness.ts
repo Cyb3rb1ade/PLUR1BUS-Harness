@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { buildWeb } from "../build.ts";
+import { modeKey, type UiMode } from "../src/ui-mode.ts";
 import { MockHarnessServer, OWNER_TOKEN, type MockOptions } from "./mock-server.ts";
 
 import { BROWSER_OFF_REASON, browserOff, findChromium } from "./browser-runtime.ts";
@@ -68,7 +69,12 @@ export type AppOptions = {
   server?: Partial<MockOptions>;
   /** Navigate here (hash) instead of the root. */
   hash?: string;
+  /** Which look the person has chosen (src/ui-mode.ts). Default "expert": the suites from before the simple view test the expert UI, and it
+   *  is stored as that person's choice. "default" stores nothing, so the page starts as it does for a new person (the simple view). */
+  mode?: UiMode | "default";
 };
+/** The one entry this harness puts into the storage itself (`mode`); a test about storage expects exactly this and nothing else. */
+export const SEEDED_STORAGE: readonly string[] = [`plur1bus.web.${modeKey("owner")}`];
 export type App = { page: Page; context: BrowserContext; server: MockHarnessServer; baseUrl: string; problems: string[] };
 
 export const TOKEN = OWNER_TOKEN;
@@ -112,6 +118,13 @@ async function runApp(opts: AppOptions, run: (app: App) => Promise<void>, at: (s
     ...(opts.timezoneId ? { timezoneId: opts.timezoneId } : {}),
     reducedMotion: opts.reducedMotion ?? "no-preference",
   });
+  const mode = opts.mode ?? "expert";
+  if (mode !== "default") {
+    // The mock's person has the role as id (mock-server.ts). Only when nothing is stored yet: a choice made in the test survives a reload.
+    await context.addInitScript(([key, value]) => {
+      try { if (localStorage.getItem(key!) === null) localStorage.setItem(key!, value!); } catch { /* a test that blocks the storage */ }
+    }, [`plur1bus.web.${modeKey(opts.server?.role ?? "owner")}`, mode]);
+  }
   at("opening the page");
   const page = await context.newPage();
   page.setDefaultTimeout(ACTION_TIMEOUT_MS);

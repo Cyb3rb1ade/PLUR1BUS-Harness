@@ -6,18 +6,27 @@ import { ErrorBoundary } from "./components/error-boundary.ts";
 import { HeaderActions } from "./components/controls.ts";
 import { closeMenu, menuOpen, Sidebar } from "./components/sidebar.ts";
 import { lang, t } from "./i18n.ts";
-import { LANDING } from "./nav.ts";
 import { Palette } from "./palette/palette.ts";
 import { bindPalette } from "./palette/hotkey.ts";
 import { JoinPage } from "./pages/join.ts";
 import { LoginPage } from "./pages/login.ts";
 import { ConsentPage } from "./pages/consent.ts";
+import { lazyView } from "./pages/lazy.ts";
 import { NotFoundPage } from "./pages/not-found.ts";
 import { pageFor } from "./pages/registry.ts";
 import { navigate, path, query, resolve, route, type Route } from "./router.ts";
 import { sessionState } from "./session.ts";
+import { PageLoading, PageState } from "./components/page-state.ts";
+import { frameFor, landing, uiMode } from "./ui-mode.ts";
 
 let returnTo: string | null = null;
+
+/** The frame of the simple view (D143) is a chunk of its own, like a page: expert mode does not pay for it. */
+const SimpleShell = lazyView<{ r: Route }>(() => import("./simple/shell.ts").then((m) => m.SimpleShell), (_props, failed, retry) =>
+  h("div", { class: "boot" }, failed ? h(PageState, { state: "error", title: t("state.loadFailed.title"), detail: t("state.loadFailed.body"), onRetry: retry }) : h(PageLoading, { label: t("state.loading") })));
+
+/** The first-run setup is open before anybody has signed in, in either look. */
+const isSetup = (r: Route): boolean => (r.kind === "page" && r.item.id === "setup") || (r.kind === "simple" && r.item.id === "setup");
 
 /** Auth gate and document-level effects. Returns a disposer. */
 export function bindApp(): () => void {
@@ -26,14 +35,15 @@ export function bindApp(): () => void {
       const s = sessionState.value;
       const r = route.value;
       if (s.status === "checking") return;
-      if (s.status === "anonymous" && r.kind !== "login" && r.kind !== "join" && !(r.kind === "page" && r.item.id === "setup")) {
+      if (s.status === "anonymous" && r.kind !== "login" && r.kind !== "join" && !isSetup(r)) {
         const p = path.value;
         const q = query.value.toString();
         const full = q ? `${p}?${q}` : p;
-        returnTo = r.kind === "consent" ? full : resolve(p).kind === "page" ? p : null;
+        const target = resolve(p).kind;
+        returnTo = r.kind === "consent" ? full : target === "page" || target === "simple" ? p : null;
         navigate("/login", { replace: true, force: true });
       } else if (s.status === "authenticated" && r.kind === "login") {
-        const to = returnTo ?? LANDING;
+        const to = returnTo ?? landing();
         returnTo = null;
         navigate(to, { replace: true, force: true });
       }
@@ -42,7 +52,7 @@ export function bindApp(): () => void {
     effect(() => { document.documentElement.lang = lang.value; }),
     effect(() => {
       const r = route.value;
-      const name = r.kind === "page" ? t(r.item.label) : r.kind === "login" ? t("login.title") : r.kind === "consent" ? t("oauth.title") : t("notfound.title");
+      const name = r.kind === "page" || r.kind === "simple" ? t(r.item.label) : r.kind === "login" ? t("login.title") : r.kind === "consent" ? t("oauth.title") : t("notfound.title");
       document.title = `${name} · PLUR1BUS`;
     }),
   ];
@@ -84,7 +94,7 @@ export function App(): View | null {
   if (r.kind === "join") return h(JoinPage, {});
   if (r.kind === "login") return h(LoginPage, {});
   if (r.kind === "consent") return h(ConsentPage, {});
-  if (s.status === "anonymous" && r.kind === "page" && r.item.id === "setup") return h("main", { id: "main", class: "page" }, h(Routed, { r }));
+  if (s.status === "anonymous" && isSetup(r)) return r.kind === "simple" ? h(SimpleShell, { r }) : h("main", { id: "main", class: "page" }, h(Routed, { r }));
   if (s.status !== "authenticated") return h("div", { class: "boot", role: "status" }, t("app.loading"));
-  return h(Shell, { r });
+  return frameFor(r, uiMode.value) === "simple" ? h(SimpleShell, { r }) : h(Shell, { r });
 }

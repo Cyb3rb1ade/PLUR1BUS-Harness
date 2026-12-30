@@ -43,6 +43,16 @@ import type * as breakglass from "./breakglass.ts";
 import type * as libmedia from "./libmedia.ts";
 import type * as modules from "./modules.ts";
 import type * as oauth from "./oauth.ts";
+// The simple view (src/simple/): one area for its frame and one per page.
+import type * as simple from "./simple.ts";
+import type * as simpleToday from "./simple-today.ts";
+import type * as simpleApprovals from "./simple-approvals.ts";
+import type * as simpleChat from "./simple-chat.ts";
+import type * as simpleAgents from "./simple-agents.ts";
+import type * as simpleMemories from "./simple-memories.ts";
+import type * as simpleSettings from "./simple-settings.ts";
+import type * as simpleMore from "./simple-more.ts";
+import type * as simpleSetup from "./simple-setup.ts";
 
 export type Area = { readonly name: string; readonly en: Readonly<Record<string, string>>; readonly de: Readonly<Record<string, string>> };
 
@@ -87,11 +97,21 @@ type LazyAreaName =
   | "breakglass"
   | "modules"
   | "libmedia"
-  | "oauth";
+  | "oauth"
+  | "simple"
+  | "simpleToday"
+  | "simpleApprovals"
+  | "simpleChat"
+  | "simpleAgents"
+  | "simpleMemories"
+  | "simpleSettings"
+  | "simpleMore"
+  | "simpleSetup";
 
 const LAZY_ORDER: readonly string[] = [
   "surfaces", "core", "chat", "projects", "memory", "mediasearch", "models", "budget", "doctor", "palette", "shared", "setup", "agents", "settings", "users",
   "providers", "secrets", "switchboard", "devices", "logs", "activity", "audit", "sessions", "approvals", "voice", "extensions", "imports", "recurring", "homeHelpLibrary", "inbox", "breakglass", "modules", "libmedia", "oauth",
+  "simple", "simpleToday", "simpleApprovals", "simpleChat", "simpleAgents", "simpleMemories", "simpleSettings", "simpleMore", "simpleSetup",
 ];
 
 type AreaEn =
@@ -122,7 +142,16 @@ type AreaEn =
   | typeof breakglass.en
   | typeof modules.en
   | typeof libmedia.en
-  | typeof oauth.en;
+  | typeof oauth.en
+  | typeof simple.en
+  | typeof simpleToday.en
+  | typeof simpleApprovals.en
+  | typeof simpleChat.en
+  | typeof simpleAgents.en
+  | typeof simpleMemories.en
+  | typeof simpleSettings.en
+  | typeof simpleMore.en
+  | typeof simpleSetup.en;
 type Intersect<U> = (U extends unknown ? (k: U) => void : never) extends (k: infer I) => void ? I : never;
 
 export type Key = keyof Intersect<AreaEn> & string;

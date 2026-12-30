@@ -28,7 +28,7 @@ only for the placeholders listed below. That file is not edited by this change.
 
 ## Pages
 
-Hash routes. The landing route is `#/chat`. A page owns its `<h1>`; the shell moves focus there on navigation. "States" are the
+Hash routes. The landing route is `#/simple/today`, in expert mode `#/chat` (see Simple view and expert mode). A page owns its `<h1>`; the shell moves focus there on navigation. "States" are the
 `PageState` kinds (`components/page-state.ts`): loading, empty, error, forbidden, unavailable. Lists of nav ids are in `src/nav.ts`,
 the page for each id in `src/pages/registry.ts`.
 
@@ -71,6 +71,36 @@ A page with unsaved edits calls `registerDirtyGuard(isDirty, message)` (or `regi
 | any other path | 404 | none | n/a | Link back to the landing route. |
 | ⌘K / Ctrl+K, `/` | Command palette | overlay | n/a | Only while signed in and on a page (not on `/login`). Groups: navigation, actions, settings, agents, chats, logs; entity groups come from a bounded, abortable fan-out (150 ms debounce, 5 per group, 1.5 s per source) and are filtered by role. The dialog is its own lazy chunk. |
 | `/gallery/<pattern>` | Pattern gallery | n/a | n/a | Exists only in builds made with `PLUR1BUS_WEB_GALLERY=1` (tests); the shipped bundle drops it (`__GALLERY__` build constant). |
+
+### Simple view and expert mode
+
+The web UI has two looks (owner decision D143). The **simple view** (`src/simple/`) is what a person gets first; the pages listed above are
+**expert mode** and look and work as before. Both share the sign-in, the session, the API client, the theme and the language.
+
+- **Addresses decide what opens, the choice does not.** Every simple page has an address of its own under `#/simple/<page>`; every other
+  address opens the page it always opened, with the expert frame. So old links, bookmarks and links from messages work in both looks. The
+  choice decides two things: where the app starts, and the frame around the pages that both looks show (Projects, Library, "not found").
+- **The choice is kept per person** (`src/ui-mode.ts`, `prefs.ts` key `mode.<user id>`), simple until they choose otherwise. "Expert mode" in the
+  simple sidebar and "Simple view" in the expert header change it and stay on the subject; a link to one page of expert mode does not.
+- **Frame** (`src/simple/shell.ts`, a lazy chunk): sidebar with six goals, the settings and expert mode; below 768 px a bar with four goals, the
+  rest behind "More". The badge beside Today counts the open approvals (`approval.list`, asked again on `approval.requested` and
+  `approval.resolved`). An unknown count shows no badge.
+- **Pages**: one line in `src/simple/nav.ts` and one in `src/simple/registry.ts`; everything else of a page is in `src/simple/<page>/`,
+  `src/i18n/simple-<page>.ts` and `test/simple-<page>.test.ts`. Building blocks are in `src/simple/ui/`; a gallery build shows them all at
+  `#/simple/gallery`. `test/simple-structure.test.ts` keeps the pages apart.
+- **Language of the pages**: everyday words, no technical names outside "Show details", never money. A function the API does not have is not
+  shown. `expectSimplePage` in `test/simple-harness.ts` checks this together with axe, overflow, control sizes and console errors.
+
+| Address | Page | State |
+|---|---|---|
+| `#/simple/today` | Today | Placeholder |
+| `#/simple/approvals` | Questions, one after the other | Placeholder |
+| `#/simple/chat` | Chat | Placeholder |
+| `#/simple/agents` | Agents | Placeholder |
+| `#/simple/memories` | Memories | Placeholder |
+| `#/simple/settings` | Settings | Language, appearance, sign-out |
+| `#/simple/more` | More (phone) | Built |
+| `#/simple/setup` | First-run setup, open before sign-in | Placeholder, leads to `#/setup` |
 
 ## RPCs and routes per page
 

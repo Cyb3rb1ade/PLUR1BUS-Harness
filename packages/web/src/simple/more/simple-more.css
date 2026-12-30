@@ -1,0 +1,4 @@
+/* Rules of this page only; every class starts with `more-`. Shared pieces: ../simple.css. */
+.more-link { flex-wrap: nowrap; color: var(--ink); text-decoration: none; }
+.more-link:hover { background: var(--hover-bg); }
+.more-link:focus-visible { outline-offset: -3px; border-radius: 26px; }

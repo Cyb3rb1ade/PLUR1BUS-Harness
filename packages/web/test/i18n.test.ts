@@ -27,6 +27,15 @@ import * as inbox from "../src/i18n/inbox.ts";
 import * as breakglass from "../src/i18n/breakglass.ts";
 import * as modules from "../src/i18n/modules.ts";
 import * as oauth from "../src/i18n/oauth.ts";
+import * as simple from "../src/i18n/simple.ts";
+import * as simpleToday from "../src/i18n/simple-today.ts";
+import * as simpleApprovals from "../src/i18n/simple-approvals.ts";
+import * as simpleChat from "../src/i18n/simple-chat.ts";
+import * as simpleAgents from "../src/i18n/simple-agents.ts";
+import * as simpleMemories from "../src/i18n/simple-memories.ts";
+import * as simpleSettings from "../src/i18n/simple-settings.ts";
+import * as simpleMore from "../src/i18n/simple-more.ts";
+import * as simpleSetup from "../src/i18n/simple-setup.ts";
 
 // The lazy areas register as their page chunk loads; load them here so every check below covers them too.
 registerArea("chat", chat);
@@ -52,6 +61,15 @@ registerArea("inbox", inbox);
 registerArea("breakglass", breakglass);
 registerArea("modules", modules);
 registerArea("oauth", oauth);
+registerArea("simple", simple);
+registerArea("simpleToday", simpleToday);
+registerArea("simpleApprovals", simpleApprovals);
+registerArea("simpleChat", simpleChat);
+registerArea("simpleAgents", simpleAgents);
+registerArea("simpleMemories", simpleMemories);
+registerArea("simpleSettings", simpleSettings);
+registerArea("simpleMore", simpleMore);
+registerArea("simpleSetup", simpleSetup);
 
 const placeholders = (s: string): string[] => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!).sort();
 
@@ -59,6 +77,7 @@ test("i18n areas: core plus the page areas are registered", () => {
   assert.deepEqual(AREAS.map((a) => a.name), [
     "surfaces", "core", "chat", "projects", "memory", "mediasearch", "models", "budget", "doctor", "palette",
     "shared", "setup", "agents", "settings", "users", "providers", "secrets", "switchboard", "devices", "logs", "activity", "audit", "sessions", "approvals", "voice", "extensions", "recurring", "inbox", "breakglass", "modules", "oauth",
+    "simple", "simpleToday", "simpleApprovals", "simpleChat", "simpleAgents", "simpleMemories", "simpleSettings", "simpleMore", "simpleSetup",
   ]);
 });
 
