@@ -1,4 +1,4 @@
-//! Plugin columns through 7.29.2. They are outside the MemoryRow and ACL contracts.
+//! Plugin columns through 7.29.7. They are outside the MemoryRow and ACL contracts.
 use super::row;
 use crate::contract::{MemoryRow, StoreError};
 use crate::text::js::{js_to_lower_case, js_trim};
@@ -36,6 +36,15 @@ const EXTRAS: [(&str, &str, &str); 6] = [
         "sensitivity",
     ),
 ];
+
+/// The hash of the message a card keeps only the beginning of.
+const SOURCE_HASH: &str = "sourceTextHash";
+/// Since 7.29.5: the receipt of the last update of the retrieval counter, and that hash. The plugin keeps both
+/// nullable, so that its older versions can still append a row. A new table has them behind the counter; to an
+/// older one they are appended, by either of two writers, and an upgrade can be cut off between them.
+const LATE: [&str; 2] = ["retrievalOperationId", SOURCE_HASH];
+/// Which copy a private card got when `migrate-legacy-shared --apply` shared it. Only that command appends it.
+const SHARE_MARKER: &str = "legacyShareMigrationMarker";
 
 /// The columns the Harness gives its own tables (R-RS27-5), and the field metadata that says it did.
 const OWN: [&str; 3] = ["sessionKey", "sensitivity", "sensitivitySource"];
@@ -112,10 +121,10 @@ pub(super) fn without_own(schema: &Schema) -> Result<Cow<'_, Schema>, StoreError
 }
 
 /// R-RS2-0 (extends R-Ü9-5): any plugin column from 7.21.2 on, the ten older
-/// context and speaker columns as well as the six newer ones, marks a table
-/// whose chat origin and confidentiality the engine does not evaluate before
-/// Ü24 and Ü15. The engine never adds one of them to a table that has any, and
-/// what it adds to its own tables does not count (R-RS27-5).
+/// context and speaker columns as well as the six newer ones and the three since
+/// 7.29.5, marks a table whose chat origin and confidentiality the engine does not
+/// evaluate before Ü24 and Ü15. The engine never adds one of them to a table that
+/// has any, and what it adds to its own tables does not count (R-RS27-5).
 pub(super) fn origin_unverified(schema: &Schema) -> bool {
     origin_columns(schema) == OriginColumns::Plugin
 }
@@ -124,14 +133,28 @@ pub(crate) fn contains(name: &str) -> bool {
     CONTEXT.contains(&name)
         || SPEAKERS.contains(&name)
         || EXTRAS.iter().any(|&(column, _, _)| column == name)
+        || since_7295(name)
+}
+
+/// These say nothing about where the seed row ends: they can be nullable wherever they stand.
+fn since_7295(name: &str) -> bool {
+    LATE.contains(&name) || name == SHARE_MARKER
 }
 
 pub(super) fn default_text(name: &str) -> &'static str {
-    if name == "embeddingTextMode" {
-        "raw"
-    } else {
-        ""
+    match name {
+        "embeddingTextMode" => "raw",
+        SHARE_MARKER => "{}",
+        _ => "",
     }
+}
+
+/// The last column of the seed row. Its columns are nullable, and what a plugin appends with a literal is
+/// required.
+pub(super) fn seed_end(schema: &Schema) -> Result<usize, StoreError> {
+    let in_seed = |field: &Arc<Field>| field.is_nullable() && !since_7295(field.name());
+    let end = schema.fields().iter().rposition(in_seed);
+    end.ok_or(StoreError::Corrupt)
 }
 
 /// A fresh table infers nullable columns from its seed. A writable Node open adds
@@ -179,11 +202,7 @@ pub(super) fn validate_layout(schema: &Schema) -> Result<(), StoreError> {
     // Fresh nullable fields have a fixed place in the seed. Existing tables
     // append only the fields they lack, possibly after sharing columns and
     // earlier upgrades. SQL literal 0 is Int64, the seed's JS number is Float64.
-    let seed_end = schema
-        .fields()
-        .iter()
-        .rposition(|field| field.is_nullable())
-        .ok_or(StoreError::Corrupt)?;
+    let seed_end = seed_end(schema)?;
     for (name, left, right) in EXTRAS {
         let Ok(slot) = schema.index_of(name) else {
             continue;
@@ -217,18 +236,37 @@ pub(super) fn validate_layout(schema: &Schema) -> Result<(), StoreError> {
             }
         }
     }
-    Ok(())
+    validate_since_7295(schema, seed_end)
+}
+
+/// The columns since 7.29.5. The first two stand in the seed row together, between the retrieval counter and
+/// its time, or behind that row, each on its own. The marker is only ever appended.
+fn validate_since_7295(schema: &Schema, seed_end: usize) -> Result<(), StoreError> {
+    let slot = |name: &str| schema.index_of(name).ok();
+    let seed = ["retrievalCount", LATE[0], LATE[1], "lastRetrievedAt"].map(slot);
+    let in_seed = seed.is_sorted() && seed[0].is_some() && seed[3].is_some_and(|at| at < seed_end);
+    let mut late = LATE.into_iter().filter_map(slot);
+    let nullable_text = |at: usize| {
+        let field = schema.field(at);
+        field.is_nullable() && text(field.data_type())
+    };
+    if !late.clone().all(nullable_text) || !(in_seed || late.all(|at| at > seed_end)) {
+        return Err(StoreError::Corrupt);
+    }
+    // A literal makes it required. A copy that was being made got it without a value.
+    match slot(SHARE_MARKER) {
+        Some(at) if at < seed_end || !text(schema.field(at).data_type()) => {
+            Err(StoreError::Corrupt)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A table with appended baseline columns has no fixed neighbours for the plugin columns. The
 /// nullable ones are from its seed row, the required ones were appended; each keeps its type and
 /// the plugin's order within its group.
 fn validate_grown_layout(schema: &Schema) -> Result<(), StoreError> {
-    let seed_end = schema
-        .fields()
-        .iter()
-        .rposition(|field| field.is_nullable())
-        .ok_or(StoreError::Corrupt)?;
+    let seed_end = seed_end(schema)?;
     for group in [&SPEAKERS[..], &CONTEXT[..]] {
         let slots = group
             .iter()
@@ -257,7 +295,7 @@ fn validate_grown_layout(schema: &Schema) -> Result<(), StoreError> {
             return Err(StoreError::Corrupt);
         }
     }
-    Ok(())
+    validate_since_7295(schema, seed_end)
 }
 
 pub(super) fn text(data_type: &DataType) -> bool {
@@ -268,6 +306,10 @@ pub(super) fn text(data_type: &DataType) -> bool {
 pub(super) fn default_predicate(name: &str) -> Option<String> {
     if !contains(name) {
         return None;
+    }
+    if LATE.contains(&name) {
+        // On a card that is older than the column it is NULL, which says the same.
+        return Some(format!("({name} IS NULL OR {name} = '')"));
     }
     let value = if name == "embeddingContextVersion" {
         "0".to_owned()
@@ -427,11 +469,12 @@ async fn with_existing(
     let links = columns.contains(&"sourceMessageId");
     let context = columns.contains(&"embeddingContextHeader");
     let judged = JUDGMENT.iter().any(|name| columns.contains(name));
+    let hashed = columns.contains(&SOURCE_HASH);
     let projection = std::iter::once("id")
         .chain(
             ["text", "summary"]
                 .into_iter()
-                .filter(|_| links || context || judged),
+                .filter(|_| links || context || judged || hashed),
         )
         .chain(std::iter::once("vector").filter(|_| context))
         .chain(columns.iter().copied())
@@ -488,20 +531,25 @@ async fn with_existing(
             let object = value.as_object_mut().ok_or(StoreError::Corrupt)?;
             // Compare the same Lance snapshot we are merging. Never carry a
             // direct message reference across a rewrite of its content.
-            let rewritten = previous["text"].as_str().unwrap_or_default() != row.text
-                || previous["summary"].as_str().unwrap_or_default() != row.summary;
+            let reworded = previous["text"].as_str().unwrap_or_default() != row.text;
+            let rewritten =
+                reworded || previous["summary"].as_str().unwrap_or_default() != row.summary;
             // A judgment is about the content it was made for.
             let unjudged = rewritten && !strict_by_hand(previous);
             // R-Ü9-7: a vector this engine computed (re-embedding, a text
             // change) has no context header, so the row stops claiming one.
-            let revectored = context
-                && (previous["text"].as_str().unwrap_or_default() != row.text
-                    || !same_vector(&previous["vector"], &row.vector));
+            let revectored =
+                context && (reworded || !same_vector(&previous["vector"], &row.vector));
             for &name in columns {
                 // Arrow JSON omits NULL. Preserve it as NULL on an existing row,
                 // while leaving absent fields on new rows to the pinned defaults.
                 let retained = match name {
                     "sourceMessageId" if rewritten => Value::from(""),
+                    SOURCE_HASH if reworded => Value::from(""),
+                    // A receipt and a marker are about the row they stand in. A new version is another.
+                    _ if predecessor.is_some() && since_7295(name) && name != SOURCE_HASH => {
+                        Value::from(default_text(name))
+                    }
                     _ if unjudged && JUDGMENT.contains(&name) => Value::from(""),
                     "embeddingContextHeader" if revectored => Value::from(""),
                     "embeddingContextVersion" if revectored => Value::from(0),
@@ -584,6 +632,12 @@ fn same_vector(stored: &Value, vector: &[f32]) -> bool {
                 .zip(vector)
                 .all(|(item, value)| item.as_f64().is_some_and(|v| v as f32 == *value))
     })
+}
+
+/// The patch literal for a new text, which is not the message the hash was taken of.
+pub(super) fn clear_source_hash(schema: &Schema) -> Option<(String, String)> {
+    let there = schema.index_of(SOURCE_HASH).is_ok();
+    there.then(|| (SOURCE_HASH.to_owned(), "''".to_owned()))
 }
 
 /// R-Ü9-7: patch literals that clear the context header of a row whose vector

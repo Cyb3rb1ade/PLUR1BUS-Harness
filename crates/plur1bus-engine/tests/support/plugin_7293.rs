@@ -151,7 +151,7 @@ fn text(value: &Value) -> &str {
 }
 
 /// The fresh column list, or its 69-column baseline without the plugin columns.
-fn fields(dimension: usize, baseline_only: bool) -> Vec<Arc<Field>> {
+pub fn fields(dimension: usize, baseline_only: bool) -> Vec<Arc<Field>> {
     schema_file()["columns"]
         .as_array()
         .unwrap()
@@ -174,7 +174,7 @@ fn fields(dimension: usize, baseline_only: bool) -> Vec<Arc<Field>> {
 }
 
 /// `(column, SQL default)` pairs of one list in the schema file.
-fn sql_columns(list: &str) -> Vec<(String, String)> {
+pub fn sql_columns(list: &str) -> Vec<(String, String)> {
     schema_file()[list]
         .as_array()
         .unwrap()
@@ -276,7 +276,7 @@ pub fn write_table(directory: &Path, setup: &Setup<'_>, shared: bool, rows: &[Ma
     ));
 }
 
-async fn append(table: &Table, rows: &[Map<String, Value>]) {
+pub async fn append(table: &Table, rows: &[Map<String, Value>]) {
     let schema = table.schema().await.unwrap();
     let data = batch(&schema, rows);
     table
@@ -287,7 +287,7 @@ async fn append(table: &Table, rows: &[Map<String, Value>]) {
 }
 
 /// The plugin's create path: a table from one `__schema__` seed row, which it then deletes.
-async fn create(directory: &Path, fields: Vec<Arc<Field>>) -> Table {
+pub async fn create(directory: &Path, fields: Vec<Arc<Field>>) -> Table {
     fs::create_dir_all(directory).unwrap();
     let schema = Arc::new(Schema::new(fields));
     let mut seed = defaults("__schema__", "", 0);
@@ -306,7 +306,7 @@ async fn create(directory: &Path, fields: Vec<Arc<Field>>) -> Table {
 }
 
 /// One `addColumns` call per column, as the plugin migrates.
-async fn add_columns(table: &Table, columns: &[(String, String)]) {
+pub async fn add_columns(table: &Table, columns: &[(String, String)]) {
     for column in columns {
         table
             .add_columns(
@@ -321,7 +321,7 @@ async fn add_columns(table: &Table, columns: &[(String, String)]) {
 /// The indexes of all tables in a process are sorted in one pool of memory, and a few at a time use it up.
 static INDEXING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn finish(directory: &Path, table: &Table, setup: &Setup<'_>, dimension: usize) {
+pub async fn finish(directory: &Path, table: &Table, setup: &Setup<'_>, dimension: usize) {
     let alone = INDEXING.lock().await;
     let schema = table.schema().await.unwrap();
     for (column, index) in [
