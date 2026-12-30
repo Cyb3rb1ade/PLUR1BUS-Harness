@@ -17,14 +17,19 @@ use crate::{
         reminder_store::ReminderStore,
         replay_guard::ReplayGuard,
         retained::Bounds,
+        retained_work,
         shared_scope::{CapturePolicy, WorkspaceCapturePolicy},
     },
     context::{is_user_principal, RequestContext},
     contract::{
-        Cancel, CaptureHandle, CaptureOptions, Degraded, EngineError, HostError, HostServices,
-        LlmParams, LlmPort, LlmResult, TurnRecord,
+        AgentContext, Cancel, CaptureHandle, CaptureOptions, Degraded, EngineError, HostError,
+        HostServices, LlmParams, LlmPort, LlmResult, Principal, TurnRecord,
     },
-    neo::{capture_hook::NativeNeoCaptureHook, turn_batch::MessageMetadata},
+    neo::{
+        capture_hook::{entries_wait, NativeNeoCaptureHook},
+        capture_journal::pending_work,
+        turn_batch::MessageMetadata,
+    },
     ops::{reembedding::state::MigrationStateStore, tombstone_refs::MissingRefs},
     store::fragment_compactor::FragmentCompactor,
 };
@@ -158,6 +163,11 @@ impl ProcessCapture {
             .map(|degraded| (degraded, served))
     }
 
+    /// Test support: whether capture is composed.
+    #[cfg(test)]
+    pub(super) fn is_composed(&self) -> bool {
+        matches!(self.lock().slot, Slot::Ready(_))
+    }
     /// Test support: the composed pipeline.
     #[cfg(test)]
     pub(super) fn pipeline_for_test(&self) -> Arc<CapturePipeline> {
@@ -273,6 +283,23 @@ impl ProcessCapture {
     /// idempotent.
     pub(super) fn open(engine: &ProcessEngine, base: &Path) -> Result<(), EngineError> {
         Self::runtime(engine, base, None).map(|_| ())
+    }
+
+    /// At the start of the process: what an earlier one left behind does not wait for somebody to
+    /// say something. Without such work nothing is composed.
+    pub(super) fn resume(engine: &ProcessEngine, base: &Path) {
+        let config = serde_json::to_value(engine.operations.host_handle().config());
+        let config = config.unwrap_or_default();
+        let neo = engine_warm::neo_root(&config["neo"], base);
+        let records = retained_work(base).is_ok_and(|(records, _)| !records.is_empty());
+        let plans = || pending_work(&neo).is_ok_and(|(plans, _)| !plans.is_empty());
+        let entries = || {
+            crate::config::effective_config(&config).is_ok_and(|config| entries_wait(&neo, &config))
+        };
+        if records || plans() || entries() {
+            // The status reports a composition that failed, and the next turn tries again.
+            let _ = Self::open(engine, base);
+        }
     }
 
     fn runtime(
@@ -719,6 +746,18 @@ impl NeoCaptureHook for UserScopedNeo {
     fn recover_retained(&self, bounds: &Bounds) {
         self.hook.recover_retained(bounds);
         self.missing.run(&bounds.shutdown);
+    }
+    fn retry_retained(&self, bounds: &Bounds) {
+        self.hook.retry_retained(bounds);
+    }
+    fn waiting_callers(
+        &self,
+        cancel: &Cancel,
+    ) -> Result<Vec<(Principal, AgentContext)>, EngineError> {
+        self.hook.waiting_callers(cancel)
+    }
+    fn on_left_behind(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.hook.on_left_behind(wake);
     }
     fn expire_retained(&self, bounds: &Bounds) {
         self.hook.expire_retained(bounds);

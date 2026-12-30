@@ -97,38 +97,119 @@ fn failed_archive_refuses_new_capture_before_appending() {
     );
 }
 #[test]
-fn foreign_owner_and_active_receipt_fence_cap_housekeeping() {
-    let (f, original) = seeded();
-    let mut records = rows(&f.directory, "turn-journal.jsonl");
-    records[0]["ownerUserId"] = json!(harness_user_principal("another-owner"));
-    let foreign = records
-        .iter()
-        .map(|row| format!("{row}\n"))
-        .collect::<String>();
-    fs::write(f.directory.join("turn-journal.jsonl"), &foreign).unwrap();
-    assert!(f
-        .journal
+fn a_full_journal_of_two_persons_loses_only_rows_of_its_writer_and_no_turn() {
+    let f = setup_config(json!({"neo":{"maxRecords":500}}));
+    f.journal
         .record(&f.turn, &f.context, &Cancel::never())
-        .is_err());
-    assert_eq!(
-        fs::read_to_string(f.directory.join("turn-journal.jsonl")).unwrap(),
-        foreign
-    );
+        .unwrap();
+    let own = rows(&f.directory, "turn-journal.jsonl").remove(0);
+    // Rows of both in turns, 400 of each: one person's part is 250.
+    let other = json!(harness_user_principal("another-owner"));
+    let records: Vec<_> = (0..800)
+        .map(|i| {
+            let mut row = own.clone();
+            row["id"] = json!(format!("synthetic-{i}"));
+            row["content"] = json!(format!("said {i}"));
+            if i % 2 == 0 {
+                for at in ["", "/origin", "/visibility"] {
+                    row.pointer_mut(at).unwrap()["ownerUserId"] = other.clone();
+                }
+            }
+            row
+        })
+        .collect();
+    let text: String = records.iter().map(|row| format!("{row}\n")).collect();
+    fs::write(f.directory.join("turn-journal.jsonl"), text).unwrap();
+    let next = beside(&f);
+    let recorded = f
+        .journal
+        .record(&next, &f.context, &Cancel::never())
+        .unwrap();
+    assert_eq!(recorded.turns, 1);
+    let live = rows(&f.directory, "turn-journal.jsonl");
+    let (theirs, mine): (Vec<_>, Vec<_>) = live.iter().partition(|row| row["ownerUserId"] == other);
+    // Every row of the other person, as it was and in its order.
+    let before: Vec<_> = records.iter().step_by(2).collect();
+    assert_eq!(theirs, before);
+    assert_eq!(mine.len(), 250);
+    assert_eq!(mine.last().unwrap()["content"], next.messages[0].content);
+    // What went is in the archive, and only that.
+    let mut archived = String::new();
+    for entry in fs::read_dir(f.directory.join("archives")).unwrap() {
+        let file = fs::File::open(entry.unwrap().path()).unwrap();
+        flate2::read::MultiGzDecoder::new(file)
+            .read_to_string(&mut archived)
+            .unwrap();
+    }
+    let archived: Vec<Value> = archived
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(archived.len() + mine.len(), 401);
+    assert!(archived.iter().all(|row| row["ownerUserId"] != other));
+    // Nor does the evidence for later repetitions name the other person's rows.
+    let history = rows(&f.directory, "native-append-history.json").remove(0);
+    let known = history["records"][0].as_array().unwrap();
+    assert!(known.iter().all(|row| row["ownerUserId"] != other));
+}
+
+/// The evidence of what left the journals has a hard limit of its own. When it is full nothing can
+/// leave them any more, and the next turn is recorded all the same.
+#[test]
+fn a_full_dedupe_history_ends_the_cap_and_no_turn() {
+    let (f, original) = seeded();
+    let known: Vec<_> = (0..50_000)
+        .map(|i| json!({"id":format!("gone-{i}")}))
+        .collect();
+    let history = json!({"version":"1","records":[known,[],[],[],[]]}).to_string();
+    let path = f.directory.join("native-append-history.json");
+    fs::write(&path, &history).unwrap();
+    let recorded = f
+        .journal
+        .record(&beside(&f), &f.context, &Cancel::never())
+        .unwrap();
+    assert_eq!(recorded.turns, 1);
+    let live = fs::read(f.directory.join("turn-journal.jsonl")).unwrap();
+    assert!(live.starts_with(&original) && live.len() > original.len());
     assert!(!f.directory.join("archives").exists());
-    fs::write(f.directory.join("turn-journal.jsonl"), &original).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), history);
+}
+
+/// A turn of the same person as [`Fixture::turn`], in words of its own.
+fn beside(f: &Fixture) -> TurnRecord {
+    let mut next = f.turn.clone();
+    next.run_id = Some("run-beside".into());
+    next.messages = serde_json::from_value(json!([
+        {"role":"user","content":"Remember that the harbour project moves its crates on Monday"}
+    ]))
+    .unwrap();
+    next
+}
+
+#[test]
+fn an_active_receipt_fences_cap_housekeeping_and_no_turn() {
+    let (f, original) = seeded();
     fs::write(
         f.directory.join("native-capture-pending-fixture.json"),
         json!({"records":[[{"id":"pending"}],[],[],[],[]]}).to_string(),
     )
     .unwrap();
-    assert!(f
+    // The plan somebody still has open keeps the cap away, not the turn.
+    let next = beside(&f);
+    let recorded = f
         .journal
-        .record(&f.turn, &f.context, &Cancel::never())
-        .is_err());
-    assert_eq!(
-        fs::read(f.directory.join("turn-journal.jsonl")).unwrap(),
-        original
-    );
+        .record(&next, &f.context, &Cancel::never())
+        .unwrap();
+    assert_eq!(recorded.turns, 1);
+    let grown = fs::read(f.directory.join("turn-journal.jsonl")).unwrap();
+    assert!(grown.starts_with(&original) && grown.len() > original.len());
+    assert!(!f.directory.join("archives").exists());
+    // Once it is closed the next turn caps.
+    fs::remove_file(f.directory.join("native-capture-pending-fixture.json")).unwrap();
+    f.journal
+        .record(&next, &f.context, &Cancel::never())
+        .unwrap();
+    assert!(f.directory.join("archives").exists());
 }
 
 /// RS1b (R-CAP-7): the dedupe history is written only when rows leave the journal, so every

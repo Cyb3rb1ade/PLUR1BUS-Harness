@@ -658,6 +658,13 @@ impl ProcessEngine {
         })
     }
 
+    /// Go on with captures and Neo plans that an earlier process left behind, if there are any.
+    pub(super) fn resume_left_behind(&self) {
+        if let Some(base) = self.live_stores.configured_base() {
+            engine_capture::ProcessCapture::resume(self, base);
+        }
+    }
+
     /// Invalidate the outbound policy cache after a reverse-host policy notification.
     pub fn invalidate_egress(&self) {
         self.embedding.invalidate_egress();

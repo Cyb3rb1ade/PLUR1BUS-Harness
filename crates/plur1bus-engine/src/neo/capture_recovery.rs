@@ -3,7 +3,9 @@ use super::*;
 use crate::neo::{
     caller::{self, Caller},
     derived_fields::{field, str_field, validate_object},
-    revision_io,
+    embedding_drain::Impact,
+    embedding_plan::waiting_owners,
+    embedding_vectors, revision_io,
 };
 use crate::text::json::parse_json;
 use std::{
@@ -122,7 +124,7 @@ fn modified_ms(directory: &TrustedDirectory, name: &str) -> Option<i64> {
 pub(in crate::neo) struct PlanInventory {
     pub plans: Vec<PendingPlans>,
     pub unreadable: usize,
-    /// Bindings whose plan files are all settled: no rows, no caller, nothing to recover.
+    /// Bindings whose plan files are all settled: no rows, nothing to recover.
     pub settled: usize,
 }
 /// What the current host and policy allow for one binding's prepared plans.
@@ -219,6 +221,67 @@ pub(crate) fn pending_work(neo: &Path) -> Result<(Bound, u64), EngineError> {
     }
     Ok((pending, unreadable))
 }
+/// The callers below the Neo root whose queue entries wait for a drain that takes this impact,
+/// from the last capture plan of each binding. A process that ended after the answer and before the
+/// drain leaves neither a plan nor a record, only these. Looks only: whoever drains for such a
+/// caller asks the host, the policy and the deletions as ever. What cannot be read is left out.
+pub(crate) fn waiting_callers(
+    neo: &Path,
+    impact: Impact,
+    cancel: &Cancel,
+) -> Result<Vec<(Principal, AgentContext)>, EngineError> {
+    let mut waiting = Vec::new();
+    let root = optional(TrustedDirectory::open(neo))?;
+    let workspaces = root.map(|root| optional(root.open_child("workspaces")));
+    let Some(workspaces) = workspaces.transpose()?.flatten() else {
+        return Ok(waiting);
+    };
+    for workspace in fs::read_dir(workspaces.path()).map_err(StoreError::from)? {
+        cancel.check()?;
+        let name = workspace.map_err(StoreError::from)?.file_name();
+        let Some(directory) = name
+            .to_str()
+            .and_then(|name| workspaces.open_child(name).ok())
+        else {
+            continue;
+        };
+        let owners = waiting_owners(&directory, impact, cancel).unwrap_or_default();
+        if owners.is_empty() {
+            continue;
+        }
+        for file in fs::read_dir(directory.path()).map_err(StoreError::from)? {
+            let file = file.map_err(StoreError::from)?.file_name();
+            let Some(file) = file.to_str() else { continue };
+            if !matches!(pending_kind(file), Ok(Some(CAPTURE))) {
+                continue;
+            }
+            let caller = || -> Result<Option<Caller>, EngineError> {
+                let bytes = journal_io::bytes(&directory, file, cancel)?;
+                let bytes = bytes.ok_or(StoreError::Corrupt)?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?;
+                let plan = parse_json(text).map_err(|_| StoreError::Corrupt)?;
+                let ownership = field(&plan, "ownership")?;
+                let mut owner = [String::new(), String::new(), String::new()];
+                for (to, key) in
+                    owner
+                        .iter_mut()
+                        .zip(["agentId", "ownerUserId", "workspaceIdentity"])
+                {
+                    *to = str_field(ownership, key)?.to_utf8_lossy();
+                }
+                if !owners.contains(&owner) {
+                    return Ok(None);
+                }
+                Ok(Some(caller::decode(field(&plan, "caller")?)?))
+            };
+            // One from before the plan kept its caller has none: the person's next turn drains.
+            if let Ok(Some(caller)) = caller() {
+                waiting.push((caller.principal, caller.agent));
+            }
+        }
+    }
+    Ok(waiting)
+}
 /// The agent and the workspace key of each session state, and how many files nobody can read.
 pub(crate) fn session_owners(neo: &Path) -> Result<(Bound, u64), EngineError> {
     let (mut owners, mut unreadable) = (Vec::new(), 0);
@@ -266,7 +329,15 @@ impl CaptureJournal {
         &self,
         cancel: &Cancel,
     ) -> Result<PlanInventory, EngineError> {
-        self.recovery_plans_within(cancel, journal_io::MAX_ROWS)
+        self.recovery_plans_within(cancel, journal_io::MAX_ROWS, None)
+    }
+    /// [`Self::recovery_plans`] of one workspace directory.
+    pub(in crate::neo) fn recovery_plans_of(
+        &self,
+        canonical: &str,
+        cancel: &Cancel,
+    ) -> Result<PlanInventory, EngineError> {
+        self.recovery_plans_within(cancel, journal_io::MAX_ROWS, Some(canonical))
     }
     /// [`Self::recovery_plans`] with an explicit bound of entries scanned per workspace
     /// directory. The bound belongs to each directory (RE-D162 / m2): a large workspace of
@@ -275,6 +346,7 @@ impl CaptureJournal {
         &self,
         cancel: &Cancel,
         entries: usize,
+        only: Option<&str>,
     ) -> Result<PlanInventory, EngineError> {
         cancel.check()?;
         self.root.assert_unchanged()?;
@@ -293,6 +365,9 @@ impl CaptureJournal {
                 inventory.unreadable += 1;
                 continue;
             };
+            if only.is_some_and(|only| only != name) {
+                continue;
+            }
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() => {}
                 Ok(kind) if !kind.is_symlink() => continue,
@@ -544,6 +619,7 @@ impl CaptureJournal {
                     left = true;
                     continue;
                 }
+                Self::give_up_vectors(directory, &file, cancel)?;
                 match directory.remove_file(&file) {
                     Ok(()) => removed += 1,
                     Err(StoreError::Io {
@@ -564,6 +640,7 @@ impl CaptureJournal {
     ) -> Result<(), EngineError> {
         self.with_plan_leases(plans, cancel, |directory| {
             for file in &plans.files {
+                Self::give_up_vectors(directory, file, cancel)?;
                 match directory.remove_file(file) {
                     Ok(())
                     | Err(StoreError::Io {
@@ -574,6 +651,30 @@ impl CaptureJournal {
             }
             Ok(())
         })
+    }
+    /// Before an embedding plan goes: vectors of it may be written already, and then the vector
+    /// file has to say whose space it is, or no later drain could use it.
+    fn give_up_vectors(
+        directory: &TrustedDirectory,
+        file: &str,
+        cancel: &Cancel,
+    ) -> Result<(), EngineError> {
+        if !file.starts_with("native-embedding-pending-") {
+            return Ok(());
+        }
+        let plan = embedding_vectors::load(directory, file, cancel);
+        let Ok(vectors) =
+            plan.and_then(|plan| Ok(field(field(&plan, "plan")?, "vectors")?.clone()))
+        else {
+            // Settled or unreadable: it names no vectors.
+            return Ok(());
+        };
+        match embedding_vectors::begun(directory, &vectors, cancel) {
+            Ok(true) => embedding_vectors::withdraw(directory, &vectors, &|| Ok(())),
+            Err(error @ EngineError::Cancelled(_)) => Err(error),
+            // A vector file nobody may read is not the plan's any more either.
+            Ok(false) | Err(_) => Ok(()),
+        }
     }
     /// Run `action` on a binding's workspace directory under the workspace lease and the
     /// Neo write lock, waiting for both within `cancel`.
@@ -817,13 +918,19 @@ mod tests {
                 fs::write(directory.join(name), b"not a plan").unwrap();
             }
         }
-        let inventory = journal.recovery_plans_within(&Cancel::never(), 5).unwrap();
+        let inventory = journal
+            .recovery_plans_within(&Cancel::never(), 5, None)
+            .unwrap();
         assert!(inventory.plans.is_empty());
         assert_eq!(inventory.unreadable, 8);
         // The bound itself still holds within one directory: three files, then the stop.
-        let inventory = journal.recovery_plans_within(&Cancel::never(), 3).unwrap();
+        let inventory = journal
+            .recovery_plans_within(&Cancel::never(), 3, None)
+            .unwrap();
         assert_eq!(inventory.unreadable, 8);
-        let inventory = journal.recovery_plans_within(&Cancel::never(), 1).unwrap();
+        let inventory = journal
+            .recovery_plans_within(&Cancel::never(), 1, None)
+            .unwrap();
         assert_eq!(inventory.unreadable, 4);
     }
 

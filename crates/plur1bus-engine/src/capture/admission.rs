@@ -7,10 +7,7 @@ use super::{
     wal::kernel_lock,
 };
 use crate::{
-    context::{
-        workspace_keys::{undecided, unrecorded},
-        RequestContext,
-    },
+    context::{workspace_keys::undecided, RequestContext},
     contract::{Cancel, CaptureOptions, EngineError, HostServices, StoreError, TurnRecord},
     neo::turn_batch::{valid_metadata, MessageMetadata},
     store::{
@@ -188,12 +185,20 @@ pub(super) struct Record {
     /// Recovery attempts so far, counted before each attempt (RE-D156); bounded.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub recovery_attempts: u32,
+    /// The attempts were counted since waiting for something else is none. An earlier version also
+    /// counted those, so without this mark they are read as zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    own_attempts: bool,
     /// `rows` holds the last row of a turn none of whose texts failed. Saved with that row's
     /// digest, before the row is written; from the result on, the result tells.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
 }
 impl Record {
+    /// The owner scope this record belongs to.
+    pub fn scope(&self) -> Result<String, StoreError> {
+        scope_of(&self.proof.agent, &self.proof.owner)
+    }
     /// The chat columns that were written with this row.
     pub fn stamp_of(&self, row: &str) -> OriginStamp {
         self.stamps.get(row).cloned().unwrap_or_default()
@@ -266,6 +271,11 @@ pub(super) struct Admission<'a> {
     lease: kernel_lock::KernelLease,
     name: String,
     pub record: Record,
+    /// A step of this attempt failed for something else than the record
+    /// ([`super::failure::held_up`]).
+    pub held_up: bool,
+    /// Neo has the turn of this attempt, or a plan for it that will be written.
+    pub in_neo: bool,
     closed: std::cell::Cell<bool>,
 }
 fn digest(value: &impl Serialize) -> Result<String, StoreError> {
@@ -552,6 +562,7 @@ impl Admissions {
             reminders: BTreeMap::new(),
             post_skipped: Vec::new(),
             recovery_attempts: 0,
+            own_attempts: false,
             whole: false,
         };
         let (scope, name) = Self::place(&expected)?;
@@ -588,6 +599,8 @@ impl Admissions {
             lease,
             name,
             record,
+            held_up: false,
+            in_neo: false,
             closed: std::cell::Cell::new(false),
         };
         guard.check(cancel)?;
@@ -800,14 +813,6 @@ impl Admissions {
             },
         )
     }
-    /// Whether nobody has said yet which key the agent of `record` keeps.
-    pub fn is_unrecorded(&self, record: &Record) -> bool {
-        unrecorded(
-            self.host.as_ref(),
-            &record.turn.agent_id,
-            &record.proof.workspace,
-        )
-    }
     /// Lease a retained record's scope and apply `change` to the record's current version.
     fn with_record<T>(
         &self,
@@ -849,6 +854,7 @@ impl Admissions {
                 return Ok(());
             }
             current.recovery_attempts -= 1;
+            current.own_attempts = current.recovery_attempts > 0;
             write(
                 dir,
                 name,
@@ -872,6 +878,7 @@ impl Admissions {
             let before = current.recovery_attempts;
             if before < super::failure::MAX_RECOVERY_ATTEMPTS {
                 current.recovery_attempts = before + 1;
+                current.own_attempts = true;
                 validate(&current)?;
                 write(
                     dir,
