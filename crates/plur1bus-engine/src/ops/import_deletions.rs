@@ -7,7 +7,9 @@
 //!
 //! The source is only read. What the store has stays, what the plugin knows is added, and a second run
 //! adds nothing. In doubt something stays forgotten or private: a deletion that was cut off in the plugin
-//! counts as done, and a verdict that would release a card is left behind.
+//! counts as done. A verdict comes over as it is, with the mark that says whether the whole text was read
+//! for it, and here it can only hold a card back (`recall::origin::sensitivity`). One that is lost in a
+//! damaged line comes over as lost.
 //!
 //! Last of all comes the proof ([`imported_deletions::Record`]) by which the engine knows that the
 //! deletions of a table are here. `docs/engine-stores.md`, "Taken over deletions", describes it for whoever
@@ -16,6 +18,7 @@
 
 use crate::{
     contract::StoreError,
+    recall::origin::sensitivity::ImportedVerdicts,
     store::{
         directory::TrustedDirectory,
         imported_deletions::{self, Deletions, Record, NAME as NOTE},
@@ -176,25 +179,9 @@ struct Source {
     failed: usize,
     /// Fragments the plugin set aside.
     set_aside: usize,
-    verdicts: HashMap<String, (Level, Value)>,
-    releasing: usize,
-    /// By file: the lines nobody can read.
+    verdicts: ImportedVerdicts,
+    /// By file: the lines of which nobody can say what they are about.
     unreadable: BTreeMap<String, usize>,
-}
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Level {
-    Banal,
-    Personal,
-    Confidential,
-}
-impl Level {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Banal => "banal",
-            Self::Personal => "personal",
-            Self::Confidential => "confidential",
-        }
-    }
 }
 
 fn missing(error: &StoreError) -> bool {
@@ -247,7 +234,11 @@ impl Source {
             },
         });
         if let Some(content) = verdicts.map_err(|error| unreadable_source(what, &error))? {
-            source.verdicts(&content);
+            source.verdicts = ImportedVerdicts::from_jsonl(&content);
+            let naming_no_card = source.verdicts.unreadable_lines();
+            if naming_no_card > 0 {
+                source.unreadable.insert(VERDICTS.into(), naming_no_card);
+            }
         }
         Ok(source)
     }
@@ -312,25 +303,6 @@ impl Source {
         }
         Ok(())
     }
-
-    fn verdicts(&mut self, content: &str) {
-        for line in full_lines(content) {
-            let Some((id, level, at)) = verdict(line) else {
-                *self.unreadable.entry(VERDICTS.into()).or_default() += 1;
-                continue;
-            };
-            match level {
-                None => {}
-                Some(Level::Banal) => self.releasing += 1,
-                Some(level) => {
-                    let kept = self.verdicts.entry(id).or_insert((level, at.clone()));
-                    if level > kept.0 {
-                        *kept = (level, at);
-                    }
-                }
-            }
-        }
-    }
 }
 /// The deletion a row belongs to. An id in place of a missing one does not depend on the run.
 fn deletion_of(row: &Json) -> String {
@@ -344,25 +316,6 @@ fn deletion_of(row: &Json) -> String {
     } else {
         id
     }
-}
-/// Card, level and time of a line. A level that cannot be read is the strictest; none is none.
-fn verdict(line: &str) -> Option<(String, Option<Level>, Value)> {
-    let row: Value = serde_json::from_str(line).ok()?;
-    let id = match row.get("id")? {
-        Value::String(id) if !id.is_empty() => id.clone(),
-        Value::Number(id) if id.as_f64() != Some(0.) => id.to_string(),
-        _ => return None,
-    };
-    let level = match &row["sensitivity"] {
-        Value::Null => None,
-        Value::String(word) => Some(match word.trim().to_lowercase().as_str() {
-            "banal" => Level::Banal,
-            "personal" => Level::Personal,
-            _ => Level::Confidential,
-        }),
-        _ => Some(Level::Confidential),
-    };
-    Some((id, level, row["at"].clone()))
 }
 
 /// The tables of the store that a plugin wrote: those the source has, and the others.
@@ -520,21 +473,13 @@ impl Plan {
         rows.retain(|_, add| !add.is_empty());
 
         let mut verdicts = existing_verdicts(root)?;
-        let mut known: HashMap<String, Level> = HashMap::new();
-        for (id, level, _) in full_lines(&verdicts).filter_map(verdict) {
-            let level = level.unwrap_or(Level::Banal);
-            let kept = known.entry(id).or_insert(level);
-            *kept = (*kept).max(level);
-        }
-        let mut add: Vec<_> = source.verdicts.iter().collect();
-        add.retain(|(id, (level, _))| known.get(*id).is_none_or(|known| known < level));
-        add.sort_by_key(|(id, _)| *id);
+        let here = ImportedVerdicts::from_jsonl(&verdicts);
+        let add = source.verdicts.missing_in(&here);
         let added = add.len();
         if added > 0 && !verdicts.is_empty() && !verdicts.ends_with('\n') {
             verdicts.push('\n');
         }
-        for (id, (level, at)) in add {
-            let line = json!({"id":id,"sensitivity":level.name(),"at":at});
+        for line in add {
             let _ = writeln!(verdicts, "{line}");
         }
         if verdicts.len() as u64 > MAX_BYTES {
@@ -675,8 +620,9 @@ pub(crate) fn run_with(request: &Request, step: Step<'_>) -> Result<Outcome, Fai
             "E_STORAGE",
             "source-damaged",
             format!(
-                "{unreadable} lines of the old store cannot be read ({}). Each may name something that was forgotten or is private. Nothing was changed. Repair them there, or accept that they are left out with --skip-unreadable",
-                files(&source.unreadable)
+                "{unreadable} lines of the old store cannot be read ({}). Each may name something that was forgotten or is private. Nothing was changed. Repair them there, for example from a backup, or go on with --skip-unreadable: {}",
+                files(&source.unreadable),
+                going_on(&source)
             ),
         ));
     }
@@ -685,6 +631,17 @@ pub(crate) fn run_with(request: &Request, step: Step<'_>) -> Result<Outcome, Fai
         plan.write(&request.root, step)?;
     }
     Ok(outcome(request, &source, &plan, &elsewhere, changes))
+}
+/// What `--skip-unreadable` means for the lines there are.
+fn going_on(source: &Source) -> String {
+    let records = source.unreadable.keys().any(|file| file != VERDICTS);
+    let verdicts = source.verdicts.unreadable_lines() > 0;
+    let records = records.then_some("the records of deletions among them are left out");
+    let verdicts = verdicts.then_some(
+        "as a verdict among them may be about any card, every card without a verdict of its own then stays in its chat until it is judged again",
+    );
+    let both: Vec<_> = records.into_iter().chain(verdicts).collect();
+    both.join(", and ")
 }
 fn files(unreadable: &BTreeMap<String, usize>) -> String {
     let files = unreadable
@@ -724,8 +681,9 @@ fn outcome(
         "openAttemptsCountedAsForgotten": source.open,
         "failedAttemptsLeftOut": source.failed,
         "setAsideByThePlugin": source.set_aside,
-        "verdicts": {"inSource": source.verdicts.len(), "added": verdicts_added,
-            "releasingLeftOut": source.releasing},
+        "verdicts": {"inSource": source.verdicts.judged_cards(), "added": verdicts_added,
+            "lost": source.verdicts.lost_cards(),
+            "namingNoCard": source.verdicts.unreadable_lines()},
         "unreadableLines": source.unreadable,
     });
     let mut human = String::new();
@@ -748,14 +706,14 @@ fn outcome(
     }
     let _ = writeln!(
         human,
-        "private or confidential there: {} cards, {verdicts_added} to add",
-        source.verdicts.len()
+        "judged there how private they are: {} cards, {verdicts_added} lines to add",
+        source.verdicts.judged_cards()
     );
-    if source.releasing > 0 {
+    let lost = source.verdicts.lost_cards();
+    if lost > 0 {
         let _ = writeln!(
             human,
-            "  {} verdicts that would release a card are left out",
-            source.releasing
+            "  the verdicts about {lost} more were lost there in damaged lines; each of these cards stays in its chat until it is judged again"
         );
     }
     if source.failed > 0 {
@@ -778,9 +736,12 @@ fn outcome(
             "{unreadable} lines cannot be read ({}){}",
             files(&source.unreadable),
             if request.skip_unreadable {
-                ", they are left out"
+                format!(": {}", going_on(source))
             } else {
-                ": --apply refuses until they are repaired, or with --skip-unreadable leaves them out"
+                format!(
+                    ": --apply refuses until they are repaired there, or goes on with --skip-unreadable: {}",
+                    going_on(source)
+                )
             }
         );
     }

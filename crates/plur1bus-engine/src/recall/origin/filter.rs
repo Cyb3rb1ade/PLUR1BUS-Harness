@@ -36,11 +36,17 @@
 //! alone ([`OriginFilter::written_here`]), so other chats neither take time nor hide a card. A card
 //! gets the strictest answer over all rows with its id, live or not, in every table of the request that
 //! has plugin columns, and over the judgments of its shared copies. An imported verdict holds for everything made from the card it names, along the
-//! predecessors and originals of all these rows.
+//! predecessors, originals and merged cards of all these rows, and so does what is stored with those.
+//!
+//! What a model stored with a card is about the text it had then, and a plugin took it along to a
+//! corrected or merged text. So a card goes on that word only if everything it was made from had the same
+//! text, all the way back ([`OriginFilter::objected`], Ü92).
 //!
 //! The log line holds the surface, the mode and counts. No id, no text, no chat.
 
-use super::sensitivity::{self, Card, ImportedVerdicts, Origins, SensitivityColumns};
+use super::sensitivity::{
+    self, Assessment, Card, ImportedVerdicts, Objection, Origins, SensitivityColumns,
+};
 use super::{accounts::ChatAccounts, relation, ChatKind, Relation, RequestChat, RowOrigin};
 use crate::{
     capture::row_defaults::schema_defaults,
@@ -48,8 +54,11 @@ use crate::{
     contract::{MemoryRow, StoreError},
     recall::{acl, lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask},
     store::{
-        directory::TrustedDirectory, filter::WrittenIn, lance::chat_evidence,
-        plugin_columns::OriginColumns, Store,
+        directory::TrustedDirectory,
+        filter::WrittenIn,
+        lance::chat_evidence::{self, Link},
+        plugin_columns::OriginColumns,
+        Store,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -57,7 +66,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
@@ -153,7 +162,9 @@ enum Outcome {
     Released,
     /// Of another chat and judged personal or confidential, or not readable.
     Private,
-    /// Of another chat, and nobody has judged it.
+    /// Of another chat, and confidential on a mere suspicion until somebody judges it (Ü93).
+    Presumed,
+    /// Of another chat, and nobody has judged it, or nobody can say that it was about this text.
     Unjudged,
     /// Of another chat, read where the judgments there are do not count: in a group, or in a table a
     /// plugin wrote.
@@ -169,6 +180,39 @@ pub(crate) struct Verdict {
     enforced: bool,
 }
 
+impl Outcome {
+    /// The less a card may be seen, the higher.
+    fn strictness(self) -> u8 {
+        match self {
+            Self::SameChat => 0,
+            Self::Released => 1,
+            Self::NotCurrent | Self::Unjudged => 2,
+            Self::Presumed => 3,
+            Self::Private => 4,
+        }
+    }
+
+    /// Why a card stays that may not leave its chat by this assessment.
+    fn withheld(by: Assessment) -> Self {
+        if by.presumed() {
+            Self::Presumed
+        } else if by.origins() == Origins::default() {
+            Self::Unjudged
+        } else {
+            Self::Private
+        }
+    }
+}
+
+impl From<Objection> for Outcome {
+    fn from(objection: Objection) -> Self {
+        match objection {
+            Objection::Judged => Self::Private,
+            Objection::Lost | Objection::Suspicion => Self::Presumed,
+        }
+    }
+}
+
 impl Verdict {
     /// Whether the read path may keep the card.
     pub(crate) fn keeps(self) -> bool {
@@ -177,12 +221,7 @@ impl Verdict {
 
     /// The stricter of two answers about one card.
     fn stricter(self, other: Self) -> Self {
-        let rank = |verdict: &Self| match verdict.outcome {
-            Outcome::SameChat => 0,
-            Outcome::Released => 1,
-            Outcome::NotCurrent | Outcome::Unjudged => 2,
-            Outcome::Private => 3,
-        };
+        let rank = |verdict: &Self| verdict.outcome.strictness();
         if (rank(&other), -other.weight) > (rank(&self), -self.weight) {
             other
         } else {
@@ -212,6 +251,7 @@ struct Counts {
     private: usize,
     unjudged: usize,
     not_current: usize,
+    presumed: usize,
     capped: usize,
 }
 
@@ -221,6 +261,7 @@ impl Counts {
             Outcome::SameChat => self.same += 1,
             Outcome::Released => {}
             Outcome::Private => self.private += 1,
+            Outcome::Presumed => self.presumed += 1,
             Outcome::Unjudged => self.unjudged += 1,
             Outcome::NotCurrent => self.not_current += 1,
         }
@@ -282,7 +323,7 @@ pub(crate) struct Batch<T> {
 /// least the first number of rows, takes four times as much each round and ends with the second.
 const FETCH_START: usize = 40;
 const FETCH_ROWS: usize = 2_000;
-/// How many earlier versions and originals of one card are looked at for a verdict.
+/// How many earlier versions, originals and merged cards of one card are looked at.
 const LINEAGE: usize = 64;
 
 /// The private and shared tables of one request, in which one card may lie more than once. `None` when
@@ -336,25 +377,45 @@ struct Chain {
     /// The place of the card among the judged ones.
     card: usize,
     seen: HashSet<String>,
-    next: Vec<String>,
+    /// What to look at next. Several rows can name one id.
+    next: BTreeMap<String, Link>,
+    /// The way can be gone to its end: every row so far says what it was made from, no version is its own
+    /// predecessor, and there are not more than [`LINEAGE`].
+    open: bool,
 }
 
 impl Chain {
-    fn new<'a>(card: usize, id: &str, next: impl Iterator<Item = &'a str>) -> Self {
-        Self {
+    fn new<'a>(card: usize, id: &str, rows: impl Iterator<Item = &'a Value>) -> Self {
+        let mut chain = Self {
             card,
             seen: HashSet::from([id.to_owned()]),
-            next: distinct(next),
-        }
+            next: BTreeMap::new(),
+            open: true,
+        };
+        chain.go_on(rows);
+        chain
     }
-}
 
-/// Several copies of one version name one predecessor.
-fn distinct<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut ids = ids.map(str::to_owned).collect::<Vec<_>>();
-    ids.sort();
-    ids.dedup();
-    ids
+    fn go_on<'a>(&mut self, rows: impl Iterator<Item = &'a Value>) {
+        self.next.clear();
+        for row in rows {
+            let Some(made_from) = chat_evidence::made_from(row) else {
+                self.open = false;
+                continue;
+            };
+            for (id, link) in made_from {
+                let known = self.next.entry(id).or_insert(link);
+                *known = link.max(*known);
+            }
+        }
+        // Each later version of a merged card names the merged ones again. That is no loop.
+        self.next
+            .retain(|id, link| *link != Link::Merged || !self.seen.contains(id));
+        for id in self.next.keys() {
+            self.open &= self.seen.insert(id.clone());
+        }
+        self.open &= self.seen.len() <= LINEAGE;
+    }
 }
 
 /// The check of one request. Decisions are kept for its lifetime, so every stage of a recall sees one
@@ -715,8 +776,8 @@ impl OriginFilter {
     }
 
     /// The strictest answer over every row with the id of the card, in every table of the request, over
-    /// its original and over all versions it was made from. A shared copy with an id of its own adds its
-    /// judgment of the same text, not its chat: one from before RS2-7c has none, and sharing a card must
+    /// its original and over everything it was made from. A shared copy with an id of its own adds what is
+    /// said about the same text, not its chat: one from before RS2-7c has none, and sharing a card must
     /// not take it out of its chat.
     fn decide_all(&self, store: &Store, rows: &[&MemoryRow]) -> Result<Vec<Verdict>, StoreError> {
         // Asked after the rows were read: columns that came with them are never overlooked.
@@ -805,15 +866,13 @@ impl OriginFilter {
             // No table says anything about the card.
             let verdict = verdict.unwrap_or_else(|| unknown(row));
             if verdict.outcome == Outcome::Released {
-                let next = copies
-                    .iter()
-                    .flat_map(|copy| chat_evidence::made_from(&copy.row));
-                chains.push(Chain::new(at, &row.id, next));
+                let copies = copies.iter().map(|copy| &*copy.row);
+                chains.push(Chain::new(at, &row.id, copies));
             }
             verdicts.push(verdict);
         }
         let family = |chain: &Chain| {
-            let mut family = chain.next.clone();
+            let mut family = chain.next.keys().cloned().collect::<Vec<_>>();
             family.push(rows[chain.card].id.clone());
             family
         };
@@ -827,29 +886,54 @@ impl OriginFilter {
         if !shared.is_empty() {
             chains.retain(|chain| {
                 let (row, family) = (rows[chain.card], family(chain));
-                let strict = shared.iter().any(|copy| {
+                let same = shared.iter().filter(|copy| {
                     family.iter().any(|id| copy["sourceMemoryId"] == **id)
                         && chat_evidence::same_content(copy, row)
-                        && self.release(row, copy) == Outcome::Private
                 });
-                if strict {
-                    verdicts[chain.card].outcome = Outcome::Private;
+                let against = strictest(same.filter_map(|copy| self.copy_objects(row, copy)));
+                if let Some(outcome) = against {
+                    verdicts[chain.card].outcome = outcome;
                 }
-                !strict
+                against.is_none()
             });
         }
         let tables = tables.iter().map(|(table, _)| *table).collect::<Vec<_>>();
-        for at in self.objected(&tables, chains)? {
-            verdicts[at].outcome = Outcome::Private;
+        for (at, outcome) in self.objected(&tables, rows, chains)? {
+            verdicts[at].outcome = outcome;
         }
         Ok(verdicts)
     }
 
-    /// The chains in which an imported verdict about anything the card was made from keeps it back,
-    /// however many versions ago. A version that is gone, a loop and a chain beyond [`LINEAGE`] could
-    /// hide one, so they count as one. Without imported verdicts there is nothing to look for. All
-    /// chains go back one step at a time together, so a step is one query per table.
-    fn objected(&self, tables: &[&Store], mut open: Vec<Chain>) -> Result<Vec<usize>, StoreError> {
+    /// What a shared copy with the same text has against letting the card go: the level in its row and what
+    /// a verdict says about its own id. That a line of the file names nobody is no word about the copy.
+    fn copy_objects(&self, row: &MemoryRow, copy: &Value) -> Option<Outcome> {
+        let stored = self.release(row, copy);
+        let stored = matches!(stored, Outcome::Private | Outcome::Presumed).then_some(stored);
+        let imported = copy["id"].as_str().zip(self.imported());
+        let named = imported.and_then(|(id, imported)| imported.objection(id, &row.text));
+        let named = named.filter(|objection| *objection != Objection::Suspicion);
+        strictest(stored.into_iter().chain(named.map(Outcome::from)))
+    }
+
+    /// The chains that keep their card back, each with why. All chains go back one step at a time together,
+    /// so a step is one query per table. What keeps a card back, however many versions ago:
+    ///
+    /// - An imported verdict about anything it was made from, or that one may be lost (Ü94).
+    /// - A stricter level stored with an earlier version of the same text, and confidential from a model
+    ///   whatever the text was (Ü93).
+    /// - Another text or summary, or a version that is gone, that comes back to itself or that lies beyond
+    ///   [`LINEAGE`]. The judgment the card would go by may then be about that text: a plugin copied it onto
+    ///   corrected and merged cards. The word of a person or of a model of the Harness is bound to the
+    ///   text and must not end here, once there is one ([`sensitivity::SensitivitySource`]).
+    ///
+    /// The original of a shared copy may lie where this request cannot look. The copy got its text and its
+    /// judgment together, so that alone hides nothing but an imported verdict.
+    fn objected(
+        &self,
+        tables: &[&Store],
+        rows: &[&MemoryRow],
+        mut open: Vec<Chain>,
+    ) -> Result<Vec<(usize, Outcome)>, StoreError> {
         if open.is_empty() {
             return Ok(Vec::new());
         }
@@ -857,48 +941,54 @@ impl OriginFilter {
         let Some(imported) = self.imported() else {
             return Err(StoreError::Unavailable);
         };
-        if imported.is_empty() {
-            return Ok(Vec::new());
-        }
         let mut objected = Vec::new();
-        let mut known: HashMap<String, Vec<String>> = HashMap::new();
-        while !open.is_empty() {
-            open.retain_mut(|chain| {
-                let stop = chain.next.iter().any(|id| imported.objects_to(id))
-                    || !chain.next.iter().all(|id| chain.seen.insert(id.clone()))
-                    || chain.seen.len() > LINEAGE;
-                if stop {
-                    objected.push(chain.card);
-                }
-                !stop && !chain.next.is_empty()
+        let mut known: HashMap<String, Vec<Value>> = HashMap::new();
+        loop {
+            open.retain(|chain| {
+                let text = &rows[chain.card].text;
+                let named = chain.next.keys();
+                let named = named.filter_map(|id| imported.objection(id, text));
+                let broken = (!chain.open).then_some(Outcome::Unjudged);
+                let against = strictest(named.map(Outcome::from).chain(broken));
+                objected.extend(against.map(|outcome| (chain.card, outcome)));
+                against.is_none() && !chain.next.is_empty()
             });
+            if open.is_empty() {
+                return Ok(objected);
+            }
             let ask = open
                 .iter()
-                .flat_map(|chain| &chain.next)
+                .flat_map(|chain| chain.next.keys())
                 .filter(|id| !known.contains_key(*id))
                 .map(String::to_owned)
                 .collect::<HashSet<_>>();
             let ask = ask.iter().map(String::as_str).collect::<Vec<_>>();
             for table in tables {
-                for (id, from) in table.made_from(&ask)? {
-                    known.entry(id).or_default().extend(from);
+                for version in table.earlier_versions(&ask)? {
+                    let id = version["id"].as_str().ok_or(StoreError::Corrupt)?;
+                    known.entry(id.to_owned()).or_default().push(version);
                 }
             }
             open.retain_mut(|chain| {
-                let Some(earlier) = chain
-                    .next
-                    .iter()
-                    .map(|id| known.get(id))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    objected.push(chain.card);
-                    return false;
-                };
-                chain.next = distinct(earlier.into_iter().flatten().map(String::as_str));
-                true
+                let row = rows[chain.card];
+                let versions = |id: &String| known.get(id).map_or(&[][..], Vec::as_slice);
+                let gone = chain.next.iter().filter_map(|(id, link)| {
+                    let hidden = match link {
+                        Link::Original if imported.is_empty() => return None,
+                        Link::Original => Outcome::Presumed,
+                        Link::Merged | Link::Before => Outcome::Unjudged,
+                    };
+                    versions(id).is_empty().then_some(hidden)
+                });
+                let there = chain.next.keys().flat_map(versions);
+                let said = there.clone().filter_map(|version| earlier(row, version));
+                let against = strictest(gone.chain(said));
+                objected.extend(against.map(|outcome| (chain.card, outcome)));
+                let there = there.collect::<Vec<_>>();
+                chain.go_on(there.into_iter());
+                against.is_none()
             });
         }
-        Ok(objected)
     }
 
     /// Whether a single card may be read here (R14): the same rules without the cap.
@@ -988,49 +1078,48 @@ impl OriginFilter {
 
     /// Whether a card may leave its chat for this one.
     fn release(&self, row: &MemoryRow, columns: &Value) -> Outcome {
-        let card = Card {
-            id: &row.id,
-            text: &row.text,
-            summary: (!row.summary.is_empty()).then_some(row.summary.as_str()),
-        };
+        let card = card_of(row);
         let stored = SensitivityColumns::from_json_row(columns);
         // Rules and imported verdicts only tighten, so they are not asked about a card that stays anyway.
         let judged = sensitivity::judged(stored, &card, None);
         if !judged.may_leave_chat() {
-            return if judged.origins() == Origins::default() {
-                Outcome::Unjudged
-            } else {
-                Outcome::Private
-            };
+            return Outcome::withheld(judged);
         }
         let current = judged.origins().model || judged.origins().manual;
         if self.request.kind() != ChatKind::Direct && !current {
             return Outcome::NotCurrent;
         }
         let Some(imported) = self.imported() else {
-            return Outcome::Private;
+            return Outcome::Presumed;
         };
+        let judged = sensitivity::effective(stored, &card, None, Some(imported));
+        if !judged.may_leave_chat() {
+            return Outcome::withheld(judged);
+        }
         // A shared copy and a corrected card have ids of their own; a verdict about what they were made
         // from holds for them too. `objected` goes on from here.
         let made_from = [
             columns["sourceMemoryId"].as_str().unwrap_or_default(),
             row.previous_version.as_str(),
         ];
-        if !sensitivity::effective(stored, &card, None, Some(imported)).may_leave_chat()
-            || made_from.iter().any(|id| imported.objects_to(id))
-        {
-            return Outcome::Private;
-        }
-        Outcome::Released
+        let made_from = made_from.into_iter().filter(|id| !id.is_empty());
+        let against = made_from.filter_map(|id| imported.objection(id, &row.text));
+        strictest(against.map(Outcome::from)).unwrap_or(Outcome::Released)
     }
 
     /// The plugin's sidecar verdicts (R-RS2-l), read once and only when a card would otherwise leave.
     fn imported(&self) -> Option<&ImportedVerdicts> {
         self.imported
             .get_or_init(|| {
-                let read = read_verdicts(&self.base, MAX_VERDICT_BYTES);
-                if read.is_err() {
-                    crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
+                let read = imported_verdicts(&self.base);
+                let trouble = match &read {
+                    Err(_) => Some("imported-verdicts-unreadable"),
+                    // Its cards stay in their chats, but for those with a verdict of their own.
+                    Ok(read) if read.unreadable_lines() > 0 => Some("imported-verdicts-damaged"),
+                    Ok(_) => None,
+                };
+                if let Some(category) = trouble {
+                    crate::rpc::diagnostics::degraded("recall", category);
                 }
                 read.ok()
             })
@@ -1068,7 +1157,8 @@ impl OriginFilter {
         };
         if self.mode == Mode::Active {
             // Every withheld card once, wherever it was dropped.
-            (counts.private, counts.unjudged, counts.not_current) = (0, 0, 0);
+            (counts.private, counts.presumed) = (0, 0);
+            (counts.unjudged, counts.not_current) = (0, 0);
             for verdict in self.known().values().filter(|v| !v.keeps()) {
                 counts.note(verdict.outcome);
             }
@@ -1136,7 +1226,7 @@ impl OriginFilter {
             return;
         }
         let line = format!(
-            "recall origin: surface={} mode={} chat={} same={} released={} downweighted={} private={} unjudged={} notCurrent={} capped={}",
+            "recall origin: surface={} mode={} chat={} same={} released={} downweighted={} private={} unjudged={} notCurrent={} presumed={} capped={}",
             self.surface.as_str(),
             self.mode.as_str(),
             self.request.kind().as_str(),
@@ -1146,12 +1236,40 @@ impl OriginFilter {
             counts.private,
             counts.unjudged,
             counts.not_current,
+            counts.presumed,
             counts.capped,
         );
         log::info!("{line}");
         #[cfg(test)]
         reports::push(line);
     }
+}
+
+fn card_of(row: &MemoryRow) -> Card<'_> {
+    Card {
+        id: &row.id,
+        text: &row.text,
+        summary: (!row.summary.is_empty()).then_some(row.summary.as_str()),
+    }
+}
+
+fn strictest(outcomes: impl Iterator<Item = Outcome>) -> Option<Outcome> {
+    outcomes.max_by_key(|outcome| outcome.strictness())
+}
+
+/// What a version a card was made from has against letting the card go on a stored judgment.
+fn earlier(row: &MemoryRow, version: &Value) -> Option<Outcome> {
+    let stored = SensitivityColumns::from_json_row(version);
+    if stored.confidential_by_model() {
+        return Some(Outcome::Private);
+    }
+    if !chat_evidence::same_content(version, row) {
+        return Some(Outcome::Unjudged);
+    }
+    let judged = sensitivity::judged(stored, &card_of(row), None);
+    // That nobody judged the text back then says nothing against who did later.
+    let against = (!judged.may_leave_chat()).then(|| Outcome::withheld(judged));
+    against.filter(|outcome| *outcome != Outcome::Unjudged)
 }
 
 /// Whether recall applies the check with this configuration, for a source that holds no cards.
@@ -1233,6 +1351,11 @@ fn rank<T>(items: Vec<Ranked<T>>, applies: impl Fn(Verdict) -> bool) -> (Vec<Ran
     (weighed, counts)
 }
 
+/// The verdicts a plugin left beside this store, as every request reads them.
+pub(crate) fn imported_verdicts(base: &Path) -> Result<ImportedVerdicts, StoreError> {
+    read_verdicts(base, MAX_VERDICT_BYTES)
+}
+
 /// `{base}/_sensitivity/verdicts.jsonl`. No such file is no verdict; every other failure is an error.
 fn read_verdicts(base: &Path, limit: u64) -> Result<ImportedVerdicts, StoreError> {
     let open = || {
@@ -1252,14 +1375,7 @@ fn read_verdicts(base: &Path, limit: u64) -> Result<ImportedVerdicts, StoreError
     if content.len() as u64 > limit {
         return Err(StoreError::Corrupt);
     }
-    let read = ImportedVerdicts::from_jsonl(&content);
-    if read.unreadable_lines() != 0 {
-        log::info!(
-            "recall origin: {} imported verdict lines name no card",
-            read.unreadable_lines()
-        );
-    }
-    Ok(read)
+    Ok(ImportedVerdicts::from_jsonl(&content))
 }
 
 /// The log lines of this thread, for tests of what a request reports.

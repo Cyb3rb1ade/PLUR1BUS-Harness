@@ -586,32 +586,332 @@ fn of_several_lines_about_one_card_the_most_restrictive_counts() {
 
 #[test]
 fn imported_lines_that_cannot_be_read_never_release_a_card() {
-    let verdicts = imported(&[
-        "not json".to_owned(),
-        "[1,2]".to_owned(),
-        r#"{"sensitivity":"confidential"}"#.to_owned(),
-        r#"{"id":"","sensitivity":"confidential"}"#.to_owned(),
-        r#"{"id":"card-9","at":1}"#.to_owned(),
-        String::new(),
-    ]);
-    assert_eq!(verdicts.unreadable_lines(), 4);
-    assert_eq!(verdicts.verdict("card-9"), None);
-    for level in [r#""secret""#, "7", r#"["banal"]"#, "true"] {
+    let naming_no_card = [
+        "not json",
+        "[1,2]",
+        r#"{"sensitivity":"confidential"}"#,
+        r#"{"id":"","sensitivity":"confidential"}"#,
+        // The plugin takes no number for an id.
+        r#"{"id":12,"sensitivity":"confidential"}"#,
+    ];
+    let naming_one = r#"{"id":"card-9","at":1}"#;
+    let lines = [&naming_no_card[..], &[naming_one, ""]].concat();
+    let verdicts = imported(&lines.into_iter().map(str::to_owned).collect::<Vec<_>>());
+    assert_eq!((verdicts.unreadable_lines(), verdicts.lost_cards()), (5, 1));
+    // Each of them may have been about the card.
+    for line in naming_no_card {
+        let got = with_imported(by_model("banal"), &imported(&[line.to_owned()]));
+        assert_eq!(got.level, Level::Confidential, "{line}");
+        assert!(got.origins().unreadable && got.presumed(), "{line}");
+    }
+    for level in [r#""secret""#, "7", r#"["banal"]"#, "true", "null", r#""""#] {
         let verdicts = imported(&[format!(r#"{{"id":"card-1","sensitivity":{level}}}"#)]);
         let got = with_imported(by_model("banal"), &verdicts);
         assert_eq!(got.level, Level::Confidential, "{level}");
-        assert!(got.origins().unreadable);
+        assert!(got.origins().unreadable && got.presumed(), "{level}");
     }
-    // A missing or blank level says nothing, and a byte order mark hides no line.
-    for level in ["null", r#""""#] {
-        let verdicts = imported(&[format!(r#"{{"id":"card-1","sensitivity":{level}}}"#)]);
-        assert_eq!(verdicts.verdict("card-1"), None, "{level}");
-    }
+    // A byte order mark hides no line.
     let marked = ImportedVerdicts::from_jsonl(&format!("\u{feff}{}", line("card-1", "personal")));
-    assert_eq!(marked.verdict("card-1"), Some((Level::Personal, false)));
-    // The plugin takes a number as an id.
-    let numbered = imported(&[r#"{"id":12,"sensitivity":"confidential"}"#.to_owned()]);
-    assert_eq!(numbered.verdict("12"), Some((Level::Confidential, false)));
+    let got = with_imported(by_model("banal"), &marked);
+    assert_eq!((got.level, got.presumed()), (Level::Personal, false));
+}
+
+// Ü92: how much of the text was read.
+
+/// Ordinary words, so many UTF-16 units of them.
+fn long(units: usize) -> String {
+    "Heute scheint die Sonne. ".repeat(units / 25 + 1)[..units].to_owned()
+}
+
+#[test]
+fn a_mild_level_in_the_row_counts_for_the_text_the_model_read() {
+    let nothing = Level::Unclassified;
+    for (text, level, expected) in [
+        (long(2_000), "banal", Level::Banal),
+        (long(2_001), "banal", nothing),
+        (long(2_000), "personal", Level::Personal),
+        (long(2_001), "personal", nothing),
+        // Units of UTF-16, neither characters nor bytes.
+        ("🌱".repeat(1_000), "banal", Level::Banal),
+        ("🌱".repeat(1_000) + ".", "banal", nothing),
+        // A card without its text proves nothing.
+        (String::new(), "banal", nothing),
+        // What is private at the start is private.
+        (long(2_001), "confidential", Level::Confidential),
+        (String::new(), "confidential", Level::Confidential),
+    ] {
+        let got = effective(by_model(level), &card(&text), None, None);
+        let units = text.encode_utf16().count();
+        assert_eq!(got.level, expected, "{level}, {units} units");
+        assert!(!got.presumed());
+        // As good as a card without a level.
+        let unjudged = got.origins() == Origins::default();
+        assert_eq!(unjudged, expected == nothing, "{level}, {units} units");
+    }
+}
+
+#[test]
+fn an_imported_mild_verdict_counts_for_the_text_the_model_read() {
+    for (units, level, whole, expected) in [
+        (600, "personal", false, Level::Personal),
+        (601, "personal", false, Level::Unclassified),
+        (601, "personal", true, Level::Personal),
+        // It releases nothing, and what the row says is about the whole text.
+        (601, "banal", false, Level::Banal),
+        (601, "confidential", false, Level::Confidential),
+    ] {
+        let mut said: Value = serde_json::from_str(&line("card-1", level)).unwrap();
+        if whole {
+            said["full"] = json!(true);
+        }
+        let verdicts = imported(&[said.to_string()]);
+        let got = effective(
+            by_model("banal"),
+            &card(&long(units)),
+            None,
+            Some(&verdicts),
+        );
+        assert_eq!(got.level, expected, "{units} {said}");
+        assert!(!got.presumed());
+    }
+}
+
+// Ü93: found confidential, or only suspected.
+
+#[test]
+fn a_suspicion_is_marked_and_ends_with_a_judgment_of_the_harness() {
+    let lost = imported(&[r#"{"id":"card-1","sensi"#.to_owned()]);
+    let nameless = imported(&["\0\0".to_owned()]);
+    for (columns, verdicts) in [
+        (SensitivityColumns::new("confidential", ""), None),
+        (by_model("banal"), Some(&lost)),
+        (by_model("banal"), Some(&nameless)),
+        (SensitivityColumns::default(), Some(&lost)),
+    ] {
+        let ask = |source: Option<&dyn SensitivitySource>| {
+            effective(columns, &card(BANAL), source, verdicts)
+        };
+        let told = |source: &str, categories: &[&str]| Known {
+            id: "card-1",
+            text: BANAL,
+            verdict: harness(source, categories),
+        };
+        let what = format!("{columns:?} {verdicts:?}");
+        let alone = ask(None);
+        assert_eq!(alone.level, Level::Confidential, "{what}");
+        assert!(alone.presumed() && !alone.may_leave_chat(), "{what}");
+        // The rules judge nobody harmless.
+        assert!(ask(Some(&told("rule", &[]))).presumed(), "{what}");
+        for (source, categories, level) in [
+            ("model", &[][..], Level::Banal),
+            ("manual", &[][..], Level::Banal),
+            ("model", &["personal"][..], Level::Personal),
+            ("model", &["legal"][..], Level::Confidential),
+        ] {
+            let got = ask(Some(&told(source, categories)));
+            assert_eq!(got.level, level, "{what} {source}");
+            assert!(!got.presumed(), "{what} {source}");
+        }
+    }
+}
+
+/// Ü93: what somebody found confidential stays, whatever a later judgment says.
+#[test]
+fn a_finding_is_no_suspicion_and_stays() {
+    let found = imported(&[line("card-1", "confidential")]);
+    let nobody = SensitivityColumns::new("confidential", "");
+    for (columns, text, verdicts) in [
+        (by_model("confidential"), BANAL, None),
+        (
+            SensitivityColumns::new("confidential", "rules"),
+            BANAL,
+            None,
+        ),
+        (SensitivityColumns::new("secret", "llm"), BANAL, None),
+        (by_model("banal"), BANAL, Some(&found)),
+        (nobody, BANAL, Some(&found)),
+        (nobody, CONFIDENTIAL, None),
+    ] {
+        let lenient = Known {
+            id: "card-1",
+            text,
+            verdict: harness("manual", &[]),
+        };
+        for source in [None, Some(&lenient as &dyn SensitivitySource)] {
+            let got = effective(columns, &card(text), source, verdicts);
+            assert_eq!(got.level, Level::Confidential, "{columns:?} {text}");
+            assert!(!got.presumed(), "{columns:?} {text}");
+        }
+    }
+}
+
+#[test]
+fn of_a_text_made_of_two_parts_one_suspicion_is_enough() {
+    let banal = effective(by_model("banal"), &card(BANAL), None, None);
+    let suspected = effective(
+        SensitivityColumns::new("confidential", ""),
+        &card(BANAL),
+        None,
+        None,
+    );
+    let found = effective(by_model("confidential"), &card(BANAL), None, None);
+    for (left, right, presumed) in [(banal, suspected, true), (found, suspected, false)] {
+        for both in [left.merged(right), right.merged(left)] {
+            assert_eq!(both.level, Level::Confidential);
+            assert_eq!(both.presumed(), presumed);
+        }
+    }
+}
+
+// Ü94: what is left of a damaged file.
+
+/// The line, and what the file then has against the card it is about and against one nobody judged.
+const DAMAGED: [(&str, Option<Objection>, Option<Objection>); 16] = [
+    (r#"{"id":"card-1","sensi"#, Some(Objection::Lost), None),
+    (
+        r#"{"id":"card-1","sensitivity":"confid"#,
+        Some(Objection::Lost),
+        None,
+    ),
+    // A verdict that stands there whole is one.
+    (
+        r#"{"id":"card-1","sensitivity":"confidential","a"#,
+        Some(Objection::Judged),
+        None,
+    ),
+    (r#"{"id":"card-1","sensitivity":"banal","a"#, None, None),
+    // Cut off in the id: every card whose id begins like that.
+    (
+        r#"{"id":"card-"#,
+        Some(Objection::Lost),
+        Some(Objection::Lost),
+    ),
+    (r#"{"id":"card-1"#, Some(Objection::Lost), None),
+    // Cut off before: nobody ever gave this verdict.
+    (r#"{"id":""#, None, None),
+    (r#"{"#, None, None),
+    // The next line right behind it.
+    (
+        r#"{"id":"card-1","sensi{"id":"card-3","sensitivity":"banal","at":1}"#,
+        Some(Objection::Lost),
+        None,
+    ),
+    (
+        r#"{"id":"card-3","sensi{"id":"card-1","sensitivity":"confidential","at":1}"#,
+        Some(Objection::Judged),
+        None,
+    ),
+    // Something that names nobody, alone or beside a card that is named.
+    (
+        r#"{"no":"card"#,
+        Some(Objection::Suspicion),
+        Some(Objection::Suspicion),
+    ),
+    (
+        r#"{"id":"","sensi"#,
+        Some(Objection::Suspicion),
+        Some(Objection::Suspicion),
+    ),
+    (
+        "{\"id\":\"card-1\",\0\0",
+        Some(Objection::Lost),
+        Some(Objection::Suspicion),
+    ),
+    (
+        r#"ner-1"}{"id":"card-1","sensitivity":"banal","at":1}"#,
+        None,
+        Some(Objection::Suspicion),
+    ),
+    // As `import deletions` hands it on.
+    (
+        r#"{"id":"card-1","lost":true,"sensitivity":"confidential"}"#,
+        Some(Objection::Lost),
+        None,
+    ),
+    (
+        r#"{"idStart":"card-1","lost":true}"#,
+        Some(Objection::Lost),
+        None,
+    ),
+];
+
+#[test]
+fn what_can_be_read_of_a_damaged_line_counts() {
+    for (line, about, others) in DAMAGED {
+        let file = ImportedVerdicts::from_jsonl(line);
+        assert_eq!(file.objection("card-1", BANAL), about, "{line}");
+        assert_eq!(file.objection("card-2", BANAL), others, "{line}");
+        assert!(
+            !file.is_empty() || (about, others) == (None, None),
+            "{line}"
+        );
+    }
+}
+
+/// A later line about the card ends a loss, if it is about the whole text. An earlier one does not.
+#[test]
+fn a_loss_ends_with_a_later_verdict_about_the_card() {
+    let lost = r#"{"id":"card-1","sensi"#;
+    let start = r#"{"id":"card-1","sensitivity":"banal","at":1}"#;
+    let whole = r#"{"id":"card-1","sensitivity":"banal","at":1,"full":true}"#;
+    let (short, long) = (long(600), long(601));
+    let loss = Some(Objection::Lost);
+    for (lines, if_short, if_long) in [
+        ([lost, whole], None, None),
+        ([whole, lost], loss, loss),
+        ([lost, start], None, loss),
+        ([start, lost], loss, loss),
+    ] {
+        let file = ImportedVerdicts::from_jsonl(&lines.join("\n"));
+        assert_eq!(file.objection("card-1", &short), if_short, "{lines:?}");
+        assert_eq!(file.objection("card-1", &long), if_long, "{lines:?}");
+    }
+    // In one line the order of the parts counts.
+    let glued = ImportedVerdicts::from_jsonl(&(start[..40].to_owned() + lost));
+    assert_eq!(glued.objection("card-1", &short), loss);
+}
+
+/// What `import deletions` writes says the same as what it read, and a second time there is nothing to add.
+#[test]
+fn a_file_that_is_handed_on_says_the_same() {
+    let mut files = DAMAGED.map(|(line, ..)| line.to_owned()).to_vec();
+    files.push(files.join("\n"));
+    let start = r#"{"id":"card-1","sensitivity":"personal","at":1}"#;
+    let whole = r#"{"id":"card-1","sensitivity":"banal","at":2,"full":true}"#;
+    let lost = r#"{"id":"card-1","sensi"#;
+    for lines in [
+        vec![start],
+        vec![whole],
+        vec![start, whole],
+        vec![lost, start],
+        vec![lost, whole],
+        vec![whole, lost],
+        vec![start, lost],
+        vec![whole, start, "\0"],
+    ] {
+        files.push(lines.join("\n"));
+    }
+    let nothing = ImportedVerdicts::default();
+    for file in files {
+        let read = ImportedVerdicts::from_jsonl(&file);
+        let written = read.missing_in(&nothing).join("\n");
+        let again = ImportedVerdicts::from_jsonl(&written);
+        assert_eq!(read.missing_in(&again), Vec::<String>::new(), "{file}");
+        for id in ["card-1", "card-2", "card-3"] {
+            for text in [long(600), long(601)] {
+                assert_eq!(
+                    again.objection(id, &text),
+                    read.objection(id, &text),
+                    "{id}, {} units: {file} -> {written}",
+                    text.len()
+                );
+            }
+        }
+        // Every line is one that other readers can read.
+        for line in written.lines() {
+            assert!(serde_json::from_str::<Value>(line).is_ok(), "{line}");
+        }
+    }
 }
 
 // R-RS2-m: the rules cost at most a linear number of steps.

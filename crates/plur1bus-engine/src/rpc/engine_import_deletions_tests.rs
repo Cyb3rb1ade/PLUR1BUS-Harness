@@ -450,7 +450,8 @@ fn verdicts_only_tighten() {
     )
     .unwrap();
     let done = world.takes_over().value;
-    let expected = json!({"inSource":3,"added":2,"releasingLeftOut":1});
+    // What is harmless there and confidential here adds nothing, and an unknown level is a lost one.
+    let expected = json!({"inSource":3,"added":2,"lost":1,"namingNoCard":0});
     assert_eq!(done["verdicts"], expected);
     let lines: Vec<Value> = fs::read_to_string(&here)
         .unwrap()
@@ -624,3 +625,6 @@ fn a_link_in_the_source_is_refused() {
 
 #[path = "engine_whole_move_tests.rs"]
 mod whole_move;
+
+#[path = "engine_import_verdicts_tests.rs"]
+mod verdicts;

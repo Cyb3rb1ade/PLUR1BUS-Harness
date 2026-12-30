@@ -104,11 +104,15 @@ fn successor(
         next.session_key.clone_from(&card.session_key);
         next.addressed_to_agent.clone_from(&card.addressed_to_agent);
     }
-    // A milder level is a judgment about another text; none at all is stricter than that.
-    let strict = cards
-        .iter()
-        .find(|card| SensitivityColumns::new(&card.sensitivity, &card.sensitivity_source).strict());
-    if let Some(card) = strict {
+    // A milder level is a judgment about another text; none at all is stricter than that. What somebody
+    // found confidential goes before a suspicion, which a judgment of the new card may end (Ü93).
+    let strict = |certain: bool| {
+        cards.iter().find(|card| {
+            let level = SensitivityColumns::new(&card.sensitivity, &card.sensitivity_source);
+            level.strict() && !(certain && level.presumed())
+        })
+    };
+    if let Some(card) = strict(true).or_else(|| strict(false)) {
         next.sensitivity.clone_from(&card.sensitivity);
         next.sensitivity_source.clone_from(&card.sensitivity_source);
     }

@@ -21,6 +21,11 @@
 //!   personal cards leave their chat; a stored `confidential` of theirs stays (R-RS27-4).
 //! - A level or a source that is there but cannot be read is confidential (R-RS2-j). An absent or blank
 //!   one is no judgment.
+//! - A model has judged a card milder than confidential only if it saw the whole text (Ü92). The level in
+//!   the row was given after the first [`COLUMN_TEXT`] units; a card with a longer text is unjudged.
+//! - Confidential on a mere suspicion is marked as that ([`Assessment::presumed`], Ü93): the row says so and
+//!   not who found it, or a verdict about the card is lost (Ü94). It holds the card back like any other, but
+//!   only until the Harness has a current judgment about it. What a model or the rules found stays.
 //!
 //! A caller can ask one thing, [`Assessment::may_leave_chat`], which says no whenever in doubt. The
 //! levels cannot be compared from outside:
@@ -46,6 +51,7 @@ mod rules;
 mod tables;
 
 pub use imported::ImportedVerdicts;
+pub(super) use imported::Objection;
 
 use crate::text::js::{js_to_lower_case, js_trim};
 use serde_json::Value;
@@ -76,6 +82,26 @@ impl Level {
             _ => Stored::Unreadable,
         }
     }
+
+    /// The word a file or a column has for it. None for a card nobody judged.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Banal => "banal",
+            Self::Personal => "personal",
+            Self::Unclassified => "",
+            Self::Confidential => "confidential",
+        }
+    }
+}
+
+/// How much of a text the plugin's model read for the level in the row, in UTF-16 units
+/// (`lib/encoding-llm.js`). It describes levels that are stored already and must not grow.
+const COLUMN_TEXT: usize = 2_000;
+
+/// Whether a model that reads the first `most` UTF-16 units of a text saw all of it. A card without its
+/// text proves nothing.
+fn saw_whole(text: &str, most: usize) -> bool {
+    (1..=most).contains(&text.encode_utf16().take(most + 1).count())
 }
 
 /// A stored word as it was found.
@@ -120,15 +146,43 @@ impl Origins {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Assessment {
     level: Level,
+    presumed: bool,
     origins: Origins,
 }
 
 impl Assessment {
+    /// `found` is what the evidence says, `suspected` that something else may have said confidential.
+    fn of(found: Level, suspected: bool, origins: Origins) -> Self {
+        let presumed = suspected && found != Level::Confidential;
+        Self {
+            level: if presumed { Level::Confidential } else { found },
+            presumed,
+            origins,
+        }
+    }
+
+    /// The level without the suspicion.
+    fn found(&self) -> Level {
+        if self.presumed {
+            Level::Unclassified
+        } else {
+            self.level
+        }
+    }
+
     /// May this card leave the chat it was made in? Only a card judged banal may. Unclassified,
     /// personal and confidential cards may not, as long as no stage of the cut-out says otherwise.
     #[must_use]
     pub fn may_leave_chat(&self) -> bool {
         self.level == Level::Banal
+    }
+
+    /// Whether the card counts as confidential on a mere suspicion: nobody found it so, but a verdict that
+    /// may have said it is lost, or the row does not say whose word it is. Such a card is worth asking a
+    /// model about again. A current judgment of the Harness ends the suspicion ([`effective`]).
+    #[must_use]
+    pub fn presumed(&self) -> bool {
+        self.presumed
     }
 
     /// Where the result comes from.
@@ -141,19 +195,31 @@ impl Assessment {
     /// keeps a banal one from leaving.
     #[must_use]
     pub fn merged(self, other: Self) -> Self {
-        Self {
-            level: self.level.max(other.level),
-            origins: self.origins.union(other.origins),
-        }
+        Self::of(
+            self.found().max(other.found()),
+            self.presumed || other.presumed,
+            self.origins.union(other.origins),
+        )
     }
 }
 
 /// The `sensitivity` and `sensitivitySource` columns of one row.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SensitivityColumns {
-    /// The judgment the row holds, if it holds one.
-    judged: Option<Level>,
-    unreadable: bool,
+    /// The judgment the row holds, if it holds one, and whose it is.
+    judged: Option<(Level, By)>,
+}
+
+/// Whose word a level in a row is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum By {
+    Model,
+    Rules,
+    /// The row does not say. The plugin writes that for a card it only suspects (`synthesisSensitivity`),
+    /// and the Harness for one made from a card it could not look at.
+    Nobody,
+    /// The level or the source cannot be read.
+    Unreadable,
 }
 
 impl SensitivityColumns {
@@ -162,9 +228,10 @@ impl SensitivityColumns {
     /// confidential.
     #[must_use]
     pub fn new(sensitivity: &str, source: &str) -> Self {
-        let by_model = match js_to_lower_case(js_trim(source)).as_str() {
-            "" | "rules" => false,
-            "llm" => true,
+        let by = match js_to_lower_case(js_trim(source)).as_str() {
+            "" => By::Nobody,
+            "rules" => By::Rules,
+            "llm" => By::Model,
             _ => return Self::unreadable(),
         };
         match Level::read(sensitivity) {
@@ -172,10 +239,9 @@ impl SensitivityColumns {
             Stored::Missing => Self::default(),
             // The rules never judge a card harmless (R-RS27-4): what they found nothing or only
             // something personal in stays unjudged. What they called confidential stays so.
-            Stored::Is(Level::Banal | Level::Personal) if !by_model => Self::default(),
+            Stored::Is(Level::Banal | Level::Personal) if by != By::Model => Self::default(),
             Stored::Is(level) => Self {
-                judged: Some(level),
-                unreadable: false,
+                judged: Some((level, by)),
             },
         }
     }
@@ -201,13 +267,22 @@ impl SensitivityColumns {
     /// Whether the row holds a level that something made from its card has to keep: confidential, or one
     /// that cannot be read.
     pub(crate) fn strict(self) -> bool {
-        self.judged == Some(Level::Confidential)
+        matches!(self.judged, Some((Level::Confidential, _)))
+    }
+
+    /// Whether that level is a mere suspicion, which a judgment of the new card may end.
+    pub(crate) fn presumed(self) -> bool {
+        self.judged == Some((Level::Confidential, By::Nobody))
+    }
+
+    /// Whether a model found the card confidential. That holds for whatever is made from it.
+    pub(super) fn confidential_by_model(self) -> bool {
+        self.judged == Some((Level::Confidential, By::Model))
     }
 
     fn unreadable() -> Self {
         Self {
-            judged: Some(Level::Confidential),
-            unreadable: true,
+            judged: Some((Level::Confidential, By::Unreadable)),
         }
     }
 }
@@ -292,6 +367,7 @@ impl HarnessVerdict {
 ///
 /// An implementation returns evidence bound to this card **and** its current text and summary, or `None`:
 /// a verdict whose content hash no longer matches, or a verdict of another card, must not be returned.
+/// Nor must a verdict milder than confidential of a model that did not read all of both (Ü92).
 pub trait SensitivitySource {
     /// The Harness verdict for exactly this card, if there is one.
     fn verdict(&self, card: &Card<'_>) -> Option<HarnessVerdict>;
@@ -310,10 +386,9 @@ fn rule_level(card: &Card<'_>) -> Level {
 /// The level of the plugin's rules for a card text as the `sensitivity` column holds it.
 pub(super) fn rule_word(text: &str) -> &'static str {
     match rules::classify_by_rules(text).level {
-        Level::Banal => "banal",
-        Level::Personal => "personal",
         // The rules leave nothing unclassified; doubt is confidential.
-        Level::Unclassified | Level::Confidential => "confidential",
+        Level::Unclassified => Level::Confidential.word(),
+        level => level.word(),
     }
 }
 
@@ -327,12 +402,17 @@ pub fn judged(
     card: &Card<'_>,
     harness: Option<&dyn SensitivitySource>,
 ) -> Assessment {
+    let stored = columns
+        .judged
+        .filter(|(level, _)| *level == Level::Confidential || saw_whole(card.text, COLUMN_TEXT));
+    let by = stored.map(|(_, by)| by);
     let mut origins = Origins {
-        column: columns.judged.is_some(),
-        unreadable: columns.unreadable,
+        column: stored.is_some(),
+        unreadable: by == Some(By::Unreadable),
         ..Origins::default()
     };
-    let mut judged = columns.judged;
+    let suspected = by == Some(By::Nobody);
+    let mut judged = stored.map(|(level, _)| level).filter(|_| !suspected);
     let current = harness
         .and_then(|source| source.verdict(card))
         .and_then(|verdict| verdict.judgment());
@@ -340,14 +420,18 @@ pub fn judged(
         judged = judged.max(Some(level));
         origins = origins.union(from);
     }
-    Assessment {
-        level: judged.unwrap_or(Level::Unclassified),
-        origins,
-    }
+    let found = judged.unwrap_or(Level::Unclassified);
+    Assessment::of(found, suspected && !settled(origins), origins)
+}
+
+/// Whether a model or a person has judged the card as it is now. That ends a suspicion.
+fn settled(origins: Origins) -> bool {
+    origins.model || origins.manual
 }
 
 /// How private a card is: [`judged`], raised by the current rules and by an imported verdict, never
-/// lowered by either (R11, R-RS2-l).
+/// lowered by either (R11, R-RS2-l). A verdict that may be lost makes it presumed confidential (Ü94), unless
+/// the Harness has a current judgment.
 #[must_use]
 pub fn effective(
     columns: SensitivityColumns,
@@ -355,23 +439,26 @@ pub fn effective(
     harness: Option<&dyn SensitivitySource>,
     imported: Option<&ImportedVerdicts>,
 ) -> Assessment {
-    let Assessment {
-        mut level,
-        mut origins,
-    } = judged(columns, card, harness);
+    let judged = judged(columns, card, harness);
+    let (mut found, mut suspected, mut origins) = (judged.found(), judged.presumed, judged.origins);
+    let current = settled(origins);
     let rules = rule_level(card);
     if rules > Level::Banal {
         origins.rules = true;
-        level = level.max(rules);
+        found = found.max(rules);
     }
-    if let Some((verdict, unreadable)) = imported.and_then(|all| all.verdict(card.id)) {
-        if verdict > Level::Banal {
+    if let Some(word) = imported.map(|all| all.word(card.id, card.text)) {
+        if let Some(level) = word.level.filter(|level| *level > Level::Banal) {
             origins.imported = true;
-            origins.unreadable |= unreadable;
-            level = level.max(verdict);
+            found = found.max(level);
+        }
+        if word.lost.is_some() && !current {
+            origins.imported = true;
+            origins.unreadable = true;
+            suspected = true;
         }
     }
-    Assessment { level, origins }
+    Assessment::of(found, suspected, origins)
 }
 
 #[cfg(test)]

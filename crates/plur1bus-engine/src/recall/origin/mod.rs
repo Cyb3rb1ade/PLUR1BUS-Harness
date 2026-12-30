@@ -26,7 +26,8 @@ pub use chat::{ChatKey, ChatKind, RequestChat};
 pub(crate) use filter::reports;
 pub use filter::OriginFilter;
 pub(crate) use filter::{
-    is_foreign, places, recall_is_active, Batch, Ranked, Refused, RequestTables, Surface,
+    imported_verdicts, is_foreign, places, recall_is_active, Batch, Ranked, Refused, RequestTables,
+    Surface,
 };
 pub use forecast::forecast;
 pub(crate) use relation::elsewhere;

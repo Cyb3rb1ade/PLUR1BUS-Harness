@@ -21,6 +21,8 @@ const COLUMNS: [&str; 5] = [
     "sensitivitySource",
     "sourceMemoryId",
 ];
+/// What a version says about where its text comes from.
+const LINEAGE: [&str; 3] = ["previousVersion", "mergedFrom", "versionNumber"];
 /// Identifiers per `IN` list, as for [`Store::get_many`].
 const CHUNK: usize = 200;
 
@@ -124,14 +126,19 @@ impl Store {
         batches.iter().try_for_each(&mut read)
     }
 
-    /// Every row with one of these ids, in whatever state it is, reduced to id, content, predecessor and
-    /// the columns of the origin check. A column the table lacks and a NULL are both absent. An id
-    /// without a row is absent, a doubled one comes twice.
+    /// Every row with one of these ids, in whatever state it is, reduced to id, content, what it was made
+    /// from and the columns of the origin check. A column the table lacks and a NULL are both absent. An
+    /// id without a row is absent, a doubled one comes twice.
     pub(crate) fn versions(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
-        let names = ["id", "text", "summary", "previousVersion"]
-            .into_iter()
-            .chain(COLUMNS);
-        self.read_by("id", ids, names)
+        let names = ["id", "text", "summary"].into_iter();
+        self.read_by("id", ids, names.chain(LINEAGE).chain(COLUMNS))
+    }
+
+    /// As [`Self::versions`], on the way back over what a card was made from.
+    pub(crate) fn earlier_versions(&self, ids: &[&str]) -> Result<Vec<Value>, StoreError> {
+        #[cfg(test)]
+        faults::check_chain(&self.path)?;
+        self.versions(ids)
     }
 
     /// What a copy of this card says about its chat and its level: what the card says, as the copy has
@@ -160,23 +167,6 @@ impl Store {
     pub(crate) fn copies_of(&self, originals: &[&str]) -> Result<Vec<Value>, StoreError> {
         let names = ["id", "text", "summary"].into_iter().chain(COLUMNS);
         self.read_by("sourceMemoryId", originals, names)
-    }
-
-    /// The ids each of these rows was made from: its predecessor and, for a shared copy, its original.
-    pub(crate) fn made_from(&self, ids: &[&str]) -> Result<Vec<(String, Vec<String>)>, StoreError> {
-        #[cfg(test)]
-        faults::check_chain(&self.path)?;
-        let rows = self.read_by(
-            "id",
-            ids,
-            ["id", "previousVersion", "sourceMemoryId"].into_iter(),
-        )?;
-        rows.iter()
-            .map(|row| {
-                let id = row["id"].as_str().ok_or(StoreError::Corrupt)?;
-                Ok((id.to_owned(), made_from(row).map(str::to_owned).collect()))
-            })
-            .collect()
     }
 
     /// The other way round: the ids of the rows that replaced one of these or were merged from it.
@@ -351,11 +341,10 @@ impl Store {
 
 /// What a forecast reads of a card beside the columns of the origin check: whether it is alive and whose
 /// it is.
-const CARD: [&str; 12] = [
+const CARD: [&str; 11] = [
     "id",
     "text",
     "summary",
-    "previousVersion",
     "status",
     "epistemicStatus",
     "expiresAt",
@@ -374,6 +363,7 @@ impl Store {
         let columns = CARD
             .into_iter()
             .chain(["scope", "memoryClass"])
+            .chain(LINEAGE)
             .chain(COLUMNS)
             .filter(|name| schema.index_of(name).is_ok())
             .map(str::to_owned)
@@ -395,12 +385,46 @@ impl Store {
     }
 }
 
-/// The ids a version read by [`Store::versions`] was made from.
-pub(crate) fn made_from(version: &Value) -> impl Iterator<Item = &str> {
-    ["previousVersion", "sourceMemoryId"]
-        .into_iter()
-        .filter_map(|name| version[name].as_str())
-        .filter(|id| !id.is_empty())
+/// How a version is tied to another one it was made from.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Link {
+    /// The original of a shared copy that is no later version. The copy got its text and what is said
+    /// about it together, so it can be judged without the original.
+    Original,
+    /// A card that was merged into it. Its later versions and its copies name that card again.
+    Merged,
+    /// The version before it, or the original of a shared copy of a later version: the copy does not name
+    /// the version before, only the original does.
+    Before,
+}
+
+/// What a version read by [`Store::versions`] was made from. `None` if it does not say it: a later version
+/// that names no earlier one, or a list of merged cards that cannot be read.
+pub(crate) fn made_from(version: &Value) -> Option<Vec<(String, Link)>> {
+    let id = |name: &str| version[name].as_str().filter(|id| !id.is_empty());
+    let number = version["versionNumber"].as_f64();
+    let (before, original) = (id("previousVersion"), id("sourceMemoryId"));
+    let unnamed = number.is_some_and(|number| number > 1.) && before.is_none();
+    if unnamed && original.is_none() {
+        return None;
+    }
+    let mut made = Vec::new();
+    made.extend(before.map(|id| (id.to_owned(), Link::Before)));
+    let link = if unnamed {
+        Link::Before
+    } else {
+        Link::Original
+    };
+    made.extend(original.map(|id| (id.to_owned(), link)));
+    if let Some(list) = id("mergedFrom") {
+        let merged = serde_json::from_str::<Vec<String>>(list).ok()?;
+        // Beside the cards it holds the time in which the merged text is true.
+        let merged = merged
+            .into_iter()
+            .filter(|id| !id.is_empty() && !id.starts_with("valid-time:"));
+        made.extend(merged.map(|id| (id, Link::Merged)));
+    }
+    Some(made)
 }
 
 /// Whether a version read from a table of the Harness is older than its origin columns, so that nothing

@@ -60,6 +60,18 @@ pub(super) struct Deletions {
     pub tables: Vec<String>,
 }
 
+/// What is lost in the file with the verdicts about how private a card is.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LostVerdicts {
+    /// The file cannot be read at all.
+    pub unreadable: bool,
+    /// Cards that a damaged line names.
+    pub cards: usize,
+    /// Damaged lines that name none.
+    pub naming_no_card: usize,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Inventory {
@@ -67,6 +79,9 @@ pub(super) struct Inventory {
     pub stores: Vec<StoreEntry>,
     pub tombstones: Vec<Tombstones>,
     pub not_carried_by_import: Vec<Companion>,
+    /// Only where something is lost.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost_verdicts: Option<LostVerdicts>,
     /// Whether `plur1bus import deletions` took over the deletion records and the verdicts that
     /// belong to the plugin tables here. Not asked of a source.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -374,6 +389,16 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
     out
 }
 
+fn lost_verdicts(root: &Path) -> Option<LostVerdicts> {
+    let read = crate::recall::origin::imported_verdicts(root);
+    let lost = LostVerdicts {
+        unreadable: read.is_err(),
+        cards: read.as_ref().map_or(0, |read| read.lost_cards()),
+        naming_no_card: read.as_ref().map_or(0, |read| read.unreadable_lines()),
+    };
+    (lost.unreadable || lost.cards + lost.naming_no_card > 0).then_some(lost)
+}
+
 fn unrecognised(root: &Path, stores: &[StoreEntry]) -> Vec<String> {
     use crate::capture::{ADMISSIONS, LEASES, TURNS};
     const KNOWN: [&str; 13] = [
@@ -454,6 +479,7 @@ pub(super) fn take(root: &Path, workspaces: &[PathBuf]) -> Inventory {
         deletions_taken_over: Some(Deletions { state, tables }),
         root: root.display().to_string(),
         not_carried_by_import: companions(root, workspaces, &tombstones),
+        lost_verdicts: lost_verdicts(root),
         unrecognised: unrecognised(root, &stores),
         tombstones,
         stores,

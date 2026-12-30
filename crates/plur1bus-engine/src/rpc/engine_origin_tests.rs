@@ -768,11 +768,13 @@ fn imported_verdicts_keep_cards_back_on_every_entry() {
         foreign(3, "Sealed cellar note"),
         foreign(4, "Unjudged lantern note"),
         Card(9, "Second account note", OWN, "dm", "", ""),
+        // The version before card 4.
+        foreign(77, "Unjudged lantern note"),
     ];
-    let edit = |number, row: &mut MemoryRow| {
-        if number == 4 {
-            row.previous_version = id(77);
-        }
+    let edit = |number, row: &mut MemoryRow| match number {
+        4 => row.previous_version = id(77),
+        77 => row.status = "superseded".into(),
+        _ => {}
     };
     let line = |number, level: &str| {
         json!({"id":id(number),"sensitivity":level,"at":1}).to_string() + "\n"
@@ -1187,15 +1189,17 @@ fn a_corrected_card_takes_no_old_release_along() {
 }
 
 /// The same on every way the store changes a text or a summary. What a person set by hand and is strict
-/// stays; a word of the rules or of a model does not, nor does any `banal`.
+/// stays, and so does what a model found confidential; any other word of the rules or of a model does not,
+/// nor does any `banal`.
 #[test]
 fn a_rewrite_drops_the_judgment_unless_a_person_set_a_strict_one() {
-    const LEVELS: [(&str, &str, bool); 8] = [
+    const LEVELS: [(&str, &str, bool); 9] = [
         ("banal", "llm", false),
         ("banal", "manual", false),
         ("Banal ", "", false),
         ("personal", " LLM", false),
         ("confidential", "rules", false),
+        ("confidential", "llm", true),
         ("personal", "manual", true),
         ("confidential", "", true),
         ("vertraulich", "llm", true),
@@ -2239,9 +2243,9 @@ fn what_a_card_was_made_from_counts_in_every_table() {
         write_verdict(&fixture, about);
         assert_eq!(shown(&fixture), readable, "about {about}");
     }
-    // Without imported verdicts a predecessor that is gone hides nothing.
+    // Without imported verdicts as well: the judgment may be about the text of the predecessor that is gone.
     let fixture = plugin_with(&config, &card, &before);
-    assert!(shown(&fixture));
+    assert!(!shown(&fixture));
 }
 
 /// One imported verdict, about the card with this number.
@@ -2894,3 +2898,7 @@ fn a_forgotten_or_expired_card_is_no_anchor() {
         }
     }
 }
+
+// What a stored judgment is worth (Ü92 to Ü94).
+#[path = "engine_verdict_tests.rs"]
+mod verdicts;

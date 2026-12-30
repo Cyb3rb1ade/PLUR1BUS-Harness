@@ -231,6 +231,7 @@ fn the_stricter_answer_wins_in_either_order() {
         verdict(Outcome::Released, 0.85),
         verdict(Outcome::Released, 0.35),
         verdict(Outcome::Unjudged, 0.85),
+        verdict(Outcome::Presumed, 1.),
         verdict(Outcome::Private, 1.),
     ];
     for (at, milder) in rising.iter().enumerate() {
@@ -391,6 +392,7 @@ fn an_oversized_verdict_file_cannot_be_read() {
     let line = r#"{"id":"card","sensitivity":"confidential"}"#;
     std::fs::write(base.join("_sensitivity/verdicts.jsonl"), line).unwrap();
     let limit = line.len() as u64;
-    assert!(read_verdicts(&base, limit).unwrap().objects_to("card"));
+    let read = read_verdicts(&base, limit).unwrap();
+    assert_eq!(read.objection("card", ""), Some(Objection::Judged));
     assert!(read_verdicts(&base, limit - 1).is_err());
 }

@@ -323,6 +323,47 @@ fn the_directories_of_a_capture_are_known() {
     assert_eq!(unrecognised().as_array().unwrap().len(), 2);
 }
 
+/// A damaged file of verdicts is counted and said with what can be done. A whole one is no news.
+#[test]
+fn lost_verdicts_are_counted_and_said() {
+    let installed = installed();
+    let there = installed.target.join("_sensitivity");
+    fs::create_dir_all(&there).unwrap();
+    let ask = |content: &[u8]| {
+        fs::write(there.join("verdicts.jsonl"), content).unwrap();
+        let (exit, envelope, _) = verify(&[&"--root", &installed.target]);
+        assert_eq!(exit, 0);
+        let human = envelope["human"].as_str().unwrap().to_owned();
+        (envelope["value"]["checked"]["lostVerdicts"].clone(), human)
+    };
+    let whole = "{\"id\":\"a\",\"sensitivity\":\"banal\",\"at\":1,\"full\":true}\n";
+    let (lost, human) = ask(whole.as_bytes());
+    assert_eq!(lost, Value::Null);
+    assert!(!human.contains("damaged"), "{human}");
+    for damaged in [
+        "{\"id\":\"b\",\"sensi\n[]\n\0\n",
+        // As `import deletions` hands it on.
+        "{\"id\":\"b\",\"sensitivity\":\"confidential\",\"lost\":true}\n{\"lost\":true}\n{\"lost\":true}\n",
+    ] {
+        let (lost, human) = ask((whole.to_owned() + damaged).as_bytes());
+        assert_eq!(
+            lost,
+            json!({"unreadable":false,"cards":1,"namingNoCard":2}),
+            "{damaged}"
+        );
+        for said in [
+            "single cards: 1;",
+            "name no card: 2;",
+            "import again and run `plur1bus import deletions`",
+        ] {
+            assert!(human.contains(said), "{human}");
+        }
+    }
+    let (lost, human) = ask(b"\xff\n");
+    assert_eq!(lost["unreadable"], true);
+    assert!(human.contains("cannot be read"), "{human}");
+}
+
 #[test]
 fn without_workspaces_the_workspace_files_are_named_as_not_inspected() {
     let installed = installed();

@@ -491,7 +491,7 @@ async fn with_existing(
             let rewritten = previous["text"].as_str().unwrap_or_default() != row.text
                 || previous["summary"].as_str().unwrap_or_default() != row.summary;
             // A judgment is about the content it was made for.
-            let unjudged = rewritten && !strict_by_hand(previous);
+            let unjudged = rewritten && !outlives_rewrite(previous);
             // R-Ü9-7: a vector this engine computed (re-embedding, a text
             // change) has no context header, so the row stops claiming one.
             let revectored = context
@@ -514,16 +514,16 @@ async fn with_existing(
     Ok(values)
 }
 
-/// Whether the row holds a level that keeps it in its chat and that no rule and no model set: a person
-/// did, or nobody can say who. Such a level outlives a rewrite. The plugin writes only `rules` and `llm`,
-/// and its own new version of a card (`lib/safe-update.js` `buildUpdateEntry`) holds no level at all.
-fn strict_by_hand(row: &Value) -> bool {
+/// Whether the row holds a level that keeps it in its chat and outlives a new text: one that no rule and no
+/// model set, because a person did or nobody can say who, and what a model found confidential, which no later
+/// judgment lifts (Ü93, plugin 7.29.5 `synthesisSensitivity`). The rules read the new text anyway.
+fn outlives_rewrite(row: &Value) -> bool {
     let word = |name: &str| js_to_lower_case(js_trim(row[name].as_str().unwrap_or_default()));
+    let source = word("sensitivitySource");
     match word("sensitivity").as_str() {
         "" | "banal" => false,
-        "personal" | "confidential" => {
-            !matches!(word("sensitivitySource").as_str(), "rules" | "llm")
-        }
+        "personal" => !matches!(source.as_str(), "rules" | "llm"),
+        "confidential" => source != "rules",
         _ => true,
     }
 }
@@ -566,7 +566,7 @@ async fn outdated_judgment(
             })
     };
     match rows.as_slice() {
-        [row] if rewritten(row) && !strict_by_hand(row) => Ok(judgment
+        [row] if rewritten(row) && !outlives_rewrite(row) => Ok(judgment
             .into_iter()
             .map(|name| (name.to_owned(), "''".to_owned()))
             .collect()),

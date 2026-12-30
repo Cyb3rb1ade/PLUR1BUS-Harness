@@ -757,6 +757,8 @@ For the tree it reports the deletion records per agent and an inventory of the c
 
 For a store with plugin tables it also says whether the tombstones and the verdicts of the old store are taken over (10.8), as `deletionsTakenOver`: `yes`, `no`, or `incomplete` if they were once and not all of it is here now, with the tables nothing is said about. The readable output then lists the commands with which people find the cards of their own direct chats again.
 
+If `_sensitivity/verdicts.jsonl` is damaged, in the old store or in this one, `lostVerdicts` says about how many cards a verdict is lost (`cards`), how many lines name no card (`namingNoCard`) and whether the file cannot be read at all (`unreadable`). The readable output says what follows from it and what to do. It is no deviation: these cards only stay in their own chat, where they are found as before.
+
 `--report` compares the physical rows of each partition with those recorded by the import run, plus the memory cards the run imported. `report.json` records no active rows, so `--against <source store>` is needed to compare them, and **the active rows are what decides the acceptance**. A partition is a deviation when a count differs, when it is missing, was not taken over (`skipped`, `re-embedding-migration`), or is in the source but not in the report. Run the check right after the import: rows the harness writes later are counted as differences.
 
 A link in the given path is resolved; links inside the tree are not followed. Stop the plugin while the source is checked, so that its counts hold still.
@@ -779,8 +781,8 @@ The import takes over the tables. What was forgotten, and which cards were judge
 
 - Without `--apply` nothing is written; the numbers say what would come over. `--json` prints `import.deletions/1`.
 - What the Harness has on record stays. A second run adds nothing, and after an interruption the same command goes on.
-- In doubt a card stays forgotten: a deletion that was cut off in the plugin counts. A verdict that would release a card is left out.
-- If lines of the old store cannot be read, `--apply` refuses and says how many, because each may name something forgotten. Repair them there, or leave them out with `--skip-unreadable`.
+- In doubt a card stays forgotten: a deletion that was cut off in the plugin counts. A verdict can only keep a card in its chat here, never release it. If a damaged line lost the verdict about a card, this card counts as confidential until it is judged again.
+- If lines of the old store cannot be read, `--apply` refuses and says how many, because each may name something forgotten or private. Repair them there, for example from a backup, or go on with `--skip-unreadable`. Records of deletions among them are then left out. A verdict among them may be about any card, so every card without a verdict of its own then stays in its chat until it is judged again.
 - Another import replaces the store, so run the command again after it.
 - Copies of forgotten cards that the plugin wrote into `memory/KNOWLEDGE.md` of the workspace are taken out soon after the next start, as long as nobody changed them.
 

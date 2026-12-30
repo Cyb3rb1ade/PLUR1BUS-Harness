@@ -38,6 +38,12 @@ fn rs2_7c_a_resolved_conflict_stays_in_the_chat_of_its_cards() {
             ["confidential", "rules"],
         ),
         (["", ""], ["secret", "llm"], ["secret", "llm"]),
+        // What a model found goes before what the other card is only suspected of.
+        (
+            ["confidential", "llm"],
+            ["confidential", ""],
+            ["confidential", "llm"],
+        ),
     ] {
         let set = |[level, source]: [&'static str; 2]| {
             [

@@ -3,7 +3,7 @@
 use super::{
     compare::Comparison,
     compare::Pair,
-    inventory::{Deletions, Inventory, StoreEntry},
+    inventory::{Deletions, Inventory, LostVerdicts, StoreEntry},
     Verdict,
 };
 use std::fmt::Write;
@@ -21,6 +21,36 @@ fn taken_over(out: &mut String, deletions: &Deletions) {
     if deletions.state != "no" && !deletions.tables.is_empty() {
         let _ = writeln!(out, "      not for: {}", deletions.tables.join(", "));
     }
+}
+
+/// What a damaged file of verdicts costs, and what can be done. The same for the old store and the new one.
+fn lost_verdicts(out: &mut String, lost: &LostVerdicts) {
+    let _ = writeln!(
+        out,
+        "  verdicts about private cards (_sensitivity/verdicts.jsonl): damaged"
+    );
+    let mut line = |text: String| {
+        let _ = writeln!(out, "      {text}");
+    };
+    if lost.unreadable {
+        line("the file cannot be read, so no card leaves its chat".into());
+    }
+    if lost.cards > 0 {
+        line(format!(
+            "lines about single cards: {}; each of these cards stays in its chat until it is judged again",
+            lost.cards
+        ));
+    }
+    if lost.naming_no_card > 0 {
+        line(format!(
+            "lines that name no card: {}; every card without a verdict of its own stays in its chat until it is judged again",
+            lost.naming_no_card
+        ));
+    }
+    line(
+        "put the file of the old store back from a backup, import again and run `plur1bus import deletions`; without a backup nothing else has to be done, in its own chat every card is found as before"
+            .into(),
+    );
 }
 
 /// How the recall of the plugin's cards is opened, as far as it is still to do. Not said of a source.
@@ -160,6 +190,9 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
     }
     if let Some(deletions) = &tree.deletions_taken_over {
         taken_over(out, deletions);
+    }
+    if let Some(lost) = &tree.lost_verdicts {
+        lost_verdicts(out, lost);
     }
     way_to_recall(out, tree);
     let here = tree.deletions_taken_over.as_ref();
