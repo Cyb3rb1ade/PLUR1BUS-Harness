@@ -3,7 +3,7 @@ use super::lance_scope::LanceScope;
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, MemoryRow, StoreError},
-    recall::{hash_embed::cosine_similarity, tombstone_mask::TombstoneMask},
+    recall::{hash_embed::cosine_similarity, origin::confidential, tombstone_mask::TombstoneMask},
     store::{RowFilter, Store},
 };
 use chrono::{Datelike, Days, NaiveDate, TimeZone, Utc};
@@ -22,12 +22,13 @@ pub(crate) struct Week {
     pub end_ms: i64,
 }
 
-pub(crate) fn previous_week(now: i64, zone: Tz) -> Result<Week, EngineError> {
+/// The week that ended `back` Mondays ago; 1 is the previous one.
+pub(crate) fn week(now: i64, zone: Tz, back: u64) -> Result<Week, EngineError> {
     let local = chrono::DateTime::from_timestamp_millis(now)
         .ok_or(StoreError::InvalidInput)?
         .with_timezone(&zone)
         .date_naive();
-    let days = u64::from(local.weekday().num_days_from_monday()) + 7;
+    let days = u64::from(local.weekday().num_days_from_monday()) + 7 * back;
     let monday = local
         .checked_sub_days(Days::new(days))
         .ok_or(StoreError::InvalidInput)?;
@@ -57,6 +58,7 @@ fn local_midnight(date: NaiveDate, zone: Tz) -> Result<i64, EngineError> {
     Err(StoreError::InvalidInput.into())
 }
 
+/// The cards of the week that a dream may tell of.
 pub(crate) fn candidates(
     store: &Store,
     filter: &RowFilter,
@@ -93,8 +95,44 @@ pub(crate) fn candidates(
             break;
         }
     }
-    accepted.sort_by(|left, right| left.id.cmp(&right.id));
-    Ok(accepted)
+    without_confidential(store, tombstones, accepted)
+}
+
+/// Those of [`candidates`] with one of these IDs, as they are now.
+pub(crate) fn still(
+    store: &Store,
+    filter: &RowFilter,
+    ctx: &RequestContext,
+    tombstones: &TombstoneMask,
+    week: &Week,
+    ids: &[&str],
+) -> Result<Vec<MemoryRow>, EngineError> {
+    let mut rows = Vec::new();
+    for row in store.rem_candidates_of(filter, week.start_ms..week.end_ms, ids)? {
+        if matches(&row, ctx) && !tombstones.masks(&row)? {
+            rows.push(row);
+        }
+    }
+    without_confidential(store, tombstones, rows)
+}
+
+/// A dream of the week and its patterns are read later and in other words, where nobody asks about the
+/// single card any more. What is confidential stays out of them.
+fn without_confidential(
+    store: &Store,
+    tombstones: &TombstoneMask,
+    mut rows: Vec<MemoryRow>,
+) -> Result<Vec<MemoryRow>, EngineError> {
+    let mut hidden = HashSet::new();
+    for part in rows.chunks(200) {
+        let ids: Vec<_> = part.iter().map(|row| row.id.as_str()).collect();
+        let found = confidential::cards(tombstones.base(), &[store], &ids)?;
+        // Nobody can tell about any card.
+        hidden.extend(found.ok_or(StoreError::Unavailable)?);
+    }
+    rows.retain(|row| !hidden.contains(&row.id));
+    rows.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(rows)
 }
 
 fn matches(row: &MemoryRow, ctx: &RequestContext) -> bool {
@@ -251,11 +289,16 @@ mod tests {
         let now = chrono::DateTime::parse_from_rfc3339("2021-01-04T01:00:00Z")
             .unwrap()
             .timestamp_millis();
-        let zurich = previous_week(now, chrono_tz::Europe::Zurich).unwrap();
+        let zurich = week(now, chrono_tz::Europe::Zurich, 1).unwrap();
         assert_eq!(zurich.key, "2020-W53");
         assert_eq!(zurich.start_ms, 1_609_110_000_000);
-        let new_york = previous_week(now, chrono_tz::America::New_York).unwrap();
+        let new_york = week(now, chrono_tz::America::New_York, 1).unwrap();
         assert_eq!(new_york.key, "2020-W52");
         assert_eq!(new_york.start_ms, 1_608_526_800_000);
+        let before = week(now, chrono_tz::Europe::Zurich, 2).unwrap();
+        assert_eq!(
+            (before.key.as_str(), before.end_ms),
+            ("2020-W52", zurich.start_ms)
+        );
     }
 }

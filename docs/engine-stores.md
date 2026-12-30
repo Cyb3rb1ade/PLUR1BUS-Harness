@@ -2189,9 +2189,10 @@ sharing, promotion and the jobs. No row is changed, so without the tombstone a d
   card merged from the forgotten card itself is not looked for: a card that was merged is replaced
   by then and cannot be forgotten on its own.
 - **Light dreams without `sourceTurnIds`** (before A3-2), and those with a message that is not in the
-  journal any more while the forgotten one is not known either, go by their time. A light dream uses
-  the messages of the 24 hours before it. Of a card whose message is not known the time counts, within
-  a day. If the card is gone as well, all such dreams from before the deletion go
+  journal any more while the forgotten one is not known either, go by their time. One without names used
+  the messages of the 24 hours before it; one with names also says when the first of them was said
+  (`sourceFromMs`), because a message can wait for days. Of a card whose message is not known the time
+  counts, within a day. If the card is gone as well, all such dreams from before the deletion go
   (`engine.status.degraded`, `neo`: `dreams-hidden-by-their-time`).
 - **Earlier deletions**, and those that could not read the dreams, have no `dreams`. The recovery pass
   adds it like the message, once; an empty list means that somebody looked. Records of the Node plugin
@@ -2213,7 +2214,8 @@ entry again. The narrative is still in `dream-diary.jsonl`, like the messages in
   comes of it. The recovery pass looks after each agent whose registry or diary changed since it last
   did, so also after a restore, which only adds to `_tombstones` and brings the diaries back.
 - **While a dream is made.** The entry of a light dream is written before its card. If a message is
-  forgotten in between, the job takes the entry back.
+  forgotten in between, the job takes the entry back. The next run makes a new dream of the other
+  messages.
 - The file is replaced as a whole, under the lease of the diary, and never through a link.
 
 **What was promoted from the card** (`KNOWLEDGE.md` in `memory/` of the workspace and of the persons below
@@ -3862,6 +3864,45 @@ metadata to `<baseDbPath>/_jobs/<agent>/`.
 | `reminder-dispatch` | Live owned reminders and scoped delivery receipts; the number of open reminders without a person | Idempotency-keyed egress and durable acknowledgement/retry state |
 | `skill-miner`, `skill-benefit-backfill` | Owned live Lance evidence and scoped proposal history | Private `_skills/<binding>` proposal history and terminal decision memo. Benefit backfill changes the benefit field |
 | `light-dream`, `rem-dream` | Owned foreground Neo turns, episodes, REM patterns and scoped live recall neighbors | Private Neo narrative/pattern records, the agent Markdown diary and optional low-weight private Lance dream memory |
+
+### What a job has done already
+
+A message, or a week of cards, is worked on once. Each job knows that by what it wrote, not by a mark that
+could be missing after it, so it does not matter where a process ends, that the journal is cut, that the
+row of a message is written anew (the embedding drain does that) or that the person talks elsewhere.
+
+| Work | What says that it is done | Without a model |
+| --- | --- | --- |
+| Light dream | Its record in `dream-diary.jsonl` names the messages (`sourceTurnIds`) and is one line with the dream | The messages stay open for seven days, for as many runs as it takes |
+| REM dream | The record of the week, whose ID is a hash over agent, person, workspace and ISO week | The week stays open, also when the next one is over: four weeks |
+| Diary | The run in the footer of the entry, or the same text | No dream, no entry |
+| Card of a dream | Its ID follows from the record | No dream, no card |
+| Patterns | One row for each pattern and week. The next week continues or ends it (`previousPatternId`) | As the REM dream |
+| Episodes | The messages an episode names, in the state of the session and in `episodes.jsonl` | Told from the messages alone |
+| `proactive-check` | Counts the messages of 30 days anew each time, each once by its ID; `proactive.json` holds what was said about it | It needs an embedder, and without one nothing is changed |
+| Mood | Moves once, with the recall that comes before the answer. No journal, capture or job moves it | Local rules |
+
+- **A light dream** is of one conversation: one session and one chat. In a run the dreams that an earlier run
+  wrote into the journal and did not finish come first; diary and card know what they have. If a message of
+  such a dream was forgotten since, the dream is lost and the other messages are open again. A message that
+  the cap took from the journal before its dream is not told (the default cap keeps 40,000).
+- **One conversation does not hold back the others.** If the model refuses it, or gives no answer for it while
+  it answers for the others, the run goes on. Only that counts as an attempt, for one conversation at a
+  time; after the third one its messages are given up. If they get company before that, they begin anew.
+- **A model that is away** is no attempt (`UNTRIED` in `jobs/registry/record.rs`). For a pattern the words of
+  the cards stand in for a single answer that is missing or no JSON, never for all of them.
+- **A dream of the week** that was left half done is finished if all cards of its patterns may still be told,
+  with the same text. Other changes of a card and other cards of the week do not matter. If one of its cards
+  was forgotten since, it is not told (`skipped`, `sources_changed`), and there is no second one of that
+  week. The weeks only go forward, because a pattern continues the one before. Before the first dream only a
+  week counts as open that was tried.
+- **What is confidential** stays out of REM dreams and their patterns: by the level of the card, by the rules
+  over its text or by an imported verdict, also one about the card it was made from. A card that nobody has
+  judged stays in. If the imported verdicts cannot be read the run fails. Recall gives patterns to a proved
+  direct chat only, because they are made of the person's private cards.
+- **A text without a feeling** is neutral. Tier 2 used to give it a share of each feeling, and as `joy` came
+  first, plain messages moved the mood towards it. Cards that were stored like that
+  (`joy:0.14,sadness:0.14,…`) are read as neutral.
 
 The pinned Node job metadata recordings remain in the RE-09 scenarios. Job
 body deltas and source fixtures live under

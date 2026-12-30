@@ -222,6 +222,23 @@ fn a_pattern_needs_every_one_of_its_cards() {
     }
 }
 
+/// A pattern is made of the private cards of a person. In a group they write in nobody hears of it, not
+/// even where the cards themselves are still served.
+#[test]
+fn a_pattern_is_for_the_direct_chat_alone() {
+    for mode in ["shadow", "active"] {
+        let (f, ids) = garden(mode, &json!({}));
+        let own = [ids[0].as_str(), ids[1].as_str(), ids[2].as_str()];
+        f.write_patterns(&[f.pattern("OwnCards", 1., &own)]);
+        assert!(f.recall(DIRECT).contains("OwnCards"), "{mode}");
+        for chat in [GROUP, CHANNEL] {
+            let shown = f.recall(chat);
+            assert_eq!(shown.contains(CARDS[0].1), mode == "shadow", "{mode}");
+            assert!(!shown.contains("OwnCards"), "{mode} {chat:?}: {shown}");
+        }
+    }
+}
+
 /// A withheld pattern is as good as absent: the answer is the one without it, trace included, and the
 /// next pattern takes its place.
 #[test]

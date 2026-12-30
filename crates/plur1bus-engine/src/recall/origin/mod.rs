@@ -15,6 +15,7 @@
 pub(crate) mod accounts;
 mod channels;
 mod chat;
+pub(crate) mod confidential;
 mod filter;
 pub(crate) mod forecast;
 mod relation;

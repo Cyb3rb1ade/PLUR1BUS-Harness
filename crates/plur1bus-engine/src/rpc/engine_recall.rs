@@ -648,7 +648,13 @@ fn retrieve(
     };
     let neo = engine_warm::neo_root(&raw["neo"], base);
     let graph = optional(BoundGraphSource::open(&neo, context))?;
-    let patterns = optional(BoundPatternSource::open(&neo, context))?;
+    // A REM pattern is made of the private cards of a person: it is for the direct chat that the host
+    // proved to be theirs, and for no group they write in, also where cards of other chats are served.
+    let own_chat = context.trust() == "proved" && context.chat_kind_wire() == "direct";
+    let patterns = match own_chat {
+        true => optional(BoundPatternSource::open(&neo, context))?,
+        false => None,
+    };
     // The same registry the memory readers consult (RE-D153).
     let tombstones = TombstoneMask::new(base);
     let recall = &raw["recall"];

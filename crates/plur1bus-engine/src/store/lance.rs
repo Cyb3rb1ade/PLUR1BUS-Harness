@@ -538,6 +538,23 @@ impl Store {
         self.scan_page(rem_candidate_predicate(scope, week)?, offset, limit)
     }
 
+    /// Those of [`Self::rem_candidates`] with one of these IDs.
+    pub(crate) fn rem_candidates_of(
+        &self,
+        scope: &RowFilter,
+        week: std::ops::Range<i64>,
+        ids: &[&str],
+    ) -> Result<Vec<MemoryRow>, StoreError> {
+        let week = rem_candidate_predicate(scope, week)?;
+        let mut rows = Vec::new();
+        for ids in ids.chunks(200) {
+            let list: Vec<_> = ids.iter().map(|id| super::filter::sql_string(id)).collect();
+            let these = format!("{week} AND id IN ({})", list.join(", "));
+            rows.extend(self.scan_where(these, ids.len())?);
+        }
+        Ok(rows)
+    }
+
     pub(crate) fn skill_evidence(
         &self,
         scope: &RowFilter,

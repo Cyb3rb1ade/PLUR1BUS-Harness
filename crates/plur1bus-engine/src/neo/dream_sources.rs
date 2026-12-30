@@ -325,6 +325,20 @@ impl RemStore<'_> {
         Ok(result)
     }
 
+    /// The latest week that a REM dream of this person tells of.
+    pub(crate) fn last_week(&self) -> Result<Option<String>, EngineError> {
+        let mut last = None;
+        for row in journal_io::rows(self.dir, DREAMS, self.cancel)? {
+            let own = journal_io::id(&row)?.to_utf8_lossy().starts_with("rem-");
+            if let (true, Some(Json::String(week))) = (own, field(&row, "weekOf")) {
+                if private(&row, self.ctx) {
+                    last = last.max(Some(week.to_utf8_lossy()));
+                }
+            }
+        }
+        Ok(last)
+    }
+
     pub(crate) fn patterns(&self) -> Result<Vec<serde_json::Value>, EngineError> {
         let rows = journal_io::rows(self.dir, PATTERNS, self.cancel)?;
         rows.iter()

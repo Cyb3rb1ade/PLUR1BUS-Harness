@@ -16,6 +16,8 @@ Jeder Agent hat drei Phasen. Jede hat einen eigenen Zeitplan, einen eigenen Scha
 
 Der Zeitplan ist ein Cron-Ausdruck mit fünf Feldern und einer ausdrücklichen Zeitzone; sie ist beim Anlegen des Zeitplans die Zeitzone des Rechners. Die Startzeiten werden pro Agent ein wenig gestreut, damit viele Agenten nicht im selben Moment starten, und höchstens drei Phasen laufen gleichzeitig.
 
+Mit der neuen Engine (`engine.implementation: rust`) kommt jede Nachricht in genau einen leichten Traum, ein Gespräch nach dem anderen, und jede Woche mit genug Erinnerungen in genau einen REM-Traum. Antwortet kein Modell, bleibt alles offen und wird später nachgeholt: Nachrichten bis zu sieben Tage, Wochen bis zu vier Wochen lang. Der Lauf steht so lange als fehlgeschlagen im Protokoll, mit `insights_unavailable`, `narrative_unavailable` oder `patterns_unavailable` als Grund. `more_to_dream` heißt, dass für einen Lauf zu viel da war und der nächste weitermacht. Vertrauliche Erinnerungen kommen in keinen REM-Traum.
+
 ## Was einen Lauf auslöst
 
 - **Wichtigkeit:** Jede gespeicherte Erfassung erhöht pro Phase einen Zähler. Erreicht der Zähler die Schwelle der Phase (Leicht 150, REM 300, Tief 450), läuft die Phase, höchstens einmal pro Mindestabstand (1, 6 und 12 Stunden).

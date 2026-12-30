@@ -1,4 +1,7 @@
 //! REM analysis and publication for one exact private partition.
+//!
+//! A dream tells of one week, and there is one dream of a week. A week stays open as long as no model
+//! answers, also when the next one is over: the run then goes on after the last week it dreamt of.
 mod patterns;
 
 use super::{
@@ -8,11 +11,14 @@ use super::{
     llm::{CompleteFor, JobCompletion, Purpose},
     prompts::{self, DreamMode},
     registry::{JobBody, JobContext, JobReport},
-    rem_clusters,
+    rem_clusters::{self, Week},
 };
 use crate::{
     capture::emotion_pool::EmotionalPool,
-    contract::{Cancel, EngineError, JobName, JobOutcome, JobTrigger, LlmPort, StoreError},
+    context::RequestContext,
+    contract::{
+        Cancel, EngineError, JobName, JobOutcome, JobTrigger, LlmPort, MemoryRow, StoreError,
+    },
     neo::{acl::Visibility, capture_journal::CaptureJournal, dream_sources},
     recall::tombstone_mask::TombstoneMask,
     text::js::JsString,
@@ -20,13 +26,15 @@ use crate::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 const MAX_PATTERNS: usize = 32;
+/// So many weeks back a run looks for one that is still open.
+const MAX_WEEKS: u64 = 4;
 
 pub(crate) struct RemDream {
     pub scope: Arc<LanceScope>,
@@ -85,25 +93,71 @@ impl JobBody for RemDream {
             .as_str()
             .and_then(|value| value.parse().ok())
             .unwrap_or(chrono_tz::Europe::Zurich);
-        let week = rem_clusters::previous_week(context.now_ms, zone)?;
-        let run_key = format!(
-            "rem-{:x}",
-            Sha256::digest(
-                serde_json::to_vec(&[
-                    request.agent_id.as_str(),
-                    &request.owner_user_id,
-                    &request.workspace_key,
-                    &week.key
-                ])
-                .map_err(|_| StoreError::Corrupt)?,
-            )
-        );
+        let mut filter = LanceScope::agent_rows(authority);
+        filter.status = Some("active".into());
+        let remote = config["embedding"]["provider"]
+            .as_str()
+            .is_some_and(|provider| provider != "local-transformers");
+        let (limit, top_k) = if remote { (5000, 20) } else { (1000, 10) };
+        let tombstones = TombstoneMask::new(&self.base);
+        let candidates = |week: &Week| {
+            let mask = tombstones.refreshed();
+            rem_clusters::candidates(&store, &filter, request, &mask, week, limit, cancel)
+        };
+        // Whether every card that this dream was made of may still be told, with the same text.
+        let stands = |week: &Week, key: &str, record: &Value| -> Result<bool, EngineError> {
+            let patterns = record["patterns"].as_array().ok_or(StoreError::Corrupt)?;
+            let ids: Vec<_> = members(key, patterns).into_iter().collect();
+            let mask = tombstones.refreshed();
+            let rows = rem_clusters::still(&store, &filter, request, &mask, week, &ids)?;
+            Ok(evidence(key, patterns, &rows)?.is_some_and(|now| record["sourceDigest"] == now))
+        };
+        let mut week = rem_clusters::week(context.now_ms, zone, 1)?;
+        let last = dream_sources::with_rem_store(&journal, authority, cancel, &check, |neo| {
+            neo.last_week()
+        })?;
+        for back in (2..=MAX_WEEKS).rev() {
+            let older = rem_clusters::week(context.now_ms, zone, back)?;
+            let key = run_key(request, &older)?;
+            // A pattern continues the one of an earlier week, so the weeks only go forward. Without
+            // any dream yet a week is open that was tried.
+            let open = match &last {
+                Some(last) => older.key >= *last,
+                None => context.has_pending_key(&key)?,
+            };
+            if !open || context.has_completed_key(&key)? || context.is_abandoned_key(&key)? {
+                continue;
+            }
+            let written =
+                dream_sources::with_rem_store(&journal, authority, cancel, &check, |neo| {
+                    neo.result(&key)
+                })?;
+            let worth = match written {
+                Some(record) => stands(&older, &key, &record)?,
+                None => candidates(&older)?.len() >= 3,
+            };
+            if worth {
+                week = older;
+                break;
+            }
+        }
+        let run_key = run_key(request, &week)?;
         if context.has_completed_key(&run_key)? {
             return Ok(report(JobOutcome::Skipped, "already_processed"));
         }
         if context.is_abandoned_key(&run_key)? {
             context.note_abandoned_key(&run_key)?;
             return Ok(report(JobOutcome::Skipped, "already_abandoned"));
+        }
+        let written = dream_sources::with_rem_store(&journal, authority, cancel, &check, |neo| {
+            neo.result(&run_key)
+        })?;
+        if let Some(record) = written {
+            // A card of a dream that was left half done is forgotten since, or reads differently. Nobody
+            // was told of it yet, and there is no second dream of a week.
+            if !stands(&week, &run_key, &record)? {
+                return Ok(report(JobOutcome::Skipped, "sources_changed"));
+            }
         }
         context.disable_diary()?;
         let visibility = Visibility {
@@ -113,7 +167,6 @@ impl JobBody for RemDream {
             owner_user_id: request.owner_user_id.clone(),
         };
         let settings = &config["dreaming"]["narrative"];
-        let tombstones = TombstoneMask::new(&self.base);
         let publish =
             |neo: &dream_sources::RemStore<'_>, record: &Value| -> Result<Value, EngineError> {
                 let rows = record["patterns"].as_array().ok_or(StoreError::Corrupt)?;
@@ -154,26 +207,9 @@ impl JobBody for RemDream {
                 context.note_diary(diary, (!diary).then_some("diary_not_requested"))?;
                 Ok(record.clone())
             };
-        let mut filter = LanceScope::agent_rows(authority);
-        filter.status = Some("active".into());
-        let remote = config["embedding"]["provider"]
-            .as_str()
-            .is_some_and(|provider| provider != "local-transformers");
-        let (limit, top_k) = if remote { (5000, 20) } else { (1000, 10) };
-        let candidates = || {
-            rem_clusters::candidates(
-                &store,
-                &filter,
-                request,
-                &tombstones.refreshed(),
-                &week,
-                limit,
-                cancel,
-            )
-        };
         let check_record_sources = |record: &Value| -> Result<(), EngineError> {
             check()?;
-            if record["sourceDigest"] != source_digest(&candidates()?)? {
+            if !stands(&week, &run_key, record)? {
                 return Err(StoreError::Unavailable.into());
             }
             Ok(())
@@ -221,8 +257,7 @@ impl JobBody for RemDream {
         if let Some(result) = prior {
             return finish(&result);
         }
-        let rows = candidates()?;
-        let expected_source = source_digest(&rows)?;
+        let rows = candidates(&week)?;
         if rows.len() < 3 {
             context.note_count("memoriesProcessed", rows.len())?;
             return Ok(report(JobOutcome::Skipped, "too_few_memories"));
@@ -246,6 +281,7 @@ impl JobBody for RemDream {
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let mut patterns = Vec::new();
         let mut material = Vec::new();
+        let mut answered = false;
         for (index, cluster) in clusters.iter().take(MAX_PATTERNS).enumerate() {
             check()?;
             let samples = rem_clusters::samples(cluster, &rows);
@@ -255,10 +291,15 @@ impl JobBody for RemDream {
                 .collect();
             let params = Purpose::RemPatternAnalysis
                 .params(&prompts::guarded_rem_pattern(&evidence).text, None);
-            let answer = pattern_route.complete(params, cancel);
+            let answer = pattern_route.complete(params, cancel).ok();
             cancel.check()?;
+            // The words of the cards stand in for an answer that is missing, not for all of them: then
+            // the model is away, and the week waits for it.
+            answered |= answer.is_some();
+            if !answered && (index == 1 || clusters.len() == 1) {
+                return Ok(report(JobOutcome::Incomplete, "patterns_unavailable"));
+            }
             let mut pattern = answer
-                .ok()
                 .and_then(|answer| patterns::parse(&answer.text))
                 .unwrap_or_else(|| patterns::fallback(&evidence));
             let key = patterns::key(&pattern);
@@ -337,12 +378,10 @@ impl JobBody for RemDream {
             Some(intensity),
             settings["importanceMax"].as_f64(),
         );
+        let sources = evidence(&run_key, &patterns, &rows)?.ok_or(StoreError::Corrupt)?;
         let record = {
             let _mutation = self.scope.operations.mutation()?;
-            check()?;
-            if source_digest(&candidates()?)? != expected_source {
-                return Err(StoreError::Unavailable.into());
-            }
+            check_record_sources(&json!({"patterns":patterns,"sourceDigest":sources}))?;
             dream_sources::with_rem_store(&journal, authority, cancel, &check, |neo| {
                 if let Some(record) = neo.result(&run_key)? {
                     check_record_sources(&record)?;
@@ -371,7 +410,7 @@ impl JobBody for RemDream {
                 }
                 let mut record = json!({"id":run_key,"type":"rem_dream","narrative":narrative,
                 "atMs":context.now_ms,"patterns":trends,"counts":counts,
-                "sourceDigest":expected_source,
+                "sourceDigest":sources,
                 "dreamIntensity":dream_intensity,"dreamImportance":dream_importance,
                 "moodDominant":mood["dominant"],"moodLabel":mood["label"]});
                 stamp(&mut record, &visibility, &run_key, &week.key, &created);
@@ -383,34 +422,53 @@ impl JobBody for RemDream {
     }
 }
 
-fn source_digest(rows: &[crate::contract::MemoryRow]) -> Result<String, StoreError> {
-    struct DigestWriter(Sha256);
-    impl std::io::Write for DigestWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.update(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+/// There is one dream of a person's week.
+fn run_key(request: &RequestContext, week: &Week) -> Result<String, StoreError> {
+    let binding = [
+        request.agent_id.as_str(),
+        &request.owner_user_id,
+        &request.workspace_key,
+        &week.key,
+    ];
+    let binding = serde_json::to_vec(&binding).map_err(|_| StoreError::Corrupt)?;
+    Ok(format!("rem-{:x}", Sha256::digest(binding)))
+}
+
+/// The cards of the patterns that this run found. It also carries those of earlier weeks forward.
+fn members<'a>(run_key: &str, patterns: &'a [Value]) -> BTreeSet<&'a str> {
+    let own = |pattern: &&Value| {
+        let rest = pattern["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix(run_key));
+        rest.is_some_and(|rest| rest.starts_with('-'))
+    };
+    let patterns = patterns.iter().filter(own);
+    patterns
+        .flat_map(|pattern| pattern["memberIds"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+/// What a dream was made of: these cards and their text. What else changes in a card, or comes into
+/// its week, does not matter to it. `None` if one of them is not among `rows`.
+fn evidence(
+    run_key: &str,
+    patterns: &[Value],
+    rows: &[MemoryRow],
+) -> Result<Option<String>, StoreError> {
+    let texts: HashMap<_, _> = rows
+        .iter()
+        .map(|row| (row.id.as_str(), &row.text))
+        .collect();
+    let mut told = Vec::new();
+    for id in members(run_key, patterns) {
+        let Some(text) = texts.get(id) else {
+            return Ok(None);
+        };
+        told.push((id, text));
     }
-    let mut writer = DigestWriter(Sha256::new());
-    // Eligibility is already rechecked by candidates(), including the tombstone mask.
-    // Keep the fields actually consumed by clustering, sample selection and the prompt.
-    for row in rows {
-        let evidence = (
-            &row.id,
-            &row.text,
-            &row.version_number,
-            &row.status,
-            &row.epistemic_status,
-            &row.created_at,
-            &row.emotional_intensity,
-            &row.vector,
-        );
-        serde_json::to_writer(&mut writer, &evidence).map_err(|_| StoreError::Corrupt)?;
-    }
-    Ok(format!("{:x}", writer.0.finalize()))
+    let told = serde_json::to_vec(&told).map_err(|_| StoreError::Corrupt)?;
+    Ok(Some(format!("{:x}", Sha256::digest(told))))
 }
 
 fn stamp(value: &mut Value, visibility: &Visibility, run: &str, week: &str, created: &str) {

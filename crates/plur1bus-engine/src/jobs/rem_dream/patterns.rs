@@ -151,9 +151,13 @@ pub(super) fn trends(new: Vec<Value>, old: Vec<Value>, forgotten: &HashSet<Strin
     let mut matched = HashSet::new();
     let mut results = Vec::new();
     for mut pattern in new {
+        // The key of patterns without a topic and a person is always the same and says nothing.
+        let named = ["relatedTopics", "participants"]
+            .iter()
+            .any(|name| strings(&pattern, name).next().is_some());
         let exact = old
             .iter()
-            .find(|row| row["patternKey"] == pattern["patternKey"]);
+            .find(|row| named && row["patternKey"] == pattern["patternKey"]);
         let best = exact.or_else(|| {
             old.iter()
                 .map(|row| (row, similarity(&pattern, row)))
@@ -232,6 +236,29 @@ fn similarity(left: &Value, right: &Value) -> f64 {
         }
     };
     field("relatedTopics") * 0.6 + field("participants") * 0.4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What only the lack of a topic has in common is not the same pattern in another week.
+    #[test]
+    fn a_pattern_without_a_topic_continues_none() {
+        let pattern = |id: &str, topics: Value| {
+            let mut pattern = json!({"id":id,"patternName":id,"description":"","participants":[],
+                "emotionalTrajectory":"","relatedTopics":topics,"confidence":0.3,"memberCount":3});
+            pattern["patternKey"] = key(&pattern).into();
+            pattern
+        };
+        let trend = |topics: Value| {
+            let (new, old) = (pattern("new", topics.clone()), pattern("old", topics));
+            let rows = trends(vec![new], vec![old], &HashSet::new());
+            (rows[0]["trend"].clone(), rows.len())
+        };
+        assert_eq!(trend(json!(["garden"])), (json!("gleich"), 1));
+        assert_eq!(trend(json!([])), (json!("neu"), 2));
+    }
 }
 
 #[cfg(test)]

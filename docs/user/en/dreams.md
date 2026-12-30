@@ -16,6 +16,8 @@ Each agent has three phases. Each has its own schedule, its own on/off switch, i
 
 The schedule is a cron expression with five fields and an explicit time zone, which defaults to the time zone of the computer when the schedule was created. Start times are spread out a little per agent so that many agents do not start at the same moment, and at most three phases run at once.
 
+With the new engine (`engine.implementation: rust`) every message gets into exactly one light dream, one conversation after the other, and every week with enough memories into exactly one REM dream. If no model answers, everything stays open and is made up for later: messages for up to seven days, weeks for up to four weeks. Until then the ledger shows the run as failed, with `insights_unavailable`, `narrative_unavailable` or `patterns_unavailable` as the reason. `more_to_dream` means that there was too much for one run and the next one goes on. Confidential memories get into no REM dream.
+
 ## What starts a run
 
 - **Importance:** every stored capture adds to a counter per phase. When the counter reaches the threshold of the phase (Light 150, REM 300, Deep 450), the phase runs, at most once per minimum gap (1, 6 and 12 hours).

@@ -422,3 +422,293 @@ fn a_run_that_ends_with_the_answer_leaves_the_messages_open() {
     world.has_told_once(&world.ids(""));
     world.engine.close(None).unwrap();
 }
+
+/// What only the question for the pattern of some cards asks for.
+const PATTERN: &str = "patternName";
+/// A second week in the archive.
+const GREENHOUSE: [(&str, &str); 4] = [
+    (
+        "user",
+        "Die Fenster im Gewächshaus werden immer im März geputzt.",
+    ),
+    (
+        "user",
+        "Der Schlüssel für das Gewächshaus hängt neben der hinteren Tür.",
+    ),
+    (
+        "user",
+        "Im Gewächshaus stehen zwölf Tomatenpflanzen in drei Reihen.",
+    ),
+    (
+        "user",
+        "Der Gärtner kommt jeden zweiten Freitag in das Gewächshaus.",
+    ),
+];
+
+/// A dreamer that also finds a pattern in the cards of a week.
+fn week_dreamer() -> impl Fn(&str) -> Option<String> + Send + Sync {
+    let dreamer = dreamer();
+    move |prompt| {
+        if prompt.contains(PATTERN) {
+            let pattern = json!({"patternName":"Archiv","description":"Das Archiv kehrt wieder.",
+                "relatedTopics":["archiv"],"participants":[],"confidence":0.8});
+            return Some(pattern.to_string());
+        }
+        dreamer(prompt)
+    }
+}
+
+impl World {
+    fn rem(&self) -> Ended {
+        let run = self.run(JobName::RemDream);
+        (run.outcome, run.reason)
+    }
+    fn weeks(&self) -> Vec<String> {
+        records(self.root())
+            .iter()
+            .map(|record| record["weekOf"].as_str().unwrap().to_owned())
+            .collect()
+    }
+    fn patterns(&self) -> Vec<Value> {
+        lines(&journal(self.root(), "pattern-analysis.jsonl"))
+    }
+    /// Each week in the journal has one card and one entry in the diary.
+    fn has_told_each_week(&self, weeks: &[&str]) {
+        assert_eq!(self.weeks(), weeks);
+        let diary = fs::read_to_string(self.diary_file()).unwrap();
+        for record in records(self.root()) {
+            let narrative = record["narrative"].as_str().unwrap();
+            assert_eq!(diary.matches(narrative).count(), 1, "{narrative}");
+        }
+        assert_eq!(dreams(self.root()).len(), weeks.len());
+    }
+}
+
+/// As long as no model answers a week stays open, for the patterns or for the dream: nothing stands in
+/// for what it would say, and nothing is given up after the third night. When the next week is over the
+/// earlier one has its dream first. Each has one.
+#[test]
+fn a_week_waits_until_a_model_answers() {
+    for patterns in [true, false] {
+        let mut world = world("Mehlbeerspeicher", false);
+        let away = Arc::new(AtomicBool::new(true));
+        let (asleep, dreamer) = (away.clone(), week_dreamer());
+        world.model(move |prompt| {
+            let silent = asleep.load(Ordering::SeqCst) && prompt.contains(PATTERN) == patterns;
+            (!silent).then(|| dreamer(prompt)).flatten()
+        });
+        let reason = match patterns {
+            true => "patterns_unavailable",
+            false => "narrative_unavailable",
+        };
+        world.later(7 * DAY);
+        world.says("run-c", "main", &GREENHOUSE);
+        for _ in 0..4 {
+            assert_eq!(world.rem(), ended(JobOutcome::Incomplete, reason));
+            world.later(2 * DAY);
+        }
+        assert!(records(world.root()).is_empty() && world.patterns().is_empty());
+        assert!(dreams(world.root()).is_empty() && !world.diary_file().exists());
+        away.store(false, Ordering::SeqCst);
+        assert_eq!(world.rem(), (JobOutcome::Completed, None));
+        world.has_told_each_week(&["2026-W03"]);
+        assert_eq!(world.rem(), (JobOutcome::Completed, None));
+        world.has_told_each_week(&["2026-W03", "2026-W04"]);
+        let again = ended(JobOutcome::Skipped, "already_processed");
+        assert_eq!(world.rem(), again);
+        world.engine.close(None).unwrap();
+    }
+}
+
+/// The process ends after the dream is in the journal, and the week after that is over before it runs
+/// again. Until then a card of the dream was used, and another one came into its week. It is finished,
+/// and the week that was missed meanwhile gets its own.
+#[test]
+fn a_dream_of_a_week_that_was_left_half_done_is_finished() {
+    let mut world = world("Kirschspeicher", false);
+    world.model(week_dreamer());
+    world.later(7 * DAY);
+    let diary = world.diary_file();
+    fs::create_dir(&diary).unwrap();
+    assert_eq!(world.rem().0, JobOutcome::Failed);
+    fs::remove_dir(&diary).unwrap();
+    assert_eq!(world.weeks(), ["2026-W03"]);
+    assert!(dreams(world.root()).is_empty());
+    let told = world.patterns()[0]["memberIds"].clone();
+    let used = card(world.root(), "owner-a", |row| told[0] == row.id.as_str());
+    let patch = RowPatch {
+        importance: Some(0.9),
+        ..RowPatch::default()
+    };
+    world.table().patch(&used.id, &patch).unwrap();
+    let mut late = used.clone();
+    late.id = uuid::Uuid::from_u128(41).to_string();
+    late.text = "Die Regale im Archiv wurden neu gestrichen.".into();
+    world.table().upsert(&[late]).unwrap();
+    world.says("run-c", "main", &GREENHOUSE);
+    world.later(14 * DAY);
+    world.restart();
+    assert_eq!(world.rem(), (JobOutcome::Completed, None));
+    world.has_told_each_week(&["2026-W03"]);
+    assert_eq!(world.rem(), (JobOutcome::Completed, None));
+    world.has_told_each_week(&["2026-W03", "2026-W04"]);
+    let nothing = ended(JobOutcome::Skipped, "too_few_memories");
+    assert_eq!(world.rem(), nothing);
+    world.engine.close(None).unwrap();
+}
+
+/// A card of a dream that was left half done is forgotten before anybody was told. That dream is not
+/// told any more, the nights after it do not fail over it, and the next week has its own.
+#[test]
+fn a_half_done_dream_of_a_week_is_lost_with_its_card() {
+    let mut world = world("Holunderspeicher", false);
+    world.model(week_dreamer());
+    world.later(7 * DAY);
+    let diary = world.diary_file();
+    fs::create_dir(&diary).unwrap();
+    assert_eq!(world.rem().0, JobOutcome::Failed);
+    fs::remove_dir(&diary).unwrap();
+    let member = world.patterns()[0]["memberIds"][0].clone();
+    world.forget_card(member.as_str().unwrap());
+    for _ in 0..2 {
+        let lost = ended(JobOutcome::Skipped, "sources_changed");
+        assert_eq!(world.rem(), lost);
+    }
+    assert!(dreams(world.root()).is_empty() && !diary.exists());
+    world.says("run-c", "main", &GREENHOUSE);
+    world.later(7 * DAY);
+    assert_eq!(world.rem(), (JobOutcome::Completed, None));
+    assert_eq!(world.weeks(), ["2026-W03", "2026-W04"]);
+    let [lost, told] = records(world.root()).try_into().unwrap();
+    let [card] = dreams(world.root()).try_into().unwrap();
+    assert_eq!(told["narrative"], card.text);
+    let diary = fs::read_to_string(diary).unwrap();
+    assert!(diary.contains(told["narrative"].as_str().unwrap()));
+    assert!(!diary.contains(lost["narrative"].as_str().unwrap()));
+    world.engine.close(None).unwrap();
+}
+
+/// A dream of the week is read later and in other words. What is confidential stays out of it and of its
+/// patterns, whether the rules say so about the text, the card itself or a verdict that came along with
+/// a move.
+#[test]
+fn a_dream_of_the_week_leaves_out_what_is_confidential() {
+    let mut world = world("Elsbeerspeicher", false);
+    world.model(week_dreamer());
+    let private = [
+        ("user", "Meine Diagnose liegt im obersten Fach vom Archiv."),
+        ("user", "Mein Gehalt steht auf dem Zettel im Archiv."),
+    ];
+    world.says("run-c", "main", &private);
+    let of = |text: &str| card(world.root(), "owner-a", |row| row.text.contains(text));
+    let (ruled, judged, plain) = (of("Diagnose"), of("sind grün"), of("sind gelb"));
+    // The words are gone, the level of the card is not.
+    let mut levelled = of("Gehalt");
+    levelled.text = "Der Zettel liegt noch immer im Archiv.".into();
+    let patch = RowPatch {
+        text: Some(levelled.text.clone()),
+        ..RowPatch::default()
+    };
+    world.table().patch(&levelled.id, &patch).unwrap();
+    let verdicts = world.root().join("db/_sensitivity");
+    fs::create_dir(&verdicts).unwrap();
+    let line = json!({"id":judged.id,"sensitivity":"confidential","at":1});
+    fs::write(verdicts.join("verdicts.jsonl"), line.to_string()).unwrap();
+    world.later(7 * DAY);
+    world.prompts.lock().unwrap().clear();
+    assert_eq!(world.rem(), (JobOutcome::Completed, None));
+    let asked = world.prompts.lock().unwrap().join("\n");
+    let written = format!("{:?}{:?}", world.patterns(), records(world.root()));
+    assert!(written.contains(&plain.id), "{written}");
+    for hidden in [ruled, judged, levelled] {
+        assert!(!asked.contains(&hidden.text), "{}", hidden.text);
+        assert!(!written.contains(&hidden.id), "{}", hidden.text);
+    }
+    world.engine.close(None).unwrap();
+}
+
+/// The mood follows what a person says once, when it is recalled for the answer. Its capture, the same
+/// capture again, a restart, a journal that was cut and the jobs that read it later leave it alone.
+#[test]
+fn a_message_moves_the_mood_once() {
+    let mut world = world("Traubenspeicher", false);
+    world.model(week_dreamer());
+    let mood = |world: &World| {
+        let caller = user_turn_value(world.root(), "owner-a", "caller");
+        let read = world.engine.mood.pool().read(
+            &serde_json::from_value(caller["principal"].clone()).unwrap(),
+            &serde_json::from_value(caller["agent"].clone()).unwrap(),
+            &Cancel::never(),
+            |state, now| state.snapshot(now),
+        );
+        crate::text::json::write_json(&read.unwrap())
+    };
+    let hear = |world: &World, text: &str| {
+        let caller = user_turn_value(world.root(), "owner-a", "caller");
+        let query = json!({"query":text,"principal":caller["principal"],
+            "agent":{"origin":"user","background":false}});
+        let request = json!({"query":query,"options":{"reranker":"off"}});
+        methods::dispatch(&world.engine, "engine.recall", &request, &Cancel::never()).unwrap();
+    };
+    let before = mood(&world);
+    hear(&world, "Der Zug nach Bern hat acht Wagen.");
+    assert_eq!(mood(&world), before);
+    let glad = "I am so happy and glad about the new shelves.";
+    hear(&world, glad);
+    let moved = mood(&world);
+    assert_ne!(moved, before);
+    for _ in 0..2 {
+        world.says("run-c", "main", &[("user", glad)]);
+    }
+    world.restart();
+    assert_eq!(world.light(), (JobOutcome::Completed, None));
+    for job in [JobName::EmbeddingDrain, JobName::EpisodesRebuild] {
+        world.run(job);
+    }
+    world.cut(5);
+    world.restart();
+    world.says(
+        "run-d",
+        "main",
+        &[("user", "Der Zaun am Hafen ist fertig.")],
+    );
+    assert_eq!(mood(&world), moved);
+    world.engine.close(None).unwrap();
+}
+
+/// Two agents of a person work in one directory, in sessions with the same key. What is said to the one
+/// is no material for the other: not for its dreams, its reflection, its feedback or its patterns.
+#[test]
+fn what_is_said_to_another_agent_is_no_material() {
+    let seen = |with_other: bool| {
+        let mut world = world("Ebereschenspeicher", false);
+        world.model(week_dreamer());
+        if with_other {
+            let path = journal(world.root(), "turn-journal.jsonl");
+            let own = fs::read_to_string(&path).unwrap();
+            let other = own
+                .replace("\"agentId\":\"agent\"", "\"agentId\":\"other\"")
+                .replace("\"id\":\"", "\"id\":\"other-")
+                .replace("Archiv", "Museum");
+            assert_eq!(other.matches("\"agentId\":\"agent\"").count(), 0);
+            fs::write(&path, format!("{own}{other}")).unwrap();
+            world.restart();
+        }
+        let jobs = [
+            JobName::FeedbackReport,
+            JobName::MetaReflect,
+            JobName::ProactiveCheck,
+            JobName::LightDream,
+        ];
+        let ends = jobs.map(|job| {
+            let run = world.run(job);
+            let counts = serde_json::to_value(&run.counts).unwrap();
+            (run.outcome, run.reason, counts)
+        });
+        let asked = world.prompts.lock().unwrap().clone();
+        assert!(!asked.is_empty() && !asked.join("").contains("Museum"));
+        world.engine.close(None).unwrap();
+        ends
+    };
+    assert_eq!(seen(true), seen(false));
+}

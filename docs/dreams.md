@@ -97,9 +97,18 @@ partition, with at most two people running per agent at a time. A missing
 grant returns `job-authority-unbound` before opening the job ledger.
 Neo-dependent jobs report `neo_disabled` when the store is disabled.
 
-Light uses up to 20 owned foreground turns from the previous 24 hours. REM
-uses the previous ISO week in the configured time zone, with owned recall
-neighbors and pattern revisions. The engine validates narrative and pattern
+Light tells every message of a person once. A dream holds up to 20 messages of
+one conversation, and a run makes up to eight dreams, the oldest messages first.
+What does not fit waits for the next run (`incomplete`, `more_to_dream`), seven
+days at most. REM makes one dream of each ISO week in the configured time zone,
+with owned recall neighbors and pattern revisions, and leaves confidential cards
+out. After a time without runs it goes on after the last week it told, one week
+per run and four weeks back at most. When no model answers, the run is
+`incomplete` (`insights_unavailable`, `narrative_unavailable`,
+`patterns_unavailable`), nothing is written, and messages and week stay open
+however often that happens. What a model answers and the engine refuses three
+times is given up (`abandoned`). See "What a job has done already" in
+`docs/engine-stores.md`. The engine validates narrative and pattern
 fields before writing. It records the accepted narrative in the owned Neo
 journal before publishing the Markdown diary. The diary writer verifies the
 owner, agent and workspace, and deduplicates retries by logical run and content

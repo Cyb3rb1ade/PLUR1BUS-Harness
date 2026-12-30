@@ -151,6 +151,10 @@ impl JobContext {
     pub fn has_completed_key(&self, key: &str) -> Result<bool, EngineError> {
         self.notes.contains(key, KeyKind::Completed)
     }
+    /// Whether an earlier run tried this key, however that ended.
+    pub fn has_pending_key(&self, key: &str) -> Result<bool, EngineError> {
+        self.notes.contains(key, KeyKind::Pending)
+    }
     /// Query prior abandoned pending keys in the admission snapshot, without fresh disk reads.
     pub fn is_abandoned_key(&self, key: &str) -> Result<bool, EngineError> {
         self.notes.contains(key, KeyKind::Abandoned)

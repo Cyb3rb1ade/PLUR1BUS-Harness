@@ -1026,15 +1026,7 @@ impl OriginFilter {
 
     /// The plugin's sidecar verdicts (R-RS2-l), read once and only when a card would otherwise leave.
     fn imported(&self) -> Option<&ImportedVerdicts> {
-        self.imported
-            .get_or_init(|| {
-                let read = read_verdicts(&self.base, MAX_VERDICT_BYTES);
-                if read.is_err() {
-                    crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
-                }
-                read.ok()
-            })
-            .as_ref()
+        self.imported.get_or_init(|| verdicts(&self.base)).as_ref()
     }
 
     /// The verdict of a judged row as a wrapper field. A row this filter never saw has none, and
@@ -1231,6 +1223,15 @@ fn rank<T>(items: Vec<Ranked<T>>, applies: impl Fn(Verdict) -> bool) -> (Vec<Ran
         true
     });
     (weighed, counts)
+}
+
+/// The verdicts of [`read_verdicts`]. `None`, and reported, where they are there and cannot be read.
+pub(super) fn verdicts(base: &Path) -> Option<ImportedVerdicts> {
+    let read = read_verdicts(base, MAX_VERDICT_BYTES);
+    if read.is_err() {
+        crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
+    }
+    read.ok()
 }
 
 /// `{base}/_sensitivity/verdicts.jsonl`. No such file is no verdict; every other failure is an error.
