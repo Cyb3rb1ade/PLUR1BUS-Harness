@@ -26,8 +26,14 @@ impl StorePolicy {
     /// Resolve supplied host settings and defaults from the same versioned native schema.
     /// Pinned Node manifest helpers retain their original shape for bridge compatibility.
     pub fn from_config(config: &EngineConfig) -> Result<Self, EngineError> {
+        // Every step of a capture asks, and the answer needs the whole configuration checked.
+        static KEPT: config::Kept<StorePolicy> = config::Kept::new();
         let raw = serde_json::to_value(config).map_err(|_| StoreError::InvalidInput)?;
-        config::normalize(&raw).map_err(|_| StoreError::InvalidInput)?;
+        KEPT.of(raw, Self::from_raw)
+    }
+
+    fn from_raw(raw: &Value) -> Result<Self, EngineError> {
+        config::normalize(raw).map_err(|_| StoreError::InvalidInput)?;
         let schema: Value =
             serde_json::from_str(NATIVE_NEO_SCHEMA_JSON).map_err(|_| StoreError::Corrupt)?;
         let number = |keys: &[&str]| -> Result<usize, EngineError> {
@@ -95,4 +101,50 @@ pub fn record_time_ms(row: &Json) -> Result<Option<f64>, EngineError> {
         }
     }
     Ok(newest)
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a broken fixture stops the test")]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// What is kept follows the configuration both ways, and one that is refused stays refused, also right
+    /// after a good one and when it is asked about again.
+    #[test]
+    fn kept_limits_follow_the_configuration() {
+        let config = |neo: Value| serde_json::from_value(json!({ "neo": neo })).unwrap();
+        let most = |neo: Value| StorePolicy::from_config(&config(neo)).map(|p| p.max_records);
+        let standard = most(json!({})).unwrap();
+        for _ in 0..2 {
+            assert_eq!(most(json!({"maxRecords":1_007})).unwrap(), 1_007);
+            assert_eq!(most(json!({"maxRecords":1_008})).unwrap(), 1_008);
+            for _ in 0..2 {
+                assert!(most(json!({"maxRecords":0})).is_err());
+                assert!(most(json!({"maxRecords":50_001})).is_err());
+            }
+            assert_eq!(most(json!({"maxRecords":1_008})).unwrap(), 1_008);
+            assert_eq!(most(json!({})).unwrap(), standard);
+        }
+    }
+
+    /// The same for the time a Neo step has. There a configuration that is refused counts as none.
+    #[test]
+    fn the_kept_time_of_a_step_follows_the_configuration() {
+        let config = |neo: Value| serde_json::from_value(json!({ "neo": neo })).unwrap();
+        let host = crate::contract::testing::FakeHost::new("unused".into(), config(json!({})));
+        let budget = |neo: Value| {
+            host.set_config(config(neo));
+            crate::neo::capture_journal::neo_budget(&host).as_millis()
+        };
+        let standard = budget(json!({}));
+        for _ in 0..2 {
+            assert_eq!(budget(json!({"agentEndBudgetMs":3_000})), 3_000);
+            assert_eq!(budget(json!({"agentEndBudgetMs":4_000})), 4_000);
+            assert_eq!(
+                budget(json!({"agentEndBudgetMs":4_000,"maxRecords":0})),
+                standard
+            );
+        }
+    }
 }

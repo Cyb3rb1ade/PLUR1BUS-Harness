@@ -125,6 +125,41 @@ fn capture_reports_its_explicit_durability_barriers() {
     );
 }
 
+/// The record of a turn is written once when it is admitted, once for each of its two cards, once when they
+/// are stored and the classifier begins, once when Neo begins and once when Neo is done. That the
+/// classifier begins stands there before it does.
+#[test]
+fn a_turn_with_two_cards_writes_its_record_six_times() {
+    let scratch = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let root = scratch.path();
+    let engine = ProcessEngine::new(neo_host(root), Some(Seam::FlatEmbedder)).unwrap();
+    capture(&engine, user_turn(root, "owner-a", "record-writes-warm"));
+    recovery_settled(&engine);
+    let records = root.join("db").join(crate::capture::ADMISSIONS);
+    let (said, says) = mpsc::channel();
+    let (said, below) = (Mutex::new(said), records.clone());
+    crate::capture::pipeline::at_post_points(root.join("state"), move |point, _| {
+        if point == crate::capture::pipeline::PostPoint::Acknowledged {
+            let scopes = fs::read_dir(&below).unwrap().flatten();
+            let files = scopes
+                .filter(|scope| scope.path().is_dir())
+                .flat_map(|scope| fs::read_dir(scope.path()).unwrap().flatten());
+            let record = files
+                .map(|file| fs::read_to_string(file.path()).unwrap())
+                .find(|text| text.starts_with('{'))
+                .unwrap();
+            let record: Value = serde_json::from_str(&record).unwrap();
+            let started = record["record"]["classifierStarted"].clone();
+            said.lock().unwrap().send(started).unwrap();
+        }
+    });
+    let probe = crate::store::durability_probe::Probe::start(&records);
+    let result = capture(&engine, user_turn(root, "owner-a", "record-writes"));
+    assert_eq!(says.try_recv().unwrap(), true);
+    assert_eq!(result["stored"], 2, "{result}");
+    assert_eq!(probe.counts().get("ordered-file"), Some(&6));
+}
+
 /// RS1b (R-CAP-1): the first capture of a new owner creates its source journals; their
 /// directory is synced once more, and the total stays at three full syncs or fewer.
 #[test]
@@ -1037,6 +1072,53 @@ fn user_turn_value(root: &Path, owner: &str, run: &str) -> Value {
     let workspace = fs::canonicalize(root.join("workspace-agent")).unwrap();
     value["principal"]["workspace"] = json!(format!("workspace-dir:v1:{}", workspace.display()));
     value
+}
+
+/// The limits of Neo are kept between the steps of a turn, and a change counts from the next turn on. One
+/// that is not allowed costs no turn, and none that was allowed before stands in for it: the journal grows.
+#[test]
+fn changed_neo_limits_count_from_the_next_turn() {
+    const LEAST: usize = 500;
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let host = neo_host(root);
+    let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    let journal = || durability::find(root, "turn-journal.jsonl").unwrap();
+    let mut said = 0;
+    let mut rows_after_a_turn_with = |records: Option<usize>| {
+        let mut config = serde_json::to_value(neo_host(root).config()).unwrap();
+        if let Some(records) = records {
+            config["neo"]["maxRecords"] = json!(records);
+        }
+        host.set_config(serde_json::from_value(config).unwrap());
+        let mut turn = user_turn_value(root, "fixture-user", &format!("run-limit-{said}"));
+        // The journal holds the same words of one chat once.
+        turn["messages"] = json!([{"role":"user","content":format!("{USER} Shelf {said}.")}]);
+        said += 1;
+        capture(&engine, serde_json::from_value(turn).unwrap());
+        durability::jsonl(&journal()).len()
+    };
+    assert_eq!(rows_after_a_turn_with(None), 1);
+    // More rows of this person than the smallest limit allows.
+    let row = durability::jsonl(&journal()).remove(0);
+    let mut text = fs::read_to_string(journal()).unwrap();
+    for n in 0..LEAST {
+        let mut more = row.clone();
+        more["id"] = json!(format!("turn_filler{n}"));
+        more["content"] = json!(format!("filler {n}"));
+        text.push_str(&format!("{more}\n"));
+    }
+    fs::write(journal(), text).unwrap();
+    let turns = [
+        (Some(1), LEAST + 2),
+        (Some(LEAST), LEAST),
+        (Some(50_001), LEAST + 1),
+        (None, LEAST + 2),
+        (Some(LEAST), LEAST),
+    ];
+    for (n, (records, rows)) in turns.into_iter().enumerate() {
+        assert_eq!(rows_after_a_turn_with(records), rows, "{n} {records:?}");
+    }
 }
 
 #[test]
