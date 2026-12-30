@@ -16,16 +16,29 @@
 //! * If both homes went on by themselves after they parted, the last line names what either of them found.
 //!
 //! Adding the same backup again adds nothing.
+//!
+//! `_tombstones/<agent>.withdrawn.log` has what was taken back while its text may be kept again: a shared copy, or an
+//! import that was undone (`crates/plur1bus-engine/src/store/withdrawals.rs`). A withdrawal holds until the same one is
+//! there as `returned`, whichever line comes first, so of two such files every line is kept.
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 /// The directory beside a store that holds these files.
 pub const DIR: &str = "_tombstones";
 
-/// The agent whose record a file of this name is, if a writer can have made it.
-pub fn agent_of(name: &str) -> Option<&str> {
-    name.strip_suffix(".jsonl")
-        .filter(|agent| safe_agent(agent))
+/// What a file in that directory has on record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Forgotten,
+    TakenBack,
+}
+
+/// The agent whose record a file of this name is, and what it has, if a writer can have made it.
+pub fn record_of(name: &str) -> Option<(&str, What)> {
+    let of = |end: &str, what: What| Some((name.strip_suffix(end)?, what));
+    of(".jsonl", What::Forgotten)
+        .or_else(|| of(".withdrawn.log", What::TakenBack))
+        .filter(|(agent, _)| safe_agent(agent))
 }
 
 fn safe_agent(agent: &str) -> bool {
@@ -54,6 +67,7 @@ impl Row {
 /// A record that can be read. The engine knows the same three cases: whole, with a last line whose writing was
 /// interrupted (it never counted and is set aside), and damaged.
 pub struct Record {
+    what: What,
     rows: Vec<Row>,
     /// How many bytes come before an interrupted last line.
     pub whole: usize,
@@ -61,10 +75,15 @@ pub struct Record {
 
 impl Record {
     /// `Err` is the number of the first damaged line.
-    pub fn read(bytes: &[u8], agent: &str) -> Result<Self, usize> {
+    pub fn read(bytes: &[u8], agent: &str, what: What) -> Result<Self, usize> {
         let mut record = Record {
+            what,
             rows: Vec::new(),
             whole: bytes.len(),
+        };
+        let valid = match what {
+            What::Forgotten => valid,
+            What::TakenBack => valid_withdrawal,
         };
         let mut at = 0;
         for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
@@ -84,6 +103,10 @@ impl Record {
             at += line.len();
         }
         Ok(record)
+    }
+
+    pub fn what(&self) -> What {
+        self.what
     }
 
     /// Whether a deletion has begun and not ended.
@@ -107,6 +130,13 @@ impl Record {
     pub fn missing(&self, backup: &Record) -> Vec<String> {
         let (here, there) = (self.deletions(), backup.deletions());
         let known: HashSet<&str> = self.rows.iter().map(|row| row.line.as_str()).collect();
+        if self.what == What::TakenBack {
+            let lines = backup.rows.iter().map(|row| row.line.as_str());
+            return lines
+                .filter(|line| !known.contains(line))
+                .map(str::to_owned)
+                .collect();
+        }
         let (mut lines, mut last) = (Vec::new(), HashMap::new());
         for row in &backup.rows {
             if here.contains_key(row.deletion.as_str()) {
@@ -155,6 +185,9 @@ fn hiding<'a>(rows: &[&'a Row]) -> Option<&'a Row> {
 
 fn deletion(row: &Value) -> String {
     let text = |key: &str| row[key].as_str().unwrap_or_default();
+    if let Some(withdrawal) = row["withdrawalId"].as_str() {
+        return withdrawal.to_owned();
+    }
     match &row["tombstoneId"] {
         Value::Null => format!("{}:{}", text("memoryId"), text("deletedAt")),
         id => id.to_string(),
@@ -243,6 +276,31 @@ fn together(row: &Row, others: &[&Row]) -> String {
 /// White space as JavaScript has it.
 fn is_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// Whether the engine takes this line of a `.withdrawn.log`; `tests/fixtures/tombstones/withdrawn.jsonl` there holds
+/// both to it.
+fn valid_withdrawal(row: &Value, agent: &str) -> bool {
+    let id = |value: &Value| {
+        let parts: Vec<_> = value.as_str().unwrap_or_default().split('-').collect();
+        let hex = |part: &&str| part.bytes().all(|b| b.is_ascii_hexdigit());
+        parts.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(hex)
+    };
+    let is =
+        |key: &str, one_of: [&str; 2]| row[key].as_str().is_some_and(|it| one_of.contains(&it));
+    let earlier = &row["previousVersions"];
+    row["schemaVersion"].as_u64() == Some(1)
+        && row["agentId"] == agent
+        && id(&row["withdrawalId"])
+        && id(&row["memoryId"])
+        && is("status", ["withdrawn", "returned"])
+        && is("place", ["private", "shared"])
+        && row["at"].is_string()
+        && row["source"].is_string()
+        && (row.get("previousVersions").is_none()
+            || earlier.as_array().is_some_and(|ids| ids.iter().all(id)))
+        && (row["replacedBy"].is_null() || id(&row["replacedBy"]))
+        && (row["importRunId"].is_null() || row["importRunId"].is_string())
 }
 
 /// The same check as the engine's `is_valid_tombstone`; `tests/fixtures/tombstones/lines.jsonl` there holds both to it.

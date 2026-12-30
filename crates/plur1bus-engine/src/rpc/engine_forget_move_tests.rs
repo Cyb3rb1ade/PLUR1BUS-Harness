@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 #[path = "../../../plur1bus/src/backup/forgotten.rs"]
 #[allow(dead_code, missing_docs, reason = "a module of the CLI, linted there")]
 mod record;
-use record::Record;
+use record::{Record, What};
 
 /// What the registry of the home holds after the backup was added.
 fn merged(home: &[u8], backup: &[u8], agent: &str) -> String {
-    let read = |bytes| Record::read(bytes, agent).ok().unwrap();
+    let read = |bytes| Record::read(bytes, agent, What::Forgotten).ok().unwrap();
     let added = read(home).missing(&read(backup));
     let home = String::from_utf8(home.to_vec()).unwrap();
     added

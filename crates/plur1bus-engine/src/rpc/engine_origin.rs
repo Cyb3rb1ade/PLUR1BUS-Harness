@@ -57,6 +57,9 @@ impl OriginGate {
         context: &RequestContext,
         reads: Reads,
     ) -> Result<(), EngineError> {
+        if reads != Reads::Warm {
+            self.stores.require_deletions()?;
+        }
         match self.stores.origin_unverified_for(context, reads) {
             Ok(false) => Ok(()),
             Ok(true) | Err(_) => Err(refusal()),

@@ -1,4 +1,5 @@
-//! The records of what was forgotten, in a backup and in a restore (`forgotten.rs` has the rules for their lines).
+//! The records of what was forgotten or taken back, in a backup and in a restore (`forgotten.rs` has the rules for their
+//! lines).
 //!
 //! `create` copies the registries beside the store. A restore adds to the ones of the home what the archive knows and
 //! replaces nothing. A registry that cannot be read refuses both, before anything changed: going on would bring back what
@@ -6,7 +7,7 @@
 //!
 //! Inside the store there can be further ones, from when one of its directories was the configured store itself. They
 //! come and go with the store, so what the home's own say is added to the staged copy before that is swapped in.
-use super::forgotten::{agent_of, Record, DIR};
+use super::forgotten::{record_of, Record, What, DIR};
 use super::manifest::REGISTRY;
 use super::BackupError;
 use std::fs;
@@ -22,8 +23,8 @@ fn damaged(what: impl std::fmt::Display) -> BackupError {
 }
 
 /// The registry `shown` of `agent`, unless it is damaged.
-pub fn read(bytes: &[u8], agent: &str, shown: &str) -> Result<Record, BackupError> {
-    Record::read(bytes, agent)
+pub fn read(bytes: &[u8], agent: &str, what: What, shown: &str) -> Result<Record, BackupError> {
+    Record::read(bytes, agent, what)
         .map_err(|line| damaged(format!("line {line} of {shown} cannot be read")))
 }
 
@@ -33,9 +34,9 @@ struct Live {
     record: Record,
 }
 
-fn read_file(path: PathBuf, agent: &str) -> Result<Live, BackupError> {
+fn read_file(path: PathBuf, agent: &str, what: What) -> Result<Live, BackupError> {
     let bytes = fs::read(&path)?;
-    let record = read(&bytes, agent, &path.display().to_string())?;
+    let record = read(&bytes, agent, what, &path.display().to_string())?;
     Ok(Live {
         path,
         bytes,
@@ -62,13 +63,13 @@ fn registries(dir: &Path) -> Result<Vec<Live>, BackupError> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(agent) = name.to_str().and_then(agent_of) else {
+        let Some((agent, what)) = name.to_str().and_then(record_of) else {
             continue; // a lock, a line that was set aside, or what a file manager leaves
         };
         if !entry.file_type()?.is_file() {
             return Err(damaged(format!("{} is no file", entry.path().display())));
         }
-        found.push(read_file(entry.path(), agent)?);
+        found.push(read_file(entry.path(), agent, what)?);
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(found)
@@ -114,8 +115,9 @@ pub fn check(home: &Path, store_target: &str) -> Result<bool, BackupError> {
 /// How long `create` waits for a deletion that has begun, once: between its two lines the engine changes one row.
 const SETTLE: Duration = Duration::from_secs(1);
 
-/// Copies the registries of `dir` to `to`, without a last line whose writing was interrupted.
-pub fn stage(dir: &Path, to: &Path) -> Result<(), BackupError> {
+/// Copies the registries of `dir` to `to`, without a last line whose writing was interrupted. Returns whether one of
+/// them says what was taken back.
+pub fn stage(dir: &Path, to: &Path) -> Result<bool, BackupError> {
     fs::create_dir_all(to)?;
     let mut all = registries(dir)?;
     if all.iter().any(|it| it.record.is_open()) {
@@ -123,13 +125,13 @@ pub fn stage(dir: &Path, to: &Path) -> Result<(), BackupError> {
         std::thread::sleep(SETTLE);
         all = registries(dir)?;
     }
-    for live in all {
+    for live in &all {
         let name = live.path.file_name().unwrap_or_default();
         let mut file = crate::audit::create_private(&to.join(name), true)?;
         file.write_all(&live.bytes[..live.record.whole])?;
         file.sync_all()?;
     }
-    Ok(())
+    Ok(all.iter().any(|it| it.record.what() == What::TakenBack))
 }
 
 /// What a restore writes, and how to take it back.
@@ -200,13 +202,13 @@ pub fn merge(home: &Path, store_target: &str, staging: &Path) -> Result<Merge, B
         }
         for live in registries(&dir)? {
             let path = staged.join(live.path.file_name().unwrap_or_default());
-            let agent = path
+            let record = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .and_then(agent_of);
-            let bytes = match (kind(&path)?, agent) {
-                (Some(_), Some(agent)) => {
-                    let theirs = read_file(path.clone(), agent)?;
+                .and_then(record_of);
+            let bytes = match (kind(&path)?, record) {
+                (Some(_), Some((agent, what))) => {
+                    let theirs = read_file(path.clone(), agent, what)?;
                     with(Some(&live), &live.record.missing(&theirs.record))
                 }
                 _ => with(Some(&live), &[]),

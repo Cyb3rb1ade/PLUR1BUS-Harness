@@ -236,6 +236,56 @@ pub(crate) fn shared_tables(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// One state of a store, its root or a generation, with the tables below it.
+pub(crate) struct State {
+    /// `""` for the root, `generations/<id>` for a generation.
+    pub(crate) name: String,
+    /// The tables of the agents, in every namespace.
+    pub(crate) agents: Vec<(String, PathBuf)>,
+    /// The tables shared with a workspace or a person.
+    pub(crate) shared: Vec<PathBuf>,
+}
+
+/// How the state at `place` is called.
+pub(crate) fn state_name(root: &Path, place: &Path) -> String {
+    let parts = place.strip_prefix(root).unwrap_or(place).components();
+    let parts: Vec<_> = parts
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    parts.join("/")
+}
+
+/// The state at `place`, which is `root` or a generation below it. Without the directory there are no
+/// tables; one that cannot be read is an error.
+pub(crate) fn state(root: &Path, place: &Path) -> std::io::Result<State> {
+    if let Err(error) = fs::read_dir(place) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+    let mut found = Vec::new();
+    agents(place, "", "flat", &mut found);
+    let agents = found
+        .drain(..)
+        .filter_map(|table| Some((table.agent_id?, table.path)))
+        .collect();
+    shared(place, "flat", "", &mut found);
+    Ok(State {
+        name: state_name(root, place),
+        agents,
+        shared: found.into_iter().map(|table| table.path).collect(),
+    })
+}
+
+/// Every state of the store: its root and all its generations.
+pub(crate) fn states(root: &Path) -> std::io::Result<Vec<State>> {
+    let generations = directories(&root.join("generations")).into_iter();
+    let places = [root.to_owned()]
+        .into_iter()
+        .chain(generations.map(|(_, path)| path));
+    places.map(|place| state(root, &place)).collect()
+}
+
 #[derive(Default)]
 struct Size {
     files: u64,

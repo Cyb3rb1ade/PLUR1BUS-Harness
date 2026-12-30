@@ -1,6 +1,6 @@
 //! Human foreground mutations. Archive and deletion registry precede success.
 use super::{
-    archive,
+    archive, catch_up,
     context::{error, OperationContext},
     memory::valid_id,
     promoted_copy,
@@ -18,7 +18,7 @@ use crate::{
         origin::{OriginFilter, Surface},
     },
     store::{
-        tombstone::{content_fingerprint, TombstoneRegistry},
+        tombstone::{content_fingerprint, deletion, TombstoneRegistry},
         RowPatch, Store,
     },
     text::json::parse_json,
@@ -26,7 +26,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -84,7 +84,29 @@ impl MemoryWriter {
         let Some(neo) = &self.neo else {
             return json!({});
         };
-        json!({"neo":neo.refs(&lineage(row, store), ctx.agent_id.as_str(), &ctx.workspace_key, store)})
+        let cards = lineage(row, store);
+        let earlier: Vec<_> = cards[1..].iter().map(|card| card.id.as_str()).collect();
+        let mut refs = deletion::refs(&earlier, same_words(row, store));
+        refs["neo"] = json!(neo.refs(&cards, ctx.agent_id.as_str(), &ctx.workspace_key, store));
+        refs
+    }
+    /// Close the shared copies that go with a card that is forgotten now. As with the diaries, the deletion
+    /// stands whatever comes of it: nobody sees them any more, and the next start closes what is left.
+    fn take_copies(&self, ctx: &RequestContext, id: &str, workspace: &Path, now: i64) {
+        let (agent, config) = (ctx.agent_id.as_str(), self.context.host().config());
+        catch_up::remember(&self.base, &config, agent);
+        let done = catch_up::close_copies(&self.base, &config, agent, id).and_then(|closed| {
+            closed.iter().try_for_each(|copy| {
+                archive::audit(
+                    workspace,
+                    &json!({"op":"share-retract","id":copy,"sourceMemoryId":id,"actor":actor(ctx),
+                        "at":archive::iso(now)?,"reason":"MemoryOps.forget"}),
+                )
+            })
+        });
+        if done.is_err() {
+            crate::rpc::diagnostics::degraded("store", "shared-copies-not-closed");
+        }
     }
     /// Take the entries of the dreams that go with this deletion out of the diary. The deletion
     /// stands whatever comes of it: what is left is done by the recovery pass
@@ -253,6 +275,7 @@ impl MemoryWriter {
             self.clear_diaries(&tombstone);
             self.clear_copies(ctx.agent_id.as_str(), &lineage(&row, &store), &tombstone);
         }
+        self.take_copies(ctx, id, &workspace, now);
         archive::audit(
             &workspace,
             &json!({"event":"memory.deleted","source":"telegram_forget","agentId":ctx.agent_id,"memoryId":id,"canonicalOriginId":tombstone["canonicalOriginId"],"via":"id","archivePath":archive_path,"tombstoneId":tombstone["tombstoneId"],"result":if already_committed { "already_tombstoned" } else { "committed" },"timestamp":archive::iso(now)?}),
@@ -308,6 +331,29 @@ pub(super) fn lineage(row: &MemoryRow, store: &Store) -> Vec<MemoryRow> {
     cards.truncate(MOST);
     cards
 }
+/// The live cards of this table with the same words. They stay, and the tombstone says so, because an older
+/// state of the table can have others that were already put aside. `None` if they cannot be read.
+fn same_words(row: &MemoryRow, store: &Store) -> Option<Vec<String>> {
+    let words = |text: &str| (!text.is_empty()).then(|| content_fingerprint(text));
+    let words = words(if row.text.is_empty() {
+        &row.summary
+    } else {
+        &row.text
+    });
+    let cards = store.closable().ok()?.into_iter();
+    let same = cards.filter(|card| {
+        card.id != row.id && card.is_live() && words == Some(content_fingerprint(&card.text))
+    });
+    Some(same.map(|card| card.id).collect())
+}
+/// Who does it, as the registry and the audit name them.
+fn actor(ctx: &RequestContext) -> String {
+    if ctx.owner_user_id.is_empty() {
+        format!("principal:{}", ctx.agent_id.as_str())
+    } else {
+        ctx.owner_user_id.clone()
+    }
+}
 fn append(registry: &TombstoneRegistry, value: &Value) -> Result<(), EngineError> {
     let value = parse_json(&value.to_string()).map_err(|_| error(MemoryOpErrorCode::Storage))?;
     registry
@@ -324,7 +370,7 @@ fn build_tombstone(
 ) -> Result<Value, EngineError> {
     // Node's human adapter projects out sourceTurnId/evidenceQuote/previousVersion;
     // retain that exact record shape, rather than manufacturing extra provenance.
-    let mut tombstone = json!({"schemaVersion":1,"tombstoneId":tombstone_id,"memoryId":row.id,"canonicalOriginId":row.id,"agentId":ctx.agent_id,"scope":row.scope,"workspaceId":if row.workspace_id.is_empty() { &row.workspace_key } else { &row.workspace_id },"workspaceKey":row.workspace_key,"ownerUserId":row.owner_user_id,"storedBy":row.stored_by,"deletedAt":archive::iso(now)?,"actor":if ctx.owner_user_id.is_empty() { format!("principal:{}",ctx.agent_id.as_str()) } else { ctx.owner_user_id.clone() },"actorType":"human","reason":"MemoryOps.forget","sourceOp":"forget","archiveRef":archive,"previousVersion":"","contentFingerprint":content_fingerprint(if row.text.is_empty(){ &row.summary }else{ &row.text }),"sourceFingerprint":"","refs":{},"status":"committed"});
+    let mut tombstone = json!({"schemaVersion":1,"tombstoneId":tombstone_id,"memoryId":row.id,"canonicalOriginId":row.id,"agentId":ctx.agent_id,"scope":row.scope,"workspaceId":if row.workspace_id.is_empty() { &row.workspace_key } else { &row.workspace_id },"workspaceKey":row.workspace_key,"ownerUserId":row.owner_user_id,"storedBy":row.stored_by,"deletedAt":archive::iso(now)?,"actor":actor(ctx),"actorType":"human","reason":"MemoryOps.forget","sourceOp":"forget","archiveRef":archive,"previousVersion":"","contentFingerprint":content_fingerprint(if row.text.is_empty(){ &row.summary }else{ &row.text }),"sourceFingerprint":"","refs":{},"status":"committed"});
     if row.origin == "dream" && row.memory_class == "dream" {
         tombstone["origin"] = "dream".into();
         tombstone["memoryClass"] = "dream".into();

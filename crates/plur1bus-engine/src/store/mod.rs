@@ -1,4 +1,5 @@
 //! Node-compatible persisted memory stores.
+pub(crate) mod applied_deletions;
 pub mod atomic_write;
 pub mod checkpoint;
 pub(crate) mod control_file;
@@ -42,8 +43,9 @@ pub mod shared_row;
 pub mod sqlite;
 pub mod state_file;
 pub mod tombstone;
+pub(crate) mod withdrawals;
 pub use filter::RowFilter;
-pub(crate) use lance::FiledRow;
+pub(crate) use lance::{Closable, FiledRow};
 pub use lance::{IdentityStatus, OpenMode, Store};
 pub use schema_version::StoreSchemaVersion;
 

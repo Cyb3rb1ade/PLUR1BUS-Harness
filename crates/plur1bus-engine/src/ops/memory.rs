@@ -464,7 +464,7 @@ impl MemoryReader {
             let registry = TombstoneRegistry::new(&self.base, &source_agent)
                 .map_err(|_| error(MemoryOpErrorCode::Storage))?;
             if registry
-                .hides(&source_id)
+                .hides_copy(&source_id, &row.scope, &row.owner_user_id)
                 .map_err(|_| error(MemoryOpErrorCode::Storage))?
             {
                 return Ok(false);

@@ -448,7 +448,8 @@ pub fn create_with_opts(
     // Last, after everything it speaks of: what is forgotten meanwhile is on record, and the engine applies that to the
     // older copies when it starts after the restore.
     let registry = registry_target(store);
-    super::tombstones::stage(&join_rel(&layout.home, &registry), &stage.join(REGISTRY))?;
+    let taken_back =
+        super::tombstones::stage(&join_rel(&layout.home, &registry), &stage.join(REGISTRY))?;
     units.push(Unit {
         archive: REGISTRY.into(),
         target: registry,
@@ -537,6 +538,7 @@ pub fn create_with_opts(
         .collect();
     let manifest = Manifest {
         schema: match (ext_data.state, media.state) {
+            _ if taken_back => SCHEMA_WITH_WITHDRAWALS,
             (State::Included, _) => SCHEMA_WITH_EXT_DATA,
             (_, State::Included) => SCHEMA_WITH_MEDIA,
             _ => SCHEMA,

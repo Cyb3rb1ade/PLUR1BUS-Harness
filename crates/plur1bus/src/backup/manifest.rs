@@ -3,6 +3,7 @@
 //! Everything a restore does with the filesystem is derived from a *validated* manifest: every target is checked against
 //! [`target_allowed`] and every file path against [`safe_rel`], so a crafted archive cannot name `run/`, a path outside the
 //! home, or a credential location (RULING R4: the allow-list, not a deny-list, is what keeps secrets out).
+use super::forgotten::What;
 use super::BackupError;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -13,8 +14,11 @@ pub const SCHEMA: &str = "plur1bus.backup/2";
 pub const SCHEMA_WITH_MEDIA: &str = "plur1bus.backup/3";
 /// With the unit [`EXT_DATA`], and with or without media.
 pub const SCHEMA_WITH_EXT_DATA: &str = "plur1bus.backup/4";
+/// With a record of what was taken back beside the one of what was forgotten, and with or without the units above. An
+/// earlier binary would refuse the file as one that nobody knows; now it says that it is too old.
+pub const SCHEMA_WITH_WITHDRAWALS: &str = "plur1bus.backup/5";
 /// The newest format. The older ones are still read; [`since`] says which units they do not have.
-pub const FORMAT_MAJOR: u64 = 4;
+pub const FORMAT_MAJOR: u64 = 5;
 pub const MANIFEST_NAME: &str = "manifest.json";
 pub const DATA_PREFIX: &str = "data/";
 /// A manifest larger than this is refused unread: it is never legitimately big.
@@ -91,9 +95,18 @@ fn is_neo_write_lock(p: &str) -> bool {
     parts.next() == Some("store") && parts.any(|name| name.starts_with(".neo-write.lock"))
 }
 
+/// `.plur1bus-authority/legacy-exports` of a table that a plugin wrote: cards as plain text, copied out of an Obsidian
+/// vault. No record of what was forgotten speaks of these files, so a restore could bring a forgotten text back.
+fn is_legacy_export(p: &str) -> bool {
+    let mut parts = p
+        .split('/')
+        .skip_while(|name| *name != ".plur1bus-authority");
+    p.starts_with("store/") && parts.nth(1) == Some("legacy-exports")
+}
+
 /// What a backup leaves out of the store, and a restore out of an older backup.
 pub fn is_left_out(p: &str) -> bool {
-    is_derived_cache(p) || is_neo_write_lock(p)
+    is_derived_cache(p) || is_neo_write_lock(p) || is_legacy_export(p)
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -332,12 +345,12 @@ fn since(target: &str, store_target: &str) -> u64 {
     }
 }
 
-/// The agent whose tombstone registry this archive path is: that of the store, or one that an earlier configuration of
-/// the same tables left inside the store. `None` for every other file.
-pub fn registry_of(path: &str) -> Option<&str> {
+/// The agent whose tombstone registry this archive path is, and what that has on record: the one of the store, or one
+/// that an earlier configuration of the same tables left inside the store. `None` for every other file.
+pub fn registry_of(path: &str) -> Option<(&str, What)> {
     let (dir, name) = path.rsplit_once('/')?;
     let inside = dir.starts_with("store/") && dir.rsplit('/').next() == Some(TOMBSTONE_DIR);
-    super::forgotten::agent_of(name).filter(|_| inside || dir == REGISTRY)
+    super::forgotten::record_of(name).filter(|_| inside || dir == REGISTRY)
 }
 
 /// The archive prefix a unit `target` maps to (a fixed, reversible mapping: a manifest's `archive` must equal it).
@@ -518,8 +531,14 @@ impl Manifest {
             if !owned {
                 return bad(format!("file {:?} belongs to no unit", f.path));
             }
-            if within(&f.path, REGISTRY) && registry_of(&f.path).is_none() {
-                return bad(format!("file {:?} is no tombstone registry", f.path));
+            if within(&f.path, REGISTRY) {
+                match registry_of(&f.path) {
+                    None => return bad(format!("file {:?} is no tombstone registry", f.path)),
+                    Some((_, What::TakenBack)) if major < 5 => {
+                        return bad(format!("file {:?} is not in format {major}", f.path));
+                    }
+                    Some(_) => {}
+                }
             }
             if !seen.insert(f.path.as_str()) {
                 return bad(format!("file {:?} is listed twice", f.path));

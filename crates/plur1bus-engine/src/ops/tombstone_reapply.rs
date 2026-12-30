@@ -125,6 +125,36 @@ impl NamespaceReapplyTarget {
             after_gate: None,
         }
     }
+
+    fn gated(&self) -> Result<super::context::MutationGuard<'_>, StoreError> {
+        use std::sync::atomic::Ordering;
+        if self.busy.load(Ordering::Acquire) {
+            return Err(StoreError::Busy);
+        }
+        self.gate.mutation().map_err(|error| match error {
+            EngineError::NotAvailable { reason } if reason == "engine-busy" => {
+                self.busy.store(true, Ordering::Release);
+                StoreError::Busy
+            }
+            _ => StoreError::Unavailable,
+        })
+    }
+
+    /// Close cards of any table, under the same gate and with the same refusal after a close.
+    pub(crate) fn close(
+        &self,
+        store: &crate::store::Store,
+        ids: &[String],
+    ) -> Result<(), StoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let _gate = self.gated()?;
+        self.gate
+            .assert_open()
+            .map_err(|_| StoreError::Unavailable)?;
+        store.close(ids)
+    }
 }
 
 impl TombstoneLookup for NamespaceReapplyTarget {
@@ -152,17 +182,7 @@ impl ReapplyTarget for NamespaceReapplyTarget {
         self.gate.assert_open().is_ok()
     }
     fn tombstone(&self, agent: &str, memory_id: &str) -> Result<ReapplyMutation, StoreError> {
-        use std::sync::atomic::Ordering;
-        if self.busy.load(Ordering::Acquire) {
-            return Err(StoreError::Busy);
-        }
-        let _gate = self.gate.mutation().map_err(|error| match error {
-            EngineError::NotAvailable { reason } if reason == "engine-busy" => {
-                self.busy.store(true, Ordering::Release);
-                StoreError::Busy
-            }
-            _ => StoreError::Unavailable,
-        })?;
+        let _gate = self.gated()?;
         let Some(store) = self.stores.existing_write_store(agent)? else {
             return Ok(ReapplyMutation::NotFound);
         };
@@ -213,6 +233,17 @@ pub struct ReapplyReport {
 }
 
 impl ReapplyReport {
+    /// Add the cards that were closed beside the ones the registry names, or when the store was opened for
+    /// this run. These were still counted as deleted before.
+    pub(crate) fn add_closed(&mut self, closed: Vec<(String, String)>) {
+        let closed = closed.into_iter();
+        let closed: Vec<_> = closed
+            .map(|(agent, id)| json!({"agent":agent,"memoryId":id}))
+            .collect();
+        self.already_tombstoned
+            .retain(|entry| !closed.contains(entry));
+        self.applied.extend(closed);
+    }
     /// Any unverified deletion keeps restore recovery pending.
     pub fn failed(&self) -> bool {
         !self.errors.is_empty()

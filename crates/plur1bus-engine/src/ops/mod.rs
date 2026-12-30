@@ -1,5 +1,6 @@
 //! Foreground memory operations, sharing, import and administration.
 mod archive;
+pub(crate) mod catch_up;
 /// Which bot an account name of a plugin stands for, as a person says it.
 pub mod chat_accounts;
 pub mod context;
