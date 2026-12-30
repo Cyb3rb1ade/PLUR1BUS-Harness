@@ -1486,11 +1486,11 @@ fn check_background_jobs(status: Option<&Value>) -> Check {
             let state = match agent["state"].as_str()? {
                 "active" => {
                     let renewed = agent["lastRenewedAt"].as_str().unwrap_or("unknown");
-                    format!("aktiv seit {renewed}")
+                    format!("active since {renewed}")
                 }
-                "expired" => "abgelaufen".into(),
-                "revoked" => "widerrufen".into(),
-                "never-issued" => "nie ausgestellt".into(),
+                "expired" => "expired".into(),
+                "revoked" => "revoked".into(),
+                "never-issued" => "never issued".into(),
                 _ => return None,
             };
             Some(format!("{id} {state}"))
@@ -1907,6 +1907,20 @@ pub fn run(out: &Out, layout: &Layout, cmd: FirstAidCmd) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn background_work_states_are_english() {
+        let status = serde_json::json!({ "backgroundWork": [
+            { "agentId": "a", "state": "active", "lastRenewedAt": "2026-01-01T00:00:00Z" },
+            { "agentId": "b", "state": "expired" },
+            { "agentId": "c", "state": "revoked" },
+            { "agentId": "d", "state": "never-issued" },
+        ] });
+        assert_eq!(
+            super::check_background_jobs(Some(&status)).summary,
+            "a active since 2026-01-01T00:00:00Z, b expired, c revoked, d never issued"
+        );
+    }
+
     use super::*;
 
     /// RE-D172 (B8): `windows.pipe-acl` reads the engine pipe (and reports `detail.checked`) only while the Rust

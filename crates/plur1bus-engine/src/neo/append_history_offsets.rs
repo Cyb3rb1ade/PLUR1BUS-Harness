@@ -1,21 +1,15 @@
-//! RY-B4: dedupe evidence advanced from verified source offsets.
+//! RY-B4: the parsed dedupe evidence, kept between two uses.
 //!
-//! Preserving is a fold over the sources in file order: an unseen ID appends its evidence,
-//! a seen one must keep its original ownership. Folding the rows after an offset onto the
-//! history of the rows before it equals folding all rows onto the file that history
-//! started from, and equals folding all rows again onto the history itself, since every
-//! ID of those rows is already in it with the evidence it was checked against. The memo is
-//! used only while the file on disk is exactly one of those two documents and every source
-//! still starts with the bytes already folded. Anything else, including any error on the
-//! way, takes the full path.
+//! The memo is used only while the file on disk is exactly the serialization it was kept with.
+//! Anything else takes the file as it is: another writer's evidence is the starting point.
 use super::super::memo_lru::{Lru, PARSED_PER_BYTE, PROJECTION_HELD};
-use super::{evidence, parse, preserve_full, write_serialized, NAME};
+use super::{evidence, limits, parse, write_serialized, NAME};
 use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, StoreError},
     neo::{
-        journal_io::{self, FILES, MAX_ROWS},
-        journal_memo::{self, Facts, Mark},
+        journal_io,
+        journal_memo::{self, Facts},
         merged_order::field,
     },
     store::directory::TrustedDirectory,
@@ -33,11 +27,8 @@ use std::{
 pub(in crate::neo) type Groups = Arc<Vec<Vec<Json>>>;
 
 struct Memo {
-    /// The file the history started from (`None`: absent) and the history's serialization.
-    input: Option<Vec<u8>>,
+    /// The history's serialization, which is what the file holds.
     output: Vec<u8>,
-    /// Source offsets folded into `groups`; `None` when the history was only read.
-    marks: Option<Vec<Mark>>,
     groups: Groups,
     positions: Vec<HashMap<JsString, usize>>,
     /// Ownership facts for `groups[i][..facts[i].len()]` under one context.
@@ -60,9 +51,7 @@ fn keep(dir: &TrustedDirectory, memo: Memo) {
         .facts
         .as_ref()
         .map_or(0, |(_, facts)| facts.iter().map(|f| f.len() * 64).sum());
-    let weight = memo.input.as_ref().map_or(0, Vec::len)
-        + memo.output.len() * (1 + 2 * PARSED_PER_BYTE)
-        + facts;
+    let weight = memo.output.len() * (1 + 2 * PARSED_PER_BYTE) + facts;
     memos().lock().unwrap_or_else(PoisonError::into_inner).put(
         dir.path().to_path_buf(),
         memo,
@@ -102,28 +91,30 @@ fn positions(groups: &[Vec<Json>]) -> Result<Vec<HashMap<JsString, usize>>, Stor
         .collect()
 }
 
+/// The history on disk, from the memo while that is still what the file holds.
+fn current(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Memo, EngineError> {
+    let document = journal_io::bytes(dir, NAME, cancel)?;
+    match take(dir) {
+        Some(memo) if document.as_deref() == Some(memo.output.as_slice()) => Ok(memo),
+        _ => {
+            let groups = parse(document.as_deref(), cancel)?;
+            Ok(Memo {
+                output: document.unwrap_or_else(|| serialize(&groups)),
+                positions: positions(&groups)?,
+                groups: Arc::new(groups),
+                facts: None,
+            })
+        }
+    }
+}
+
 /// The history on disk with each entry's ID and ownership under `ctx`, by bucket.
 pub(in crate::neo) fn read_owned(
     dir: &TrustedDirectory,
     ctx: &RequestContext,
     cancel: &Cancel,
 ) -> Result<(Groups, Vec<Facts>), EngineError> {
-    let document = journal_io::bytes(dir, NAME, cancel)?;
-    let mut memo = match take(dir) {
-        Some(memo) if document.as_deref() == Some(memo.output.as_slice()) => memo,
-        _ => {
-            let groups = parse(document.as_deref(), cancel)?;
-            let output = document.clone().unwrap_or_else(|| serialize(&groups));
-            Memo {
-                input: document,
-                output,
-                marks: None,
-                positions: positions(&groups)?,
-                groups: Arc::new(groups),
-                facts: None,
-            }
-        }
-    };
+    let mut memo = current(dir, cancel)?;
     let mut facts = match memo.facts.take() {
         Some((context, facts)) if &context == ctx => facts,
         _ => (0..memo.groups.len()).map(|_| Facts::default()).collect(),
@@ -147,104 +138,48 @@ pub(in crate::neo) fn read_owned(
     Ok((groups, facts))
 }
 
-/// Preserve the evidence of every current source row, from the verified offsets of the
-/// previous call when they apply. Writes the history as the full path does.
-pub(super) fn preserve(
+/// Add the evidence of `removed` rows of one journal, shorten the history to its bounds and write it.
+pub(super) fn append<'a>(
     dir: &TrustedDirectory,
+    index: usize,
+    removed: impl Iterator<Item = &'a Json>,
+    now_ms: i64,
     cancel: &Cancel,
     check: &dyn Fn() -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
-    let memo = match advance(dir, cancel) {
-        Ok(memo) => memo,
-        Err(_) => return preserve_full(dir, cancel, check),
-    };
-    #[cfg(debug_assertions)]
-    {
-        let full = super::fold_full(dir, &Cancel::never());
-        assert!(
-            full.as_ref().is_ok_and(|full| full == &*memo.groups),
-            "RY-B4: the advanced history differs from a full fold"
-        );
+    let mut memo = current(dir, cancel)?;
+    let groups = Arc::make_mut(&mut memo.groups);
+    let list = groups.get_mut(index).ok_or(StoreError::InvalidInput)?;
+    let known = &mut memo.positions[index];
+    for row in removed {
+        cancel.check()?;
+        let id = journal_io::id(row)?;
+        let projected = evidence(row)?;
+        if let Some(position) = known.get(&id) {
+            // Keep original ownership and content evidence. A revision is not a new append.
+            let old = &list[*position];
+            for key in ["ownerUserId", "agentId", "workspaceKey"] {
+                if field(old, key) != field(&projected, key) {
+                    return Err(StoreError::InvalidInput.into());
+                }
+            }
+        } else {
+            known.insert(id, list.len());
+            list.push(projected);
+        }
     }
-    // `output` is exactly the text `write` would store for these groups. The memo stays
-    // valid whether or not the write completes: the file is then its input or its output.
+    let shortened = limits::shorten(groups, now_ms);
+    if shortened.any {
+        memo.positions = positions(groups)?;
+        memo.facts = None;
+    }
+    if shortened.young {
+        crate::rpc::diagnostics::degraded("neo", "dedupe-history-shortened");
+    }
+    memo.output = serialize(&memo.groups);
     let written = write_serialized(dir, &memo.output, cancel, check);
     keep(dir, memo);
     written
-}
-
-fn advance(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Memo, EngineError> {
-    if crate::neo::memo_lru::injected("append-history") {
-        return Err(StoreError::Unavailable.into());
-    }
-    let taken = take(dir);
-    let document = journal_io::bytes(dir, NAME, cancel)?;
-    let applies = taken.as_ref().is_some_and(|memo| {
-        document.as_deref() == Some(memo.output.as_slice()) || document == memo.input
-    });
-    let mut folded = Vec::with_capacity(FILES.len());
-    let mut marks = Vec::with_capacity(FILES.len());
-    let mut resumed = applies;
-    for (index, name) in FILES.into_iter().enumerate() {
-        let bytes = journal_io::bytes(dir, name, cancel)?.unwrap_or_default();
-        let mark = taken
-            .as_ref()
-            .filter(|_| applies)
-            .and_then(|memo| memo.marks.as_ref())
-            .and_then(|marks| marks.get(index));
-        let (rows, start, next) =
-            journal_memo::since(&dir.path().join(name), &bytes, mark, cancel)?;
-        resumed &= start.is_some();
-        folded.push((rows, start.unwrap_or(0)));
-        marks.push(next);
-    }
-    let (mut groups, mut positions, facts) = match taken {
-        Some(memo) if resumed => (memo.groups, memo.positions, memo.facts),
-        _ => {
-            folded.iter_mut().for_each(|(_, start)| *start = 0);
-            let groups = parse(document.as_deref(), cancel)?;
-            (Arc::new(groups), Vec::new(), None)
-        }
-    };
-    if positions.is_empty() {
-        positions = self::positions(&groups)?;
-    }
-    journal_memo::folded(folded.iter().map(|(rows, start)| rows.len() - start).sum());
-    let lists = Arc::make_mut(&mut groups);
-    for (index, (rows, start)) in folded.iter().enumerate() {
-        let (list, positions) = (&mut lists[index], &mut positions[index]);
-        for row in &rows[*start..] {
-            cancel.check()?;
-            let id = journal_io::id(row)?;
-            let projected = evidence(row)?;
-            if let Some(position) = positions.get(&id) {
-                // Keep original ownership and content evidence. A revision is not a new append.
-                let old = &list[*position];
-                for key in ["ownerUserId", "agentId", "workspaceKey"] {
-                    if field(old, key) != field(&projected, key) {
-                        return Err(StoreError::InvalidInput.into());
-                    }
-                }
-            } else {
-                if list.len() == MAX_ROWS {
-                    return Err(StoreError::Unavailable.into());
-                }
-                positions.insert(id, list.len());
-                list.push(projected);
-            }
-        }
-    }
-    let output = serialize(&groups);
-    Ok(Memo {
-        // The fold started from the file on disk now; until the caller replaces it with
-        // `output`, a later fold may start from it again.
-        input: document,
-        output,
-        marks: Some(marks),
-        groups,
-        positions,
-        facts,
-    })
 }
 
 #[cfg(test)]
@@ -271,7 +206,7 @@ mod tests {
             (seed >> 33) as usize
         };
         for case in 0..200 {
-            let groups: Vec<Vec<Json>> = (0..FILES.len())
+            let groups: Vec<Vec<Json>> = (0..journal_io::FILES.len())
                 .map(|group| {
                     (0..(next() + case + group) % 4)
                         .map(|row| {

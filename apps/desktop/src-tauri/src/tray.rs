@@ -19,17 +19,22 @@ pub enum HarnessState {
     Crashed,
 }
 impl HarnessState {
+    /// The English word; see [`Language::harness`].
     pub fn words(self) -> &'static str {
+        Language::En.harness(self)
+    }
+    /// This state's key in the shell's catalogues (`ui/src/i18n/*.json`).
+    pub fn word_key(self) -> &'static str {
         match self {
-            Self::Starting => "Starting",
-            Self::Ready => "Running",
-            Self::Degraded => "Degraded",
-            Self::Down => "Stopped",
-            Self::Disconnected => "Not connected",
-            Self::Unpaired => "Not paired",
-            Self::Updating => "Updating",
-            Self::Rollback => "Rolling back",
-            Self::Crashed => "Crashed",
+            Self::Starting => "tray.state.starting",
+            Self::Ready => "tray.state.ready",
+            Self::Degraded => "tray.state.degraded",
+            Self::Down => "tray.state.down",
+            Self::Disconnected => "tray.state.disconnected",
+            Self::Unpaired => "tray.state.unpaired",
+            Self::Updating => "tray.state.updating",
+            Self::Rollback => "tray.state.rollback",
+            Self::Crashed => "tray.state.crashed",
         }
     }
 }
@@ -281,7 +286,7 @@ impl Language {
             (Self::De, "manage") => "Verbindungen verwalten…",
             (Self::De, "more") => "Weitere Verbindungen…",
             (Self::De, "reason-not-bundled") => "wechsle zur gebündelten Verbindung",
-            (Self::De, "reason-runtime-down") => "Runtime nicht erreichbar",
+            (Self::De, "reason-runtime-down") => "Runtime nicht verfügbar",
             (Self::De, "reason-not-installed") => "nicht installiert",
             (Self::De, "reason-busy") => "Vorgang läuft",
             (Self::De, "reason-running") => "läuft bereits",
@@ -290,7 +295,7 @@ impl Language {
             (_, "manage") => "Manage connections…",
             (_, "more") => "More connections…",
             (_, "reason-not-bundled") => "switch to the bundled connection",
-            (_, "reason-runtime-down") => "runtime not reachable",
+            (_, "reason-runtime-down") => "runtime unavailable",
             (_, "reason-not-installed") => "not installed",
             (_, "reason-busy") => "operation in progress",
             (_, "reason-running") => "already running",
@@ -310,21 +315,20 @@ impl Language {
             _ => "No connection",
         }
     }
+    /// The word for a harness state. There is one list (#740): the shell's catalogues, compiled in, so the tray, the
+    /// banner, the Background portal, the Home chip and Settings cannot name a state differently.
     pub fn harness(self, state: HarnessState) -> &'static str {
-        if self == Self::En {
-            return state.words();
-        }
-        match state {
-            HarnessState::Starting => "Wird gestartet",
-            HarnessState::Ready => "Läuft",
-            HarnessState::Degraded => "Eingeschränkt",
-            HarnessState::Down => "Gestoppt",
-            HarnessState::Disconnected => "Nicht verbunden",
-            HarnessState::Unpaired => "Nicht gekoppelt",
-            HarnessState::Updating => "Wird aktualisiert",
-            HarnessState::Rollback => "Wird zurückgesetzt",
-            HarnessState::Crashed => "Abgestürzt",
-        }
+        static WORDS: std::sync::LazyLock<[std::collections::HashMap<String, String>; 2]> =
+            std::sync::LazyLock::new(|| {
+                [
+                    include_str!("../../ui/src/i18n/en.json"),
+                    include_str!("../../ui/src/i18n/de.json"),
+                ]
+                .map(|catalogue| serde_json::from_str(catalogue).unwrap_or_default())
+            });
+        let words = &WORDS[usize::from(self == Self::De)];
+        let key = state.word_key();
+        words.get(key).map_or(key, String::as_str)
     }
     pub fn status(self, view: &TrayState, connection: &str) -> String {
         let runtime = match (self, view.runtime) {

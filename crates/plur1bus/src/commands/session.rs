@@ -307,9 +307,9 @@ pub(crate) fn model_preview_is_current(base_revision: Option<&Value>, preview: &
 
 pub(crate) fn model_switch_warning(german: bool) -> &'static str {
     if german {
-        "Modell oder Reasoning wechseln? Der Cache wird neu aufgebaut; neue Cache-Schreibkosten und andere Modellkosten können entstehen. Die Präfixe pro Modell bleiben erhalten."
+        "Modell oder Reasoning wechseln? Der Cache wird neu aufgebaut, daher kann die erste Antwort mehr Tokens verbrauchen. Die Präfixe pro Modell bleiben erhalten."
     } else {
-        "Switch model or reasoning? The cache will rebuild; new cache writes and different model costs may apply. Per-model prefixes are preserved."
+        "Switch model or reasoning? The cache will rebuild, so the first reply can use more tokens. Per-model prefixes are preserved."
     }
 }
 
@@ -468,6 +468,19 @@ pub fn chat(out: &Out, layout: &Layout, args: ChatArgs) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_switch_warning_speaks_of_tokens_not_costs() {
+        for (german, word) in [(false, "tokens"), (true, "Tokens")] {
+            let text = super::model_switch_warning(german);
+            assert!(text.contains(word), "{text}");
+            let lower = text.to_lowercase();
+            assert!(
+                !lower.contains("cost") && !lower.contains("kosten"),
+                "{text}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

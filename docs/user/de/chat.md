@@ -25,7 +25,7 @@ Die Liste zeigt deine direkten Chats: Titel (oder **Chat ohne Titel**), Agent, d
 
 ## Modell und Denkaufwand
 
-Im Chat-Kopf stehen zwei Auswahlfelder für das Modell und die Denktiefe dieses Chats. Eine Änderung gilt ab der nächsten Antwort. Wie das funktioniert und was es kostet, steht auf [chat-modelle.md](chat-modelle.md).
+Im Chat-Kopf stehen zwei Auswahlfelder für das Modell und die Denktiefe dieses Chats. Eine Änderung gilt ab der nächsten Antwort. Wie das funktioniert und was es verbraucht, steht auf [chat-modelle.md](chat-modelle.md).
 
 ## Chat zu einem Projekt befördern
 

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     context::RequestContext,
-    contract::{Cancel, EngineError, StoreError},
+    contract::{Cancel, EngineError, HostError, StoreError},
     store::{atomic_write::atomic_write, directory::TrustedDirectory, state_file::StateFile},
     text::{
         js::JsString,
@@ -193,6 +193,13 @@ pub(super) fn resume(session: &Session<'_>, cancel: &Cancel) -> Result<usize, En
         now: session.now,
         caller: field(&plan, "caller")?.clone(),
     };
+    // Once the rows with vectors are written, what is left only finishes the publication (the
+    // queue, the seal, the indexes, the plan). It makes nothing readable that is not, and does
+    // not need a host that has gone meanwhile.
+    let finishing = || match check() {
+        Err(EngineError::Host(HostError::Unavailable | HostError::Failed)) => Ok(()),
+        checked => checked,
+    };
     let changes = changes(&plan)?;
     let forgotten = session.journal.forgotten_of_plan(&ctx)?;
     for change in changes {
@@ -238,33 +245,37 @@ pub(super) fn resume(session: &Session<'_>, cancel: &Cancel) -> Result<usize, En
                 if current.get(&journal_io::id(after)?).copied() == Some(after) {
                     needs_recovery_sync = true;
                 } else {
-                    check()?;
+                    if name == QUEUE {
+                        finishing()?;
+                    } else {
+                        check()?;
+                    }
                     publication.append(name, after, journal_io::MAX_BYTES)?;
                     appended += 1;
                 }
             }
-            check()?;
+            finishing()?;
             // Fresh appends synced the file. A visible row from an interrupted
             // publication still needs a sync before the prepared plan can be acknowledged.
             if needs_recovery_sync {
                 publication.confirm_existing(name)?;
             }
         }
-        check()
+        finishing()
     })?;
     let (candidates, records) = indices(session.dir, &[], cancel)?;
-    check()?;
+    finishing()?;
     // RS1b (R-CAP-3): the seal goes before the derived files it describes.
     super::derived_seal::write(session.dir, cancel)?;
-    check()?;
+    finishing()?;
     atomic_write(
         &session.dir.path().join("candidate-index.jsonl"),
         candidates.as_bytes(),
     )
     .map_err(StoreError::from)?;
-    check()?;
+    finishing()?;
     StateFile::store(&session.dir.path().join("record-index.json"), &records)?;
-    check()?;
+    finishing()?;
     episode_io::write(session.dir, &session.name, session.proof, Json::Null)?;
     Ok(appended)
 }

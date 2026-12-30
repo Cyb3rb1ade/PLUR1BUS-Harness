@@ -319,8 +319,9 @@ struct Flaky(AtomicBool);
 impl CapturePolicy for Flaky {
     fn allowed(&self, _: &RequestContext) -> Result<bool, EngineError> {
         if self.0.load(Ordering::SeqCst) {
+            // One that answers with a failure. One that is gone is not counted.
             return Err(EngineError::Host(
-                plur1bus_engine::contract::HostError::Unavailable,
+                plur1bus_engine::contract::HostError::Failed,
             ));
         }
         Ok(true)

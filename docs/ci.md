@@ -493,6 +493,10 @@ named `<file>::<test>`, for example `cargo test -p plur1bus-engine --test captur
 `every_test_file_is_built` in the `misc` bundle fails for a file under `tests/` that no bundle mounts and `Cargo.toml`
 does not name. With that the budgets are back at 90/65 minutes for the jobs and 30 for the Rust test step.
 
+The engine shard on Ubuntu runs its whole suite on one runner, and the suite has grown: two runs a little over an hour apart
+took 25 min 06 s and 30 min 08 s (runs 51913544348 and 51920964599, PR #1124), the second with every test green and the
+step stopped at its limit. That step has 40 minutes and its job 75 since; every other shard keeps 30 and 65.
+
 A TAP reporter preserves the root runner's nonzero-test guard while recording the sum of top-level test/suite durations per file. Nested child durations are not counted twice. The `test-timings-<os>` artifact contains per-process JSON and `top-20.txt`; the top 20 are also printed after failure. A forcibly killed process may have no completed report, so timings after timeout can be partial. These are test/suite execution times, not profiler CPU time or package-install time.
 
 ### WSL infrastructure retry

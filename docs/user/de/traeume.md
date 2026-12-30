@@ -2,7 +2,7 @@
 
 Träumen ist das Aufräumen des Gedächtnisses im Hintergrund. Zu festen Zeiten und sobald genug neues Material erfasst wurde, lässt die Harness die Gedächtnis-Engine die jüngsten Erfassungen eines Agenten durchgehen. Was gelaufen ist, wann und mit welchem Ergebnis, siehst du im Tab Träume der Seite Erinnerungen (`#/memories/dreams`). Die englische Version dieser Seite ist [../en/dreams.md](../en/dreams.md).
 
-Die Harness plant und überwacht die Läufe nur und führt ein Protokoll. Die eigentliche Arbeit macht die Gedächtnis-Engine. Jeder Lauf kostet Modell-Token, die das Protokoll pro Lauf festhält. Token werden gemessen, nicht begrenzt.
+Die Harness plant und überwacht die Läufe nur und führt ein Protokoll. Die eigentliche Arbeit macht die Gedächtnis-Engine. Jeder Lauf verbraucht Modell-Token, die das Protokoll pro Lauf festhält. Token werden gemessen, nicht begrenzt.
 
 ## Die drei Phasen
 

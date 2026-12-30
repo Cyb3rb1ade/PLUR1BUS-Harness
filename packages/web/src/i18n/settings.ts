@@ -25,7 +25,7 @@ export const en = {
   "settings.privacy.liveNotice": "Privacy changes apply to the next model request. Responses already running may finish. Web tools keep their own egress rules.",
   "settings.privacy.sharedAgents": "Shared memory stays local because these agents require “Only local models”: {agents}. Embedding, reranking and the engine’s model features are shared by all agents.",
   "settings.roles.test": "Test",
-  "settings.roles.testHint": "Sends a short model request, charged to your budget. Cloud models send it to their provider.",
+  "settings.roles.testHint": "Sends a short model request that counts against your budget. Cloud models send it to their provider.",
   "settings.roles.testRunning": "Testing (maximum 10 seconds)…",
   "settings.roles.testOk": "Model responded successfully.",
   "settings.roles.testFailed": "Model test failed. Check credentials, egress and budget, or try again after a timeout.",

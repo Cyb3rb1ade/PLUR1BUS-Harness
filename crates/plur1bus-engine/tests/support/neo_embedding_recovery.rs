@@ -82,7 +82,7 @@ pub(super) fn expected_vectors(f: &Fixture) -> Vec<u8> {
         .unwrap()
 }
 #[test]
-fn recovery_cannot_borrow_later_chat_authority_and_new_capture_waits() {
+fn recovery_cannot_borrow_later_chat_authority_and_new_capture_goes_on() {
     let (f, policy, worker) = prepare("prepared");
     let path = native_file(&f.directory, "native-embedding-pending-");
     let original = fs::read(&path).unwrap();
@@ -98,22 +98,43 @@ fn recovery_cannot_borrow_later_chat_authority_and_new_capture_waits() {
         )
         .is_err());
     assert_eq!(fs::read(&path).unwrap(), original);
-    assert!(f
+    // A turn of the same person does not wait for the plan, and leaves it as it is.
+    let before = rows(&f.directory, "embedding-queue.jsonl").len();
+    let mut next = f.turn.clone();
+    next.run_id = Some("run-beside".into());
+    next.messages = serde_json::from_value(json!([
+        {"role":"user","content":"Remember that the harbour project moves its crates on Monday"}
+    ]))
+    .unwrap();
+    let recorded = f
         .journal
-        .record(&f.turn, &f.context, &Cancel::never())
-        .is_err());
+        .record(&next, &f.context, &Cancel::never())
+        .unwrap();
+    assert_eq!(recorded.turns, 1);
+    let added = rows(&f.directory, "embedding-queue.jsonl").len() - before;
+    assert!(added > 0);
+    assert_eq!(fs::read(&path).unwrap(), original);
     policy.stop.store(false, Ordering::SeqCst);
     worker
         .drain(
             &later.principal,
             &later.agent,
-            &DrainOptions::default(),
+            &DrainOptions {
+                impact: Impact::All,
+                ..Default::default()
+            },
             &Cancel::never(),
         )
         .unwrap();
     let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert!(value["plan"].is_null());
-    assert_eq!(rows(&f.directory, "embedding-queue.jsonl").len(), 24);
+    // The entries of the plan and the new ones, each settled once.
+    let queue = rows(&f.directory, "embedding-queue.jsonl");
+    assert_eq!(queue.len(), 24 + 2 * added);
+    assert_eq!(
+        queue.iter().filter(|row| row["status"] == "done").count(),
+        12 + added
+    );
 }
 #[test]
 fn exact_partial_binary_suffix_is_resumed_without_any_provider_call() {
