@@ -358,8 +358,14 @@ impl Left {
         if self.unchecked {
             answer["unchecked"] = true.into();
         }
-        let says_nothing = answer.as_object().is_none_or(serde_json::Map::is_empty);
-        (!says_nothing).then(|| serde_json::from_value(answer).ok())?
+        if answer == json!({}) {
+            return None;
+        }
+        // A row whose fields are no contract values is no reason to say that nothing is left.
+        let typed = serde_json::from_value(answer);
+        typed
+            .or_else(|_| serde_json::from_value(json!({"unchecked":true})))
+            .ok()
     }
 }
 

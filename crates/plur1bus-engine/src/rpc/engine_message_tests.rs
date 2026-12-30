@@ -250,6 +250,40 @@ fn a_message_of_another_chat_is_not_there() {
     }
 }
 
+/// Another person of the same agent is told as little, without any origin check, and a card of theirs that
+/// says the same is no card of this message.
+#[test]
+fn a_message_of_another_person_is_not_there() {
+    let case = shadow();
+    let whole = case.story(DIRECT);
+    let theirs = |id: &str, method: &str| {
+        let more = match method {
+            "list" => json!({"q":{"topic":format!("message:{id}")}}),
+            _ => json!({"id":format!("message:{id}")}),
+        };
+        let mut request = asks(case.root(), DIRECT, &more);
+        request["p"] = user_turn_value(case.root(), "owner-b", "ask")["principal"].clone();
+        call(&case.engine, &format!("engine.memory.{method}"), &request)
+    };
+    let before = case.everything();
+    for method in ["list", "forget"] {
+        let missing = theirs(MISSING, method).unwrap_err();
+        assert!(missing.contains("not-found"), "{missing}");
+        assert_eq!(theirs(&whole, method).unwrap_err(), missing, "{method}");
+    }
+    assert!(case.everything() == before);
+    let mine = case.live();
+    let mut same = user_turn_value(case.root(), "owner-b", "run-story");
+    same["messages"] = json!([{"role":"user","content":PIECES.join("\n\n")}]);
+    capture(&case.engine, serde_json::from_value(same).unwrap());
+    assert_eq!(case.live().len(), 12);
+    let done = case.forget(DIRECT, &format!("message:{whole}"));
+    assert_eq!(done["alsoForgotten"].as_array().unwrap().len(), 5);
+    let left = case.live();
+    assert_eq!(left.len(), 6);
+    assert!(left.iter().all(|id| !mine.contains(id)));
+}
+
 /// A card of the message that the origin check holds back is counted, and stays.
 #[test]
 fn a_card_that_is_held_back_is_only_counted() {

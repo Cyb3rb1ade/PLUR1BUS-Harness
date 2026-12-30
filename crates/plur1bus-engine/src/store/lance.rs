@@ -49,8 +49,6 @@ pub mod fragment_optimize;
 mod lexical;
 #[path = "memory_read.rs"]
 mod memory_read;
-#[path = "message_rows.rs"]
-mod message_rows;
 #[path = "origin_step.rs"]
 pub(crate) mod origin_step;
 #[cfg(test)]
@@ -62,6 +60,8 @@ mod shared_store;
 #[path = "filed_rows.rs"]
 mod filed_rows;
 pub(crate) use filed_rows::FiledRow;
+#[path = "message_rows.rs"]
+mod message_rows;
 
 /// Whether an opened handle permits mutations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
