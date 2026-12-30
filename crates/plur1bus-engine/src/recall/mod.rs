@@ -17,6 +17,7 @@ pub mod candidate;
 pub mod control;
 /// Jaccard dedupe and chunk-group caps.
 pub mod dedupe;
+mod evidence_window;
 /// Optional pre-rerank document filter.
 pub mod filter;
 /// Provider ACL, rerank, budget, dedupe and the final ACL re-assert.
@@ -111,6 +112,7 @@ mod render_compression;
 pub(crate) mod render_date;
 mod render_projection;
 mod render_value;
+mod replacement;
 /// Request-level time budgets, diagnostics and lossless result envelope.
 pub mod runtime;
 /// Pure mood style text.
@@ -121,6 +123,7 @@ pub mod system_supplement;
 mod temporal_constants;
 /// Localized activity, temporal and reminder blocks.
 pub mod time_context;
+mod time_groups;
 /// Read-only warm orchestration.
 pub mod warm;
 

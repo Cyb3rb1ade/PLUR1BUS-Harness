@@ -1118,6 +1118,7 @@ impl OriginFilter {
             .map(|ranked| {
                 let mut item = ranked.item;
                 if ranked.verdict.foreign() {
+                    item["elsewhere"] = json!(true);
                     // The budget and the renderer read these two; both must see the lowered score.
                     if let Some(score) = ranked.score {
                         if item["rerankScore"].is_number() {

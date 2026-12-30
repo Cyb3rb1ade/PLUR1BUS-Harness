@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::contract::EngineError;
 use crate::embedding::{Cancel, RerankError, Reranker};
 
+use super::evidence_window::EvidenceWindows;
 use super::merge::NamespaceResult;
 use super::namespaces::NamespaceError;
 
@@ -19,10 +20,15 @@ pub(crate) fn apply(
     if result.memories.len() <= 1 {
         return Ok(());
     }
+    let windows = EvidenceWindows::new(query);
     let docs = result
         .memories
         .iter()
-        .map(|item| item["entry"]["text"].as_str().unwrap_or("").to_owned())
+        .enumerate()
+        .map(|(place, item)| {
+            let text = item["entry"]["text"].as_str().unwrap_or("");
+            windows.document(place, text, text.to_owned())
+        })
         .collect::<Vec<_>>();
     let ranking = reranker
         .rerank(query, &docs, docs.len(), cancel)

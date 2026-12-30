@@ -1,14 +1,17 @@
-//! What orders the cards a recall found, through the real process: what the question names (Ü46).
+//! What orders the cards a recall found, through the real process: what the question names (Ü46), the conversation a
+//! card belongs to and the card it replaced (Ü48, Ü70), and what a reranker reads of a long card (Ü47).
 
 use super::*;
-use crate::embedding::{EmbedError, EmbeddingProvider, VectorSpaceIdentity};
+use crate::embedding::{EmbedError, EmbeddingProvider, RerankError, Reranker, VectorSpaceIdentity};
 
 /// 2026-01-12T10:00:00Z, the day before the clock of the fixture.
 const MORNING: i64 = 1_768_212_000_000;
+const MINUTE: i64 = 60_000;
 const DAY: i64 = 86_400_000;
 
 fn all_off() -> Value {
-    json!({"scopeDisambiguation":{"enabled":false}})
+    json!({"scopeDisambiguation":{"enabled":false},"chronologicalGrouping":false,
+        "relativeFreshness":false})
 }
 
 fn id(number: usize) -> String {
@@ -148,6 +151,94 @@ fn a_bonus_brings_no_card_that_was_not_found() {
     }
 }
 
+/// Which cards are shown is decided by relevance. How they stand is decided after that.
+#[test]
+fn cards_of_one_conversation_are_shown_in_their_order() {
+    let question = "Wie kommen wir hin?";
+    let cards = [
+        said_at(
+            card(1, "Dann nehmen wir den Zug um neun.", 0.10),
+            MORNING + 50 * MINUTE,
+        ),
+        card(2, "Die Pflanzen brauchen mehr Wasser.", 0.15),
+        said_at(
+            card(3, "Wir fahren am Samstag nach Leipzig.", 0.20),
+            MORNING,
+        ),
+        said_at(
+            card(4, "Mit dem Auto dauert es zu lange.", 0.25),
+            MORNING + 20 * MINUTE,
+        ),
+    ];
+    let off = json!({"chronologicalGrouping":false});
+    let by_relevance = Agent::new(&off, &cards).block(question);
+    assert_eq!(numbers(&by_relevance), [1, 2, 3, 4]);
+    let by_time = Agent::new(&json!({}), &cards).block(question);
+    assert_eq!(numbers(&by_time), [3, 4, 1, 2]);
+    // The same lines word for word, and one more that says how they stand.
+    let sorted = |block: &str| {
+        let mut lines = block.lines().map(str::to_owned).collect::<Vec<_>>();
+        lines.sort();
+        lines
+    };
+    let (notes, rest): (Vec<_>, Vec<_>) = sorted(&by_time)
+        .into_iter()
+        .partition(|line| line.starts_with("RECORD ORDER: "));
+    assert_eq!(notes.len(), 1, "{by_time}");
+    assert_eq!(rest, sorted(&by_relevance));
+
+    for (most, expected) in [(2, vec![1, 2]), (3, vec![3, 1, 2])] {
+        let agent = Agent::new(&json!({"maxPromptMemories":most}), &cards);
+        assert_eq!(agent.shown(question), expected);
+    }
+    // The host cuts what is too long from the end, so there the best card has to stay in front.
+    let agent = Agent::new(&json!({"globalInjectMaxChars":900}), &cards);
+    let answer = agent.ask(&params(question, "user"));
+    assert_eq!(answer["deferrals"][0]["block"], "memories", "{answer}");
+    assert_eq!(memories(&answer), by_relevance);
+}
+
+/// Both versions are only shown where an old namespace still has the first one.
+#[test]
+fn a_card_says_which_one_it_replaced() {
+    let question = "Wann ist der Termin?";
+    let mut new = card(1, "Der Termin ist am Freitag um vier.", 0.10);
+    new.previous_version = id(2);
+    let old = card(2, "Der Termin wäre am Dienstag gewesen.", 0.20);
+    // Later than both, and it replaced nothing.
+    let other = said_at(
+        card(3, "Das Auto braucht neue Bremsen.", 0.30),
+        MORNING + 90 * MINUTE,
+    );
+    let marks = |recall: Value| {
+        let agent = Agent::configured(
+            &json!({"namespaces":{"activeWriteNamespace":"current",
+                "legacyReadOnlyNamespaces":["legacy"],"crossNamespaceRecall":true},"recall":recall}),
+            &[new.clone(), other.clone()],
+        );
+        agent.store("legacy", std::slice::from_ref(&old));
+        let block = agent.block(question);
+        assert_eq!(numbers(&block), [1, 2, 3], "{block}");
+        let of = |number: usize| {
+            let record = block.split("<memory-record").nth(number).unwrap();
+            [("newer-than", id(2)), ("superseded-by", id(1))]
+                .map(|(name, other)| record.contains(&format!(" {name}=\"{other}\"")))
+        };
+        let all = [of(1), of(2), of(3)];
+        let told = ["newer-than", "superseded-by"].map(|name| block.matches(name).count());
+        (all, told)
+    };
+    let nothing = [false, false];
+    assert_eq!(
+        marks(json!({})),
+        ([[true, false], [false, true], nothing], [1, 1])
+    );
+    assert_eq!(
+        marks(json!({"relativeFreshness":false})),
+        ([nothing; 3], [0, 0])
+    );
+}
+
 /// Byte for byte, whatever the question names, as long as no card has it alone.
 #[test]
 fn with_nothing_to_order_the_answer_is_the_same_with_and_without_the_switches() {
@@ -176,13 +267,84 @@ fn with_nothing_to_order_the_answer_is_the_same_with_and_without_the_switches() 
     }
 }
 
+/// Knows an answer when it reads it.
+struct Reads(&'static str, Arc<Mutex<Vec<String>>>);
+
+impl Reranker for Reads {
+    fn empty_result_is_valid(&self) -> bool {
+        false
+    }
+
+    fn rerank(
+        &self,
+        _: &str,
+        docs: &[String],
+        _: usize,
+        _: &Cancel,
+    ) -> Result<Vec<RerankHit>, RerankError> {
+        *self.1.lock().unwrap() = docs.to_vec();
+        let (yes, no): (Vec<_>, Vec<_>) =
+            (0..docs.len()).partition(|at| docs[*at].contains(self.0));
+        let hit = |(place, at): (usize, usize)| RerankHit {
+            index: at.into(),
+            score: serde_json::Number::from_f64(0.9 - place as f64 / 100.).unwrap(),
+        };
+        Ok(yes.into_iter().chain(no).enumerate().map(hit).collect())
+    }
+}
+
+/// The fifth card answers the question, far behind what its summary says.
+#[test]
+fn a_reranker_reads_the_sentence_that_answers() {
+    let answer = "Der Code für die Garage ist Birnbaum. 🌳";
+    let before = "Am Abend haben wir lange über den Umzug gesprochen. ".repeat(50);
+    let long = format!("{before}{answer} {}", "Danach gab es Kuchen. ".repeat(80));
+    let opening = "Der Umzug kostet Zeit und Geld. ".repeat(100);
+    let cards = [
+        card(1, "Die Garage steht hinter dem Haus.", 0.10),
+        card(2, "Tom parkt vor dem Haus.", 0.15),
+        // Among the first three a long card is read as it always was: by its summary.
+        card(3, &opening, 0.20),
+        card(4, "Der Umzug ist im Mai.", 0.25),
+        card(5, &long, 0.30),
+    ];
+    let mut agent = Agent::new(&json!({}), &cards);
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let identity = agent.engine.embedding().identities().remove(0);
+    let space = identity.space.clone().unwrap();
+    let width = space.dimension.as_u64().unwrap() as usize;
+    agent.engine.embedding = Arc::new(
+        Service::new(
+            Seam::FlatEmbedder.embedder(width, &space).unwrap(),
+            Some(Box::new(Reads("Birnbaum", read.clone()))),
+            identity,
+            None,
+            ServiceOptions::default(),
+        )
+        .unwrap(),
+    );
+    let mut request = params("Wie ist der Code für die Garage?", "user");
+    request["options"]["reranker"] = json!("on");
+    let block = memories(&agent.ask(&request));
+    assert_eq!(numbers(&block), [5, 1, 2, 3, 4], "{block}");
+    // What is shown of it begins where it always began.
+    assert!(block.contains("Am Abend haben wir lange"), "{block}");
+    let read = read.lock().unwrap();
+    assert_eq!(read[0], cards[0].text);
+    let begins = crate::text::legacy::text_utils::generate_summary(&opening, 150);
+    assert!(begins.len() < opening.len() && read[2] == begins);
+    assert!(read[4].contains(answer) && long.contains(read[4].trim()));
+    assert!(crate::text::js::utf16_len(&read[4]) <= 1_400);
+}
+
 #[test]
 fn the_switches_take_no_other_words() {
     use crate::config::validate;
     for recall in [
         all_off(),
         json!({"scopeDisambiguation":{}}),
-        json!({"scopeDisambiguation":{"enabled":true,"boost":0.25}}),
+        json!({"scopeDisambiguation":{"enabled":true,"boost":0.25},"chronologicalGrouping":true,
+            "relativeFreshness":true}),
     ] {
         let config = validate(&json!({"recall":recall})).unwrap();
         assert_eq!(serde_json::to_value(config).unwrap()["recall"], recall);
@@ -193,6 +355,8 @@ fn the_switches_take_no_other_words() {
         json!({"scopeDisambiguation":{"boost":0.26}}),
         json!({"scopeDisambiguation":{"boost":-0.01}}),
         json!({"scopeDisambiguation":{"bost":0.1}}),
+        json!({"chronologicalGrouping":"on"}),
+        json!({"relativeFreshness":1}),
     ] {
         assert!(validate(&json!({"recall":recall})).is_err(), "{recall}");
     }

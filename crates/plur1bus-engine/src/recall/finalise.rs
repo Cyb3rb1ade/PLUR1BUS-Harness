@@ -13,6 +13,7 @@ use super::acl::{self, AclSubject, DenialSink, Rule};
 use super::budget::apply_recall_budget;
 use super::candidate::RecallCandidate;
 use super::dedupe::dedup_results;
+use super::evidence_window::EvidenceWindows;
 use super::filter::{CandidateFilter, FilterOutcome};
 use crate::context::RequestContext;
 use crate::contract::{Cancel, EngineError, RerankHit};
@@ -248,10 +249,8 @@ fn rerank_stage(
     let hard = hard_limit(request.limits.candidate_hard_limit);
     let top_n = finite_usize(request.limits.top_n);
     let input = rerank_input(boosted, top_n, request.limits.rerank_candidates);
-    let docs: Vec<String> = input
-        .iter()
-        .map(|row| row.document(finite_usize(request.limits.summary_max_words)))
-        .collect();
+    let docs = EvidenceWindows::new(request.query)
+        .candidates(&input, finite_usize(request.limits.summary_max_words));
     let rerank_limit = rerank_limit(request, hard, top_n);
     let saw = Some(Saw {
         docs: docs.clone(),

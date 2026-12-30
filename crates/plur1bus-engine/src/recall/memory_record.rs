@@ -5,6 +5,7 @@ use super::memory_sanitize::{attribute, escape, evidence};
 use super::render::RenderError;
 use super::render_date::{iso_timestamp, parse_timestamp};
 use super::render_value::{concat, fixed, join, number, text, trim, truthy};
+use super::replacement::{NEWER_THAN, REPLACED_BY};
 use crate::text::js::JsString;
 use serde_json::{json, Value};
 
@@ -128,6 +129,11 @@ fn status_attributes(fields: &Value) -> String {
                 " superseded-by=\"{}\"",
                 attribute(&fields["supersededBy"], "id")
             );
+        }
+    }
+    for (key, name) in [(NEWER_THAN, "newer-than"), (REPLACED_BY, "superseded-by")] {
+        if truthy(&fields[key]) {
+            attrs += &format!(" {name}=\"{}\"", attribute(&fields[key], "id"));
         }
     }
     if truthy(&fields["updateSource"]) {

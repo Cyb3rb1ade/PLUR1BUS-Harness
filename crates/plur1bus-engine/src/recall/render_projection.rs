@@ -114,6 +114,7 @@ fn selected_fields(hit: &RenderHit) -> Value {
         "fullText":entry["text"].as_str().unwrap_or(""),
         "memoryStrength":default("memoryStrength",json!(1.0)),
         "graphSource":hit.source,"depth":hit.depth,"relevanceScore":hit.score,
+        "elsewhere":hit.elsewhere,
         "versionNumber":default("versionNumber",json!(1)),
         "previousVersion":or_text("previousVersion",""),
         "supersededBy":or_text("supersededBy",""),"updateSource":or_text("updateSource",""),

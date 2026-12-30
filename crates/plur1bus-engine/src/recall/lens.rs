@@ -188,6 +188,7 @@ impl Selection<'_> {
             score: 0.0,
             source: "semantic_lens".into(),
             depth: None,
+            elsewhere: false,
         });
     }
 }

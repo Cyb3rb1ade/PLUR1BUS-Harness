@@ -17,6 +17,14 @@
           "description": "Bonus of the hit that shares most of what the question names, 0.06 by default."
         }
       }
+    },
+    "chronologicalGrouping": {
+      "type": "boolean",
+      "description": "Native recall: cards written in one conversation are shown together, oldest first. Which cards are shown is decided by relevance before. On unless false."
+    },
+    "relativeFreshness": {
+      "type": "boolean",
+      "description": "Native recall: of two shown cards, the one that replaced the other is marked newer-than and the other superseded-by. A later date alone marks nothing. On unless false."
     }
   }
 }

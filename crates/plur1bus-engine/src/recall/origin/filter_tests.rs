@@ -375,8 +375,8 @@ fn a_lowered_score_reaches_both_fields() {
     assert_eq!(
         wrappers,
         [
-            json!({"entry":{"id":"a"},"score":0.8 * 0.85,"rerankScore":0.8 * 0.85}),
-            json!({"entry":{"id":"b"},"score":0.6 * 0.85}),
+            json!({"entry":{"id":"a"},"score":0.8 * 0.85,"rerankScore":0.8 * 0.85,"elsewhere":true}),
+            json!({"entry":{"id":"b"},"score":0.6 * 0.85,"elsewhere":true}),
         ]
     );
 }

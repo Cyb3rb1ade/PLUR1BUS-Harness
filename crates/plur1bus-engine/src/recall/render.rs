@@ -2,7 +2,7 @@
 
 use super::acl::AclSubject;
 use super::blocks::{ContextBlock, Deferral, RenderEffects, RenderedRecall};
-use super::memory_context::{FormatOptions, PromptItem};
+use super::memory_context::{FormatOptions, MemoryContext, PromptItem};
 use super::neo_prelude::{NeoPrelude, NeoRequest};
 use super::reactivation::ReactivationInputs;
 use super::render_value::{concat, join, text};
@@ -53,6 +53,9 @@ pub struct RenderHit {
     /// Graph depth, when present.
     #[serde(default)]
     pub depth: Option<f64>,
+    /// Known to be of another chat than the one that asks (`recall::origin`).
+    #[serde(default)]
+    pub elsewhere: bool,
 }
 
 /// A selected canonical section.
@@ -247,18 +250,35 @@ pub fn render_context(
     let mut effects = RenderEffects::default();
     let (disclosure, reactivation) =
         super::render_boosters::boost(&mut items, request, &mut trace, &mut effects)?;
-    let memory = memory_text(items, request, trace)?;
-    let full = prepend_text(request, &disclosure, &memory.0, &reactivation);
+    let mut memory = memory_text(items, request, trace)?;
+    let full =
+        |memory: &MemoryContext| prepend_text(request, &disclosure, &memory.text, &reactivation);
     let presentation = super::maintenance::presentation(request);
     effects.activity_at = presentation.effects.activity_at;
     effects.reminder_ids = presentation.effects.reminder_ids.clone();
     effects.pending_keys = presentation.effects.pending_keys.clone();
-    let mut blocks = context_blocks(request, neo, full, presentation)?;
+    let mut blocks = context_blocks(request, neo, full(&memory), presentation)?;
     let cap_chars = request.config["recall"]["globalInjectMaxChars"]
         .as_f64()
         .unwrap_or(17_000.0);
-    let mut deferrals = memory.1;
-    deferrals.extend(super::inject_budget::plan(&blocks, cap_chars).deferrals);
+    let mut plan = super::inject_budget::plan(&blocks, cap_chars).deferrals;
+    // The host cuts a block from its end, so one that it will cut keeps the order by relevance.
+    let cut = plan.iter().any(|deferral| deferral.block == "memories");
+    if let Some(by_relevance) = memory.by_relevance.take().filter(|_| cut) {
+        memory = *by_relevance;
+        for block in blocks.iter_mut().filter(|block| block.name == "memories") {
+            *block = ContextBlock::new(block.name.clone(), full(&memory), block.droppable);
+        }
+        plan = super::inject_budget::plan(&blocks, cap_chars).deferrals;
+    }
+    let clipped = memory.truncation.map(|(from, to)| Deferral {
+        block: "memories".into(),
+        kind: "clipped".into(),
+        from,
+        to,
+        reason: "memories-cap".into(),
+    });
+    let deferrals = clipped.into_iter().chain(plan).collect();
     for block in &mut blocks {
         block.chars = block.text.utf16_len();
     }
@@ -275,7 +295,7 @@ fn memory_text(
     mut items: Vec<PromptItem>,
     request: &RenderRequest,
     trace: Value,
-) -> Result<(JsString, Vec<Deferral>), RenderError> {
+) -> Result<MemoryContext, RenderError> {
     let config = &request.config;
     if config["recallHedging"]["enabled"] != false {
         let framed = super::boosters::frame_confidence(
@@ -292,7 +312,7 @@ fn memory_text(
     super::render_compression::full_text(&mut items, &config["recall"]);
     let lens = lens_items(request);
     let compression = &config["recall"]["semanticCompression"];
-    let (items, lens) = if compression["enabled"] == false {
+    let (mut items, lens) = if compression["enabled"] == false {
         (items, lens)
     } else {
         items.extend(lens);
@@ -301,20 +321,11 @@ fn memory_text(
             Vec::new(),
         )
     };
+    if config["recall"]["relativeFreshness"] != false {
+        super::replacement::mark(&mut items);
+    }
     let options = format_options(request, lens, trace);
-    let result = super::memory_context::format(&items, &options)?;
-    let deferrals = result
-        .truncation
-        .map(|(from, to)| Deferral {
-            block: "memories".into(),
-            kind: "clipped".into(),
-            from,
-            to,
-            reason: "memories-cap".into(),
-        })
-        .into_iter()
-        .collect();
-    Ok((result.text, deferrals))
+    super::memory_context::format(&items, &options)
 }
 
 fn mood_style(request: &RenderRequest) -> Option<JsString> {
@@ -453,6 +464,7 @@ fn format_options(request: &RenderRequest, lens: Vec<PromptItem>, trace: Value) 
     options.semantic_lens = lens;
     options.trace = request.trace_enabled.then_some(trace);
     options.include_trace = request.trace_in_prompt;
+    options.time_groups = config["recall"]["chronologicalGrouping"] != false;
     options
 }
 

@@ -109,6 +109,9 @@ pub fn request(case: &Value) -> render::RenderRequest {
     if let Some(compression) = input["cfg"].get("semanticCompression") {
         request.config["recall"]["semanticCompression"] = compression.clone();
     }
+    // The pin has neither of the two: with both off the block is what it recorded, byte for byte.
+    request.config["recall"]["chronologicalGrouping"] = json!(false);
+    request.config["recall"]["relativeFreshness"] = json!(false);
     if let Some(encoding) = input["summaryEncoding"].as_str() {
         request.config["summaryMaxWords"] = serde_json::from_str(encoding).unwrap();
     }

@@ -148,7 +148,8 @@ fn native(config: &Value, cards: &[Card], edit: &dyn Fn(u128, &mut MemoryRow)) -
             row.stored_by = "agent".into();
             row.text = card.1.into();
             row.origin = card.3.into();
-            row.created_at = (1_768_305_000_000_i64 - card.0 as i64 * 1_000).into();
+            // Hours apart, so no two of them are of one conversation.
+            row.created_at = (1_768_305_000_000_i64 - card.0 as i64 * 7_200_000).into();
             row.memory_strength = 1.into();
             edit(card.0, &mut row);
             row
@@ -435,6 +436,23 @@ fn cards_of_other_chats_rank_below_and_at_most_five_stay() {
     // A time window has no scores to lower: newest first, the cap alone.
     let served = without_read_lock(|| fixture.served("window", &fixture.direct()));
     assert_eq!(served, [1, 2, 3, 4, 5, 11, 12, 13]);
+}
+
+/// A conversation is shown in its order. A card that is known to be of another chat has no part in it, however close
+/// in time it was written; without the check nothing is known about the chats.
+#[test]
+fn a_conversation_takes_in_no_card_of_another_chat() {
+    let minutes = |number: u128, row: &mut MemoryRow| {
+        row.created_at = (1_768_305_000_000_i64 - number as i64 * 60_000).into();
+    };
+    for (mode, expected) in [
+        ("active", vec![13, 12, 11, 1, 2, 3, 4, 5]),
+        ("shadow", vec![13, 12, 11, 7, 6, 5, 4, 3, 2, 1]),
+    ] {
+        let fixture = plugin_with(&weighting(mode), &crowded(), &minutes);
+        let served = without_read_lock(|| fixture.served("recall", &fixture.direct()));
+        assert_eq!(served, expected, "{mode}");
+    }
 }
 
 /// The final cap of a recall is filled from what stands behind the withheld and capped cards.

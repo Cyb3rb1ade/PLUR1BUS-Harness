@@ -28,6 +28,7 @@ fn setup(enabled: Option<bool>) -> (LensRequest, Rows) {
         score: 0.9,
         source: "vector".into(),
         depth: None,
+        elsewhere: false,
     };
     let config = enabled.map_or_else(
         || json!({}),

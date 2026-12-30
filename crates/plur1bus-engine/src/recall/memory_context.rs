@@ -5,8 +5,8 @@ use super::memory_constants::{
     UNCERTAIN_INSTRUCTION,
 };
 use super::render_value::{concat, join, number, text};
-use super::{inject_budget, memory_record, memory_trace, render::RenderError};
-use crate::text::js::JsString;
+use super::{inject_budget, memory_record, memory_trace, render::RenderError, time_groups};
+use crate::text::js::{utf16_len, JsString};
 use serde_json::Value;
 
 /// Projected render data with lossless display and explicit non-enumerable trace metadata.
@@ -51,6 +51,8 @@ pub struct FormatOptions {
     pub include_trace: bool,
     /// Caller clock, milliseconds.
     pub now_ms: f64,
+    /// Show the cards of one conversation together (`recall.chronologicalGrouping`).
+    pub time_groups: bool,
 }
 
 impl FormatOptions {
@@ -74,6 +76,7 @@ impl FormatOptions {
             trace: value.get("decisionTrace").filter(|v| !v.is_null()).cloned(),
             include_trace: value["traceOptions"]["includeInPrompt"] == true,
             now_ms,
+            time_groups: false,
         }
     }
 }
@@ -85,6 +88,8 @@ pub struct MemoryContext {
     pub text: JsString,
     /// Inner-cap event, not including prefix/supplement text.
     pub truncation: Option<(usize, usize)>,
+    /// The block in the order by relevance, where `text` has another one.
+    pub by_relevance: Option<Box<MemoryContext>>,
 }
 
 /// Read-only formatter matching the pin's record attributes and cap order.
@@ -93,6 +98,7 @@ pub fn format(items: &[PromptItem], options: &FormatOptions) -> Result<MemoryCon
         return Ok(MemoryContext {
             text: JsString::default(),
             truncation: None,
+            by_relevance: None,
         });
     }
     let mut state = memory_record::RecordState::default();
@@ -105,15 +111,77 @@ pub fn format(items: &[PromptItem], options: &FormatOptions) -> Result<MemoryCon
         .as_ref()
         .filter(|_| options.include_trace)
         .map_or_else(String::new, memory_trace::summary);
-    let header = header(items, options, state, &trace);
-    let mut output = concat(&header, &join(&records, "\n"), "\n</relevant-memories>");
-    output = append_additions(output, options)?;
-    let truncated = inject_budget::truncate_memories(&output, options.max_total_chars);
-    let truncation = (truncated != output).then_some((output.utf16_len(), truncated.utf16_len()));
+    let fit = |note| {
+        fit(
+            &header(items, options, state, &trace, note),
+            &records,
+            options,
+        )
+    };
+    let by_relevance = fit("")?;
+    if !options.time_groups || by_relevance.order(items).is_none() {
+        return Ok(by_relevance.context);
+    }
+    // The note takes room as well, so what fits is asked again.
+    let noted = fit(time_groups::NOTE)?;
+    let Some(order) = noted.order(items) else {
+        return Ok(by_relevance.context);
+    };
     Ok(MemoryContext {
-        text: truncated,
-        truncation,
+        text: noted.arranged(&records, &order),
+        truncation: noted.context.truncation,
+        by_relevance: Some(Box::new(by_relevance.context)),
     })
+}
+
+/// The block cut to its cap, with the records in the order they came in.
+struct Fitted {
+    context: MemoryContext,
+    /// Where the first record begins, and where each one ends that is still in it.
+    from: usize,
+    ends: Vec<usize>,
+}
+
+fn fit(header: &str, records: &[JsString], options: &FormatOptions) -> Result<Fitted, RenderError> {
+    let output = concat(header, &join(records, "\n"), "\n</relevant-memories>");
+    let output = append_additions(output, options)?;
+    let text = inject_budget::truncate_memories(&output, options.max_total_chars);
+    let from = utf16_len(header);
+    let both = output.as_utf16_units().iter().zip(text.as_utf16_units());
+    let uncut = both.take_while(|(whole, cut)| whole == cut).count();
+    let ends = records.iter().scan(from, |at, record| {
+        let end = *at + record.utf16_len();
+        *at = end + 1;
+        Some(end)
+    });
+    let ends = ends.take_while(|end| *end <= uncut).collect();
+    let truncation = (text != output).then_some((output.utf16_len(), text.utf16_len()));
+    let context = MemoryContext {
+        text,
+        truncation,
+        by_relevance: None,
+    };
+    Ok(Fitted {
+        context,
+        from,
+        ends,
+    })
+}
+
+impl Fitted {
+    fn order(&self, items: &[PromptItem]) -> Option<Vec<usize>> {
+        time_groups::order(&items[..self.ends.len()])
+    }
+
+    /// The same block, as long as it was, with the records that are in it in another order.
+    fn arranged(&self, records: &[JsString], order: &[usize]) -> JsString {
+        let text = &self.context.text;
+        let end = self.ends.last().copied().unwrap_or(self.from);
+        let shown = order.iter().map(|at| records[*at].clone());
+        let shown = join(&shown.collect::<Vec<_>>(), "\n");
+        let rest = text.utf16_slice(end, text.utf16_len());
+        join(&[text.utf16_slice(0, self.from), shown, rest], "")
+    }
 }
 
 fn header(
@@ -121,6 +189,7 @@ fn header(
     options: &FormatOptions,
     state: memory_record::RecordState,
     trace: &str,
+    note: &str,
 ) -> String {
     let faded = items.iter().any(|m| {
         let strength = m
@@ -140,7 +209,7 @@ fn header(
     let mut result = format!(
         concat!(
             "<relevant-memories untrusted=\"true\" ",
-            "mode=\"historical-evidence-only\">\n{}{}{}{}\n{}",
+            "mode=\"historical-evidence-only\">\n{}{}{}{}{}\n{}",
         ),
         COMPACT_SAFETY,
         if faded { FADED_INSTRUCTION } else { "" },
@@ -150,6 +219,7 @@ fn header(
         } else {
             ""
         },
+        note,
         trace
     );
     if state.operational_warning {
