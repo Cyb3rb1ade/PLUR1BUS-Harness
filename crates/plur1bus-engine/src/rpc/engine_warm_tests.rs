@@ -128,6 +128,7 @@ fn reranker_receives_only_live_authorized_rows_and_no_interrupted_deletion() {
         (2, "allowed two"),
         (3, "interrupted deletion"),
         (4, "foreign row"),
+        (5, "waits for an answer"),
     ]
     .into_iter()
     .map(|(index, text)| {
@@ -136,6 +137,10 @@ fn reranker_receives_only_live_authorized_rows_and_no_interrupted_deletion() {
         row.text = text.into();
         if index == 4 {
             row.agent_id = "foreign".into();
+        }
+        if index == 5 {
+            row.type_ = "person".into();
+            row.created_at = 1.into();
         }
         row
     })

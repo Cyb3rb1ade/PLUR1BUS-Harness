@@ -236,6 +236,55 @@ fn a_tombstoned_graph_neighbour_is_never_hydrated() {
     assert!(masked_ids(&masked).contains(&GONE.to_owned()));
 }
 
+/// A critical card that waits for its person's answer is as good as absent, in the search and behind an
+/// edge. The trace names the ID and a fixed reason. A mask for other readers leaves it alone.
+#[test]
+fn a_card_that_waits_for_an_answer_is_neither_found_nor_a_neighbour() {
+    const WAITS: &str = "33333333-3333-4333-8333-333333333333";
+    let fixture = Fixture::new();
+    let query = "fixture archive decision";
+    fixture.row(LIVE, "seed card", fixture.vector(query));
+    fixture.row(GONE, "waiting hit", fixture.vector(query));
+    // Behind the edge the table is asked by ID, past every filter of a search.
+    fixture.row(WAITS, "waiting neighbour", fixture.vector(query));
+    for id in [GONE, WAITS] {
+        let kind = plur1bus_engine::store::RowPatch {
+            type_: Some("person".into()),
+            ..Default::default()
+        };
+        fixture.store.patch(id, &kind).unwrap();
+    }
+    let edges = [GraphEdge {
+        source: LIVE.into(),
+        target: WAITS.into(),
+        strength: 0.9,
+        directed: false,
+        kind: "related".into(),
+    }];
+    let run = |mask: &TombstoneMask| {
+        let (limits, flags) = (limits(5, 0.15), flags(true, false));
+        fixture
+            .run(query, &edges, limits, flags, Some(mask))
+            .unwrap()
+    };
+    let others = run(&TombstoneMask::new(&fixture.base()));
+    assert_eq!(others.ordered_ids.len(), 3);
+    let recall = run(&TombstoneMask::for_recall(&fixture.base(), 0));
+    assert_eq!(recall.ordered_ids, [LIVE]);
+    let refused = recall
+        .rejections
+        .iter()
+        .map(|it| (it.memory_id.as_str(), it.stage.as_str(), it.reason.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(refused, [(WAITS, "critical-review", "waits for an answer")]);
+    let trace = serde_json::to_string(&recall.trace).unwrap();
+    assert!(!trace.contains("waiting neighbour"));
+    // A day later nobody has answered, and both are cards like any other.
+    let day = 24 * 60 * 60 * 1000;
+    let after = run(&TombstoneMask::for_recall(&fixture.base(), day));
+    assert_eq!(after.ordered_ids.len(), 3);
+}
+
 #[test]
 fn the_refined_second_search_is_masked() {
     let fixture = Fixture::new();
