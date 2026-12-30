@@ -97,6 +97,65 @@ fn a_decision_is_reused_only_by_the_write_steps_of_its_own_capture() {
     check().unwrap_err();
 }
 
+/// That decision is the one of the caller whose capture it is. A plan that a request from another chat left
+/// open is written on the authority of that request, and it is asked for it at every step.
+#[test]
+fn a_plan_of_another_caller_is_proved_at_every_step() {
+    use std::sync::atomic::Ordering::SeqCst;
+    const ROWS: usize = 6;
+    let asked_for = |chat: &str| {
+        let f = fixture();
+        let mut planned_by = serde_json::to_value(&f.principal).unwrap();
+        planned_by["chat"]["id"] = chat.into();
+        let planned_by = serde_json::from_value(planned_by).unwrap();
+        let caller = crate::neo::caller::encode(&planned_by, &f.agent).unwrap();
+        let mut plan = vec![Vec::new(); FILES.len()];
+        plan[0].extend((0..ROWS).map(|n| row(&f, &format!("row-{n}"))));
+        journal_io::write_plan(&f.dir, &f.binding.file, &f.binding.proof, &plan, &caller).unwrap();
+        f.policy.asked.store(0, SeqCst);
+        let capture = crate::store::durability::Capture::begin();
+        f.journal
+            .recover(&f.principal, &f.agent, &Cancel::never())
+            .unwrap();
+        drop(capture);
+        let written = journal_io::rows(&f.dir, FILES[0], &Cancel::never()).unwrap();
+        assert_eq!(written.len(), ROWS);
+        f.policy.asked.load(SeqCst)
+    };
+    let (own, others) = (asked_for("fixture"), asked_for("another"));
+    assert!(own < ROWS && others > own + ROWS, "{own} and {others}");
+}
+
+/// Whether the journal has a turn is known only to the capture that put it there, and only of that turn,
+/// that person and that workspace. Everybody else looks.
+#[test]
+fn only_the_capture_that_wrote_a_turn_knows_that_the_journal_has_it() {
+    let f = fixture();
+    let turn = |run: &str| -> TurnRecord {
+        serde_json::from_value(serde_json::json!({
+        "agentId":"agent","principal":f.principal,"agent":f.agent,"runId":run,
+        "sessionKey":"session","incognito":false,"messages":[
+            {"role":"user","content":"Every new service requires a documented recovery procedure."}
+        ]}))
+        .unwrap()
+    };
+    let has = |turn: &TurnRecord, ctx: &RequestContext| f.journal.has(turn, ctx).unwrap();
+    let (this, another, ctx) = (turn("this"), turn("another"), f.binding.ctx.clone());
+    let capture = crate::store::durability::Capture::begin();
+    assert!(!has(&this, &ctx));
+    f.journal.record(&this, &ctx, &Cancel::never()).unwrap();
+    assert!(has(&this, &ctx));
+    assert!(!has(&another, &ctx));
+    let (mut person, mut workspace) = (ctx.clone(), ctx.clone());
+    person.owner_user_id = "somebody-else".into();
+    workspace.workspace_key = "elsewhere".into();
+    assert!(!has(&this, &person) && !has(&this, &workspace));
+    drop(capture);
+    assert!(!has(&this, &ctx));
+    let _next = crate::store::durability::Capture::begin();
+    assert!(!has(&this, &ctx));
+}
+
 /// Tells a story about every episode; the owner may switch capture off meanwhile.
 struct Narrator {
     revokes: Option<Arc<Policy>>,

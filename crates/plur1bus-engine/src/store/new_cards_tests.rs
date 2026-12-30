@@ -100,6 +100,39 @@ fn a_card_whose_id_is_taken_keeps_what_the_plugin_wrote() {
     }
 }
 
+/// Two handles of one table insert at the same time. Whoever comes second looks at the table again, and no
+/// card is lost or there twice.
+#[test]
+fn cards_inserted_side_by_side_are_all_there() {
+    const CARDS: usize = 8;
+    let scratch = tempfile::tempdir().unwrap();
+    let (path, one) = plugin(&scratch, Form::Current);
+    let two = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+    let everything = crate::store::RowFilter::default();
+    let before = one.count(&everything).unwrap();
+    let ids: Vec<String> = std::thread::scope(|scope| {
+        let writers = [&one, &two].map(|store| {
+            scope.spawn(move || {
+                let write = |n| {
+                    let card = new(store, &format!("Card {n}."));
+                    let blank = OriginStamp::default();
+                    store.upsert_stamped(&card, &blank).unwrap();
+                    card.id
+                };
+                (0..CARDS).map(write).collect::<Vec<_>>()
+            })
+        });
+        writers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect()
+    });
+    let after = Store::open(&path, OpenMode::ReadWrite, None).unwrap();
+    assert_eq!(after.count(&everything).unwrap(), before + 2 * CARDS);
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    assert_eq!(after.get_many(&ids).unwrap().len(), 2 * CARDS);
+}
+
 /// Cards that were written just now are read without the rest of the table. What happened to them since
 /// counts: one that was changed is read as it is now, one that is gone is missing, and one below newer
 /// cards is found in the whole table.
