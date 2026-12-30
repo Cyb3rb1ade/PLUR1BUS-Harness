@@ -442,6 +442,51 @@ describe("simple: approvals", opts, () => {
     });
   });
 
+  test("a question whose time is up is asked about without waiting for an event", async () => {
+    await ask([{ ...FORGE, expiresAt: new Date(Date.now() + 2500).toISOString() }], async (app, d) => {
+      await asks(app.page, RUN);
+      d.all[0]!.status = "expired";
+      await said(app.page, "It has run out and counts as declined.");
+    });
+  });
+
+  test("more questions than one answer holds: all of them are fetched, the oldest first, and nobody has to count dots", async () => {
+    const many = Array.from({ length: 620 }, (_, i) => question({ id: `apr_${i}`, createdAt: new Date(Date.now() - i * 1000).toISOString() }));
+    many.push({ ...QUILL, createdAt: new Date(Date.now() - 3_600_000).toISOString() });
+    await ask(many, async (app) => {
+      await asks(app.page, CLIPBOARD);
+      await said(app.page, "Question 1 of 621");
+      assert.equal(await app.page.locator(".approvals-dots").count(), 0);
+      await expectSimplePage(app, CLIPBOARD);
+    }, { seed: ({ server }) => {
+      server.rpc.handle("approval.list", (params) => {
+        const { limit = 100, cursor = "0" } = params as { limit?: number; cursor?: string };
+        assert.ok(limit <= 500, "the core takes no more");
+        const end = Number(cursor) + limit;
+        return { approvals: many.slice(Number(cursor), end), ...(end < many.length ? { nextCursor: String(end) } : {}) };
+      }, { write: false });
+    } });
+  });
+
+  test("a question the server knows as open is asked although the list does not have it", async () => {
+    await ask([FORGE, QUILL], async (app, d) => {
+      await asks(app.page, CLIPBOARD);
+      await button(app.page, "Decline").click();
+      await asks(app.page, RUN);
+      assert.equal(d.all[1]!.status, "denied");
+    }, { path: "approvals/apr_quill", seed: ({ server }) => { server.rpc.handle("approval.list", () => ({ approvals: [FORGE] }), { write: false }); } });
+  });
+
+  test("the language can change at any time, also of what was said last", async () => {
+    await ask([QUILL, FORGE], async ({ page }) => {
+      await button(page, "Decline").click();
+      await said(page, "Declined. Forge won’t do it.");
+      await page.getByRole("button", { name: "Deutsch" }).click();
+      await said(page, "Abgelehnt. Forge lässt es.");
+      await asks(page, "Quill möchte deine Zwischenablage lesen.");
+    });
+  });
+
   test("after ten minutes the agent no longer waits: the page says what to do so that the yes is used", async () => {
     await ask([{ ...QUILL, createdAt: new Date(Date.now() - 11 * 60_000).toISOString() }], async ({ page }) => {
       await button(page, "Allow").click();
@@ -520,7 +565,7 @@ describe("simple: approvals", opts, () => {
     });
   });
 
-  test("on a phone, in German, light and dark: large buttons, all of it in reach above the bar", async () => {
+  test("on a phone, in German, light and dark: large buttons, both of them in sight", async () => {
     for (const colorScheme of ["light", "dark"] as const) {
       await ask([FORGE, SENTINEL], async (app) => {
         const { page } = app;
@@ -530,15 +575,16 @@ describe("simple: approvals", opts, () => {
         const yes = await box("Erlauben"), no = await box("Ablehnen");
         for (const b of [yes, no]) assert.ok(b.height >= 60 && b.width >= 340, JSON.stringify(b));
         assert.ok(yes.y < no.y, "one above the other");
-        const bar = (await page.locator(".s-bar").boundingBox())!;
-        assert.ok(no.y + no.height <= bar.y, "both answers are in sight without scrolling");
+        assert.equal(await page.locator(".s-bar").isVisible(), false, "one question has the screen to itself, with its own way back");
+        await page.getByRole("link", { name: "Heute", exact: true }).waitFor();
+        assert.ok(no.y + no.height <= PHONE.height, "both answers are in sight without scrolling");
         await button(page, "Ablehnen").click();
         await said(page, "Besonders heikel");
         await button(page, "Erlauben").click();
         await said(page, "Ob du einen Passkey hast, lässt sich gerade nicht feststellen.");
         await expectSimplePage(app, /Sentinel möchte/);
         const back = await box("Zurück");
-        assert.ok(back.y + back.height <= bar.y, "the box is scrolled into sight, not under the bar");
+        assert.ok(back.y >= 0 && back.y + back.height <= PHONE.height, "all of the box is scrolled into sight");
       }, { ...PHONE, lang: "de", colorScheme });
     }
   });

@@ -116,11 +116,11 @@ export function QuestionCard({ a, name, canDecide, more, changed, onAnswered, on
     }
     if (stage === "stuck" || proofFor(a) === "impossible") {
       const until = when(a.expiresAt);
+      const why = [...(problem === "" ? [t("simpleApprovals.stuck.grave")] : []), ...(until === "" ? [] : [t("simpleApprovals.stuck.until", { when: until })])].join(" ");
       return h("div", { ref: stuck, class: "approvals-proof", role: "group", tabIndex: -1, "aria-labelledby": `${id}-stuck` },
         h("h2", { id: `${id}-stuck`, class: "approvals-proof-title" }, t("simpleApprovals.stuck.title")),
-        problem === "" ? h("p", { class: "approvals-proof-text" }, t("simpleApprovals.stuck.grave")) : null,
-        until === "" ? null : h("p", { class: "approvals-proof-text" }, t("simpleApprovals.stuck.until", { when: until })),
-        h("div", { class: "approvals-answer" }, deny, h(Button, { key: "later", size: "l", busy: wait, onClick: onLater }, t("simpleApprovals.later"))));
+        why === "" ? null : h("p", { class: "approvals-proof-text" }, why),
+        h("div", { class: "approvals-answer", "data-stuck": "true" }, deny, h(Button, { key: "later", size: "l", busy: wait, onClick: onLater }, t("simpleApprovals.later"))));
     }
     if (stage === "device") return h(DeviceProof, { busy, onBack: back, onYes: () => { void send("approve", true); } });
     if (stage === "passkey") return h(PasskeyProof, { busy, onBack: back, onYes: () => { void send("approve"); } });

@@ -5,7 +5,7 @@
 // answers is sent through ../question-decide.ts, once. `#/simple/approvals/<id>` starts with that question.
 import { h, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { t } from "../../i18n.ts";
+import { t, type Key } from "../../i18n.ts";
 import { registerArea } from "../../i18n/index.ts";
 import * as area from "../../i18n/simple-approvals.ts";
 import { currentRole, roleIn } from "../../pages/common/load.ts";
@@ -30,13 +30,16 @@ const MAX_DOTS = 9;
 
 /** The question on screen. pinned: the server says it is open although the list does not have it. */
 type Shown = { a: ApprovalRecord; changed: boolean; pinned?: true };
+/** One sentence about what just happened, kept as a key: the language can change while it is on screen. */
+type Said = { key: Key; name: string };
 
+/** Where in the row the question on screen is; at the end the dots alone, all of them done. */
 function Where({ past, later, total }: { past: number; later: number; total: number }): View | null {
   if (total < 2) return null;
   const at = past + later;
   const dots = total <= MAX_DOTS;
   return h("p", { class: "approvals-where", "data-dots": String(dots) },
-    h("span", { class: "approvals-where-text" }, t("simpleApprovals.where", { n: at + 1, total })),
+    at < total ? h("span", { class: "approvals-where-text" }, t("simpleApprovals.where", { n: at + 1, total })) : null,
     dots ? h("span", { class: "approvals-dots", "aria-hidden": "true" },
       Array.from({ length: total }, (_, i) => h("i", { key: i, "data-at": i < past ? "past" : i === at ? "now" : "next" }))) : null);
 }
@@ -71,7 +74,7 @@ function Questions({ first, canDecide, frame }: { first: string | undefined; can
   const [later, setLater] = useState<readonly string[]>([]);
   const [shown, setShown] = useState<Shown | null>(null);
   const [gone, setGone] = useState<{ id: string; last?: ApprovalRecord } | null>(null);
-  const [said, setSaid] = useState("");
+  const [said, setSaid] = useState<Said | null>(null);
   useExpiry(list, reload);
 
   // A link to one question puts it first, also when the page is open already.
@@ -89,7 +92,7 @@ function Questions({ first, canDecide, frame }: { first: string | undefined; can
     if (list === null) return;
     const now = new Set(list.map((a) => a.id));
     const own = [...past, shown?.a.id, gone?.id];
-    if ([...listed.current].some((id) => !now.has(id) && !own.includes(id))) setSaid(t("simpleApprovals.said.other"));
+    if ([...listed.current].some((id) => !now.has(id) && !own.includes(id))) setSaid({ key: "simpleApprovals.said.other", name: "" });
     listed.current = now;
   }, [list]);
 
@@ -122,15 +125,15 @@ function Questions({ first, canDecide, frame }: { first: string | undefined; can
     box.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
   }, [view]);
 
-  const move = (change: () => void, words = ""): void => { acted.current = true; change(); setShown(null); setGone(null); setSaid(words); };
+  const move = (change: () => void, words: Said | null = null): void => { acted.current = true; change(); setShown(null); setGone(null); setSaid(words); };
   const pass = (id: string): void => { setPast((p) => (p.includes(id) ? p : [...p, id])); };
   const answered = (a: ApprovalRecord, decision: Decision): void => {
-    const name = nameOf(a.subject.id);
     const waited = Date.now() - Date.parse(a.createdAt);
-    move(() => { pass(a.id); }, t(decision === "deny" ? "simpleApprovals.said.denied" : waited > AGENT_WAITS_MS ? "simpleApprovals.said.allowedLate" : "simpleApprovals.said.allowed", { name }));
+    const key = decision === "deny" ? "simpleApprovals.said.denied" : waited > AGENT_WAITS_MS ? "simpleApprovals.said.allowedLate" : "simpleApprovals.said.allowed";
+    move(() => { pass(a.id); }, { key, name: nameOf(a.subject.id) });
   };
 
-  const inPlace = (body: ComponentChildren): View => frame(h("div", { ref: box, class: "approvals-queue" }, body, h("p", { class: said === "" ? "sr-only" : "approvals-said", role: "status" }, said)));
+  const inPlace = (body: ComponentChildren): View => frame(h("div", { ref: box, class: "approvals-queue" }, body, h("p", { class: said === null ? "sr-only" : "approvals-said", role: "status" }, said === null ? "" : t(said.key, { name: said.name }))));
   const total = past.length + (open?.length ?? 0) + (gone !== null && open?.some((a) => a.id === gone.id) !== true && !past.includes(gone.id) ? 1 : 0);
   const where = h(Where, { past: past.length, later: later.filter((id) => open?.some((a) => a.id === id)).length, total });
 
@@ -156,13 +159,13 @@ function Questions({ first, canDecide, frame }: { first: string | undefined; can
       h(Button, { key: "again", kind: "primary", onClick: () => { move(() => { setLater([]); }); } }, t("simpleApprovals.rest.again")), today)]);
   }
   if (past.length === 0) return frame(h(Empty, { icon: "check", title: t("simpleApprovals.none.title"), text: t("simpleApprovals.none.text") }, today), t("simpleApprovals.title"));
-  return inPlace([heading, h(AllDone, { key: "done", title: t("simpleApprovals.done.title"), text: t("simpleApprovals.done.text") }, today)]);
+  return inPlace([heading, h(Where, { key: "where", past: past.length, later: 0, total: past.length }), h(AllDone, { key: "done", title: t("simpleApprovals.done.title"), text: t("simpleApprovals.done.text") }, today)]);
 }
 
 export function ApprovalsPage({ item, sub }: SimplePageProps): View {
   const role = currentRole();
   const frame = (body: ComponentChildren, title?: string): View => h(SimplePage, {
-    ...(title === undefined ? {} : { title }), back: { href: SIMPLE_LANDING, label: t("nav.today") }, expert: { href: item.expert, about: t("nav.approvals") },
+    ...(title === undefined ? {} : { title }), alone: true, back: { href: SIMPLE_LANDING, label: t("nav.today") }, expert: { href: item.expert, about: t("nav.approvals") },
   }, body);
   // Who may see and who may answer: docs/approvals.md §6. The server checks it again.
   if (!roleIn(role, ["owner", "admin", "operator"])) return frame(h(Failed, { failure: { kind: "forbidden", message: "" } }), t("simpleApprovals.title"));

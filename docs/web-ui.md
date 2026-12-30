@@ -99,7 +99,7 @@ The web UI has two looks (owner decision D143). The **simple view** (`src/simple
 | Address | Page | State |
 |---|---|---|
 | `#/simple/today` | Today | Placeholder |
-| `#/simple/approvals` | Questions, one after the other | Placeholder |
+| `#/simple/approvals` | Questions, one after the other | The open approvals, the one that waits longest first; `#/simple/approvals/<id>` starts with that one. The sentence and what stands below it come from the checked data of the request (`src/simple/question-text.ts`), never from the text of the agent; that text, targets, tool and risk are behind "Show details". A yes goes out once, with the reach the person chose from `grantOptions` ("for good" never for `shell.exec` and `comm.send`, `pkg.change` always once). Where the connection has to confirm at the computer (`osConfirmation.required`) it sends `attest`; critical risk takes a fresh sign-in with a passkey, or says that it cannot be allowed from here. A question that ran out, was answered elsewhere or changed says so in its place. Owner and admin answer, an operator reads. |
 | `#/simple/chat` | Chat | Placeholder |
 | `#/simple/projects` | Projects | Placeholder |
 | `#/simple/agents` | Agents | Placeholder |
