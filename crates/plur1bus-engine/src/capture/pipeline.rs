@@ -285,16 +285,21 @@ impl CapturePipeline {
         }
     }
 
+    /// How much of a message is kept, in UTF-16 units. A longer one is summarized or cut.
+    fn max_chars(&self) -> usize {
+        self.config["captureMaxChars"]
+            .as_u64()
+            .filter(|value| *value > 0)
+            .unwrap_or(15_000) as usize
+    }
+
     fn prepare(
         &self,
         items: Vec<prepare::CaptureItem>,
         context: &RequestContext,
         cancel: &Cancel,
     ) -> (Vec<PreparedCapture<prepare::CaptureItem>>, usize) {
-        let max_chars = self.config["captureMaxChars"]
-            .as_u64()
-            .filter(|value| *value > 0)
-            .unwrap_or(15_000) as usize;
+        let max_chars = self.max_chars();
         let mut preps = Vec::new();
         let failed = 0;
         for item in items {

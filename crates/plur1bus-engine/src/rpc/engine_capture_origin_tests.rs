@@ -125,7 +125,9 @@ impl Chat {
 
 /// An empty agent table with `columns`, as a plugin leaves it after its open. Returns a vector for it.
 fn plugin_table(root: &Path, columns: &[(&str, &str)]) -> Vec<f32> {
-    let engine = reopen(root);
+    plugin_table_for(&reopen(root), root, columns)
+}
+fn plugin_table_for(engine: &ProcessEngine, root: &Path, columns: &[(&str, &str)]) -> Vec<f32> {
     let identity = engine.embedding().identities().remove(0);
     let vector = engine
         .embedding()
@@ -884,6 +886,8 @@ mod duplicates;
 mod forecasts;
 #[path = "engine_handover_tests.rs"]
 mod handover;
+#[path = "engine_history_tests.rs"]
+mod history;
 #[path = "engine_knowledge_move_tests.rs"]
 mod knowledge_moves;
 #[path = "engine_learned_tests.rs"]

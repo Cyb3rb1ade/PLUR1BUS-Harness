@@ -5,6 +5,7 @@ use super::super::admission::{
 };
 use super::super::drain_lane;
 use super::super::failure::{self, FailureClass, MAX_RECOVERY_ATTEMPTS};
+use super::super::from_history::{self, History};
 use super::super::queue::QueueMeta;
 use super::super::replay_guard::{acknowledge, turn_key_of};
 use super::super::replayed;
@@ -1020,6 +1021,14 @@ impl CapturePipeline {
             return Ok(counts(0, 0, None));
         }
         let now = admission.record.at_ms;
+        let metadata = admission.record.message_metadata.as_deref();
+        let history = self.history(turn, metadata, &items, context, &mut early_store);
+        let offered = items.len();
+        let items: Vec<_> = items
+            .into_iter()
+            .filter(|item| !history.knows(item))
+            .collect();
+        let known = offered - items.len();
         let (preps, mut failed) = self.prepare(items, context, cancel);
         if cancel.is_cancelled() {
             return Ok(aborted(0, 0));
@@ -1046,8 +1055,9 @@ impl CapturePipeline {
             return Ok(aborted(0, 0));
         }
         let expanded = expansion.items.len();
-        let items = replayed::without_kept(expansion.items, &kept);
-        let left_out = expanded - items.len();
+        let mut items = replayed::without_kept(expansion.items, &kept);
+        items.retain(|piece| !history.has(piece));
+        let left_out = known + expanded - items.len();
         let (prepared, embed_failed) = self.embed(items, context, cancel);
         failed += embed_failed;
         if cancel.is_cancelled() {
@@ -1094,6 +1104,15 @@ impl CapturePipeline {
             replay.on_rows_planned(&planned)?;
         }
         let mut committed = Vec::new();
+        let max_chars = self.max_chars();
+        let stamp_of = |store: &Store, row: &MemoryRow, message: &prepare::CaptureItem| {
+            let mut stamp = origin.stamp(store, &row.text);
+            let hashed = store.arrow_schema().index_of("sourceTextHash").is_ok();
+            if hashed && message.text.utf16_len() > max_chars {
+                stamp.source_text_hash = from_history::text_hash(message);
+            }
+            stamp
+        };
         // Rows of an unfinished turn are not stored for its caller: they are taken back, or
         // only recovery will finish them. A count would tell the CLI that the whole text is
         // kept.
@@ -1122,7 +1141,7 @@ impl CapturePipeline {
                         .record
                         .rows
                         .insert(row.id.clone(), row_digest(&row)?);
-                    let stamp = origin.stamp(&store, &row.text);
+                    let stamp = stamp_of(&store, &row, &prep.item);
                     if !stamp.is_empty() {
                         let stamps = &mut admission.record.stamps;
                         stamps.insert(row.id.clone(), stamp.clone());
@@ -1136,7 +1155,7 @@ impl CapturePipeline {
                         let fresh = self.store(context)?;
                         if !Arc::ptr_eq(&fresh, &store) {
                             store = fresh;
-                            let stamp = origin.stamp(&store, &row.text);
+                            let stamp = stamp_of(&store, &row, &prep.item);
                             if !stamp.is_empty() {
                                 let stamps = &mut admission.record.stamps;
                                 stamps.insert(row.id.clone(), stamp.clone());
@@ -1192,6 +1211,32 @@ impl CapturePipeline {
         }
         let options = admission.record.options.clone();
         self.finish_post(turn, context, &options, replay, admission, cancel)
+    }
+
+    /// Which of these messages come from the history, with the cards they have. The table is opened only if
+    /// there are any. If it cannot be told, they are stored like the others.
+    fn history(
+        &self,
+        turn: &TurnRecord,
+        metadata: Option<&[MessageMetadata]>,
+        items: &[prepare::CaptureItem],
+        context: &RequestContext,
+        store: &mut Option<Arc<Store>>,
+    ) -> History {
+        let history = History::of(turn, metadata, items);
+        if history.is_empty() {
+            return history;
+        }
+        let table = store.take().map_or_else(|| self.store(context), Ok);
+        let found = table.and_then(|table| {
+            let found = history.look_up(&table, context);
+            *store = Some(table);
+            Ok(found?)
+        });
+        found.unwrap_or_else(|error| {
+            self.warn(&error, CaptureLogStage::CapturePipeline, 1);
+            History::default()
+        })
     }
 
     fn finish_post(

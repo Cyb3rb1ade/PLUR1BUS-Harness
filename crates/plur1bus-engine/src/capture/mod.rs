@@ -24,6 +24,7 @@ pub mod epistemic;
 pub mod epistemic_cutoff;
 /// Transient versus terminal failures of retained capture work (RE-D155, RE-D156).
 pub mod failure;
+mod from_history;
 #[cfg(test)]
 pub(crate) mod isolation_probe;
 /// Reuse of Node-compatible Neo journal records; capture replay uses its own WAL.

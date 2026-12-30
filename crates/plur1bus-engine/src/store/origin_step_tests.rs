@@ -66,6 +66,7 @@ fn stamp() -> OriginStamp {
         session_key: "agent:agent:telegram:group:garden".into(),
         sensitivity: "banal".into(),
         sensitivity_source: "rules".into(),
+        ..OriginStamp::default()
     }
 }
 fn run<T>(work: impl std::future::Future<Output = T>) -> T {

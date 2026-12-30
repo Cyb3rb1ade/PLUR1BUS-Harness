@@ -157,6 +157,8 @@ impl Store {
             session_key: text("sessionKey"),
             sensitivity: text("sensitivity"),
             sensitivity_source: text("sensitivitySource"),
+            // A copy is made of a card and not of a message.
+            source_text_hash: String::new(),
         })
     }
 
@@ -270,6 +272,23 @@ impl Store {
                 Ok(rows)
             })
         })
+    }
+
+    /// The cards that quote one of these messages, in whatever state they are, reduced to what tells whether
+    /// a message is stored already. A column the table lacks is absent.
+    pub(crate) fn quoting(&self, quotes: &[&str]) -> Result<Vec<Value>, StoreError> {
+        const QUOTE: &str = "evidenceQuote";
+        let names = [
+            QUOTE,
+            "text",
+            "sourceTextHash",
+            "sourceMessageRole",
+            "ownerUserId",
+            "createdAt",
+            "origin",
+            "sessionKey",
+        ];
+        self.read_by(QUOTE, quotes, names.into_iter())
     }
 
     fn read_by(
