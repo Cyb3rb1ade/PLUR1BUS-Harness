@@ -11,6 +11,10 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+// What a stored judgment is worth (Ü92 to Ü94).
+#[path = "engine_verdict_tests.rs"]
+mod verdicts;
+
 const QUERY: &str = "synthetic project archive";
 const OWN: &str = "agent:agent:telegram:bot:direct:alpha:thread:alpha:7";
 const OTHER_DIRECT: &str = "agent:agent:telegram:bot:direct:beta";
@@ -2898,7 +2902,3 @@ fn a_forgotten_or_expired_card_is_no_anchor() {
         }
     }
 }
-
-// What a stored judgment is worth (Ü92 to Ü94).
-#[path = "engine_verdict_tests.rs"]
-mod verdicts;

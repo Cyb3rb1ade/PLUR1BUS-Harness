@@ -246,7 +246,7 @@ Reasons of `plur1bus import deletions` ([`import.md`](import.md) 10.8). Messages
 | `source-untrusted` | `E_INVALID_PARAMS` | A file of the old store is a link or no ordinary file. |
 | `source-too-large` | `E_STORAGE` | A file of the old store is larger than 64 MiB. |
 | `source-unreadable` | `E_STORAGE` | A file of the old store cannot be read. Check its rights. |
-| `source-damaged` | `E_STORAGE` | Some lines cannot be read; each may name something forgotten or private. Repair them, or go on with `--skip-unreadable` (`docs/import.md` 10.8 says what follows). |
+| `source-damaged` | `E_STORAGE` | Some lines cannot be read; each may name something forgotten or private. Repair them, or leave them out with `--skip-unreadable`. |
 | `verdicts-too-large` | `E_STORAGE` | The verdicts of both stores together are larger than 64 MiB. Nothing was changed. |
 | `target-damaged`, `target-untrusted`, `target-busy`, `io` | `E_STORAGE` | The store of this home cannot be read or written. The change may be half done; run the same command again when it can. |
 | `deletions-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again; it goes on where it stopped. |

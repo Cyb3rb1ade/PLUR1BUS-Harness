@@ -632,6 +632,12 @@ pub(crate) fn run_with(request: &Request, step: Step<'_>) -> Result<Outcome, Fai
     }
     Ok(outcome(request, &source, &plan, &elsewhere, changes))
 }
+fn files(unreadable: &BTreeMap<String, usize>) -> String {
+    let files = unreadable
+        .iter()
+        .map(|(file, lines)| format!("{file}: {lines}"));
+    files.collect::<Vec<_>>().join(", ")
+}
 /// What `--skip-unreadable` means for the lines there are.
 fn going_on(source: &Source) -> String {
     let records = source.unreadable.keys().any(|file| file != VERDICTS);
@@ -642,12 +648,6 @@ fn going_on(source: &Source) -> String {
     );
     let both: Vec<_> = records.into_iter().chain(verdicts).collect();
     both.join(", and ")
-}
-fn files(unreadable: &BTreeMap<String, usize>) -> String {
-    let files = unreadable
-        .iter()
-        .map(|(file, lines)| format!("{file}: {lines}"));
-    files.collect::<Vec<_>>().join(", ")
 }
 
 fn outcome(

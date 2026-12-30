@@ -242,9 +242,9 @@ reads and the support bundle includes. Records never carry memory text, IDs or p
   - `store-compaction`: a table is not being compacted.
   - `jobs`: `root-not-bound`, `session-start-incomplete`, `classify-completion-failed`.
   - `recall`: `imported-verdicts-unreadable` (imported cards stay in their chat),
+    `chat-accounts-unusable` (imported cards under an account name stay back),
     `imported-verdicts-damaged` (a line of that file names no card, so imported cards without a verdict
     of their own stay in their chat),
-    `chat-accounts-unusable` (imported cards under an account name stay back),
     `mood-unavailable`, `mood-not-persisted`, `statistics-unavailable`,
     `patterns-not-checked` (the cards of a pattern could not be judged; that recall shows no pattern).
   - `memory`: `export-incomplete` (an agent export would miss cards that the origin check withholds, and

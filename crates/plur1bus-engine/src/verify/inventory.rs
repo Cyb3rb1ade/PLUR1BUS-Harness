@@ -72,6 +72,19 @@ pub(super) struct LostVerdicts {
     pub naming_no_card: usize,
 }
 
+impl LostVerdicts {
+    /// None where nothing is lost.
+    fn of(root: &Path) -> Option<Self> {
+        let read = crate::recall::origin::imported_verdicts(root);
+        let lost = Self {
+            unreadable: read.is_err(),
+            cards: read.as_ref().map_or(0, |read| read.lost_cards()),
+            naming_no_card: read.as_ref().map_or(0, |read| read.unreadable_lines()),
+        };
+        (lost.unreadable || lost.cards + lost.naming_no_card > 0).then_some(lost)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Inventory {
@@ -389,16 +402,6 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
     out
 }
 
-fn lost_verdicts(root: &Path) -> Option<LostVerdicts> {
-    let read = crate::recall::origin::imported_verdicts(root);
-    let lost = LostVerdicts {
-        unreadable: read.is_err(),
-        cards: read.as_ref().map_or(0, |read| read.lost_cards()),
-        naming_no_card: read.as_ref().map_or(0, |read| read.unreadable_lines()),
-    };
-    (lost.unreadable || lost.cards + lost.naming_no_card > 0).then_some(lost)
-}
-
 fn unrecognised(root: &Path, stores: &[StoreEntry]) -> Vec<String> {
     use crate::capture::{ADMISSIONS, LEASES, TURNS};
     const KNOWN: [&str; 13] = [
@@ -479,7 +482,7 @@ pub(super) fn take(root: &Path, workspaces: &[PathBuf]) -> Inventory {
         deletions_taken_over: Some(Deletions { state, tables }),
         root: root.display().to_string(),
         not_carried_by_import: companions(root, workspaces, &tombstones),
-        lost_verdicts: lost_verdicts(root),
+        lost_verdicts: LostVerdicts::of(root),
         unrecognised: unrecognised(root, &stores),
         tombstones,
         stores,
