@@ -431,3 +431,6 @@ fn the_switch_of_recall_decides_where_a_promoted_card_goes() {
         assert!(in_workspace(root).contains(SAID), "{weighting}");
     }
 }
+
+#[path = "engine_confidential_tests.rs"]
+mod confidential;

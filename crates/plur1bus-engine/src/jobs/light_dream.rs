@@ -93,6 +93,15 @@ impl JobBody for LightDream {
             .and_then(|name| name.parse().ok())
             .or_else(|| crate::rpc::engine::host_timezone().parse().ok())
             .unwrap_or(chrono_tz::UTC);
+        // Asked here, because the diary is written while the journal is held.
+        let confidential_source = !authority.private_diary()
+            && dream_sources::light_confidential(
+                &journal,
+                authority,
+                &source.turn_ids,
+                cancel,
+                &check,
+            )?;
         let left_out = Cell::new(None);
         let publish = |durable: &Value| -> Result<Value, EngineError> {
             left_out.set((settings["diary"] == false).then_some(dream_diary::DISABLED));
@@ -107,6 +116,7 @@ impl JobBody for LightDream {
                         at_ms: durable["atMs"].as_i64().ok_or(StoreError::Corrupt)?,
                         timezone,
                         sources: &source.visibility,
+                        confidential_source,
                     },
                     cancel,
                 )?;
@@ -116,7 +126,11 @@ impl JobBody for LightDream {
                         json!({"agentId":context.agent,"mode":"light"}),
                     );
                 }
-                context.note_diary(true, None)?;
+                if result == dream_diary::Publication::Withheld {
+                    left_out.set(Some(dream_diary::CONFIDENTIAL));
+                } else {
+                    context.note_diary(true, None)?;
+                }
             }
             Ok(durable.clone())
         };

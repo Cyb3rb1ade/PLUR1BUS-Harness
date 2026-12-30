@@ -18,7 +18,7 @@ use crate::{
         MemoryPromotionResultItemsItemOutcome, Principal, StoreError,
     },
     neo::capture_journal::CaptureJournal,
-    recall::acl::AclSubject,
+    recall::{acl::AclSubject, origin::confidential},
     store::{directory::TrustedDirectory, lock::Lock, shared_row::MemoryRecord},
     text::json::parse_json,
 };
@@ -237,6 +237,12 @@ impl NativePromotion {
                     .map_err(|_| StoreError::Corrupt)?;
                 let sources = self.sources(ctx)?;
                 let source_bindings = bindings(&sources)?;
+                // Nothing else in this process changes a card while the gate above is held.
+                let secret = {
+                    let stores = sources.iter().map(|source| &*source.store);
+                    let asked = ids.iter().map(String::as_str).collect::<Vec<_>>();
+                    confidential::cards(&self.reader.base, &stores.collect::<Vec<_>>(), &asked)?
+                };
                 let mut snapshots = Vec::new();
                 let limit = config["schicht15"]["maxPromotionsPerRun"]
                     .as_f64()
@@ -280,6 +286,7 @@ impl NativePromotion {
                             .as_mut()
                             .is_none_or(|(key, budget)| budget.allow(key, digest))
                     },
+                    &|id| secret.as_ref().is_none_or(|secret| secret.contains(id)),
                 )?;
                 if scheduled.is_some() {
                     for (item, snapshot) in planned.result.items.iter_mut().zip(&snapshots) {
@@ -298,7 +305,9 @@ impl NativePromotion {
                     let authorized: Vec<_> = snapshots
                         .iter()
                         .filter(|snapshot| {
-                            snapshot.visible
+                            // While nobody can tell what is confidential, every card keeps its place.
+                            secret.is_some()
+                                && snapshot.visible
                                 && snapshot.raw.as_ref().is_some_and(|(_, record)| {
                                     publishable(&record.row, ctx, scheduled.is_some())
                                 })

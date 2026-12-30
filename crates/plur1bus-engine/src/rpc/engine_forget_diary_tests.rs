@@ -389,5 +389,7 @@ fn a_dream_without_an_entry_by_setting_reports_no_failed_diary() {
     }
 }
 
+#[path = "engine_diary_confidential_tests.rs"]
+mod confidential;
 #[path = "engine_forget_move_tests.rs"]
 mod moved;

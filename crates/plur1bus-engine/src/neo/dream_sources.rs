@@ -12,6 +12,7 @@ use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, JobName, StoreError},
     jobs::authority::JobAuthority,
+    recall::origin::confidential,
     store::directory::TrustedDirectory,
     text::{
         js::JsString,
@@ -127,6 +128,38 @@ pub(crate) fn light_stands(
             .collect::<Result<_, StoreError>>()?;
         let mut names = record["sourceTurnIds"].as_array().into_iter().flatten();
         Ok(names.all(|id| id.as_str().is_some_and(|id| there.contains(id))))
+    })
+}
+
+/// Whether the rules call one of these messages confidential, each of them whole: a dream sees only how
+/// they begin. A message that is not there any more cannot be judged and counts as confidential, and so
+/// does a dream that names none.
+pub(crate) fn light_confidential(
+    journal: &CaptureJournal,
+    authority: &JobAuthority,
+    ids: &[String],
+    cancel: &Cancel,
+    check: &dyn Fn() -> Result<(), EngineError>,
+) -> Result<bool, EngineError> {
+    let (principal, agent) = authority.caller();
+    let ctx = authority.request();
+    journal.with_sources(principal, agent, ctx, cancel, check, |sources, _| {
+        let mut harmless = std::collections::HashSet::new();
+        for row in sources.rows(RecordKind::Turns)? {
+            cancel.check()?;
+            let id = journal_io::id(&row)?.to_utf8_lossy();
+            let Some(Json::String(content)) = field(&row, "content") else {
+                continue;
+            };
+            if !ids.contains(&id) {
+                continue;
+            }
+            if confidential::text(&content.to_utf8_lossy()) {
+                return Ok(true);
+            }
+            harmless.insert(id);
+        }
+        Ok(ids.is_empty() || !ids.iter().all(|id| harmless.contains(id)))
     })
 }
 

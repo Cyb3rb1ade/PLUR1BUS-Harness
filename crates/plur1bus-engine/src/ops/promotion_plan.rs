@@ -67,15 +67,18 @@ where
     F: FnMut(&str) -> Result<Option<MemoryRow>, EngineError>,
     C: FnMut() -> Result<(), EngineError>,
 {
-    plan_with_budget(input, cancel, read, assert_open, &mut |_| true)
+    plan_with_budget(input, cancel, read, assert_open, &mut |_| true, &|_| false)
 }
 
+/// [`plan`] with what only the publisher knows: whether a promotion still fits the day, by its digest, and
+/// whether a card is confidential, by its ID.
 pub(super) fn plan_with_budget<F, C>(
     input: &PromotionInput<'_>,
     cancel: &Cancel,
     mut read: F,
     mut assert_open: C,
     allow: &mut dyn FnMut(&str) -> bool,
+    confidential: &dyn Fn(&str) -> bool,
 ) -> Result<PromotionPlan, EngineError>
 where
     F: FnMut(&str) -> Result<Option<MemoryRow>, EngineError>,
@@ -197,6 +200,7 @@ where
                 return Err(StoreError::Unavailable.into());
             }
         }
+        let mut withheld = false;
         let mut reason = match row.as_ref() {
             None => Some("not-found"),
             Some(row)
@@ -210,6 +214,12 @@ where
                 Some("scope-not-publishable")
             }
             Some(row) if !row.agent_id.is_empty() && row.agent_id != *agent => Some("not-found"),
+            // RS2-6: such a card waits for nothing, so it leaves the queue. The frozen contract has no word
+            // of its own for it.
+            Some(_) if confidential(id) => {
+                withheld = true;
+                Some("scope-not-publishable")
+            }
             Some(row)
                 if matches!(
                     row.importance_status.as_str(),
@@ -265,6 +275,7 @@ where
         }
         items.push(json!({"id":id,"outcome":if reason.is_none(){"promoted"}else{"skipped"},"reason":reason.unwrap_or("integrated")}));
         if reason.is_none()
+            || withheld
             || matches!(
                 reason,
                 Some("already-promoted" | "not-found" | "not-live" | "importance-below-threshold")

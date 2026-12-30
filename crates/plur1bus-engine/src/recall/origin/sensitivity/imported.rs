@@ -72,6 +72,12 @@ impl ImportedVerdicts {
             .is_some_and(|(level, _)| level > Level::Banal)
     }
 
+    /// Whether a line about this id calls the card confidential.
+    pub(in crate::recall::origin) fn is_confidential(&self, id: &str) -> bool {
+        self.verdict(id)
+            .is_some_and(|(level, _)| level == Level::Confidential)
+    }
+
     pub(super) fn verdict(&self, id: &str) -> Option<(Level, bool)> {
         self.by_id.get(id).copied()
     }

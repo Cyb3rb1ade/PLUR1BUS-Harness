@@ -14,7 +14,7 @@ use crate::{
     capture::emotion_pool::EmotionalPool,
     contract::{Cancel, EngineError, JobName, JobOutcome, JobTrigger, LlmPort, StoreError},
     neo::{acl::Visibility, capture_journal::CaptureJournal, dream_sources},
-    recall::tombstone_mask::TombstoneMask,
+    recall::{origin::confidential, tombstone_mask::TombstoneMask},
     text::js::JsString,
 };
 use serde_json::{json, Value};
@@ -115,6 +115,21 @@ impl JobBody for RemDream {
         };
         let settings = &config["dreaming"]["narrative"];
         let tombstones = TombstoneMask::new(&self.base);
+        // The cards of the patterns that this dream found, as for a deletion (`neo/forgotten_dreams.rs`).
+        let confidential_source = |record: &Value| -> Result<bool, EngineError> {
+            if authority.private_diary() {
+                return Ok(false);
+            }
+            let own = format!("{run_key}-");
+            let patterns = record["patterns"].as_array().into_iter().flatten();
+            let ids = patterns
+                .filter(|row| row["id"].as_str().is_some_and(|id| id.starts_with(&own)))
+                .flat_map(|row| row["memberIds"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            let found = confidential::cards(&self.base, &[&*store], &ids)?;
+            Ok(ids.is_empty() || found.is_none_or(|found| !found.is_empty()))
+        };
         let left_out = Cell::new(None);
         let publish =
             |neo: &dream_sources::RemStore<'_>, record: &Value| -> Result<Value, EngineError> {
@@ -145,6 +160,7 @@ impl JobBody for RemDream {
                             timezone: zone,
                             sources: &visibility,
                             at_ms: record["atMs"].as_i64().ok_or(StoreError::Corrupt)?,
+                            confidential_source: confidential_source(record)?,
                         },
                         cancel,
                     )?;
@@ -154,7 +170,11 @@ impl JobBody for RemDream {
                             json!({"agentId":context.agent,"mode":"rem"}),
                         );
                     }
-                    context.note_diary(true, None)?;
+                    if status == dream_diary::Publication::Withheld {
+                        left_out.set(Some(dream_diary::CONFIDENTIAL));
+                    } else {
+                        context.note_diary(true, None)?;
+                    }
                 }
                 Ok(record.clone())
             };

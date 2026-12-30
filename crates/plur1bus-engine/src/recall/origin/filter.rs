@@ -331,8 +331,8 @@ fn read_versions(
     Ok(())
 }
 
-/// The way back from one released card over what it was made from.
-struct Chain {
+/// The way back from one card over what it was made from.
+pub(super) struct Chain {
     /// The place of the card among the judged ones.
     card: usize,
     seen: HashSet<String>,
@@ -340,7 +340,7 @@ struct Chain {
 }
 
 impl Chain {
-    fn new<'a>(card: usize, id: &str, next: impl Iterator<Item = &'a str>) -> Self {
+    pub(super) fn new<'a>(card: usize, id: &str, next: impl Iterator<Item = &'a str>) -> Self {
         Self {
             card,
             seen: HashSet::from([id.to_owned()]),
@@ -422,6 +422,11 @@ impl OriginFilter {
     /// or holds more than one, is not.
     pub(crate) fn own_chat_only(&self) -> bool {
         self.own_chat_only
+    }
+
+    /// Whether the host proved that one person asks here alone, with the assistant.
+    pub(crate) fn asked_in_direct_chat(&self) -> bool {
+        self.request.kind() == ChatKind::Direct
     }
 
     /// For [`super::forecast`]: how a chat would be answered where the check is applied.
@@ -849,7 +854,7 @@ impl OriginFilter {
     /// however many versions ago. A version that is gone, a loop and a chain beyond [`LINEAGE`] could
     /// hide one, so they count as one. Without imported verdicts there is nothing to look for. All
     /// chains go back one step at a time together, so a step is one query per table.
-    fn objected(&self, tables: &[&Store], mut open: Vec<Chain>) -> Result<Vec<usize>, StoreError> {
+    fn objected(&self, tables: &[&Store], open: Vec<Chain>) -> Result<Vec<usize>, StoreError> {
         if open.is_empty() {
             return Ok(Vec::new());
         }
@@ -860,11 +865,20 @@ impl OriginFilter {
         if imported.is_empty() {
             return Ok(Vec::new());
         }
+        Self::along(tables, open, |id| imported.objects_to(id))
+    }
+
+    /// The cards of the chains in which `objects` names anything they were made from.
+    pub(super) fn along(
+        tables: &[&Store],
+        mut open: Vec<Chain>,
+        objects: impl Fn(&str) -> bool,
+    ) -> Result<Vec<usize>, StoreError> {
         let mut objected = Vec::new();
         let mut known: HashMap<String, Vec<String>> = HashMap::new();
         while !open.is_empty() {
             open.retain_mut(|chain| {
-                let stop = chain.next.iter().any(|id| imported.objects_to(id))
+                let stop = chain.next.iter().any(|id| objects(id))
                     || !chain.next.iter().all(|id| chain.seen.insert(id.clone()))
                     || chain.seen.len() > LINEAGE;
                 if stop {
@@ -1026,15 +1040,7 @@ impl OriginFilter {
 
     /// The plugin's sidecar verdicts (R-RS2-l), read once and only when a card would otherwise leave.
     fn imported(&self) -> Option<&ImportedVerdicts> {
-        self.imported
-            .get_or_init(|| {
-                let read = read_verdicts(&self.base, MAX_VERDICT_BYTES);
-                if read.is_err() {
-                    crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
-                }
-                read.ok()
-            })
-            .as_ref()
+        self.imported.get_or_init(|| verdicts(&self.base)).as_ref()
     }
 
     /// The verdict of a judged row as a wrapper field. A row this filter never saw has none, and
@@ -1231,6 +1237,15 @@ fn rank<T>(items: Vec<Ranked<T>>, applies: impl Fn(Verdict) -> bool) -> (Vec<Ran
         true
     });
     (weighed, counts)
+}
+
+/// The verdicts of [`read_verdicts`]. `None`, and reported, where they are there and cannot be read.
+pub(super) fn verdicts(base: &Path) -> Option<ImportedVerdicts> {
+    let read = read_verdicts(base, MAX_VERDICT_BYTES);
+    if read.is_err() {
+        crate::rpc::diagnostics::degraded("recall", "imported-verdicts-unreadable");
+    }
+    read.ok()
 }
 
 /// `{base}/_sensitivity/verdicts.jsonl`. No such file is no verdict; every other failure is an error.

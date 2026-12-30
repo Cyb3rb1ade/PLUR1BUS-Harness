@@ -21,7 +21,7 @@ use crate::{
 };
 use std::io::Read;
 
-use super::hash_embed::cosine_similarity;
+use super::{hash_embed::cosine_similarity, origin::confidential};
 
 pub(crate) const CACHE_NAME: &str = "knowledge-cache.json";
 const LEGACY_IDENTITY: &str = "legacy";
@@ -150,20 +150,39 @@ pub(crate) fn search_canonical_with_cancel(
     let Some((origin, context)) = origin.filter(|(origin, _)| origin.is_active()) else {
         return rank(chunks, query_vector, min_score, top_n);
     };
-    // RS2-7f: every chat of the workspace reads this file. The copy of a card that may not be read here
-    // goes, and so does one whose card cannot be judged; the next section takes its place.
     rank(chunks, query_vector, min_score, usize::MAX)
         .into_iter()
         .filter_map(|mut hit| {
-            let readable =
-                card_of(&hit.heading).is_none_or(|id| origin.keeps_all(&[id], context) == Ok(true));
-            if !readable {
-                hit.text = without_copy(&hit.text)?;
-            }
+            hit.text = readable(&hit, origin, context)?;
             Some(hit)
         })
         .take(top_n)
         .collect()
+}
+
+/// What this chat reads of a section. Every chat of the workspace asks for this file.
+///
+/// RS2-7f: the copy of a card that may not be read here goes, and so does one whose card cannot be judged.
+/// RS2-6: a text that names no card says nothing about its chat, below a copy as elsewhere. It is read in a
+/// direct chat unless the rules call it confidential, and never in a group, in a channel or in a chat that
+/// is not known.
+fn readable(
+    section: &CanonicalHit,
+    origin: &super::origin::OriginFilter,
+    context: &RequestContext,
+) -> Option<String> {
+    let card = card_of(&section.heading);
+    let copy = card.is_some_and(|id| origin.keeps_all(&[id], context) == Ok(true));
+    let written = match card {
+        Some(_) => without_copy(&section.text),
+        None => Some(section.text.clone()),
+    };
+    let open = |text: &String| origin.asked_in_direct_chat() && !confidential::text(text);
+    match (copy, written) {
+        (true, Some(text)) if !open(&text) => copy_alone(&section.text),
+        (true, _) => Some(section.text.clone()),
+        (false, written) => written.filter(open),
+    }
 }
 
 /// The cards of which the `KNOWLEDGE.md` of this workspace holds a copy, by ID. `None` where there is no
@@ -218,21 +237,33 @@ fn without_forgotten_copy(
     Some(chunk)
 }
 
-/// What somebody wrote below the copy of a card, or nothing.
+/// What somebody wrote below the copy of a card, or nothing. Every quoted line counts as the copy, also one
+/// below a text that was put in front of it.
 fn without_copy(text: &str) -> Option<String> {
     let (heading, body) = text.split_once('\n')?;
     let below = body
         .split('\n')
-        .skip_while(|line| line.trim().is_empty())
-        .skip_while(|line| line.starts_with('>'))
         // The marker of the next promotion stands above its heading, so it ends up here.
-        .filter(|line| !line.starts_with("<!-- plur1bus-promotion:"))
+        .filter(|line| !line.starts_with('>') && !line.starts_with("<!-- plur1bus-promotion:"))
         .collect::<Vec<_>>()
         .join("\n");
     if below.trim().is_empty() {
         return None;
     }
     Some(format!("{heading}\n\n{}\n", below.trim_matches('\n')))
+}
+
+/// The other way round: the copy without what somebody wrote below it. Nothing if it does not stand at the
+/// top of its section, because then nobody can tell which part is which.
+fn copy_alone(text: &str) -> Option<String> {
+    let (heading, body) = text.split_once('\n')?;
+    let quote = body
+        .split('\n')
+        .skip_while(|line| line.trim().is_empty())
+        .take_while(|line| line.starts_with('>'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!quote.is_empty()).then(|| format!("{heading}\n\n{quote}\n"))
 }
 
 pub(crate) fn search_private(
@@ -540,6 +571,10 @@ mod tests {
         assert_eq!(keep(&promoted, "\n> copied card text\n\n"), None);
         assert_eq!(
             keep(&promoted, "\n> copied card text\n\ntyped by hand\n"),
+            Some(format!("## {promoted}\n\ntyped by hand\n"))
+        );
+        assert_eq!(
+            keep(&promoted, "\ntyped by hand\n> copied card text\n"),
             Some(format!("## {promoted}\n\ntyped by hand\n"))
         );
         for heading in ["Release · board", "Release checklist"] {

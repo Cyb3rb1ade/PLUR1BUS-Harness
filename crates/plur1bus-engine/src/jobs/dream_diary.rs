@@ -10,6 +10,7 @@ use crate::{
     context::{RequestContext, RouteVocabulary},
     contract::{AgentId, Cancel, EngineError, HostServices, JobName, StoreError},
     neo::acl::Visibility,
+    recall::origin::confidential,
     store::{
         directory::{regular_file_identity, TrustedDirectory},
         kernel_lease,
@@ -32,6 +33,7 @@ const LEGACY_DIARY: &str = "dreams.md";
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const LEASE: &str = ".native-dream-diary";
 /// Why the entry of a dream was left out on purpose: the same words for every kind of dream, on every path.
+pub(super) const CONFIDENTIAL: &str = "diary_confidential";
 pub(super) const DISABLED: &str = "diary_disabled";
 pub(super) const NO_NARRATIVE: &str = "diary_not_requested";
 /// What stands in the place of a narrative that was taken out.
@@ -57,6 +59,8 @@ pub enum Publication {
     Written,
     /// The run or equivalent narrative was present already.
     AlreadyPresent,
+    /// It is confidential, so nothing was written (R15).
+    Withheld,
 }
 
 /// The original outcome of one dream run and its independently derived sources.
@@ -71,10 +75,16 @@ pub struct Entry<'a> {
     pub timezone: Tz,
     /// Narrowest source visibility, derived before the model call.
     pub sources: &'a Visibility,
+    /// Whether one of the sources is confidential. Only the diary of the workspace asks.
+    pub confidential_source: bool,
 }
 
 /// Publish a safe private entry to the host workspace without rewriting unrelated text.
 /// The trusted host binds the destination and the cooperative lease serializes both dream modes.
+///
+/// A narrative that the rules call confidential gets into no diary. The one of the workspace lies open to
+/// every chat, so there a confidential source is enough. The private one is read by the person alone whose
+/// messages and cards the dream was made of.
 pub fn append(
     authority: &JobAuthority,
     host: &dyn HostServices,
@@ -108,11 +118,14 @@ pub fn append(
             reason: "dream-content-rejected".into(),
         });
     }
+    let private = authority.private_diary();
+    if confidential::text(&narrative) || (!private && entry.confidential_source) {
+        return Ok(Publication::Withheld);
+    }
     let workspace = host
         .workspace_dir(&expected.agent_id)?
         .ok_or_else(authority::unbound)?;
     authority.check(&cancel)?;
-    let private = authority.private_diary();
     let dir = if private {
         let person = hash(&expected.owner_user_id);
         TrustedDirectory::open(host.state_dir())?
@@ -602,6 +615,7 @@ mod tests {
             at_ms: NOW,
             timezone: chrono_tz::UTC,
             sources: &visibility,
+            confidential_source: false,
         };
         assert_eq!(
             Some(narrative_fingerprint(entry.narrative).as_str()),
@@ -704,6 +718,7 @@ mod tests {
             at_ms: NOW,
             timezone: chrono_tz::UTC,
             sources: &foreign,
+            confidential_source: false,
         };
         let cancel = Cancel::never();
         assert!(append(&authority, &host, &Policy(true), &entry, &cancel).is_err());
@@ -731,6 +746,7 @@ mod tests {
             at_ms: NOW,
             timezone: chrono_tz::UTC,
             sources: &visibility,
+            confidential_source: false,
         };
         assert!(append(&authority, &host, &Policy(true), &entry, &Cancel::never()).is_err());
         assert_eq!(fs::read_to_string(target).unwrap(), "private fixture");

@@ -37,9 +37,11 @@
 //! }
 //! ```
 //!
-//! The read paths ask through [`super::OriginFilter`]; no write or job path does. A new card stores the
-//! level of the rules under their own name ([`rule_word`]), which releases nothing. No card text leaves this module, not through `Debug` either. No model is called. The group model verdict
-//! (R6, R12) is a later task; [`Assessment::origins`] says what it will need to know.
+//! The read paths ask through [`super::OriginFilter`]. The diary and the promotion into `KNOWLEDGE.md` ask
+//! `super::confidential`; no other write or job path asks. A new card stores the level of the rules under
+//! their own name ([`rule_word`]), which releases nothing. No card text leaves this module, not through
+//! `Debug` either. No model is called. The group model verdict (R6, R12) is a later task;
+//! [`Assessment::origins`] says what it will need to know.
 
 mod imported;
 mod rules;
