@@ -92,7 +92,7 @@ fn checkpoint_rechecks_its_grant_after_creating_the_state_directory() {
 }
 
 #[test]
-fn capture_and_recall_run_during_a_held_apply_and_the_library_refuses_the_changed_source() {
+fn capture_and_recall_run_during_a_held_apply_and_the_capture_is_carried_over() {
     let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
     let root = scratch.path();
     let host = host(root);
@@ -169,32 +169,242 @@ fn capture_and_recall_run_during_a_held_apply_and_the_library_refuses_the_change
     assert!(recalled["blocks"].is_array(), "{recalled}");
 
     fs::remove_file(hold.join("hold")).unwrap();
-    let applied = worker.join().unwrap().unwrap();
-    // The held batch completes; the capture changed the source, which the library refuses at
-    // its next source check: a new plan is needed, nothing reaches the active generation.
-    let refused = if applied["state"] == "running" {
-        maintenance.resume(&grant, json!({"id":"held","token":token}), &cancel)
-    } else {
-        assert_eq!(applied["state"], "validating", "{applied}");
-        maintenance.validate(&grant, "held", &cancel)
+    let mut record = worker.join().unwrap().unwrap();
+    // Ü78: the capture changed the source. The run goes on and carries it over.
+    while record["state"] == "running" {
+        record = maintenance
+            .resume(&grant, json!({"id":"held","token":token}), &cancel)
+            .unwrap();
     }
-    .unwrap_err();
-    // The pin's fixed drift text (R1), which the Core classifies as final source drift.
-    assert!(
-        matches!(&refused, EngineError::Invalid { field, message }
-            if field == "engine.reembedding" && message == "reembedding source version drift"),
-        "{refused:?}"
-    );
+    assert_eq!(record["state"], "validating", "{record}");
+    let validated = maintenance.validate(&grant, "held", &cancel).unwrap();
+    assert_eq!(validated["state"], "ready_to_switch", "{validated}");
     assert!(!crate::store::fragment_compactor::paused(
         &root.join("db/current/agent"),
         Instant::now()
     ));
-    assert!(root
-        .join("db/generations/generation-held/generation.json")
-        .exists());
+    let texts = |path: &str| {
+        let store =
+            crate::store::Store::open(&root.join(path), crate::store::OpenMode::ReadOnly, None)
+                .unwrap();
+        let rows = store
+            .scan(&crate::store::RowFilter::default(), 100)
+            .unwrap();
+        let mut texts: Vec<_> = rows.into_iter().map(|row| row.text).collect();
+        texts.sort();
+        texts
+    };
+    let moved = texts("db/generations/generation-held/current/agent");
+    assert_eq!(moved, texts("db/current/agent"));
+    assert!(
+        moved.iter().any(|text| text.contains("blue deploy window")),
+        "{moved:?}"
+    );
     let audit = fs::read_to_string(root.join("state/engine-maintenance.jsonl")).unwrap();
     assert!(!audit.contains(&token));
     assert!(!audit.contains("deploy window"));
+    engine.close(Some(Duration::from_secs(10))).unwrap();
+}
+
+/// The cards of one table that a recall could find.
+fn open_texts(root: &Path, table: &str) -> Vec<String> {
+    use crate::store::{OpenMode, RowFilter, Store};
+    let store = Store::open(&root.join("db").join(table), OpenMode::ReadOnly, None).unwrap();
+    let rows = store.scan(&RowFilter::default(), 100).unwrap();
+    let open = rows.into_iter().filter(|row| row.status != "deleted");
+    let mut texts: Vec<_> = open.map(|row| row.text).collect();
+    texts.sort();
+    texts
+}
+
+/// Forget every card of `table` that says this, as its owner would.
+fn forget(engine: &ProcessEngine, root: &Path, table: &str, says: &str) {
+    use crate::store::{OpenMode, RowFilter, Store};
+    let store = Store::open(&root.join("db").join(table), OpenMode::ReadOnly, None).unwrap();
+    let rows = store.scan(&RowFilter::default(), 100).unwrap();
+    let cards: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row.text.contains(says))
+        .collect();
+    assert!(!cards.is_empty(), "{says}");
+    for card in cards {
+        let request = json!({"id":card.id,"p":principal(),
+            "a":{"origin":"user","background":false}});
+        let forgotten =
+            methods::dispatch(engine, "engine.memory.forget", &request, &Cancel::never());
+        assert!(forgotten.is_ok(), "{forgotten:?}");
+    }
+}
+
+fn recalled(engine: &ProcessEngine, query: &str) -> String {
+    let request = json!({"query":{"query":query,"principal":principal(),
+        "agent":{"origin":"user","background":false}}});
+    methods::dispatch(engine, "engine.recall", &request, &Cancel::never())
+        .unwrap()
+        .to_string()
+}
+
+/// Ü78 and Ü117 with the real capture and forget: during the copy, between the last look and the
+/// restart, and after the switch before the way back. Nothing is lost, and nothing comes back.
+#[test]
+fn what_is_captured_stays_and_what_is_forgotten_stays_away_through_a_switch_and_the_way_back() {
+    const OLD: &str = "current/agent";
+    const NEW: &str = "generations/generation-held/current/agent";
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let old = host(root);
+    let says = |engine: &ProcessEngine, run: &str, fact: &str| {
+        let stored = capture(engine, run, &format!("Please remember that {fact}."));
+        assert!(stored["stored"].as_u64().unwrap() >= 1, "{stored}");
+    };
+    let engine = ProcessEngine::new(old.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    says(&engine, "one", "the archive uses green labels");
+    says(&engine, "two", "the release train leaves on Thursdays");
+    says(&engine, "three", "the harbour office closes at noon");
+    says(&engine, "four", "the lighthouse has a blue door");
+
+    let hold = root.join("hook");
+    fs::create_dir_all(&hold).unwrap();
+    let maintenance = Arc::new(ProcessMaintenance::compose(
+        old.clone(),
+        Some(Seam::FlatEmbedder),
+        Some(hold.clone()),
+    ));
+    let grant = MaintenanceGrant::for_test(Cancel::never());
+    let cancel = Cancel::never();
+    let planned = maintenance.plan(&grant, plan_request(), &cancel).unwrap();
+    let token = planned["confirmation"]["token"].as_str().unwrap();
+    let request = json!({"id":"held","token":token});
+    fs::write(hold.join("hold"), b"").unwrap();
+    let worker = {
+        let (maintenance, request) = (maintenance.clone(), request.clone());
+        std::thread::spawn(move || {
+            let grant = MaintenanceGrant::for_test(Cancel::never());
+            maintenance.apply(&grant, request, &Cancel::never())
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !hold.join("held").exists() {
+        assert!(Instant::now() < deadline, "the batch never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // During the copy, with the first batch at the provider.
+    says(&engine, "during", "the ferry has a new captain");
+    forget(&engine, root, OLD, "green labels");
+    fs::remove_file(hold.join("hold")).unwrap();
+    let mut record = worker.join().unwrap().unwrap();
+    while record["state"] == "running" {
+        record = maintenance
+            .resume(&grant, request.clone(), &cancel)
+            .unwrap();
+    }
+    maintenance.validate(&grant, "held", &cancel).unwrap();
+    let selection = maintenance
+        .switch_selection(&grant, "held", token, &cancel)
+        .unwrap();
+    // The Core has the selection, and this process still serves the old generation.
+    says(&engine, "late", "the bakery moved to the market");
+    forget(&engine, root, OLD, "release train");
+    let whole = open_texts(root, OLD);
+    engine.close(Some(Duration::from_secs(10))).unwrap();
+
+    let mut config = serde_json::to_value(old.config()).unwrap();
+    config["embedding"] = json!({"provider":"openai","model":"synthetic-target",
+        "dimensions":8,"apiKeyRef":"RE_FIXTURE_KEY"});
+    config["reembedding"] = json!({"activeGeneration":selection["generation"],
+        "fingerprintId":selection["fingerprintId"],"dimensions":8});
+    let new = Arc::new(FakeHost::new(
+        root.join("state"),
+        serde_json::from_value(config).unwrap(),
+    ));
+    new.set_now_ms(1_768_305_700_000);
+    new.set_workspace(&"agent".parse().unwrap(), root.join("workspace-agent"));
+    let engine = ProcessEngine::new(new.clone(), Some(Seam::FlatEmbedder)).unwrap();
+    engine.open(&"agent".parse().unwrap()).unwrap();
+    assert_eq!(open_texts(root, NEW), whole);
+    for (fact, there) in [
+        ("new captain", true),
+        ("moved to the market", true),
+        ("green labels", false),
+        ("release train", false),
+    ] {
+        assert_eq!(recalled(&engine, fact).contains(fact), there, "{fact}");
+    }
+    // After the switch, in the new generation only.
+    says(&engine, "after", "the choir sings on Sundays");
+    forget(&engine, root, NEW, "harbour office");
+    let whole = open_texts(root, NEW);
+    assert_ne!(open_texts(root, OLD), whole);
+    engine.close(Some(Duration::from_secs(10))).unwrap();
+    let next = ProcessMaintenance::compose(new, Some(Seam::FlatEmbedder), None);
+    let moved = next.status(&grant, "held", &cancel).unwrap();
+    assert_eq!(moved["state"], "completed", "{moved}");
+
+    // The former selection is configured again.
+    let engine = ProcessEngine::new(old, Some(Seam::FlatEmbedder)).unwrap();
+    engine.open(&"agent".parse().unwrap()).unwrap();
+    assert_eq!(open_texts(root, OLD), whole);
+    for (fact, there) in [
+        ("sings on Sundays", true),
+        ("blue door", true),
+        ("harbour office", false),
+        ("green labels", false),
+    ] {
+        assert_eq!(recalled(&engine, fact).contains(fact), there, "{fact}");
+    }
+    engine.close(Some(Duration::from_secs(10))).unwrap();
+    let back = maintenance.status(&grant, "held", &cancel).unwrap();
+    assert_eq!(back["state"], "rolled_back", "{back}");
+}
+
+/// The store base names the active namespace itself, so the generations lie beside it. They are made
+/// where the start looks for them.
+#[test]
+fn a_generation_beside_a_store_base_that_is_a_namespace_is_found_by_the_next_start() {
+    let scratch = tempfile::tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let root = scratch.path();
+    let mut config = serde_json::to_value(host(root).config()).unwrap();
+    config["baseDbPath"] = json!(root.join("db/current"));
+    let start = |config: &Value| {
+        let config = serde_json::from_value(config.clone()).unwrap();
+        let host = Arc::new(FakeHost::new(root.join("state"), config));
+        host.set_now_ms(1_768_305_600_000);
+        host.set_workspace(&"agent".parse().unwrap(), root.join("workspace-agent"));
+        let engine = ProcessEngine::new(host.clone(), Some(Seam::FlatEmbedder)).unwrap();
+        (host, engine)
+    };
+    let (host, engine) = start(&config);
+    let stored = capture(&engine, "one", "Please remember the green labels.");
+    assert!(stored["stored"].as_u64().unwrap() >= 1, "{stored}");
+    let maintenance = ProcessMaintenance::compose(host, Some(Seam::FlatEmbedder), None);
+    let grant = MaintenanceGrant::for_test(Cancel::never());
+    let cancel = Cancel::never();
+    let planned = maintenance.plan(&grant, plan_request(), &cancel).unwrap();
+    let token = planned["confirmation"]["token"].as_str().unwrap();
+    let request = json!({"id":"held","token":token});
+    let mut record = maintenance.apply(&grant, request.clone(), &cancel).unwrap();
+    while record["state"] == "running" {
+        record = maintenance
+            .resume(&grant, request.clone(), &cancel)
+            .unwrap();
+    }
+    maintenance.validate(&grant, "held", &cancel).unwrap();
+    let selection = maintenance
+        .switch_selection(&grant, "held", token, &cancel)
+        .unwrap();
+    let whole = open_texts(root, "current/agent");
+    engine.close(Some(Duration::from_secs(10))).unwrap();
+    config["embedding"] = json!({"provider":"openai","model":"synthetic-target",
+        "dimensions":8,"apiKeyRef":"RE_FIXTURE_KEY"});
+    config["reembedding"] = json!({"activeGeneration":selection["generation"],
+        "fingerprintId":selection["fingerprintId"],"dimensions":8});
+    let (_, engine) = start(&config);
+    engine.open(&"agent".parse().unwrap()).unwrap();
+    assert_eq!(
+        open_texts(root, "generations/generation-held/current/agent"),
+        whole
+    );
+    assert!(recalled(&engine, "labels").contains("green labels"));
     engine.close(Some(Duration::from_secs(10))).unwrap();
 }
 

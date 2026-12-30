@@ -95,6 +95,11 @@ fn fixture() -> Fixture {
     Fixture { home, hold }
 }
 
+fn write_config(fixture: &Fixture, config: &Value) {
+    let path = fixture.home().join("config.json");
+    fs::write(path, serde_json::to_vec(config).unwrap()).unwrap();
+}
+
 fn publish_core(home: &Path) {
     let pid_file = home.join("run/core.pid");
     fs::write(&pid_file, format!("{} {INSTANCE}\n", std::process::id())).unwrap();
@@ -445,11 +450,7 @@ fn reembedding_is_served_only_over_the_core_grant_and_every_call_is_audited() {
         "fingerprintId": selection["fingerprintId"],
         "dimensions": 8
     });
-    fs::write(
-        fixture.home().join("config.json"),
-        serde_json::to_vec(&config).unwrap(),
-    )
-    .unwrap();
+    write_config(&fixture, &config);
     let mut activated = fixture.start();
     publish_core(fixture.home());
     let mut peer = connect(&activated);
@@ -693,30 +694,23 @@ fn wire_errors_carry_the_fixed_pin_texts_the_core_driver_classifies() {
         token_params(migration, &token),
     ));
     assert_eq!(applied["state"], "running");
-    // Another writer changes the active table: final source drift (driver.ts:114). The text
-    // carries no table ID; the pin's suffix is left out.
-    let table = fixture.home().join("state/lancedb/a1");
-    let store = plur1bus_engine::store::Store::open(
-        &table,
-        plur1bus_engine::store::OpenMode::ReadWrite,
-        None,
-    )
-    .unwrap();
-    let mut row = store
-        .scan(&plur1bus_engine::store::RowFilter::default(), 1)
-        .unwrap()
-        .remove(0);
-    row.id = "30000000-0000-4000-8000-000000000166".into();
-    row.text = "A synthetic row written by another writer.".into();
-    store.upsert(&[row]).unwrap();
-    drop(store);
+    drop(peer);
+    engine.close_stdin();
+    assert!(engine.wait_for_exit().success(), "{}", engine.diagnostics());
+    // Another namespace is selected: final source drift (driver.ts:114).
+    let mut config = plur1bus_config::read(&fixture.home().join("config.json")).unwrap();
+    config["engine"]["namespaces"] = json!({"activeWriteNamespace":"another"});
+    write_config(&fixture, &config);
+    let mut engine = fixture.start();
+    publish_core(fixture.home());
+    let mut peer = connect(&engine);
     let drift = call(
         &mut peer,
         7,
         "engine.admin.reembedding.resume",
         token_params(migration, &token),
     );
-    assert_fixed_text(&drift, "reembedding source version drift");
+    assert_fixed_text(&drift, "reembedding source config revision drift");
     drop(peer);
     engine.close_stdin();
     assert!(engine.wait_for_exit().success(), "{}", engine.diagnostics());
@@ -779,4 +773,287 @@ fn a_closed_core_connection_revokes_the_grant_of_a_held_apply_in_a_running_engin
     drop(other);
     engine.close_stdin();
     assert!(engine.wait_for_exit().success(), "{}", engine.diagnostics());
+}
+
+/// Ü78, Ü117: the process is killed behind every durable step of a migration, and of the start that
+/// brings another generation into use. Another process always finds one side whole.
+mod steps {
+    use super::*;
+    use plur1bus_engine::store::{OpenMode, RowFilter, Store};
+    use std::{collections::BTreeMap, sync::mpsc};
+
+    const MIGRATION: &str = "rx-steps";
+
+    impl Fixture {
+        /// Agent a1's table as another process sees it, in the new generation or in the old store.
+        fn store(&self, new: bool) -> Store {
+            let root = if new {
+                self.generation(MIGRATION)
+            } else {
+                self.home().join("state/lancedb")
+            };
+            Store::open(&root.join("a1"), OpenMode::ReadWrite, None).unwrap()
+        }
+        /// The cards that a recall could find, with their texts.
+        fn cards(&self, new: bool) -> BTreeMap<String, String> {
+            let rows = self.store(new).scan(&RowFilter::default(), 1000).unwrap();
+            let count = rows.len();
+            let ids: BTreeMap<_, _> = rows.iter().map(|row| (row.id.clone(), ())).collect();
+            assert_eq!(ids.len(), count, "a card is there twice");
+            rows.into_iter()
+                .filter(|row| row.status != "deleted")
+                .map(|row| (row.id, row.text))
+                .collect()
+        }
+        /// One card is captured and another one forgotten.
+        fn change(&self, new: bool, number: usize) {
+            let store = self.store(new);
+            let mut rows = store.scan(&RowFilter::default(), 1000).unwrap();
+            rows.retain(|row| row.status != "deleted");
+            rows.sort_by(|a, b| a.id.cmp(&b.id));
+            let mut captured = rows[0].clone();
+            captured.id = format!("40000000-0000-4000-8000-{number:012}");
+            captured.text = format!("Card {number} came meanwhile.");
+            let mut forgotten = rows.swap_remove(1);
+            forgotten.status = "deleted".into();
+            store.upsert(&[captured, forgotten]).unwrap();
+        }
+        fn hold_step(&self, step: &str) {
+            fs::write(self.hold.join(format!("hold-{step}")), b"").unwrap();
+        }
+        fn is_held(&self, step: &str) -> bool {
+            self.hold.join(format!("held-{step}")).exists()
+        }
+        fn wait_step(&self, step: &str) {
+            let deadline = Instant::now() + WAIT;
+            while !self.is_held(step) {
+                assert!(Instant::now() < deadline, "never came to {step}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn release_step(&self, step: &str) {
+            fs::remove_file(self.hold.join(format!("hold-{step}"))).unwrap();
+            let _ = fs::remove_file(self.hold.join(format!("held-{step}")));
+        }
+        fn note(&self) -> String {
+            let path = "state/lancedb/control/active-generation.json";
+            let note = fs::read(self.home().join(path)).unwrap();
+            let note: Value = serde_json::from_slice(&note).unwrap();
+            note["generation"].as_str().unwrap().to_owned()
+        }
+        /// The same store and configuration in another home.
+        fn copy(&self) -> Self {
+            let home = home();
+            copy_tree(&self.home().join("state"), &home.path().join("state"));
+            fs::copy(
+                self.home().join("config.json"),
+                home.path().join("config.json"),
+            )
+            .unwrap();
+            let hold = home.path().join("hook");
+            private_dir(&hold);
+            Self { home, hold }
+        }
+    }
+
+    /// Go on as the Core does, one call after the other, until the switch was answered or the process
+    /// stops at `held`.
+    fn go_on(fixture: &Fixture, peer: RawConnection, token: &str, held: Option<&str>) -> Value {
+        let (done, answers) = mpsc::channel();
+        let token = token.to_owned();
+        std::thread::spawn(move || {
+            let mut peer = peer;
+            for id in 200.. {
+                let request = json!({"jsonrpc":"2.0","id":id,
+                    "method":"engine.admin.reembedding.status","params":{"id":MIGRATION}});
+                peer.send(request);
+                let Some(record) = answer(&mut peer, id) else {
+                    return;
+                };
+                let method = match record["result"]["state"].as_str() {
+                    Some("running") => "resume",
+                    Some("validating") => "validate",
+                    Some("ready_to_switch") => "switch",
+                    other => panic!("{other:?}: {record}"),
+                };
+                let id = id + 1000;
+                peer.send(json!({"jsonrpc":"2.0","id":id,
+                    "method":format!("engine.admin.reembedding.{method}"),
+                    "params":token_params(MIGRATION, &token)}));
+                let Some(answer) = answer(&mut peer, id) else {
+                    return;
+                };
+                assert!(answer.get("error").is_none(), "{method}: {answer}");
+                if method == "switch" {
+                    let _ = done.send(answer["result"].clone());
+                    return;
+                }
+            }
+        });
+        let deadline = Instant::now() + 3 * WAIT;
+        loop {
+            if held.is_some_and(|step| fixture.is_held(step)) {
+                return Value::Null;
+            }
+            match answers.recv_timeout(Duration::from_millis(10)) {
+                Ok(selection) => {
+                    assert_eq!(held, None, "the switch was answered before the step");
+                    return selection;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => assert!(Instant::now() < deadline),
+                Err(error) => panic!("{held:?}: {error}"),
+            }
+        }
+    }
+    /// The answer, or nothing once the process is gone.
+    fn answer(peer: &mut RawConnection, id: u64) -> Option<Value> {
+        loop {
+            let response = peer.response().ok()??;
+            if response.get("id") == Some(&json!(id)) {
+                return Some(response);
+            }
+        }
+    }
+
+    #[test]
+    fn sigkill_behind_any_step_of_a_migration_leaves_the_store_whole_and_the_copy_goes_on() {
+        let _serial = process_test();
+        let origin = fixture();
+        for step in [
+            "embedded",
+            "written",
+            "carried",
+            "followed",
+            "declared",
+            "validated",
+            "switch",
+        ] {
+            let fixture = origin.copy();
+            let mut engine = fixture.start();
+            publish_core(fixture.home());
+            let mut peer = connect(&engine);
+            let (token, _) = plan_and_first_batch(&mut peer, MIGRATION);
+            fixture.change(false, 1);
+            fixture.hold_step(step);
+            go_on(&fixture, peer, &token, Some(step));
+            fixture.change(false, 2);
+            let whole = fixture.cards(false);
+            engine.kill_and_wait();
+            // The old store is in use as if nothing had been.
+            assert_eq!(fixture.cards(false), whole, "{step}");
+            assert!(whole.contains_key("40000000-0000-4000-8000-000000000002"));
+            fixture.release_step(step);
+            let mut engine = fixture.start();
+            publish_core(fixture.home());
+            let selection = go_on(&fixture, connect(&engine), &token, None);
+            assert_eq!(
+                selection["generation"],
+                format!("generation-{MIGRATION}"),
+                "{step}"
+            );
+            assert_eq!(fixture.cards(false), whole, "{step}");
+            assert_eq!(fixture.cards(true), whole, "{step}");
+            engine.close_stdin();
+            assert!(engine.wait_for_exit().success(), "{}", engine.diagnostics());
+        }
+    }
+
+    fn select(fixture: &Fixture, config: &Value, selection: &Value) {
+        let mut config = config.clone();
+        if !selection.is_null() {
+            config["engine"]["embedding"] = json!({"provider":"openai","model":"synthetic-target",
+                "dimensions":8,"apiKeyEnv":"RY_FIXTURE_EMBEDDING_KEY"});
+            config["memory"]["embedding"]["privacyAck"] = json!({"provider":"openai",
+                "by":"fixture-owner","acknowledgedAt":"2026-10-18T09:00:00Z"});
+            config["engine"]["reembedding"] = json!({"activeGeneration":selection["generation"],
+                "fingerprintId":selection["fingerprintId"],"dimensions":8});
+        }
+        write_config(fixture, &config);
+    }
+    /// Start and use the store as the Core does.
+    fn open(fixture: &Fixture) {
+        let mut engine = fixture.start();
+        publish_core(fixture.home());
+        let mut peer = connect(&engine);
+        let deadline = Instant::now() + WAIT;
+        for id in 2.. {
+            let opened = call(&mut peer, id, "engine.open", json!({"agentId":"a1"}));
+            if opened.get("error").is_none() {
+                break;
+            }
+            // Another generation is being brought into use. The Core asks again.
+            assert_eq!(reason(&opened), "operation-unavailable", "{opened}");
+            assert!(Instant::now() < deadline, "{}", engine.diagnostics());
+        }
+        drop(peer);
+        engine.close_stdin();
+        assert!(engine.wait_for_exit().success(), "{}", engine.diagnostics());
+    }
+
+    #[test]
+    fn sigkill_while_another_generation_comes_into_use_leaves_one_side_whole_in_both_directions() {
+        let _serial = process_test();
+        let origin = fixture();
+        let config = plur1bus_config::read(&origin.home().join("config.json")).unwrap();
+        let mut engine = origin.start();
+        publish_core(origin.home());
+        let mut peer = connect(&engine);
+        let (token, _) = plan_and_first_batch(&mut peer, MIGRATION);
+        let selection = go_on(&origin, peer, &token, None);
+        engine.close_stdin();
+        assert!(engine.wait_for_exit().success(), "{}", engine.diagnostics());
+        let (legacy, next) = (
+            "legacy-active".to_owned(),
+            selection["generation"].as_str().unwrap().to_owned(),
+        );
+        assert_eq!(origin.note(), legacy);
+        for back in [false, true] {
+            if back {
+                select(&origin, &config, &selection);
+                open(&origin);
+                assert_eq!(origin.note(), next);
+            }
+            // What happens after the last look of the migration, or after the switch.
+            origin.change(back, 3 + usize::from(back));
+            let whole = origin.cards(back);
+            for step in [
+                "activate", "aligned", "embedded", "deleted", "noted", "recorded",
+            ] {
+                let fixture = origin.copy();
+                let target = if back { &Value::Null } else { &selection };
+                select(&fixture, &config, target);
+                fixture.hold_step(step);
+                let mut engine = fixture.start();
+                publish_core(fixture.home());
+                fixture.wait_step(step);
+                // Nobody sees a store that is not whole yet.
+                let mut peer = connect(&engine);
+                let refused = call(&mut peer, 2, "engine.open", json!({"agentId":"a1"}));
+                assert_eq!(reason(&refused), "operation-unavailable", "{step} {back}");
+                engine.kill_and_wait();
+                drop(peer);
+                let turned = matches!(step, "noted" | "recorded");
+                let (from, to) = if back {
+                    (&next, &legacy)
+                } else {
+                    (&legacy, &next)
+                };
+                let used = if turned { to } else { from };
+                assert_eq!(fixture.note(), *used, "{step} {back}");
+                assert_eq!(fixture.cards(back != turned), whole, "{step} {back}");
+                fixture.release_step(step);
+                open(&fixture);
+                assert_eq!(fixture.note(), *to, "{step} {back}");
+                assert_eq!(fixture.cards(!back), whole, "{step} {back}");
+                let records = "state/lancedb/control/reembedding-state.json";
+                let records = fs::read(fixture.home().join(records)).unwrap();
+                let records: Value = serde_json::from_slice(&records).unwrap();
+                let state = if back { "rolled_back" } else { "completed" };
+                assert_eq!(
+                    records["migrations"][MIGRATION]["state"], state,
+                    "{step} {back}"
+                );
+            }
+        }
+    }
 }
