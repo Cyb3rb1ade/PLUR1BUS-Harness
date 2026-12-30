@@ -5,6 +5,7 @@ use super::{
     write::MemoryWriter,
 };
 use crate::{
+    capture::critical_review::{is_critical, Reviews},
     context::RequestContext,
     contract::{
         AgentContext, Cancel, EngineError, MemoryOpErrorCode, MemoryRow, MemoryShareResult,
@@ -63,6 +64,7 @@ pub fn sensitive(row: &MemoryRow) -> bool {
         || row.never_forget.as_f64() == Some(1.)
         || CATEGORIES.contains(&crate::text::js::js_to_lower_case(&row.category).as_str())
         || CATEGORIES.contains(&crate::text::js::js_to_lower_case(&row.type_).as_str())
+        || is_critical(&row.type_)
         || row.importance.as_f64().is_some_and(|n| n >= 0.9)
 }
 fn digest(value: &str) -> String {
@@ -236,6 +238,10 @@ impl MemoryWriter {
             .any(|owner| !owner.is_empty() && owner.as_str() != ctx.agent_id.as_str())
         {
             return Err(error(MemoryOpErrorCode::NotFound));
+        }
+        // Nobody else is shown a card before its person has confirmed it.
+        if Reviews::new(&self.base).is_waiting(&source, now) {
+            return Err(error(MemoryOpErrorCode::Denied));
         }
         if sensitive(&source) && options.allow_sensitive != Some(true) {
             return Err(error(MemoryOpErrorCode::ApprovalRequired));

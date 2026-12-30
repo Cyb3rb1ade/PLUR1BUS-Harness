@@ -5,6 +5,8 @@ pub mod chat_accounts;
 pub mod context;
 pub mod correction;
 mod correction_dynamics;
+/// The critical cards a person is asked about, and the answer.
+pub mod critical;
 /// Human foreground curation using the actual C4 reader and audit-first writer.
 pub mod curation;
 /// Common native composition of the unchanged memory contract.

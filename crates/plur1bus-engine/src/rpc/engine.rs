@@ -1824,6 +1824,10 @@ mod capture_tests;
 mod jobs_tests;
 
 #[cfg(test)]
+#[path = "engine_critical_tests.rs"]
+mod critical_tests;
+
+#[cfg(test)]
 #[path = "engine_effective_tests.rs"]
 mod effective_tests;
 

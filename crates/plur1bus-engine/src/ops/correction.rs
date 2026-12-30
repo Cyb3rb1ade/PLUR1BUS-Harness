@@ -1,6 +1,7 @@
 //! Archive-first foreground correction; persist the successor before superseding the source.
 use super::{archive, context::error, memory::valid_id, write::MemoryWriter};
 use crate::{
+    capture::critical_review::{Reviews, ANSWER_MS},
     context::RequestContext,
     contract::{
         AgentContext, Cancel, EngineError, MemoryCorrectResult, MemoryOpErrorCode, MemoryRow,
@@ -184,6 +185,14 @@ impl MemoryWriter {
             let successor = successor(&old, new_text, &summary, &vector, &evidence, now)?;
             self.context.assert_open()?;
             unchanged_source(&store, &old)?;
+            let reviews = Reviews::new(&self.base);
+            if reviews.is_waiting(&old, now) {
+                // To correct a card is not to confirm it. The new version waits as long as the old one.
+                let since = reviews.answer_by(&old) - ANSWER_MS;
+                reviews
+                    .begin(&[&successor], &successor.type_, since, &Cancel::never())
+                    .map_err(|_| error(MemoryOpErrorCode::Storage))?;
+            }
             store
                 .upsert_successor(&old, &successor)
                 .map_err(|failure| {
