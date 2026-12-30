@@ -106,7 +106,7 @@ fn a_due_reminder_goes_once_and_to_the_chat_it_was_asked_for_in() {
 }
 
 /// The host may die between sending a reminder and saying so, the engine between the two as well, and a
-/// channel may not know. Then nothing is sent again, and the next conversation says that it may be known.
+/// channel may not know. Then nothing is sent again, and the next conversation says that it may have arrived.
 #[test]
 fn a_delivery_nobody_knows_the_end_of_is_never_repeated() {
     for end in ["no answer", "unknown", "engine gone"] {

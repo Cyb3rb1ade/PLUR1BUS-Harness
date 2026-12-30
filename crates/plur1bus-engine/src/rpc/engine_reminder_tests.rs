@@ -567,7 +567,7 @@ fn a_reminder_without_an_answer_from_its_webhook_comes_up_once_in_the_chat() {
     assert_eq!(reminders(root).remove(0).reminder_status, "presented");
 }
 
-/// Answer the next `answers.len()` requests to `listener` with these status lines.
+/// Answer the next request to `listener` with this status line.
 fn answering<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     listener: &'scope std::net::TcpListener,
@@ -685,7 +685,7 @@ fn a_length_of_time_counts_from_the_message() {
         )
         .unwrap();
     let done = handle.done.recv_timeout(Duration::from_secs(60)).unwrap();
-    assert_eq!(done.stored, 1);
+    assert_eq!(serde_json::to_value(done).unwrap()["stored"], 1);
     let due = reminders(root).remove(0).remind_at.as_i64();
     assert_eq!(due, Some(said_at + DUE_IN));
 }
