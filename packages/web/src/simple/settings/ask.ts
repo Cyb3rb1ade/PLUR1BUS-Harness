@@ -2,7 +2,7 @@
 // change and the server's answers, never from the sentence that was typed.
 import { h } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { t, type Key } from "../../i18n.ts";
+import { lang, t, type Key } from "../../i18n.ts";
 import type { View } from "../../view.ts";
 import { Button, glyph, Sentence, type SentenceProps } from "../ui/index.ts";
 import { areaById, areaPath } from "./areas.ts";
@@ -12,6 +12,9 @@ import type { Reading } from "./phrases.ts";
 import type { Desk, Slot } from "./use-desk.ts";
 
 const nameOf = (c: Change): { name: string } => ({ name: c.kind === "agent" || c.kind === "channel" ? c.name : "" });
+/** What a change brings, or has brought. Whoever keeps a rule of their own is named, because it is not true for them. */
+const brings = (when: "will" | "done", { change, will, except }: Plan): string =>
+  t(`simpleSettings.${when}.${change.kind}.${except.length > 0 ? "except" : will}` as Key, { ...nameOf(change), names: except.join(", ") });
 const isText = (c: Change, is: string): string => t(`simpleSettings.is.${c.kind}.${is}` as Key);
 const all = (...parts: readonly (string | false)[]): string => parts.filter((p) => p !== false && p !== "").join(" ");
 const nothing = (): string => t("simpleSettings.nothing");
@@ -19,10 +22,11 @@ const small = (text: Key, onClick: () => void, busy = false): View => h(Button, 
 const expert = (href: string): View => h(Button, { size: "s", href }, t("simple.openExpert"));
 
 /** Before, after, what follows from it, and who starts what again. */
-function planDetail({ change, was, will, restart }: Plan): string {
+function planDetail({ change, was, will, restart, except }: Plan): string {
   return all(
     t("simpleSettings.fromTo", { was: isText(change, was), will: isText(change, will) }),
     change.kind !== "language" && change.kind !== "look" && t(`simpleSettings.why.${change.kind}.${will}` as Key, nameOf(change)),
+    except.length > 0 && t("simpleSettings.exceptStays", { names: except.join(", ") }),
     was === "own" && t("simpleSettings.replacesOwn"),
     change.kind === "channel" && change.on && t("simpleSettings.startsChannel"),
     restart !== null && t("simpleSettings.restart"),
@@ -30,8 +34,9 @@ function planDetail({ change, was, will, restart }: Plan): string {
   );
 }
 
-function doneText({ plan: { change, will }, effect }: Done): string {
-  if (effect === "settled") return t(`simpleSettings.done.${change.kind}.${will}` as Key, nameOf(change));
+function doneText({ plan, effect }: Done): string {
+  const { change } = plan;
+  if (effect === "settled") return brings("done", plan);
   if (change.kind !== "channel") return t("simpleSettings.done.starting");
   return t(effect === "starting" ? "simpleSettings.done.connecting" : "simpleSettings.done.trouble", nameOf(change));
 }
@@ -45,13 +50,15 @@ function unclear(reading: Exclude<Reading, { is: "change" }>): SentenceProps {
   return { text, detail: all(nothing(), t("simpleSettings.unclear.here")), actions: areas.map((a) => h(Button, { key: a.id, size: "s", href: areaPath(a.id) }, t(a.label))) };
 }
 
-function refused(why: Refusal, change: Change): SentenceProps {
-  const text = t(`simpleSettings.refused.${why}`, nameOf(change));
+function refused(why: Refusal, change: Change, except: readonly string[] = []): SentenceProps {
+  const text = t(`simpleSettings.refused.${why}`, { ...nameOf(change), names: except.join(", ") });
   switch (why) {
     case "forbidden": return { text, detail: all(t("simpleSettings.refused.forbiddenWho"), nothing()) };
     case "setup": return { text, detail: all(t("simpleSettings.refused.setupHow"), nothing()), actions: expert("/switchboard") };
     case "cloudMemory": return { text, detail: all(t("simpleSettings.refused.cloudMemoryHow"), nothing()), actions: expert("/settings/memory") };
     case "tuned": return { text, detail: nothing(), actions: expert("/settings/memory") };
+    // There is no switch for one agent in the web interface; the handbook says how it is done.
+    case "except": return { text, detail: nothing(), actions: h(Button, { size: "s", href: `/help/${lang.value === "de" ? "datenschutz" : "privacy"}` }, t("simpleSettings.handbook")) };
     default: return { text, detail: nothing() };
   }
 }
@@ -71,14 +78,14 @@ function saying(slot: Slot, desk: Desk): SentenceProps | null {
     case "empty": return null;
     case "looking": return { text: t("simpleSettings.looking") };
     case "unclear": return unclear(slot.reading);
-    case "refused": return refused(slot.why, slot.change);
+    case "refused": return refused(slot.why, slot.change, slot.except);
     case "failed": return failed(slot, desk);
     case "undone": return { tone: "good", text: t("simpleSettings.undone") };
     case "plan": case "writing": {
       const { plan } = slot, writing = slot.at === "writing";
       return {
         tone: "dark", detail: planDetail(plan),
-        text: writing && plan.restart !== null ? t("simpleSettings.restarting") : t("simpleSettings.plan", { will: t(`simpleSettings.will.${plan.change.kind}.${plan.will}` as Key, nameOf(plan.change)) }),
+        text: writing && plan.restart !== null ? t("simpleSettings.restarting") : t("simpleSettings.plan", { will: brings("will", plan) }),
         actions: [
           h(Button, { key: "no", busy: writing, onClick: desk.no }, t("simpleSettings.no")),
           h(Button, { key: "yes", kind: "primary", busy: writing, onClick: desk.yes }, t(writing ? "simple.working" : "simpleSettings.yes")),
@@ -124,8 +131,10 @@ export function AskBar({ desk, examples }: AskBarProps): View {
     } else if (at === "plan" || at === "done" || at === "undone" || at === "failed" || (at === "refused" && here !== input.current)) shown.current?.focus();
   }, [at]);
 
-  const props = saying(slot, desk);
-  const idle = at === "empty" || at === "unclear" || at === "refused" || at === "undone";
+  const idle = (at === "empty" || at === "unclear" || at === "refused" || at === "undone") && examples.length > 0;
+  // Not understood, and no word in it leads anywhere: what can be said is the answer, so it stands in the line with the suggestions.
+  const lost = idle && slot.at === "unclear" && slot.reading.is === "unclear" && slot.reading.areas.length === 0 ? slot.reading.why : null;
+  const props = lost === null ? saying(slot, desk) : null;
   return h("div", { class: "settings-ask" },
     h("form", { class: "settings-field", onSubmit: (e: Event) => { e.preventDefault(); desk.say(text); } },
       h("span", { class: "settings-spark" }, glyph("spark", 26, 2)),
@@ -138,7 +147,7 @@ export function AskBar({ desk, examples }: AskBarProps): View {
       ref: shown, class: "settings-shown", tabIndex: -1, role: "status",
       onKeyDown: (e: KeyboardEvent) => { if (e.key === "Escape" && at === "plan") { e.stopPropagation(); desk.no(); } },
     }, props === null ? null : h("div", { key: at === "writing" ? "plan" : at === "undoing" ? "done" : at, class: "settings-in" }, h(Sentence, props))),
-    idle && examples.length > 0 ? h("div", { class: "settings-examples" },
-      h("span", null, t("simpleSettings.forExample")),
+    idle ? h("div", { class: "settings-examples", ...(lost === null ? {} : { "data-lost": "true" }) },
+      h("span", { role: "status" }, lost === null ? t("simpleSettings.forExample") : all(t(`simpleSettings.unclear.${lost}`), t("simpleSettings.unclear.example"))),
       examples.map((x) => h("button", { key: x, type: "button", class: "settings-example", onClick: () => { setText(x); desk.say(x); } }, x))) : null);
 }

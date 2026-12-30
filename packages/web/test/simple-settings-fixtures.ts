@@ -20,7 +20,10 @@ const always = (n: number): Rec[] => Array.from({ length: n }, (_, i) => ({ id: 
 export class World {
   config: Rec = {
     core: { recall: { softBudgetMs: 400, hardBudgetMs: 600, capChars: 17_000 } }, engine: { implementation: "node" }, privacy: { localOnly: false, localEndpoints: [] },
-    agents: { bernd: { displayName: "Bernd" }, forge: { displayName: "Forge" }, quill: { displayName: "Quill" } },
+    agents: {
+      bernd: { displayName: "Bernd", persona: "# Bernd\n\nDein Begleiter im Alltag.\nMehr steht hier nicht." }, forge: { displayName: "Forge", persona: "Baut und repariert Software." },
+      quill: { displayName: "Quill" },
+    },
     modelProfiles: { default: { candidates: [{ model: "anthropic/claude-sonnet" }] } },
   };
   revision = 1;
@@ -32,7 +35,10 @@ export class World {
   secrets: Rec[] = Array.from({ length: 6 }, (_, i) => ({ name: `name-${i}`, backend: "keyring" }));
   passkeys: Rec[] = [{ id: "k1", name: "MacBook" }];
   usage: Rec = { limits: [{ scope: "global", period: "month", metric: "tokens", soft: null, hard: 1_000_000, used: 420_000, state: "ok" }], periods: [] };
-  models: Rec[] = [{ provider: "anthropic", id: "claude-sonnet", displayName: "Claude Sonnet" }, { provider: "home", id: "small", displayName: "Kleines Modell" }];
+  /** `cloud`: closed while only local models may be used, as the real list says it. */
+  models: { provider: string; id: string; displayName: string; cloud: boolean }[] = [
+    { provider: "anthropic", id: "claude-sonnet", displayName: "Claude Sonnet", cloud: true }, { provider: "home", id: "small", displayName: "Kleines Modell", cloud: false },
+  ];
 
   /** What `config.set` really wrote, call by call; a dry run is not in here. */
   writes: { key: string; value: unknown }[][] = [];
@@ -86,7 +92,9 @@ export class World {
     read("grant.list", () => ({ grants: this.grants }));
     read("secret.list", () => ({ secrets: this.secrets }));
     read("budget.status", () => this.usage);
-    read("models.list", () => ({ models: this.models, providers: [], newCount: 0, warnings: [] }));
+    read("models.list", () => ({
+      models: this.models.map(({ cloud, ...m }) => ({ ...m, ...(cloud && this.value("privacy.localOnly") === true ? { locked: "local-only" } : {}) })), providers: [], newCount: 0, warnings: [],
+    }));
     void page.route("**/api/v1/me/passkeys", (route) => route.fulfill({ json: { keys: this.passkeys } }));
   }
 }

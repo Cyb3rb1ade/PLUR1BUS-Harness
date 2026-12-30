@@ -4,7 +4,7 @@ import { getApi } from "../../api/shared.ts";
 import { langPref, setLangPref, type LangPref } from "../../i18n.ts";
 import { setThemePref, themePref, type ThemePref } from "../../theme.ts";
 import { mayChange, settingsOf, type Change, type Setting } from "./changes.ts";
-import { readAgents, readChannels, readConfig, rec, type Channel } from "./data.ts";
+import { localRule, readAgents, readChannels, readConfig, rec, type Channel } from "./data.ts";
 import { dialState, valueAt } from "./dial.ts";
 
 /** What a setting is, in one word: `on`, `paused`, `light`, `de`. The texts "so far" and "after" are made from it. */
@@ -18,6 +18,8 @@ type Seen = {
   channel?: Channel;
   /** The memory is tuned further than the dial reaches. */
   locked?: boolean;
+  /** Agents that keep the cloud whatever the rule for everybody says. */
+  except?: string[];
 };
 
 const isConfig = (c: Change): c is Extract<Change, { kind: "localOnly" | "recall" }> => c.kind === "localOnly" || c.kind === "recall";
@@ -39,7 +41,12 @@ async function see(c: Change): Promise<Seen | null> {
     case "localOnly": case "recall": {
       const { value, revision } = await readConfig();
       const settings = settingsOf(c).map(({ key }) => ({ key, value: valueAt(value, key) }));
-      if (c.kind === "localOnly") return { is: settings[0]!.value === true ? "on" : "off", settings, revision };
+      if (c.kind === "localOnly") {
+        // Whose own rule is "no": as if the one for everybody were "yes".
+        const others = (agents: Parameters<typeof localRule>[1]): string[] => localRule({ ...value, privacy: { localOnly: true } }, agents).except;
+        const except = others(null).length === 0 ? [] : others(await readAgents(value).catch(() => null));
+        return { is: settings[0]!.value === true ? "on" : "off", settings, revision, except };
+      }
       const { stage, locked } = dialState(value);
       return { is: stage, settings, revision, locked };
     }
@@ -72,6 +79,7 @@ const holds = (c: Change, seen: Seen, is: Is, settings: readonly Setting[]): boo
 
 export type Refusal =
   | "same" | "forbidden" | "gone"
+  /** So already, only not for everybody. */ | "except"
   /** The channel was never set up. */ | "setup"
   /** The memory is tuned further than the dial reaches. */ | "tuned"
   /** The memory itself still uses a service in the cloud. */ | "cloudMemory"
@@ -96,18 +104,21 @@ export type Plan = {
   before: Setting[]; after: Setting[]; revision: string;
   /** PLUR1BUS starts again for this, by itself and at once. `ms`: how long that took last time. */
   restart: Restart;
+  /** Agents it does not reach, because they have a rule of their own. */
+  except: readonly string[];
 };
-export type Prepared = { ok: true; plan: Plan } | { ok: false; why: Refusal };
+export type Prepared = { ok: true; plan: Plan } | { ok: false; why: Refusal; except: readonly string[] };
 
 /** Looks and tries; writes nothing. */
 export async function prepare(change: Change, role: string | undefined): Promise<Prepared> {
-  const no = (why: Refusal): Prepared => ({ ok: false, why });
+  const no = (why: Refusal, except: readonly string[] = []): Prepared => ({ ok: false, why, except });
   if (!mayChange(role, change.kind)) return no("forbidden");
   try {
     const seen = await see(change);
     const will = wanted(change);
     if (seen === null) return no("gone");
-    if (seen.is === will) return no("same");
+    const { except = [] } = seen;
+    if (seen.is === will) return no(except.length > 0 ? "except" : "same", except);
     if (seen.locked === true) return no("tuned");
     if (will === "on" && seen.channel !== undefined && !seen.channel.ready) return no("setup");
     const after = isConfig(change) ? settingsOf(change) : [];
@@ -117,7 +128,7 @@ export async function prepare(change: Change, role: string | undefined): Promise
       if (seen.revision === "" || seen.settings.some((s) => s.value === undefined)) return no("failed");
       restart = restartOf(await getApi().rpc("config.set", { changes: after, dryRun: true, ifRevision: seen.revision })).restart;
     }
-    return { ok: true, plan: { change, was: seen.is, will, before: seen.settings, after, revision: seen.revision, restart } };
+    return { ok: true, plan: { change, was: seen.is, will, before: seen.settings, after, revision: seen.revision, restart, except } };
   } catch (e) {
     const why = refused(e);
     return no(why === null || why === "changed" ? "failed" : why);

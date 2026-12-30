@@ -15,8 +15,8 @@ import { glyph, SimplePage } from "../ui/index.ts";
 import { AREAS, areaById, areaPath, type AreaId } from "./areas.ts";
 import { AskBar } from "./ask.ts";
 import { mayChange } from "./changes.ts";
-import { readBasics, type Basics } from "./data.ts";
-import { dialState, valueAt } from "./dial.ts";
+import { localRule, readBasics, type Basics } from "./data.ts";
+import { dialState } from "./dial.ts";
 import { read, type Names } from "./phrases.ts";
 import { useDesk } from "./use-desk.ts";
 import { AreaView } from "./views.ts";
@@ -24,15 +24,13 @@ import "./simple-settings.css";
 
 registerArea("simpleSettings", area);
 
-const localOnlyOf = (data: Basics | null): boolean | undefined => (data?.config.ok ? valueAt(data.config.data.value, "privacy.localOnly") === true : undefined);
-
 /** Three sentences this person can say here and now: only what they may change, and only what would change something. */
 function examplesFor(data: Basics, names: Names, role: string | undefined): string[] {
   const agent = data.agents.ok && mayChange(role, "agent") ? data.agents.data[0] : undefined;
   const stage = data.config.ok && mayChange(role, "recall") ? dialState(data.config.data.value).stage : "own";
   return [
     agent === undefined ? "" : t(agent.paused ? "simpleSettings.say.resume" : "simpleSettings.say.pause", { name: agent.name }),
-    localOnlyOf(data) === false && mayChange(role, "localOnly") ? t("simpleSettings.say.local") : "",
+    data.config.ok && localRule(data.config.data.value, null).on === false && mayChange(role, "localOnly") ? t("simpleSettings.say.local") : "",
     stage === "own" ? "" : t(stage === "light" ? "simpleSettings.say.middle" : "simpleSettings.say.less"),
     t(themePref.value === "dark" ? "simpleSettings.say.light" : "simpleSettings.say.dark"), t("simpleSettings.say.language"),
   ].filter((s) => s !== "" && read(s, names).is === "change").slice(0, 3); // an agent called "Aus" cannot be asked for in a sentence
@@ -49,7 +47,8 @@ export function SettingsPage({ sub }: SimplePageProps): View {
   /** The area this page went to by itself, because a change belongs there. */
   const went = useRef<AreaId | null>(null);
   const open = (id: AreaId): void => { if (id !== chosen?.id) { went.current = id; navigate(areaPath(id)); } };
-  const desk = useDesk({ role, names, localOnly: localOnlyOf(data), open, changed: reload });
+  const local = data?.config.ok ? localRule(data.config.data.value, data.agents.ok ? data.agents.data : null) : undefined;
+  const desk = useDesk({ role, names, local, open, changed: reload });
 
   // The person went to another area: a preview that nobody answered is dropped. On a phone the link that was pressed is gone then, so the focus
   // moves to the area, and on the way back to its line in the list.

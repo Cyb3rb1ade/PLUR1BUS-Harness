@@ -3,7 +3,7 @@
 
 /* Say what should change */
 .settings-field { display: flex; align-items: center; gap: 14px; min-height: 68px; padding: 0 10px 0 24px; border-radius: 999px; background: var(--surface); box-shadow: var(--s-raise); }
-.settings-spark { flex: none; display: flex; color: var(--accent); }
+.settings-spark { flex: none; display: flex; color: var(--s-mark); }
 .settings-input { flex: 1; min-width: 0; height: 52px; padding: 0 6px; border: 0; border-radius: 12px; background: transparent; color: var(--ink); font: inherit; font-size: 20px; font-weight: 500; }
 .settings-input::placeholder { color: var(--ink-2); opacity: 1; }
 .settings-field .settings-input:focus-visible { outline-offset: -2px; }
@@ -33,18 +33,18 @@
 .settings-dial .settings-dial-title { margin: 0; font-size: 20px; font-weight: 700; line-height: 1.3; }
 .settings-stops { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .settings-stops::before, .settings-stops::after { content: ""; position: absolute; top: 13px; left: 12px; height: 6px; border-radius: 3px; }
-.settings-stops::before { right: 12px; background: var(--s-track); }
-.settings-stops::after { width: 0; background: var(--accent); }
+.settings-stops::before { right: 12px; background: var(--s-step); }
+.settings-stops::after { width: 0; background: var(--s-mark); }
 .settings-stops[data-stage="balanced"]::after { width: calc(50% - 12px); }
 .settings-stop { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; min-height: 64px; padding: 4px 0 0; border: 0; border-radius: 12px; background: transparent; color: var(--ink-2); font: inherit; font-weight: 500; line-height: 1.3; text-align: center; cursor: pointer; }
 .settings-stop::before { content: ""; flex: none; box-sizing: border-box; width: 24px; height: 24px; border: 5px solid transparent; border-radius: 50%; background: var(--s-off); background-clip: padding-box; }
 .settings-stop:first-child { align-items: flex-start; text-align: left; }
 .settings-stop:last-child { align-items: flex-end; text-align: right; }
 .settings-stop[aria-pressed="true"] { color: var(--ink); font-weight: 700; }
-.settings-stop[aria-pressed="true"]::before { border-width: 0; background: var(--accent); }
+.settings-stop[aria-pressed="true"]::before { border-width: 0; background: var(--s-mark); }
 .settings-stop:disabled { cursor: default; }
 /* Not to be had yet: an empty ring. */
-.settings-stop:disabled::before { border: 2px solid var(--s-off); background: var(--surface); }
+.settings-stop:disabled::before { border: 2px solid var(--s-step); background: var(--surface); }
 .settings-stop small { display: block; font-size: 14px; font-weight: 400; }
 .settings-dial-text { color: var(--ink-2); }
 .settings-dial-text strong { display: block; color: var(--ink); }
@@ -57,7 +57,7 @@
   .settings-field .s-btn { padding: 0 18px; }
   .settings-in { margin-top: 18px; }
   .settings-examples { gap: 8px; margin-top: 14px; padding-left: 4px; }
-  .settings-ask:has(+ .settings-areas[data-open="true"]) .settings-examples { display: none; }
+  .settings-ask:has(+ .settings-areas[data-open="true"]) .settings-examples:not([data-lost]) { display: none; }
   .settings-areas { display: block; }
   .settings-areas[data-open="true"] .settings-list, .settings-areas[data-open="false"] .settings-area { display: none; }
   .settings-list ul { gap: 0; border: 1px solid var(--s-edge); border-radius: 24px; background: var(--surface); overflow: hidden; }

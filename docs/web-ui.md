@@ -105,7 +105,7 @@ The web UI has two looks (owner decision D143). The **simple view** (`src/simple
 | `#/simple/agents` | Agents | Placeholder |
 | `#/simple/memories` | Memories | Placeholder |
 | `#/simple/library` | Library | Placeholder |
-| `#/simple/settings` | Settings | Language, appearance, sign-out |
+| `#/simple/settings` | Settings | Seven areas (`#/simple/settings/<area>`: `general`, `agents`, `models`, `memory`, `channels`, `people`, `security`), filled from what the role may read; nothing is asked for that would be refused. A sentence ("Telegram off"), a switch and the memory dial all become one of a closed list of changes (`changes.ts`): language, appearance, `agent.pause` and `agent.resume`, `privacy.localOnly` on, the `core.recall.*` values of a stage of the dial, `channel.enable` and `channel.disable` for a channel that is set up. Sentences are read in the browser against lists of words (`phrases.ts`), without a model; what is not understood changes nothing. Preview (`config.set` with `dryRun`), yes, write (`ifRevision`), read back; undo writes the former values, and only while what the page wrote is still in place. Whatever would loosen a limit leads to expert mode |
 | `#/simple/more` | More (phone) | Built |
 | `#/simple/setup` | First-run setup, open before sign-in | Placeholder, leads to `#/setup` |
 

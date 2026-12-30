@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { after, before, describe, test } from "node:test";
 import type { Locator, Page } from "playwright";
 import { mayChange, settingsOf, type Change } from "../src/simple/settings/changes.ts";
+import { localRule, thinkingWith } from "../src/simple/settings/data.ts";
 import { dialState, STAGES, valueAt } from "../src/simple/settings/dial.ts";
 import { LONGEST, read, VOCABULARY, type Names, type Reading } from "../src/simple/settings/phrases.ts";
 import { browserSkip, setup, teardown, until, type App } from "./harness.ts";
@@ -143,6 +144,28 @@ describe("what the page may change", () => {
   });
 });
 
+describe("what the page says about models", () => {
+  const agents = [{ id: "a", name: "Anna" }, { id: "b", name: "Bernd" }].map((x) => ({ ...x, about: "", paused: false }));
+  const rules = (all: unknown, a?: unknown, b?: unknown): Record<string, unknown> => ({ privacy: { localOnly: all }, agents: { a: { privacy: { localOnly: a } }, b: { displayName: "Bernd", privacy: { localOnly: b } }, gone: { displayName: "Weg", privacy: { localOnly: !all } } } });
+  test("an agent's own rule counts more than the one for everybody, so whoever has one is named", () => {
+    assert.deepEqual(localRule(rules(true), agents), { on: true, except: [] });
+    assert.deepEqual(localRule(rules(true, false, true), agents), { on: true, except: ["Anna"] });
+    assert.deepEqual(localRule(rules(false, true, true), agents), { on: false, except: ["Anna", "Bernd"] });
+    assert.deepEqual(localRule(rules(true, undefined, false), null), { on: true, except: ["Bernd", "Weg"] }, "without the list of agents everybody in the configuration counts");
+    for (const config of [{}, { privacy: null }, { privacy: { localOnly: "yes" } }]) assert.deepEqual(localRule(config, agents), { on: undefined, except: [] });
+  });
+  test("the first model of an agent's profile, of every profile it chooses from, or of the default one", () => {
+    const list = new Map([["x/big", { name: "Big", locked: true }], ["x/small", { name: "Small", locked: false }]]);
+    const config = (a: object, b: object): Record<string, unknown> => ({ modelProfiles: { default: { candidates: [{ model: "x/big" }, { model: "x/small" }] }, own: { candidates: [{ model: "x/small" }] }, other: { candidates: [{ model: "y/z" }] }, empty: {} }, agents: { a, b } });
+    assert.deepEqual(thinkingWith(config({}, {}), agents, list), [{ name: "Big", locked: true }]);
+    assert.deepEqual(thinkingWith(config({ model: "own" }, { model: "other" }), agents, list), [{ name: "Small", locked: false }, { name: "z", locked: false }]);
+    assert.deepEqual(thinkingWith(config({ model: "own", modelPolicy: { mode: "auto", tiers: ["own", "default"] } }, { model: "empty" }), agents, list), [{ name: "Small", locked: false }, { name: "Big", locked: true }]);
+    assert.deepEqual(thinkingWith(config({ privacy: { localOnly: false } }, { model: "own" }), agents, list), [{ name: "Big", locked: false }, { name: "Small", locked: false }], "open for the one with a rule of its own");
+    assert.deepEqual(thinkingWith({}, agents, list), []);
+    assert.deepEqual(thinkingWith(config({ model: "constructor" }, { model: "own" }), agents, list), [{ name: "Small", locked: false }]);
+  });
+});
+
 describe("the memory dial", () => {
   const delivered = { core: { recall: { softBudgetMs: 400, hardBudgetMs: 600, capChars: 17_000 } }, engine: { implementation: "node" } };
   const withRecall = (recall: object, engine: object = {}): unknown => ({ core: { recall: { ...delivered.core.recall, ...recall } }, engine: { ...delivered.engine, ...engine } });
@@ -187,18 +210,20 @@ const card = (page: Page): Locator => page.locator(".settings-shown");
 const press = (page: Page, name: string): Promise<void> => card(page).getByRole("button", { name, exact: true }).click();
 const row = (page: Page, name: string): Locator => page.locator(".settings-area .s-row").filter({ has: page.locator(".s-row-title").getByText(name, { exact: true }) });
 const calls = (app: App, ...methods: string[]): unknown[] => app.server.rpc.calls.filter((c) => methods.includes(c.method)).map((c) => c.params);
+/** The suggestions under the field, once they are there. */
+const suggestions = async (page: Page): Promise<string[]> => { await page.locator(".settings-example").first().waitFor(); return page.locator(".settings-example").allTextContents(); };
 /** Everything that could change something, except trying. */
 const written = (app: App): unknown[] => [...calls(app, "agent.pause", "agent.resume", "channel.enable", "channel.disable"), ...calls(app, "config.set").filter((p) => (p as { dryRun?: boolean }).dryRun !== true)];
 const focused = (page: Page): Promise<string> => page.evaluate(() => { const a = document.activeElement; return a === null || a === document.body ? "" : (a.getAttribute("aria-label") ?? a.className); });
 
 const AREA_TEXTS: readonly [string, string, readonly string[], string][] = [
   ["general", "Allgemein", ["Sprache", "Aussehen", "Du bist angemeldet"], "/settings/general"],
-  ["agents", "Agenten", ["Bernd", "Bei der Arbeit.", "Quill", "Neuer Agent"], "/agents"],
+  ["agents", "Agenten", ["Bernd", "Dein Begleiter im Alltag.", "Quill", "Ist bereit.", "Neuer Agent"], "/agents"],
   ["models", "Modelle", ["Mit Claude Sonnet.", "Aus. Auch Modelle in der Cloud dürfen antworten.", "42 % deines Limits"], "/settings/models"],
   ["memory", "Gedächtnis", ["Wie gründlich sollen sich Agenten erinnern?", "Passt für die meisten.", "Was sich deine Agenten gemerkt haben"], "/settings/memory"],
   ["channels", "Kanäle", ["Telegram", "Verbunden.", "Matrix", "Aus.", "Discord, Slack, E-Mail"], "/switchboard"],
   ["people", "Personen & Geräte", ["Mara", "Darf fast alles verwalten.", "Mit einem Link, der einmal gilt.", "iPhone, iPad, MacBook"], "/settings/users"],
-  ["security", "Sicherheit", ["3 dauerhafte Erlaubnisse", "Eingerichtet: MacBook.", "6 gespeichert, im Schlüsselbund"], "/settings/security"],
+  ["security", "Sicherheit", ["3 dauerhafte Erlaubnisse von dir", "Eingerichtet: MacBook.", "6 gespeichert, im Schlüsselbund"], "/settings/security"],
 ];
 
 describe("simple settings: the seven areas", { skip: browserSkip }, () => {
@@ -389,13 +414,13 @@ describe("simple settings: a sentence that changes nothing", { skip: browserSkip
     await open("settings", new World(), async (app) => {
       const { page } = app;
       for (const [text, answer, area] of [
-        ["Mach mal schöner", "Das habe ich nicht verstanden.", "settings$"], ["Bernd soll nicht Pause machen", "Das habe ich nicht verstanden.", "agents"], ["Telegram nicht ausschalten", "Das habe ich nicht verstanden.", "channels"],
+        ["Bernd soll nicht Pause machen", "Das habe ich nicht verstanden.", "agents"], ["Telegram nicht ausschalten", "Das habe ich nicht verstanden.", "channels"],
         [`Telegram aus ${"bitte ".repeat(40)}`, "Das ist mir zu lang.", "channels"], ["Erinnere dich gründlicher", "„Gründlich“ kommt später.", "memory"],
       ] as const) {
         await say(page, text);
         await card(page).getByText(answer).waitFor();
         await card(page).getByText("Ich habe nichts geändert.").waitFor();
-        assert.match(page.url(), new RegExp(`#/simple/settings${area === "settings$" ? "$" : `/${area}$`}`));
+        assert.match(page.url(), new RegExp(`#/simple/settings/${area}$`));
         assert.equal(await field(page).inputValue(), text);
         assert.equal(await focused(page), "Sag einfach, was sich ändern soll", "the sentence can be put right");
         await expectSimplePage(app, TITLE);
@@ -405,6 +430,25 @@ describe("simple settings: a sentence that changes nothing", { skip: browserSkip
       assert.equal(await card(page).locator(".s-sentence").count(), 0, "gone with the next key");
       assert.deepEqual([...written(app), ...calls(app, "config.set")], [], "nothing was even tried");
     });
+  });
+
+  test("not understood and about nothing the page knows: what can be said stands right there, on a phone in the middle of an area, too", async () => {
+    for (const screen of [{}, { ...PHONE }]) {
+      await open("settings/agents", new World(), async (app) => {
+        const { page } = app;
+        for (const [text, answer] of [["Mach mal schöner", "Das habe ich nicht verstanden. Geht zum Beispiel:"], ["bitte ".repeat(40), "Das ist mir zu lang. Sag es in einem kurzen Satz. Geht zum Beispiel:"]] as const) {
+          await say(page, text);
+          await page.locator(".settings-examples").getByRole("status").getByText(answer, { exact: true }).waitFor();
+          assert.equal(await card(page).locator(".s-sentence").count(), 0);
+          assert.match(page.url(), /#\/simple\/settings\/agents$/, "it stays where it is");
+          assert.equal(await field(page).inputValue(), text);
+          await expectSimplePage(app, TITLE);
+        }
+        await page.getByRole("button", { name: "Nichts soll in die Cloud" }).click();
+        await card(page).getByRole("button", { name: "So machen" }).waitFor();
+        assert.deepEqual(written(app), []);
+      }, screen);
+    }
   });
 
   test("more than one meaning: both areas are offered", async () => {
@@ -433,6 +477,41 @@ describe("simple settings: a sentence that changes nothing", { skip: browserSkip
       assert.equal(await card(page).getByRole("link", { name: "Im Expertenmodus öffnen" }).getAttribute("href"), "#/settings/privacy?focus=privacy.localOnly");
       await expectSimplePage(app, TITLE);
       assert.deepEqual(calls(app, "config.set"), []);
+    });
+  });
+
+  test("an agent with a rule of its own keeps the cloud: named before, after, and when everything else is already so", async () => {
+    const w = new World();
+    w.elsewhere("agents.bernd.privacy", { localOnly: false });
+    await open("settings/models", w, async (app) => {
+      const { page } = app;
+      await say(page, "Nichts soll in die Cloud");
+      await card(page).getByText("Das würde ich ändern: Deine Agenten denken nur noch auf deinen eigenen Rechnern, außer Bernd.").waitFor();
+      await card(page).getByText("Für Bernd ist die Cloud einzeln erlaubt. Das bleibt so.").waitFor();
+      await press(page, "So machen");
+      await card(page).getByText("Erledigt. Es denken nur noch Modelle auf deinen eigenen Rechnern, außer bei Bernd.").waitFor();
+      assert.deepEqual(w.writes, [[{ key: "privacy.localOnly", value: true }]], "the rule of its own is not touched");
+      await row(page, "Nur lokale Modelle").getByText("An, außer bei Bernd. Sonst geht nichts an ein Modell in der Cloud.").waitFor();
+      await say(page, "Keine Cloud mehr");
+      await card(page).getByText("Das gilt schon, nur nicht für Bernd.").waitFor();
+      assert.equal(await card(page).getByRole("link", { name: "Im Handbuch nachlesen" }).getAttribute("href"), "#/help/datenschutz");
+      await expectSimplePage(app, TITLE);
+      assert.equal(w.writes.length, 1);
+    });
+  });
+
+  test("a model that is closed by it is called so", async () => {
+    const w = new World();
+    w.elsewhere("agents.quill.model", "home");
+    w.elsewhere("modelProfiles.home", { candidates: [{ model: "home/small" }] });
+    await open("settings/models", w, async (app) => {
+      const { page } = app;
+      const think = row(page, "Womit deine Agenten denken");
+      await think.getByText("Je nach Agent und Gespräch: Claude Sonnet, Kleines Modell.", { exact: true }).waitFor();
+      await page.getByRole("switch", { name: "Nur lokale Modelle" }).click();
+      await press(page, "So machen");
+      await think.getByText("Je nach Agent und Gespräch: Claude Sonnet, Kleines Modell. Gerade gesperrt, weil in der Cloud: Claude Sonnet.", { exact: true }).waitFor();
+      await expectSimplePage(app, TITLE);
     });
   });
 
@@ -471,8 +550,9 @@ describe("simple settings: rights", { skip: browserSkip }, () => {
   test("whoever may not change anything only reads, and nothing is asked for that would be refused", async () => {
     await open("settings/agents", new World(), async (app) => {
       const { page } = app;
-      await row(page, "bernd").waitFor(); // the names are in the configuration, which a member may not read
+      await row(page, "bernd").getByText("Ist bereit.").waitFor(); // name and description are in the configuration, which a member may not read
       assert.equal(await page.getByRole("switch").count(), 0);
+      assert.equal(await page.getByText("Neuer Agent").count(), 0);
       await page.getByText("Ändern kann das, wer dieses PLUR1BUS verwaltet.").waitFor();
       await expectSimplePage(app, TITLE);
       for (const name of ["Modelle", "Kanäle"]) {
@@ -491,6 +571,21 @@ describe("simple settings: rights", { skip: browserSkip }, () => {
       await press(page, "So machen");
       await card(page).getByText("Erledigt. Hier ist alles dunkel.").waitFor();
     }, { server: { role: "member" } });
+  });
+
+  test("an admin is not asked to see what only the owner may, and everything else is there", async () => {
+    await open("settings/models", new World(), async (app) => {
+      const { page } = app;
+      await row(page, "Womit deine Agenten denken").getByText("Mit claude-sonnet.").waitFor();
+      await row(page, "Nur lokale Modelle").getByRole("switch").waitFor();
+      await page.locator(".settings-list").getByRole("link", { name: "Sicherheit" }).click();
+      await row(page, "Was Agenten dauerhaft dürfen").waitFor();
+      for (const title of ["Verbrauch diesen Monat", "Zugangsdaten"]) assert.equal(await row(page, title).count(), 0, title);
+      await page.locator(".settings-list").getByRole("link", { name: "Agenten" }).click();
+      assert.equal(await row(page, "Neuer Agent").getByRole("link", { name: "Anlegen: Neuer Agent" }).getAttribute("href"), "#/simple/agents/new");
+      await expectSimplePage(app, TITLE);
+      assert.deepEqual(calls(app, "models.list", "budget.status", "secret.list"), []);
+    }, { server: { role: "admin" } });
   });
 
   test("the server has the last word: its refusal is shown and nothing has changed", async () => {
@@ -759,7 +854,7 @@ describe("simple settings: suggestions", { skip: browserSkip }, () => {
         const w = new World();
         change(w);
         await open("settings", w, async ({ page }) => {
-          const all = await page.locator(".settings-example").allTextContents();
+          const all = await suggestions(page);
           assert.equal(all.length, 3);
           for (const text of all) assert.equal(read(text, { agents: [{ id: "bernd", name: "Bernd" }], channels: [] }).is, "change", text);
           await page.locator(".settings-example").first().click();
@@ -772,7 +867,7 @@ describe("simple settings: suggestions", { skip: browserSkip }, () => {
     const w = new World();
     w.elsewhere("agents.bernd.displayName", "Forge");
     await open("settings", w, async ({ page }) => {
-      assert.deepEqual(await page.locator(".settings-example").allTextContents(), ["Nichts soll in die Cloud", "Erinnere dich sparsamer", "Mach es dunkel"]);
+      assert.deepEqual(await suggestions(page), ["Nichts soll in die Cloud", "Erinnere dich sparsamer", "Mach es dunkel"]);
     });
   });
 });

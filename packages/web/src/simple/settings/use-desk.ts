@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { AreaId } from "./areas.ts";
 import type { Change } from "./changes.ts";
+import type { LocalRule } from "./data.ts";
 import { commit, lookAgain, prepare, takeBack, turned, type Done, type Failed, type Plan, type Refusal, type Written } from "./desk.ts";
 import { read, type Names, type Reading } from "./phrases.ts";
 
@@ -10,7 +11,7 @@ export type Slot =
   | { at: "empty" } | { at: "looking" }
   /** Nothing was changed, and this is why. */
   | { at: "unclear"; reading: Exclude<Reading, { is: "change" }> }
-  | { at: "refused"; why: Refusal; change: Change }
+  | { at: "refused"; why: Refusal; change: Change; except: readonly string[] }
   /** The preview, and the same while it is being written. */
   | { at: "plan" | "writing"; plan: Plan }
   | { at: "done" | "undoing"; done: Done }
@@ -36,7 +37,7 @@ export type DeskProps = {
   /** Null until the names are there; a sentence said before that waits for them. */
   names: Names | null;
   /** Whether only local models may be used now, as far as it is known. */
-  localOnly: boolean | undefined;
+  local: LocalRule | undefined;
   open: (area: AreaId) => void;
   /** The settings on the page are out of date. */
   changed: () => void;
@@ -46,7 +47,7 @@ const areaOf = (c: Change): AreaId => (c.kind === "agent" ? "agents" : c.kind ==
 /** How often, and how long, the page looks whether PLUR1BUS or a channel is back. */
 const LOOKS = 15, EVERY_MS = 2000;
 
-export function useDesk({ role, names, localOnly, open, changed }: DeskProps): Desk {
+export function useDesk({ role, names, local, open, changed }: DeskProps): Desk {
   const [slot, setSlot] = useState<Slot>({ at: "empty" });
   const now = useRef(slot);
   now.current = slot;
@@ -67,7 +68,7 @@ export function useDesk({ role, names, localOnly, open, changed }: DeskProps): D
     open(areaOf(change));
     const r = await prepare(change, role);
     if (!alive.current || mine !== turn.current) return;
-    show(r.ok ? { at: "plan", plan: r.plan } : { at: "refused", why: r.why, change });
+    show(r.ok ? { at: "plan", plan: r.plan } : { at: "refused", why: r.why, change, except: r.except });
   };
 
   const say = (text: string): void => {
@@ -77,7 +78,11 @@ export function useDesk({ role, names, localOnly, open, changed }: DeskProps): D
     const reading = read(text, names);
     if (reading.is === "change") { void propose(reading.change); return; }
     // Nothing to loosen: the cloud is allowed already.
-    if (reading.is === "loosen" && localOnly === false) { open("models"); show({ at: "refused", why: "same", change: { kind: "localOnly" } }); return; }
+    if (reading.is === "loosen" && local?.on === false) {
+      open("models");
+      show({ at: "refused", why: local.except.length > 0 ? "except" : "same", change: { kind: "localOnly" }, except: local.except });
+      return;
+    }
     show({ at: "unclear", reading });
     if (reading.is === "later") open("memory");
     else if (reading.is === "loosen") open("models");

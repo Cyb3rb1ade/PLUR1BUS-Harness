@@ -25,8 +25,6 @@ const WHO: Readonly<Record<Change["kind"], readonly RolePreset[]>> = {
   localOnly: ADMINS, recall: ADMINS, channel: ADMINS,
 };
 export const mayChange = (role: string | undefined, kind: Change["kind"]): boolean => roleIn(role, WHO[kind]);
-/** Who may read the configuration in the browser at all. */
-export const mayReadConfig = (role: string | undefined): boolean => roleIn(role, ADMINS);
 
 export type Setting = { key: string; value: unknown };
 
