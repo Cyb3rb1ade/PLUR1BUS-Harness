@@ -1,13 +1,15 @@
 //! Immutable, current-source review plans. A plan and its fingerprint are not an approval.
 use super::*;
 use crate::{
-    capture::conflict_resolution,
+    capture::{conflict_resolution, merge_facts, merge_policy},
     contract::{MemoryOpErrorCode, MemoryRow},
     embedding::{identity::try_identity_id, VectorSpaceIdentity},
     ops::{memory::SourceKind, merge_binding, safe_update, safe_update_row},
     store::Store,
     text::json::TolerantJsonValue as Json,
 };
+/// What the card made of a conflict says about its reason. The words of a model never become the evidence of a card (Ü57).
+const EVIDENCE: &str = "conflict apply";
 /// Exact proposal selected by the caller, with its already computed replacement embedding.
 /// Creating a review plan performs no model call and changes no memory.
 pub struct ApplicationRequest<'a> {
@@ -108,6 +110,16 @@ impl ConflictLedger {
             if text.is_empty() || text.len() > 1024 * 1024 || request.vector.len() > 32768 {
                 return Err(StoreError::InvalidInput.into());
             }
+            // What a person confirms is one card for two only if no number, path or address is lost and
+            // both are of one critical type (Ü97). The card with the newer statement stays in any case.
+            if proposal["resolution"] == "merge" {
+                let (old, new) = (&sources.existing.row, &sources.new.row);
+                if !merge_facts::keeps_exact(&old.text, &new.text, &text)
+                    || !merge_policy::one_type(old, new)
+                {
+                    return Err(crate::ops::context::error(MemoryOpErrorCode::Conflict));
+                }
+            }
             crate::embedding::batch::validate_vectors(
                 std::slice::from_ref(&request.vector),
                 1,
@@ -118,14 +130,10 @@ impl ConflictLedger {
             if !semantic_drift.is_finite() || semantic_drift > 0.45 {
                 return Err(crate::ops::context::error(MemoryOpErrorCode::Conflict));
             }
-            // This native apply path accepts textual evidence only; untrusted object coercions
-            // remain lossless in proposal storage and never become mutation provenance here.
-            let reason = match &proposal["reason"] {
-                Value::Null => "conflict apply",
-                Value::String(s) if s.is_empty() => "conflict apply",
-                Value::String(s) => s,
-                _ => return Err(StoreError::InvalidInput.into()),
-            };
+            // This native apply path accepts a textual reason only.
+            if !matches!(&proposal["reason"], Value::Null | Value::String(_)) {
+                return Err(StoreError::InvalidInput.into());
+            }
             let now = self.reader.context.host().now_ms();
             let successor = safe_update_row::successor(
                 &sources.existing.row,
@@ -136,7 +144,7 @@ impl ConflictLedger {
                 },
                 &safe_update::UpdateEvidence {
                     update_source: Some("conflict-resolver".into()),
-                    update_evidence: Some(reason.into()),
+                    update_evidence: Some(EVIDENCE.into()),
                     ..Default::default()
                 },
                 now,

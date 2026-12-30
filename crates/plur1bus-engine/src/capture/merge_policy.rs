@@ -191,14 +191,53 @@ pub(crate) fn keep_type(source: &MemoryRow, merged: &mut MemoryRow) {
 /// What stands in a trace for the reason of a model. Its own words can repeat a card, and nobody has checked them.
 pub(crate) const BY_MODEL: &str = "model";
 
-/// A decision of a model with [`BY_MODEL`] for its reason.
-pub(crate) fn without_words(mut decision: Json) -> Json {
+/// A decision of a model without its own words: the fields that are `checked`, and [`BY_MODEL`] where it gives a reason.
+pub(crate) fn without_words(mut decision: Json, checked: &[&str]) -> Json {
     if let Json::Object(fields) = &mut decision {
-        for (name, value) in fields {
-            if *name == JsString::from("reason") {
+        let named = |field: &JsString, name: &str| *field == JsString::from(name);
+        fields.retain(|(field, _)| {
+            named(field, "reason") || checked.iter().any(|name| named(field, name))
+        });
+        for (field, value) in fields {
+            if named(field, "reason") {
                 *value = Json::String(JsString::from(BY_MODEL));
             }
         }
     }
     decision
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::json::{parse_json, write_json};
+    use serde_json::json;
+
+    #[test]
+    fn only_the_word_itself_opens_the_wider_rule() {
+        assert_eq!(MergePolicy::of(&json!({})), MergePolicy::Exact);
+        let automatic = json!({"merging": {"autoApply": true}});
+        assert_eq!(MergePolicy::of(&automatic), MergePolicy::Exact);
+        for (policy, wide) in [
+            (json!("semantic"), true),
+            (json!("exact"), false),
+            (json!("Semantic"), false),
+            (json!(["semantic"]), false),
+            (json!(true), false),
+        ] {
+            let of = MergePolicy::of(&json!({"merging": {"policy": policy}}));
+            assert_eq!(of == MergePolicy::Semantic, wide, "{policy}");
+        }
+    }
+
+    #[test]
+    fn a_decision_loses_every_word_that_nobody_checks() {
+        let said = r#"{"merge":true,"note":"Anna","reason":"Anna said so","mergedText":"One","confidence":"Anna"}"#;
+        let left = without_words(parse_json(said).unwrap(), &["merge", "mergedText"]);
+        let expected = r#"{"merge":true,"reason":"model","mergedText":"One"}"#;
+        assert_eq!(write_json(&left), expected);
+        let silent = r#"{"resolution":"uncertain"}"#;
+        let left = without_words(parse_json(silent).unwrap(), &["resolution"]);
+        assert_eq!(write_json(&left), silent);
+    }
 }

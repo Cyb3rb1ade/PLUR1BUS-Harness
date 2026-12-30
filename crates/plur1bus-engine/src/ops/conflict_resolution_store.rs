@@ -1,7 +1,7 @@
 //! Actual-source proposal publication and authorized lookup; no confirmation is inferred here.
 use super::*;
 use crate::{
-    capture::conflict_resolution,
+    capture::{conflict_resolution, merge_policy},
     text::json::{write_json, TolerantJsonValue as Json},
 };
 const RESOLVED: &str = "conflict-resolved.jsonl";
@@ -49,9 +49,12 @@ impl ConflictLedger {
             }
             let original_json =
                 parse_json(&original.to_string()).map_err(|_| StoreError::Corrupt)?;
+            // What a model says about its decision stays out: it can repeat a card (Ü57).
+            let checked = &["resolution", "confidence", "mergedText"];
+            let decision = merge_policy::without_words(request.decision.clone(), checked);
             let proposed = conflict_resolution::proposal(
                 &original_json,
-                request.decision,
+                &decision,
                 self.reader.context.host().now_ms(),
                 cancel,
             )?;

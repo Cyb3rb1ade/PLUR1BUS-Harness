@@ -215,7 +215,8 @@ pub(super) fn run(run: &Run<'_>) -> Result<usize, EngineError> {
             .map_or_else(unknown, |reply| reply.text);
         let original_json = parse_json(&original.to_string()).map_err(|_| StoreError::Corrupt)?;
         let decision = parse_json(&reply).map_err(|_| StoreError::Corrupt)?;
-        let decision = merge_policy::without_words(decision);
+        let checked = &["resolution", "confidence", "mergedText"];
+        let decision = merge_policy::without_words(decision, checked);
         let now = host.now_ms();
         let proposed = match proposal(&original_json, &decision, now, run.cancel) {
             Ok(proposed) => proposed,

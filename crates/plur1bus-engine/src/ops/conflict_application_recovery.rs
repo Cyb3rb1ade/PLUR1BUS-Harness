@@ -128,9 +128,11 @@ impl ApplicationPlan {
         if !drift.is_finite() || drift > 0.45 || drift != plan.semantic_drift {
             return Err(StoreError::Corrupt.into());
         }
+        // A plan from before Ü57 has the reason of its proposal in the card. It is finished as it was confirmed.
         let reason = match &plan.proposal["reason"] {
-            Value::Null => "conflict apply",
-            Value::String(s) if s.is_empty() => "conflict apply",
+            Value::Null => EVIDENCE,
+            Value::String(_) if plan.successor.update_evidence == EVIDENCE => EVIDENCE,
+            Value::String(s) if s.is_empty() => EVIDENCE,
             Value::String(s) => s,
             _ => return Err(StoreError::Corrupt.into()),
         };

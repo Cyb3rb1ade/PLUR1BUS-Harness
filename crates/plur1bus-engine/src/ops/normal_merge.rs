@@ -205,7 +205,7 @@ impl NativeMerge {
         );
         revalidate()?;
         let decision = match decision {
-            Ok(Some(value)) => without_words(value),
+            Ok(Some(value)) => without_words(value, &["merge", "mergedText"]),
             Ok(None)
             | Err(EngineError::Host(
                 HostError::Unavailable | HostError::Failed | HostError::InvalidResponse,
