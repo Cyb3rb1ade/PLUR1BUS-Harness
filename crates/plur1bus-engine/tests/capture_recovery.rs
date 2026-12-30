@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 const NOW: i64 = 1_710_000_000_000;
-const TEXT: &str = "Bitte Testbericht in 2 Minuten prüfen.";
+const TEXT: &str = "Bitte erinnere mich in 2 Minuten an den Testbericht.";
 struct Routes;
 impl CaptureEmotionRoutes for Routes {
     fn bind(&self, _: &TurnRecord, _: &Cancel) -> Result<Option<Arc<dyn LlmPort>>, EngineError> {
