@@ -69,6 +69,7 @@ The recommendation, stated in one paragraph, then the details.
 | 016 | API stability and versioning | `ADR-016-api-stability-and-versioning.md` | Accepted | Defines API stability levels, compatibility expectations, and versioning policy. |
 | 017 | Media generation and editing | `ADR-017-media.md` | Accepted | Image generation and editing for v0.1, video for v0.2, provider-neutral library, RPC and CLI. |
 | 019 | Rust for new components, and the core's strangler path to Rust | `ADR-019-rust-new-components-and-core-strangler.md` | Accepted | New components in Rust; the TypeScript core moves to Rust before 0.1 (Phase 4); no TypeScript fixes (D129). |
+| 020 | Code Mode for third-party tools is shelved | `ADR-020-code-mode-shelved.md` | Proposed | Measured before building: the frozen offer with `tool.invoke` (D120 H2-4) comes first; lists the threat model, the checked rulings and what would reopen Code Mode. |
 
 ADR-018 is reserved for the Rust engine (RE-11 T5).
 
