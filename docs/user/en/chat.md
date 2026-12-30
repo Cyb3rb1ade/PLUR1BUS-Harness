@@ -25,7 +25,7 @@ The list shows your direct chats: title (or **Untitled chat**), agent, the badge
 
 ## Model and reasoning
 
-The chat head has two selects for the model and the reasoning level of this chat. A change applies from the next reply. How it works and what it costs is on [chat-models.md](chat-models.md).
+The chat head has two selects for the model and the reasoning level of this chat. A change applies from the next reply. How it works and what it uses is on [chat-models.md](chat-models.md).
 
 ## Promote a chat to a project
 
@@ -82,7 +82,7 @@ Ctrl+C cancels the running turn or check. Two Ctrl+C presses within two seconds 
 | `/diff` | Tracked worktree changes against HEAD, through a read-only Git view with repository programs disabled. |
 | `/diff CALL` | The stored tool call's complete inline patch. If the result has no inline patch, use `/diff` for the worktree. |
 | `/rewind …`, `/compact …` | The core's transcript commands; Rewind requires the corresponding core capability. |
-| `/model [PROFILE] [--reasoning LEVEL]` | Inspect the model choice or preview a switch with a cache-cost warning and confirmation. |
+| `/model [PROFILE] [--reasoning LEVEL]` | Inspect the model choice or preview a switch with a cache-rebuild warning and confirmation. |
 | `/queue`, `/unqueue N` | List follow-ups or remove the entry at the displayed one-based position. |
 
 Checks run with the same command detector and runner as the card gate. An advisory result does not complete a card or replace its independent review. An uncommitted verifier manifest cannot enable network access. Diffs are limited to 4 MiB before paging and preserve the real index, HEAD and staging state.

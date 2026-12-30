@@ -1558,7 +1558,7 @@ Chat sessions: list, show, archive
 
   Possible values: `default`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh`
 
-* `--yes` — Confirm the cache and cost warning for scripts
+* `--yes` — Confirm the cache warning for scripts
 
 
 

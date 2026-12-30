@@ -1535,7 +1535,7 @@ pub enum SessionModelCmd {
         model: Option<String>,
         #[arg(long, value_parser = ["default", "off", "minimal", "low", "medium", "high", "xhigh"])]
         reasoning: Option<String>,
-        /// Confirm the cache and cost warning for scripts
+        /// Confirm the cache warning for scripts
         #[arg(long)]
         yes: bool,
     },
