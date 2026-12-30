@@ -77,6 +77,9 @@ export function bundleDocs({ userDocsDir = defaultUserDocsDir, outDir = defaultO
   for (const rel of listBundleFiles(outDir)) if (!expected.has(rel)) rmSync(join(outDir, rel));
   for (const [rel, content] of expected) {
     const p = join(outDir, rel);
+    // Builds run side by side (every browser test file makes one) and share this folder: writing empties a file for a moment, and another
+    // build would then bundle an empty page. A file that is already right is left alone.
+    if (existsSync(p) && readFileSync(p, "utf8") === content) continue;
     mkdirSync(dirname(p), { recursive: true });
     writeFileSync(p, content, "utf8");
   }
