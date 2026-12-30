@@ -137,6 +137,17 @@
 .chat-s-archive { gap: 20px; padding: 0 40px 30px; }
 .chat-s-archive .chat-s-rows { max-width: 720px; }
 
+/* Between the two boards the top of a conversation has less room. That nothing is remembered goes below the name; language and colours stay
+ * where the start of a new chat and every other page have them. */
+@media (max-width: 1319.98px) {
+  .chat-s-head { flex-wrap: wrap; row-gap: 6px; }
+  .chat-s-who { flex-basis: 150px; }
+  .chat-s-quiet { order: 1; min-height: 32px; padding: 0 12px; font-size: 14px; }
+}
+@media (max-width: 1199.98px) {
+  .chat-s-head .s-lang, .chat-s-head .s-theme { display: none; }
+}
+
 /* A narrow window shows the chats as one card with lines, a round plus beside the heading. */
 .chat-s-app[data-narrow="true"] .chat-s-side { padding: 34px 52px 20px; border: 0; }
 .chat-s-app[data-narrow="true"] .chat-s-top { flex-direction: row; align-items: center; justify-content: space-between; }
@@ -158,13 +169,13 @@
   .chat-s-app { height: calc(100dvh - 84px); margin: -28px -20px -108px; }
   .chat-s-app[data-alone="true"] { height: 100dvh; margin-bottom: -28px; }
   .chat-s-app[data-narrow="true"] .chat-s-side { padding: 28px 20px 8px; }
-  .chat-s-head { flex-wrap: wrap; gap: 8px; min-height: 66px; padding: 10px 14px 8px; }
+  .chat-s-head { gap: 8px; min-height: 66px; padding: 10px 14px 8px; }
   .chat-s-head .s-avatar { width: 42px; height: 42px; font-size: 17px; }
   .chat-s-back { width: 48px; height: 48px; margin: 0; }
-  .chat-s-who { flex-basis: 150px; padding-left: 5px; }
+  .chat-s-who { padding-left: 5px; }
   .chat-s-who :is(h1, h2) { font-size: 18px; }
   .chat-s-who p { font-size: 14px; }
-  .chat-s-quiet { order: 1; min-height: 32px; margin-left: 56px; padding: 0 12px; font-size: 14px; }
+  .chat-s-quiet { margin-left: 56px; }
   .chat-s-asking { padding: 0 14px 8px; }
   .chat-s-flow { gap: 16px; padding: 12px 20px; }
   .chat-s-mine { max-width: 82%; padding: 13px 18px; border-radius: 22px 22px 6px 22px; font-size: 17px; line-height: 1.4; }
