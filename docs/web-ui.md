@@ -96,7 +96,7 @@ The web UI has two looks (owner decision D143). The **simple view** (`src/simple
 | `#/simple/today` | Today | Placeholder |
 | `#/simple/approvals` | Questions, one after the other | Placeholder |
 | `#/simple/chat` | Chat | Placeholder |
-| `#/simple/agents` | Agents | Placeholder |
+| `#/simple/agents` | Agents | Cards from `agent.list` (names, description and model from `config.get`, owner and admin). One page per agent: permissions for the signed-in person (`grant.list`; the page only takes grants back with `grant.revoke`, never adds one), pause and resume (also operator), archive and bring back, each asked first. `#/simple/agents/new` creates with `agent.create` (name, job and character as persona). Nothing is deleted here. |
 | `#/simple/memories` | Memories | Placeholder |
 | `#/simple/settings` | Settings | Language, appearance, sign-out |
 | `#/simple/more` | More (phone) | Built |
