@@ -6,9 +6,10 @@
 //!
 //! Once a card is forgotten its copies go too ([`take_out`]). Recall leaves them out anyway, but the
 //! workspace is open to the file tools of every chat. `forget` does it after its deletion is on record,
-//! and the recovery pass makes up for what was not possible then ([`super::tombstone_refs`]).
+//! and the recovery pass makes up for what was not possible then ([`super::tombstone_refs`]). What a model
+//! made of copies in the file of a person goes with them ([`super::condensed`]).
 
-use super::conflict_file as io;
+use super::{condensed, conflict_file as io};
 use crate::{
     context::workspace_keys::edit::KeyFile,
     contract::{AgentId, Cancel, EngineError, HostServices, StoreError},
@@ -43,7 +44,7 @@ pub(super) struct Copy<'a> {
     pub date: &'a str,
     pub id: &'a str,
     /// The card text the quote holds.
-    quoted: String,
+    pub quoted: String,
     /// Somebody wrote something below it.
     pub note: bool,
     /// How its lines end. An editor may have turned every line break into that of Windows.
@@ -242,6 +243,35 @@ impl File {
     fn read(&self, cancel: &Cancel) -> Result<Option<String>, EngineError> {
         read(&self.directory, &self.name, cancel)
     }
+
+    /// What is left of its text without these cards, and what was found in it.
+    fn without(
+        &self,
+        text: &str,
+        agent: &str,
+        cards: &HashSet<String>,
+    ) -> (Option<String>, TakenOut) {
+        if self.name != condensed::NAME {
+            return without(text, agent, cards);
+        }
+        let rest = condensed::without(text, cards);
+        let removed = usize::from(rest.is_some());
+        let found = TakenOut {
+            removed,
+            ..TakenOut::default()
+        };
+        (rest, found)
+    }
+
+    /// The cards its text names.
+    fn cards(&self, text: &str) -> Vec<String> {
+        if self.name == condensed::NAME {
+            return condensed::named(text);
+        }
+        let (copies, mut cards) = copies(text);
+        cards.extend(copies.iter().map(|copy| copy.id.to_owned()));
+        cards
+    }
 }
 
 /// How far to look for copies.
@@ -290,6 +320,9 @@ impl Places {
         if let Some(private) = places.usable(TrustedDirectory::open(&private), &private) {
             for name in entries(&private, |kind| kind.is_dir())? {
                 let found = places.usable(private.open_child(&name), &private.path().join(&name));
+                if found.is_some() {
+                    places.add(Some(private.open_child(&name)?), condensed::NAME);
+                }
                 places.add(found, DOCUMENT);
             }
         }
@@ -407,9 +440,7 @@ pub(crate) fn named(
         let text = file.read(cancel);
         cancel.check()?;
         if let Ok(Some(text)) = text {
-            let (copies, without_marker) = copies(&text);
-            named.extend(copies.iter().map(|copy| copy.id.to_owned()));
-            named.extend(without_marker);
+            named.extend(file.cards(&text));
         }
     }
     Ok(named)
@@ -514,7 +545,7 @@ pub(crate) fn take_out(
         cancel.check()?;
         match text {
             Ok(Some(text)) => {
-                let (rest, found) = without(&text, agent, cards);
+                let (rest, found) = file.without(&text, agent, cards);
                 if rest.is_some() {
                     affected.push(file);
                 } else {
@@ -549,7 +580,7 @@ pub(crate) fn take_out(
             let Some(old) = old else {
                 return Ok(TakenOut::default());
             };
-            let (rest, found) = without(&old, agent, cards);
+            let (rest, found) = file.without(&old, agent, cards);
             if let Some(rest) = rest {
                 let (old, rest) = (Some(old.as_bytes()), rest.as_bytes());
                 io::replace(&file.directory, &file.name, old, rest, cancel, &held)?;
