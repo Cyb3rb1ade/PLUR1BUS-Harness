@@ -920,9 +920,10 @@ impl CapturePipeline {
         }
     }
 
-    /// Queue entries that an earlier process left without a drain: run that drain now. A process that ends between an answer and its drain leaves nothing else
-    /// behind, and the person may never say anything again. While plans or records wait, there
-    /// can be more of them, so this looks again.
+    /// Queue entries that an earlier process left without a drain: run that drain now. A process
+    /// that ends between an answer and its drain leaves nothing else behind, and the person may
+    /// never say anything again. While plans or records wait, there can be more of them, so this
+    /// looks again.
     fn take_up_entries(self: &Arc<Self>, steps: &RecoverySteps) {
         let Some(neo) = &self.neo else { return };
         if self.entries_open.load(SeqCst) {

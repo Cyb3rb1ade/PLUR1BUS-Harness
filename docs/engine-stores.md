@@ -2850,7 +2850,7 @@ A process that ends between an answer and its drain leaves only entries in the q
 finds them with the caller that the last capture plan of the binding keeps, and runs that
 person's drain as after a capture: the host has to prove the caller, and the policy, the deletions
 and the settings hold as ever. The settled plan of an earlier version names no caller. Its entries
-wait for the person's next turn, as before. Each attempt runs on its own thread
+wait for the person's next turn or for the `embedding-drain` job, as before. Each attempt runs on its own thread
 (`capture-recovery`, `neo-recovery`) under its own budget. The pass only waits for
 it, at most the budget plus one second, and then goes on. An attempt's own host
 calls run on a helper thread with the attempt's budget (RE-D163), so a host that
