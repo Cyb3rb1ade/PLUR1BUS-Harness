@@ -218,15 +218,15 @@ impl RequestContext {
         Self::build_bound(principal, agent, host, vocabulary, false).map(|bound| bound.0)
     }
 
-    /// The context, and whether its workspace key is a fixed one. That is no part of the context:
-    /// it stays the same request when the engine writes the key down meanwhile.
+    /// The context, the host path it was resolved from, and whether its workspace key is a fixed one. The
+    /// last is no part of the context: it stays the same request when the engine writes the key down
+    /// meanwhile. All of it comes from one answer of the host, so it belongs together without asking again.
     pub(crate) fn build_with_fixed(
         principal: &Principal,
         agent: &AgentContext,
         host: &dyn HostServices,
-    ) -> Result<(Self, bool), EngineError> {
+    ) -> Result<(Self, Option<PathBuf>, bool), EngineError> {
         Self::build_bound(principal, agent, host, RouteVocabulary::shared(), false)
-            .map(|(context, _, fixed)| (context, fixed))
     }
 
     /// Return the host path used to resolve the context so storage can pin that same path.

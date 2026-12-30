@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::Value;
@@ -31,6 +31,7 @@ pub struct FakeHost {
     journal_backlog: Mutex<Option<JournalBacklog>>,
     away: AtomicBool,
     failing: AtomicBool,
+    lookups: AtomicUsize,
 }
 
 impl FakeHost {
@@ -55,6 +56,7 @@ impl FakeHost {
             journal_backlog: Mutex::new(None),
             away: AtomicBool::new(false),
             failing: AtomicBool::new(false),
+            lookups: AtomicUsize::new(0),
         }
     }
 
@@ -66,6 +68,11 @@ impl FakeHost {
     /// Whether the host has gone: it then answers no workspace lookup any more.
     pub fn set_away(&self, away: bool) {
         self.away.store(away, Ordering::Release);
+    }
+
+    /// How often the host was asked for a workspace. In the engine process each time is a call to the Core.
+    pub fn workspace_lookups(&self) -> usize {
+        self.lookups.load(Ordering::Acquire)
     }
 
     /// Replace the live configuration returned by subsequent host reads.
@@ -142,6 +149,7 @@ impl HostServices for FakeHost {
     }
 
     fn workspace_dir(&self, agent: &AgentId) -> Result<Option<PathBuf>, HostError> {
+        self.lookups.fetch_add(1, Ordering::AcqRel);
         if self.away.load(Ordering::Acquire) {
             return Err(HostError::Unavailable);
         }

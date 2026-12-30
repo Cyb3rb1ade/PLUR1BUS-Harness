@@ -78,17 +78,12 @@ impl SessionStore {
     /// Only a caller that `creates` files gives the root its ID.
     fn bind(&self, p: &Principal, a: &AgentContext, creates: bool) -> Result<Binding, EngineError> {
         self.root.assert_in_step()?;
-        let first = self
-            .host
-            .workspace_dir(&p.agent_id)?
-            .ok_or(StoreError::InvalidInput)?;
-        let ctx = RequestContext::build(p, a, self.host.as_ref())?;
-        if self.host.workspace_dir(&p.agent_id)?.as_ref() != Some(&first)
-            || ctx.workspace_key.is_empty()
-        {
+        let (ctx, path) = RequestContext::build_with_host_path(p, a, self.host.as_ref())?;
+        let path = path.ok_or(StoreError::InvalidInput)?;
+        if ctx.workspace_key.is_empty() {
             return Err(StoreError::InvalidInput.into());
         }
-        let workspace = TrustedDirectory::open_in_step(&first)?;
+        let workspace = TrustedDirectory::open_in_step(&path)?;
         workspace.assert_in_step()?;
         let root_id = if creates {
             Some(self.root_id.settle(&self.root, &NeoFiles)?)

@@ -119,11 +119,7 @@ impl ReminderStore {
         if let Some(replay) = &replay {
             replay.journal.check(cancel)?;
         }
-        let first = self.host.workspace_dir(&p.agent_id)?;
-        let context = RequestContext::build(p, a, self.host.as_ref())?;
-        if first != self.host.workspace_dir(&p.agent_id)? {
-            return Err(StoreError::InvalidInput.into());
-        }
+        let (context, first) = RequestContext::build_with_host_path(p, a, self.host.as_ref())?;
         let now = replay
             .as_ref()
             .map_or_else(|| self.host.now_ms(), |r| r.journal.reference_time());

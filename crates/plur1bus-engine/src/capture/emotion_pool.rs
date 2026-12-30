@@ -60,12 +60,8 @@ impl EmotionalPool {
         p: &Principal,
         a: &AgentContext,
     ) -> Result<(RequestContext, bool), EngineError> {
-        let before = self.host.workspace_dir(&p.agent_id)?;
-        let context = RequestContext::build(p, a, self.host.as_ref())?;
-        if before != self.host.workspace_dir(&p.agent_id)? {
-            return Err(StoreError::InvalidInput.into());
-        }
-        Ok((context, before.is_some()))
+        let (context, path) = RequestContext::build_with_host_path(p, a, self.host.as_ref())?;
+        Ok((context, path.is_some()))
     }
     /// Read a bound persistent state, or the caller's private in-memory state without a workspace.
     pub fn read<T>(

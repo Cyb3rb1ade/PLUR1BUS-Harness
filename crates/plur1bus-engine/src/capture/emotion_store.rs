@@ -123,16 +123,13 @@ impl MoodStore {
         principal: &Principal,
         agent: &AgentContext,
     ) -> Result<(Binding, TrustedDirectory), EngineError> {
-        let first = self
-            .host
-            .workspace_dir(&principal.agent_id)?
-            .ok_or(StoreError::InvalidInput)?;
-        let (ctx, fixed) = RequestContext::build_with_fixed(principal, agent, self.host.as_ref())?;
-        let second = self.host.workspace_dir(&principal.agent_id)?;
-        if second.as_ref() != Some(&first) || ctx.workspace_key.is_empty() {
+        let (ctx, path, fixed) =
+            RequestContext::build_with_fixed(principal, agent, self.host.as_ref())?;
+        let path = path.ok_or(StoreError::InvalidInput)?;
+        if ctx.workspace_key.is_empty() {
             return Err(StoreError::InvalidInput.into());
         }
-        let directory = TrustedDirectory::open_in_step(&first)?;
+        let directory = TrustedDirectory::open_in_step(&path)?;
         let physical = directory.path().to_str().ok_or(StoreError::InvalidInput)?;
         let binding = Binding {
             agent: ctx.agent_id.to_string(),

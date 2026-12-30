@@ -146,15 +146,12 @@ impl NativeCaptureClassifier {
         self
     }
     fn binding(&self, turn: &TurnRecord, context: &RequestContext) -> Result<Binding, EngineError> {
-        let before = self.host.workspace_dir(&turn.principal.agent_id)?;
-        let checked = RequestContext::build(&turn.principal, &turn.agent, self.host.as_ref())?;
-        if checked != *context
-            || turn.agent_id != checked.agent_id
-            || before != self.host.workspace_dir(&turn.principal.agent_id)?
-        {
+        let (checked, path) =
+            RequestContext::build_with_host_path(&turn.principal, &turn.agent, self.host.as_ref())?;
+        if checked != *context || turn.agent_id != checked.agent_id {
             return Err(StoreError::InvalidInput.into());
         }
-        let directory = before
+        let directory = path
             .map(|path| TrustedDirectory::open_in_step(&path).map(|dir| dir.path().to_path_buf()))
             .transpose()?;
         Ok(Binding {

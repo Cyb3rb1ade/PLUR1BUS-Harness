@@ -414,9 +414,6 @@ impl Admissions {
             .as_ref()
             .map(|p| TrustedDirectory::open_in_step(p))
             .transpose()?;
-        if path != self.host.workspace_dir(&turn.principal.agent_id)? {
-            return Err(StoreError::InvalidInput.into());
-        }
         dir.assert_in_step()?;
         let proof = Proof {
             agent: ctx.agent_id.to_string(),

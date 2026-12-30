@@ -206,9 +206,6 @@ impl CaptureJournal {
             return Err(StoreError::InvalidInput.into());
         }
         let workspace = TrustedDirectory::open_in_step(&path)?;
-        if self.host.workspace_dir(&principal.agent_id)?.as_ref() != Some(&path) {
-            return Err(StoreError::InvalidInput.into());
-        }
         if !self.policy.allowed(&ctx)? {
             return Err(StoreError::Unavailable.into());
         }
