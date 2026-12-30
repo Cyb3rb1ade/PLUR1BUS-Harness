@@ -2367,6 +2367,15 @@ time is left, it is used as always and nothing is degraded. The call goes on in 
 next question. All tables of a request go on with the vector or all without it. Where a request reads several vector
 spaces, a space without its model still gives no cards, as at the pin.
 
+### A message comes up once (Ü114)
+
+Capture stores a long message as a whole and in parts. Where the whole is among the hits, its parts are left out, and it
+takes the place and the scores of the best of them. A part belongs to a whole if both are from one turn and its text
+stands in the whole, word for word; line breaks and the marks of a list do not count. Parts whose message is not stored
+whole stay. `recall.dedup: false` switches this off together with the comparison of cards. The pin has a rule like it,
+but its merge of the tables never sees which card is a part. The Semantic Lens and the reactivation add no card whose
+text stands in what is shown already.
+
 ### Query refinement (RE-D151)
 
 At the pin, query refinement is on by default and deterministic

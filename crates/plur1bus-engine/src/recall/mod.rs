@@ -88,6 +88,7 @@ mod memory_record;
 /// Prompt attribute and evidence escaping.
 pub mod memory_sanitize;
 mod memory_trace;
+mod message_parts;
 /// CA5 prelude interface, without a Neo implementation.
 pub mod neo_prelude;
 mod output_unicode;

@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use super::acl::AclMemory;
 use super::candidate::RecallCandidate;
 use super::dedupe::{dedup_results, has_disjoint_validity_windows, says_the_same};
+use super::message_parts;
 use super::namespace_trace::{NamespaceTrace, Replay, TraceLimits};
 use super::origin::is_foreign;
 use crate::text::js;
@@ -83,6 +84,9 @@ pub fn merge(results: &[NamespaceResult], options: &MergeOptions) -> NamespaceRe
     let mut unique = origins(memories, &mut replay);
     unique.sort_by(compare);
     dedup_ids(&mut unique, &mut replay);
+    if options.dedup_enabled {
+        join_parts(&mut unique, &mut replay);
+    }
     own_first(&mut unique, options);
     let slots = options.max_out.saturating_sub(canonical.len());
     let selected = select(&unique, slots, options);
@@ -176,6 +180,33 @@ fn dedup_ids(candidates: &mut Vec<Candidate>, replay: &mut Option<Replay>) {
         );
         false
     });
+}
+
+/// Leave out the parts of messages that are in the list whole. Such a message moves up to the place of its
+/// best part, because what was found in the part stands in it too.
+fn join_parts(candidates: &mut Vec<Candidate>, replay: &mut Option<Replay>) {
+    let mut at = 0;
+    while at < candidates.len() {
+        let part = &candidates[at].item;
+        let mut hits = candidates.iter();
+        let Some(whole) = hits.position(|hit| message_parts::is_whole_of(&hit.item, part)) else {
+            at += 1;
+            continue;
+        };
+        let part = candidates.remove(at);
+        if whole > at {
+            let mut whole = candidates.remove(whole - 1);
+            message_parts::take_over(&mut whole.item, &part.item);
+            candidates.insert(at, whole);
+        }
+        note(
+            replay,
+            &part,
+            text(&part.item["entry"]["id"]),
+            "namespace-part-dedup",
+            "part of a message that is shown whole".to_owned(),
+        );
+    }
 }
 
 fn note_unselected(candidates: &[Candidate], selected: &[usize], replay: &mut Option<Replay>) {

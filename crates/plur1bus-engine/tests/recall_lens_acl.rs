@@ -8,6 +8,7 @@ use plur1bus_engine::context::WorkspaceAliases;
 use plur1bus_engine::recall::{
     acl::AclSubject,
     lens::{self, LensRequest},
+    reactivation::{self, LensIndex, SelectionRequest},
     render::{RenderError, RenderHit},
 };
 use serde_json::{json, Value};
@@ -102,5 +103,47 @@ fn truthy_nonstring_scope_and_conflicting_ownership_remain_denied() {
             result.iter().all(|hit| hit.entry["id"] != "denied"),
             "invalid ownership escaped"
         );
+    }
+}
+
+#[test]
+fn a_part_of_what_is_shown_is_not_added() {
+    for (shown, added) in [
+        ("Dashboard architecture decisions", true),
+        ("Dashboard architecture permitted evidences", true),
+        // The card holds one passage of this message.
+        (
+            "Yes.\n\nDashboard architecture\npermitted evidence\n\nAnd more.",
+            false,
+        ),
+    ] {
+        let (mut request, rows) = setup(Some(true));
+        request.base[0].entry["text"] = json!(shown);
+        let result = lens::select(&request, &rows).unwrap();
+        assert_eq!(result.len(), usize::from(added), "{shown}");
+    }
+}
+
+#[test]
+fn a_reactivated_card_does_not_repeat_what_is_shown() {
+    let (request, rows) = setup(None);
+    let index = json!({"memories":[rows.0["allowed"]],"entries":{},
+        "communities":[{"id":"c1","representativeMemoryIds":["allowed"]}]});
+    for (shown, added) in [
+        ("Dashboard architecture decisions", 1),
+        ("Yes. Dashboard architecture permitted evidence", 0),
+    ] {
+        let selected = reactivation::select(&SelectionRequest {
+            prompt: "dashboard architecture".into(),
+            base_ids: Vec::new(),
+            base_texts: vec![shown.into()],
+            index: LensIndex::from_value(&index).unwrap(),
+            graph_edges: Vec::new(),
+            hydrated: BTreeMap::new(),
+            config: json!({}),
+            subject: Some(request.subject.clone()),
+            now_ms: 0.0,
+        });
+        assert_eq!(selected.len(), added, "{shown}: {selected:?}");
     }
 }

@@ -327,6 +327,7 @@ pub fn verify_helper(case: &Value) {
                     .flatten()
                     .map(text)
                     .collect(),
+                base_texts: Vec::new(),
                 index: if let Some(line) = input["semanticLensLine"].as_str() {
                     reactivation::LensIndex::from_json(line).unwrap()
                 } else {

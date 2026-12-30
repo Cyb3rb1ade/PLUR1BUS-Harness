@@ -1,6 +1,7 @@
 //! Semantic Lens selection with the controller-approved canonical hydration ACL.
 
 use super::acl::AclSubject;
+use super::message_parts::says;
 use super::render::{RenderError, RenderHit};
 use super::render_value::{number, text, truthy};
 use crate::text::legacy::text_utils::tokenize;
@@ -83,6 +84,13 @@ fn significant(entry: &Value) -> HashSet<String> {
         .collect()
 }
 
+fn said(entry: &Value) -> String {
+    let said = ["text", "summary", "display"].map(|key| text(&entry[key]));
+    said.into_iter()
+        .find(|said| !said.is_empty())
+        .unwrap_or_default()
+}
+
 fn communities(request: &LensRequest) -> Vec<String> {
     let mut result = Vec::new();
     let maximum = positive(&request.config, "maxCommunities", 2);
@@ -126,6 +134,8 @@ struct Selection<'a> {
     request: &'a LensRequest,
     source: &'a dyn LensHydrator,
     picked: HashSet<String>,
+    /// The texts that are shown already.
+    shown: Vec<String>,
     base_tokens: HashSet<String>,
     bridge_count: usize,
     faded_count: usize,
@@ -170,6 +180,12 @@ impl Selection<'_> {
         {
             return Ok(());
         }
+        // Nothing new, above all a part of a message that is shown whole (Ü114).
+        let said = said(&entry);
+        if self.shown.iter().any(|shown| says(shown, &said)) {
+            return Ok(());
+        }
+        self.shown.push(said);
         self.push(entry, id, role);
         Ok(())
     }
@@ -213,6 +229,7 @@ pub fn select(
             .map(|m| id_of(&m.entry))
             .filter(|id| !id.is_empty())
             .collect(),
+        shown: request.base.iter().map(|hit| said(&hit.entry)).collect(),
         base_tokens: request
             .base
             .iter()

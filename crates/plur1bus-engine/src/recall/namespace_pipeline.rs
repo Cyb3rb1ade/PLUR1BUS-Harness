@@ -330,6 +330,7 @@ fn wrappers(
                 if let Some((origin, store)) = marks {
                     origin.mark(store, &hit.row, &mut value);
                 }
+                super::message_parts::mark(&hit.row, &mut value);
                 value
             })
         })

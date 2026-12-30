@@ -42,6 +42,8 @@ pub struct SelectionRequest {
     pub prompt: String,
     /// Excluded normal-recall IDs.
     pub base_ids: Vec<String>,
+    /// What the normal recall shows, so that no part of it is repeated (Ü114).
+    pub base_texts: Vec<String>,
     /// Ordered index snapshot.
     pub index: LensIndex,
     /// Candidate graph edges.

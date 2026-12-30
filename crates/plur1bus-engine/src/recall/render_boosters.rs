@@ -166,6 +166,10 @@ pub(super) fn boost(
         .iter()
         .map(|m| text(&m.fields["id"]))
         .collect::<Vec<_>>();
+    let base_texts = items
+        .iter()
+        .map(|m| text(&m.fields["fullText"]))
+        .collect::<Vec<_>>();
     let top = items
         .first()
         .and_then(|m| m.fields["relevanceScore"].as_f64())
@@ -174,6 +178,7 @@ pub(super) fn boost(
     let selection = super::reactivation::SelectionRequest {
         prompt: request.prompt.clone(),
         base_ids,
+        base_texts,
         index: request.reactivation.index.clone(),
         graph_edges: request.reactivation.graph_edges.clone(),
         hydrated: request.reactivation.hydrated.clone(),

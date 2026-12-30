@@ -52,10 +52,15 @@ impl Selection<'_> {
             return false;
         }
         let candidate = candidate(memory, source, community);
+        let said = text(&memory["text"]);
+        let shown = self.memories.iter().map(|m| text(&m["text"]));
+        let mut shown = self.request.base_texts.iter().cloned().chain(shown);
         let rejection = if self.request.base_ids.contains(&id) {
             Some("already in base recall")
         } else if self.memories.iter().any(|m| text(&m["id"]) == id) {
             Some("duplicate candidate")
+        } else if shown.any(|shown| super::message_parts::says(&shown, &said)) {
+            Some("already said in this answer")
         } else if crate::text::js::js_trim(&text(&memory["display"])).is_empty() {
             Some("no display text")
         } else if candidate["faded"] == true
