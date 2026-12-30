@@ -1,6 +1,7 @@
 //! Foreground, actual-source conflict logging. Both source memories remain unchanged.
 pub use super::conflict_summary::ConflictSummary;
 use super::{
+    conflict_evidence::{self as evidence, Evidence},
     conflict_file as io, conflict_summary,
     memory::{valid_id, MemoryReader},
 };
@@ -206,8 +207,9 @@ impl ConflictLedger {
             let cache_name = cache_name(ctx)?;
             let cache = io::read(&dir, &cache_name, 1024 * 1024, cancel)?;
             let mut bytes = old.clone().unwrap_or_default();
+            let mut fresh = None;
             if prior.is_empty() {
-                let row = json!({
+                let entry = json!({
                     "schemaVersion": 1, "timestamp": now,
                     "newMemoryId": request.new.row.id,
                     "newAgentId": request.new.row.stored_by,
@@ -221,7 +223,8 @@ impl ConflictLedger {
                     "agentId": ctx.agent_id.as_str(), "ownerUserId": ctx.owner_user_id,
                     "workspaceKey": ctx.workspace_key
                 });
-                let line = serde_json::to_vec(&row).map_err(|_| StoreError::Corrupt)?;
+                let entry = Evidence::of(&dir, LOG, &entry, evidence::said(&entry))?;
+                let line = serde_json::to_vec(entry.line()).map_err(|_| StoreError::Corrupt)?;
                 io::push(&mut bytes, &line);
                 if line.len() >= 1024 * 1024
                     || bytes.len() > io::MAX_BYTES
@@ -229,7 +232,8 @@ impl ConflictLedger {
                 {
                     return Err(StoreError::InvalidInput.into());
                 }
-                rows.push((row, line.len() + 1));
+                rows.push((entry.line().clone(), line.len() + 1));
+                fresh = Some(entry);
             }
             let summary =
                 conflict_summary::summarize(rows.iter().filter(|(v, _)| owned(v, ctx)), now);
@@ -244,8 +248,10 @@ impl ConflictLedger {
                 check()?;
                 self.sources(request, ctx)
             };
-            if old.as_deref() != Some(bytes.as_slice()) {
+            if let Some(mut entry) = fresh {
+                entry.store(cancel, &current)?;
                 io::replace(&dir, LOG, old.as_deref(), &bytes, cancel, &current)?;
+                entry.named();
             } else {
                 current()?;
                 dir.sync_file_durable(LOG)?;

@@ -361,7 +361,7 @@ impl Places {
 }
 
 /// The names in a directory. A link is none of these kinds.
-fn entries(
+pub(super) fn entries(
     directory: &TrustedDirectory,
     wanted: fn(&fs::FileType) -> bool,
 ) -> Result<Vec<String>, EngineError> {

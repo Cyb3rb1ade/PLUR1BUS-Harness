@@ -4127,14 +4127,19 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     assert!(store.get(&d.id).unwrap().is_some());
     let resolved = sink.join("conflict-resolved.jsonl");
     let stored = fs::read(&resolved).unwrap();
-    let proposal: Value = serde_json::from_slice(&stored).unwrap();
+    let line: Value = serde_json::from_slice(&stored).unwrap();
+    assert!(line["original"].get("newText").is_none(), "{line}");
+    // The entry as the pin has it in its log.
+    let texts = sink.join("conflict-evidence");
+    let whole = texts.join(format!("{}.json", line["evidenceId"].as_str().unwrap()));
+    let proposal: Value = serde_json::from_slice(&fs::read(&whole).unwrap()).unwrap();
     assert_eq!(proposal["original"]["futureField"]["keep"], true);
     assert_eq!(proposal["recommendation"], "review_only");
     assert_eq!(proposal["resolution"], "keep_b");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let node = std::process::Command::new("node")
         .arg(repo.join("crates/plur1bus-engine/tests/node/daily-proposals-check.mjs"))
-        .arg(&resolved)
+        .arg(&whole)
         .current_dir(repo.join("packages/core"))
         .output()
         .unwrap();
@@ -4192,6 +4197,8 @@ fn daily_compaction_and_resolution_publish_owner_proposals_once() {
     assert_eq!(fs::read(&resolved).unwrap(), stored, "{result:?}");
     assert_eq!(result.outcome, JobOutcome::Failed, "{result:?}");
     assert!(store.get(&c.id).unwrap().is_some());
+    // Of the two proposals before. That of the forgotten card did not get into the log.
+    assert_eq!(fs::read_dir(&texts).unwrap().count(), 2);
 
     // Give Rust only the receipt written by the pinned Node resolver.
     let legacy_resolved = workspace_sidecars.join("conflict-resolved.jsonl");
@@ -4924,3 +4931,6 @@ fn rs2_0a_a_shared_pool_with_the_columns_skips_every_gated_job() {
     let open = open_jobs(&f);
     assert!(open.is_empty(), "{open:#?}");
 }
+
+#[path = "engine_conflict_evidence_tests.rs"]
+mod conflict_evidence;

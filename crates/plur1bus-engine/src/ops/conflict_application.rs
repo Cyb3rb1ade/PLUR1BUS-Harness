@@ -286,10 +286,8 @@ impl ConflictLedger {
         let dir = workspace.open_child(".adaptive-learning")?;
         let observed =
             io::read(&dir, LOG, io::MAX_BYTES, cancel)?.ok_or(StoreError::InvalidInput)?;
-        if !io::records(&observed)?
-            .iter()
-            .any(|(row, _)| owned(row, ctx) && row == &plan.proposal["original"])
-        {
+        let original = &plan.proposal["original"];
+        if !resolutions::is_observed(&dir, &observed, original, ctx, cancel)? {
             return Err(StoreError::InvalidInput.into());
         }
         let bytes = io::read(&dir, "conflict-resolved.jsonl", io::MAX_BYTES, cancel)?
@@ -302,7 +300,11 @@ impl ConflictLedger {
                 && (row["original"]["newMemoryId"] == plan.sources.new.row.id
                     || row["original"]["existingMemoryId"] == plan.sources.new.row.id)
         });
-        if current.is_none_or(|(row, _)| row != &plan.proposal) {
+        let current = current
+            .map(|(row, _)| evidence::load(&dir, row, cancel))
+            .transpose()?
+            .flatten();
+        if current.as_ref() != Some(&plan.proposal) {
             return Err(StoreError::InvalidInput.into());
         }
         dir.assert_unchanged()?;

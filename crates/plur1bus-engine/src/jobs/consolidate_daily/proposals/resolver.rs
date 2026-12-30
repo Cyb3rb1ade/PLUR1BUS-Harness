@@ -4,6 +4,7 @@ use crate::{
     capture::conflict_resolution::proposal,
     contract::{EngineError, LlmParams, MemoryRow, Message, MessageRole, StoreError},
     jobs::{ledger::io, llm::JobCompletion},
+    ops::conflict_evidence::{self as evidence, Evidence},
     text::{
         js::utf16_slice,
         json::{parse_json, write_json},
@@ -64,10 +65,10 @@ fn checked_sources(original: &Value, run: &Run<'_>) -> Result<Option<[MemoryRow;
     Ok(Some([a, b]))
 }
 
-fn topic_grouped(conflicts: Vec<(&Value, [MemoryRow; 2])>) -> Vec<(&Value, [MemoryRow; 2])> {
+fn topic_grouped(conflicts: Vec<(Value, [MemoryRow; 2])>) -> Vec<(Value, [MemoryRow; 2])> {
     let mut groups: Vec<(HashSet<String>, Vec<_>)> = Vec::new();
     for entry in conflicts {
-        let value = entry.0;
+        let value = &entry.0;
         let text = format!(
             "{} {}",
             value["newText"].as_str().unwrap_or_default(),
@@ -133,33 +134,46 @@ pub(super) fn run(run: &Run<'_>) -> Result<usize, EngineError> {
         crate::store::kernel_lease::acquire(&target, "consolidation", run.cancel, &mut || {})?;
     let mut pending = io::read(&target, RESOLVED, MAX_FILE, run.cancel)?;
     let local = lines(pending.as_deref());
-    let mut already: HashSet<_> = prior
-        .iter()
-        .chain(&local)
-        .filter(|value| owner(&value["original"], run))
-        .filter_map(|value| pair(&value["original"]))
-        .collect();
+    let mut already = HashSet::new();
+    let known = prior.iter().map(|line| (&source, line));
+    for (logs, line) in known.chain(local.iter().map(|line| (&target, line))) {
+        run.cancel.check()?;
+        let Some(key) = pair(&line["original"]) else {
+            continue;
+        };
+        // A line of the plugin does not say whose the conflict is. Its file does.
+        let own = owner(&line["original"], run)
+            || evidence::load(logs, line, run.cancel)?
+                .is_some_and(|entry| owner(&entry["original"], run));
+        if own {
+            already.insert(key);
+        }
+    }
     let cutoff = run.context.now_ms.saturating_sub(MIN_AGE);
     let mut selected = Vec::new();
-    for original in observations.iter().filter(|row| owner(row, run)) {
+    for line in &observations {
         run.cancel.check()?;
-        let Some(key) = pair(original) else {
+        let Some(key) = pair(line) else {
             continue;
         };
         if already.contains(&key) {
             continue;
         }
-        let age = original["timestamp"]
+        let age = line["timestamp"]
             .as_str()
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
         if age.is_none_or(|t| t.timestamp_millis() > cutoff) {
             continue;
         }
-        let Some([new, old]) = checked_sources(original, run)? else {
+        let original = evidence::load(&source, line, run.cancel)?;
+        let Some(original) = original.filter(|original| owner(original, run)) else {
+            continue;
+        };
+        let Some(rows) = checked_sources(&original, run)? else {
             continue;
         };
         already.insert(key);
-        selected.push((original, [new, old]));
+        selected.push((original, rows));
         if selected.len() == LIMIT {
             break;
         }
@@ -216,14 +230,17 @@ pub(super) fn run(run: &Run<'_>) -> Result<usize, EngineError> {
         let value: Value =
             serde_json::from_str(&write_json(&proposed)).map_err(|_| StoreError::Corrupt)?;
         let _mutation = run.job.scope.operations.mutation()?;
+        let mut entry = Evidence::of(&target, RESOLVED, &value, evidence::said(&value))?;
+        entry.store(run.cancel, &|| Ok(lease.check(&target)?))?;
         publish(
             &target,
             RESOLVED,
             pending.as_deref(),
-            &value,
+            entry.line(),
             run.cancel,
             &current,
         )?;
+        entry.named();
         pending = io::read(&target, RESOLVED, MAX_FILE, run.cancel)?;
         count += 1;
     }
@@ -244,12 +261,12 @@ mod tests {
         let sample = crate::capture::row_defaults::schema_defaults(vec![1.0]);
         let conflicts = records
             .iter()
-            .map(|entry| (entry, [sample.clone(), sample.clone()]))
+            .map(|entry| (entry.clone(), [sample.clone(), sample.clone()]))
             .collect();
         let order = topic_grouped(conflicts)
             .into_iter()
-            .map(|(entry, _)| entry["id"].as_str())
+            .map(|(entry, _)| entry["id"].clone())
             .collect::<Vec<_>>();
-        assert_eq!(order, [Some("first"), Some("third"), Some("second")]);
+        assert_eq!(order, ["first", "third", "second"]);
     }
 }

@@ -9,6 +9,7 @@ use crate::{
     context::RequestContext,
     contract::{Cancel, EngineError, MemoryRow, MemoryScope, StoreError},
     jobs::{authority::JobAuthority, ledger::io, registry::JobContext},
+    ops::conflict_evidence::Evidence,
     recall::{
         knowledge::private_key, lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask,
     },
@@ -275,6 +276,21 @@ fn compact_scope(
         .map(|id| snapshots.get(id).copied().ok_or(StoreError::Corrupt))
         .collect::<Result<Vec<_>, _>>()?;
     if !new.is_empty() {
+        // What the model made of two cards goes into a file of its own, as with the conflicts.
+        let mut texts = Vec::new();
+        for action in new
+            .iter_mut()
+            .filter(|action| action["mergedText"].is_string())
+        {
+            let mut line = action.clone();
+            line["reason"] = "llm_merge".into();
+            let fields = line.as_object_mut().ok_or(StoreError::Corrupt)?;
+            fields.remove("mergedText");
+            let mut text = Evidence::of(&dir, PROPOSALS, action, line)?;
+            text.store(run.cancel, &|| Ok(lease.check(&dir)?))?;
+            *action = text.line().clone();
+            texts.push(text);
+        }
         let single = (partitions.len() == 1).then(|| partitions[0].clone());
         let envelope = json!({"proposedAt":now,"actions":new,"aclBindings":single,"aclPartitions":partitions,"status":"pending"});
         publish(
@@ -288,6 +304,7 @@ fn compact_scope(
                 run.current(&expected)
             },
         )?;
+        texts.into_iter().for_each(Evidence::named);
     }
     if !more && (start != 0 || end != candidates.len()) {
         let cursor = if end < candidates.len() {

@@ -1,6 +1,6 @@
 //! Human foreground mutations. Archive and deletion registry precede success.
 use super::{
-    archive,
+    archive, conflict_evidence,
     context::{error, OperationContext},
     memory::valid_id,
     promoted_copy,
@@ -110,20 +110,23 @@ impl MemoryWriter {
         }
     }
     /// Take the copies of a forgotten card, and of those it replaced or was merged from, out of every
-    /// `KNOWLEDGE.md`. As with the diaries, the deletion stands whatever comes of it, and the recovery pass
-    /// does what is left. The dreams that go with it are in `tombstone`.
+    /// `KNOWLEDGE.md`, and take away what is kept about its conflicts. As with the diaries, the deletion
+    /// stands whatever comes of it, and the recovery pass does what is left. The dreams that go with it are
+    /// in `tombstone`.
     fn clear_copies(&self, agent: &str, forgotten: &[MemoryRow], tombstone: &Value) {
         const TIME: Duration = Duration::from_secs(1);
         let dreams = tombstone["refs"]["neo"]["dreams"].as_array();
         let dreams = dreams.into_iter().flatten().filter_map(Value::as_str);
         let cards = forgotten.iter().map(|card| card.id.as_str()).chain(dreams);
-        let cards = cards.map(str::to_owned).collect();
+        let cards = cards.map(str::to_owned).collect::<HashSet<_>>();
         let cancel = Cancel::with_deadline(Instant::now() + TIME);
         let (host, reach) = (self.context.host(), promoted_copy::Reach::Read);
         let done = promoted_copy::take_out(host, &self.base, agent, &cards, reach, &cancel);
         if done.is_ok_and(|done| done.changed > 0) {
             crate::rpc::diagnostics::degraded("knowledge", "changed-copies-kept");
         }
+        let files = conflict_evidence::Files::of(host, &self.base, &[agent.to_owned()]);
+        let _ = files.take_out(&cards, &cancel);
     }
     /// Process parity substitutes only the source of newly allocated receipt IDs.
     pub(crate) fn set_tombstone_id_source(

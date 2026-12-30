@@ -58,6 +58,21 @@ impl CapturePolicy for Policy {
         Ok(self.allowed.load(Ordering::SeqCst))
     }
 }
+/// What a line of a log is about. Its private file says it, and the line names that with its checksum.
+fn entry(log: &std::path::Path, line: &Value) -> Value {
+    use sha2::{Digest, Sha256};
+    let files = log.with_file_name("conflict-evidence");
+    let file = files.join(format!("{}.json", line["evidenceId"].as_str().unwrap()));
+    let body = fs::read(&file).unwrap();
+    assert_eq!(line["evidenceHash"], format!("{:x}", Sha256::digest(&body)));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(files), mode(file)), (0o700, 0o600));
+    }
+    serde_json::from_slice(&body).unwrap()
+}
 struct Fixture {
     root: tempfile::TempDir,
     store: Arc<Store>,
@@ -180,7 +195,9 @@ fn real_cross_agent_same_user_conflict_keeps_both_rows_and_deduplicates_retries(
         .lines()
         .collect::<Vec<_>>();
     assert_eq!(lines.len(), 1);
-    let row: Value = serde_json::from_str(lines[0]).unwrap();
+    let line: Value = serde_json::from_str(lines[0]).unwrap();
+    assert!(!lines[0].contains("synthetic"), "{line}");
+    let row = entry(&file, &line);
     assert_eq!(row["newText"], "A synthetic decision");
     assert_eq!(row["existingAgentId"], "beta");
     assert_eq!(row["scope"], "agent_private");
@@ -299,7 +316,9 @@ fn committed_log_survives_summary_interruption_and_retry_keeps_one_record() {
     f.ledger
         .record(&f.request, &f.principal, &f.agent, &Cancel::never())
         .unwrap();
-    assert_eq!(fs::read(file).unwrap(), original);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let line = serde_json::from_slice(&original).unwrap();
+    assert_eq!(entry(&file, &line)["newText"], f.request.new.row.text);
 }
 #[test]
 fn cached_forgery_and_foreign_or_conflicting_rows_do_not_supply_counts() {

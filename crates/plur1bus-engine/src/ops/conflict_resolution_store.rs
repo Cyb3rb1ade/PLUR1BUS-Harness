@@ -41,10 +41,12 @@ impl ConflictLedger {
                 .find(|(v, _)| {
                     owned(v, ctx) && v["operationId"] == request.conflict.operation_id.to_string()
                 })
-                .map(|(v, _)| v)
+                .map(|(v, _)| evidence::load(&dir, v, cancel))
+                .transpose()?
+                .flatten()
                 .ok_or(StoreError::InvalidInput)?;
-            validate_original(original, request.conflict)?;
-            if original["requestDigest"] != digest {
+            validate_original(&original, request.conflict)?;
+            if original["requestDigest"] != digest || !owned(&original, ctx) {
                 return Err(StoreError::InvalidInput.into());
             }
             let original_json =
@@ -89,10 +91,11 @@ impl ConflictLedger {
                 return Err(StoreError::Corrupt.into());
             }
             if let Some((prior, _)) = prior.first() {
+                let prior = evidence::load(&dir, prior, cancel)?.ok_or(StoreError::InvalidInput)?;
                 let time = prior["resolvedAt"].as_str().ok_or(StoreError::Corrupt)?;
                 chrono::DateTime::parse_from_rfc3339(time).map_err(|_| StoreError::Corrupt)?;
                 row["resolvedAt"] = prior["resolvedAt"].clone();
-                if &row != prior {
+                if row != prior {
                     return Err(StoreError::InvalidInput.into());
                 }
                 current()?;
@@ -100,7 +103,8 @@ impl ConflictLedger {
                 current()?;
                 return Ok(row);
             }
-            let line = serde_json::to_vec(&row).map_err(|_| StoreError::Corrupt)?;
+            let mut entry = Evidence::of(&dir, RESOLVED, &row, evidence::said(&row))?;
+            let line = serde_json::to_vec(entry.line()).map_err(|_| StoreError::Corrupt)?;
             let mut bytes = old.clone().unwrap_or_default();
             io::push(&mut bytes, &line);
             if line.len() >= 1024 * 1024
@@ -109,7 +113,9 @@ impl ConflictLedger {
             {
                 return Err(StoreError::InvalidInput.into());
             }
+            entry.store(cancel, &current)?;
             io::replace(&dir, RESOLVED, old.as_deref(), &bytes, cancel, &current)?;
+            entry.named();
             current()?;
             Ok(row)
         })
@@ -160,12 +166,13 @@ impl ConflictLedger {
             if original["newMemoryId"] != memory_id && original["existingMemoryId"] != memory_id {
                 continue;
             }
+            let row = evidence::load(&dir, &row, cancel)?
+                .filter(|row| owned(row, ctx))
+                .ok_or(StoreError::InvalidInput)?;
+            let original = &row["original"];
             let observed =
                 io::read(&dir, LOG, io::MAX_BYTES, cancel)?.ok_or(StoreError::InvalidInput)?;
-            if !io::records(&observed)?
-                .into_iter()
-                .any(|(candidate, _)| owned(&candidate, ctx) && candidate == *original)
-            {
+            if !is_observed(&dir, &observed, original, ctx, cancel)? {
                 return Err(StoreError::InvalidInput.into());
             }
             let source = |field: &str| -> Result<MemoryRecord, EngineError> {
@@ -222,6 +229,24 @@ impl ConflictLedger {
         check()?;
         Ok(None)
     }
+}
+/// Whether the log still holds exactly this observation.
+pub(super) fn is_observed(
+    dir: &TrustedDirectory,
+    log: &[u8],
+    original: &Value,
+    ctx: &RequestContext,
+    cancel: &Cancel,
+) -> Result<bool, EngineError> {
+    for (line, _) in io::records(log)? {
+        if owned(&line, ctx)
+            && line["operationId"] == original["operationId"]
+            && evidence::load(dir, &line, cancel)?.as_ref() == Some(original)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 pub(super) fn validate_original(row: &Value, request: &ConflictRequest) -> Result<(), EngineError> {
     if row["newMemoryId"] != request.new.row.id

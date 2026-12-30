@@ -9,8 +9,8 @@
 //! could not do it, did not know of it yet, or a backup brought it back.
 //!
 //! And the copies of forgotten cards in the `KNOWLEDGE.md` of the workspace and of the persons, for the same
-//! reasons ([`super::promoted_copy`]).
-use super::{promoted_copy, write::lineage};
+//! reasons ([`super::promoted_copy`]), and what is kept about their conflicts ([`super::conflict_evidence`]).
+use super::{conflict_evidence::Files, promoted_copy, write::lineage};
 use crate::{
     contract::{Cancel, EngineError, HostServices},
     jobs::dream_diary,
@@ -60,6 +60,8 @@ pub(crate) struct MissingRefs {
     host: Option<Arc<dyn HostServices>>,
     cleared: Mutex<HashMap<String, Cleared>>,
     copies: Mutex<HashMap<String, (Cleared, promoted_copy::Waits)>>,
+    /// How the registries and the files about conflicts stood when nothing was left to take away.
+    evidence: Mutex<Option<(Vec<Option<(SystemTime, u64)>>, Vec<PathBuf>)>>,
 }
 type Cleared = (Option<(SystemTime, u64)>, Vec<(PathBuf, SystemTime, u64)>);
 
@@ -73,6 +75,7 @@ impl MissingRefs {
             host: None,
             cleared: Mutex::default(),
             copies: Mutex::default(),
+            evidence: Mutex::default(),
         }
     }
 
@@ -97,12 +100,14 @@ impl MissingRefs {
         }
         let (mut changed, mut left) = (0, false);
         let (mut changed_copies, mut left_copies) = (0, false);
-        for agent in registry_owners(&self.base).unwrap_or_default() {
-            match self.clear_diaries(&agent, cancel) {
+        let mut agents = registry_owners(&self.base).unwrap_or_default();
+        agents.sort();
+        for agent in &agents {
+            match self.clear_diaries(agent, cancel) {
                 Ok(more) => changed += more,
                 Err(_) => left |= !cancel.is_cancelled(),
             }
-            match self.clear_copies(&agent, cancel) {
+            match self.clear_copies(agent, cancel) {
                 Ok((more, some_left)) => {
                     changed_copies += more;
                     left_copies |= some_left;
@@ -122,6 +127,48 @@ impl MissingRefs {
         if left_copies {
             crate::rpc::diagnostics::degraded("knowledge", "copies-not-taken-out");
         }
+        let left = self.clear_evidence(&agents, cancel);
+        if left.unwrap_or_else(|_| !cancel.is_cancelled()) {
+            crate::rpc::diagnostics::degraded("conflicts", "evidence-not-taken-out");
+        }
+    }
+
+    /// Take away what is kept about the conflicts of forgotten cards, if anything is new since the last time.
+    /// Tells whether some is left.
+    fn clear_evidence(&self, agents: &[String], cancel: &Cancel) -> Result<bool, EngineError> {
+        let Some(host) = self.host.as_deref() else {
+            return Ok(false);
+        };
+        cancel.check()?;
+        let registry = |agent: &String| TombstoneRegistry::new(&self.base, agent);
+        let stamp = |agent| registry(agent).and_then(|registry| registry.stamp());
+        let stamps = agents.iter().map(|agent| stamp(agent).ok().flatten());
+        let stamps = stamps.collect();
+        let files = Files::of(host, &self.base, agents);
+        let before = Some((stamps, files.stand()));
+        let last = || self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
+        if *last() == before {
+            return Ok(false);
+        }
+        let named = files.named(cancel)?;
+        let (mut gone, mut unread) = (HashSet::new(), false);
+        for agent in agents {
+            // What cannot be read of one agent keeps nothing of the others back.
+            let Ok(mut own) = registry(agent).and_then(|registry| registry.gone()) else {
+                unread = true;
+                continue;
+            };
+            let earlier = self.add_earlier_cards(host, agent, &named, &mut own, cancel);
+            cancel.check()?;
+            unread |= earlier.is_err();
+            gone.extend(own);
+        }
+        let done = files.take_out(&gone, cancel)?;
+        let left = done.left || unread;
+        // What was taken away changes how it stands, so it is looked at once more. Nothing that came
+        // meanwhile is missed.
+        *last() = before.filter(|_| !left && done.removed == 0);
+        Ok(left)
     }
 
     /// How many copies of this agent's forgotten cards somebody changed, if anything is new since the last
@@ -145,7 +192,8 @@ impl MissingRefs {
             }
         }
         let mut gone = registry.gone()?;
-        self.add_earlier_cards(host, agent, &mut gone, cancel)?;
+        let named = promoted_copy::named(host, &self.base, agent, cancel)?;
+        self.add_earlier_cards(host, agent, &named, &mut gone, cancel)?;
         let reach = promoted_copy::Reach::Kept;
         let done = promoted_copy::take_out(host, &self.base, agent, &gone, reach, cancel)?;
         // A promotion that is written meanwhile changes the file, and it is looked at again.
@@ -165,6 +213,7 @@ impl MissingRefs {
         &self,
         host: &dyn HostServices,
         agent: &str,
+        named: &HashSet<String>,
         gone: &mut HashSet<String>,
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
@@ -172,12 +221,10 @@ impl MissingRefs {
             return Ok(());
         };
         let mut open = HashSet::new();
-        for id in promoted_copy::named(host, &self.base, agent, cancel)? {
-            if !gone.contains(&id) {
-                let card = store.get(&id)?;
-                if card.is_some_and(|card| !is_recall_entry_live(&card, host.now_ms(), None)) {
-                    open.insert(id);
-                }
+        let named: Vec<_> = named.difference(gone).map(String::as_str).collect();
+        for (id, card) in store.get_many(&named)? {
+            if !is_recall_entry_live(&card, host.now_ms(), None) {
+                open.insert(id);
             }
         }
         let forgotten: Vec<_> = gone.iter().cloned().collect();
