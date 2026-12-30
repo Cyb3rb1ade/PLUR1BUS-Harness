@@ -1790,3 +1790,6 @@ fn an_owner_who_joins_a_foreign_recovery_still_recovers_the_rest() {
 
 #[path = "engine_capture_origin_tests.rs"]
 mod card_origin;
+
+#[path = "engine_pruef_tests.rs"]
+mod pruef;
