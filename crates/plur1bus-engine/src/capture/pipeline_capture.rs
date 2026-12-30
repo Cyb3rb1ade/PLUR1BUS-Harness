@@ -1378,6 +1378,12 @@ impl CapturePipeline {
         let items = replayed::without_kept(expansion.items, &kept);
         let left_out = expanded - items.len();
         let (prepared, embed_failed) = self.embed(items, context, cancel);
+        if embed_failed > 0 && prepared.is_empty() && admission.record.recovery_attempts > 0 {
+            // Nobody hears of a recovery that ends without a card, and nobody delivers the turn
+            // again because of it. It waits for the provider as it waits for its host.
+            cancel.check()?;
+            return Err(StoreError::Busy.into());
+        }
         failed += embed_failed;
         if cancel.is_cancelled() {
             return Ok(aborted(0, 0));

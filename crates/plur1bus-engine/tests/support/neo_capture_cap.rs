@@ -81,20 +81,19 @@ fn archive_does_not_forget_ids_of_trimmed_original_turns() {
     recovered.extend(fs::read(f.directory.join("turn-journal.jsonl")).unwrap());
     assert_eq!(recovered, original);
 }
+/// Rows leave the journal only once they are archived. Without an archive it stays whole and grows
+/// on, and the turn is said.
 #[test]
-fn failed_archive_refuses_new_capture_before_appending() {
+fn a_failed_archive_costs_neither_a_row_nor_the_turn() {
     let (f, original) = seeded();
     fs::write(f.directory.join("archives"), b"blocked").unwrap();
-    let mut next = f.turn.clone();
-    next.session_key = Some("different-session".into());
-    assert!(f
+    let recorded = f
         .journal
-        .record(&next, &f.context, &Cancel::never())
-        .is_err());
-    assert_eq!(
-        fs::read(f.directory.join("turn-journal.jsonl")).unwrap(),
-        original
-    );
+        .record(&beside(&f), &f.context, &Cancel::never())
+        .unwrap();
+    assert_eq!(recorded.turns, 1);
+    let grown = fs::read(f.directory.join("turn-journal.jsonl")).unwrap();
+    assert!(grown.starts_with(&original) && grown.len() > original.len());
 }
 #[test]
 fn a_full_journal_of_two_persons_loses_only_rows_of_its_writer_and_no_turn() {
@@ -205,21 +204,19 @@ fn evidence_of_a_cap_that_was_cut_off_counts_once() {
     let (f, original) = seeded();
     fs::write(f.directory.join("archives"), b"blocked").unwrap();
     let next = beside(&f);
-    let cut = f.journal.record(&next, &f.context, &Cancel::never());
-    assert!(cut.is_err());
+    let said = f.journal.record(&next, &f.context, &Cancel::never());
+    assert_eq!(said.unwrap().turns, 1);
     let known = |f: &Fixture| {
         let history = rows(&f.directory, "native-append-history.json").remove(0);
         history["records"][0].as_array().unwrap().clone()
     };
     let evidence = known(&f);
-    assert_eq!(evidence.len(), 200);
-    assert_eq!(
-        fs::read(f.directory.join("turn-journal.jsonl")).unwrap(),
-        original
-    );
+    assert_eq!(evidence.len(), 201);
+    let grown = fs::read(f.directory.join("turn-journal.jsonl")).unwrap();
+    assert!(grown.starts_with(&original));
     fs::remove_file(f.directory.join("archives")).unwrap();
     let recorded = f.journal.record(&next, &f.context, &Cancel::never());
-    assert_eq!(recorded.unwrap().turns, 1);
+    assert_eq!(recorded.unwrap().turns, 0);
     let live = rows(&f.directory, "turn-journal.jsonl");
     assert_eq!(live.len(), 500);
     let after = known(&f);

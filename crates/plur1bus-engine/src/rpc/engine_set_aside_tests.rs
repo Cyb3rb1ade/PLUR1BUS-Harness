@@ -165,7 +165,8 @@ fn a_forgotten_message_does_not_stay_in_what_was_set_aside() {
     engine.close(None).unwrap();
 }
 
-/// The same turn delivered again is finished, and then nothing of it is set aside any more.
+/// The same turn delivered again is finished under today's settings, and then nothing of it is set
+/// aside any more.
 #[test]
 fn a_turn_that_was_set_aside_can_be_delivered_again() {
     let scratch = scratch();
@@ -185,12 +186,14 @@ fn a_turn_that_was_set_aside_can_be_delivered_again() {
     assert_eq!(waiting(root), 0);
     assert_eq!(aside(root), ["store-refused"]);
     fs::write(&journal, whole).unwrap();
-    fs::remove_dir_all(root.join("db/_capture-turns")).unwrap();
     engine.close(None).unwrap();
     let engine = open(&host, root);
-    capture(&engine, turn(root, "run-1", "The second shelf is green."));
+    let again = capture(&engine, turn(root, "run-1", "The second shelf is green."));
+    // The card is there already, and Neo gets what it lacks.
+    assert_eq!(again["reason"], "duplicate-turn");
     assert_eq!(journaled(root, "The second shelf is green."), 1);
     assert_eq!(aside(root), Vec::<String>::new());
+    assert_eq!((waiting(root), rows(root, "agent").len()), (0, 2));
     engine.close(None).unwrap();
 }
 
