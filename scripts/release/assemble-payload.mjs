@@ -4,9 +4,9 @@
 //   node scripts/release/assemble-payload.mjs --target <id> --out dist/core-<ver>-<id>.tar.gz [--deployed <dir>]
 //
 // Must run on the target's own runner: the core's production dependencies carry native addons (LanceDB, onnxruntime,
-// sharp) that pnpm installs for the host platform only. `pnpm --filter @plur1bus/core deploy --legacy --prod` with the
-// hoisted node linker gives a flat node_modules without links (the Rust extractor creates no links on Windows);
-// `--deployed` uses an existing deploy tree instead (tests).
+// sharp) that pnpm installs for the host platform only. `deployCore` installs what pnpm-lock.yaml locks into a flat
+// node_modules without links (the Rust extractor creates no links on Windows); `--deployed` uses an existing deploy
+// tree instead (tests).
 //
 // Payload layout (what `setup`'s runtime.core, modules.bundled and skills steps read, crates/plur1bus/src/install/
 // setup.rs): the core's `dist/` contents at the root (`core.js` first of all), `package.json` stamped with
@@ -15,7 +15,7 @@
 // ustar with pax records for long names, no links, no special files.
 import { execFileSync } from "node:child_process";
 import { builtinModules } from "node:module";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -131,6 +131,44 @@ export function unresolvedDependencies(root) {
   return missing;
 }
 
+// ---- deploy --------------------------------------------------------------------------------------------------------
+
+/** The packages under `root`'s `node_modules` that `lock` (the text of pnpm-lock.yaml) does not lock, as
+ *  `name@version`. The workspace's own `@plur1bus/*` packages have no version there and are left out. */
+export function unlockedPackages(root, lock) {
+  const section = /^packages:\n([^]*?)^snapshots:/m.exec(lock.replaceAll("\r\n", "\n"))?.[1];
+  if (section === undefined) throw new Error("pnpm-lock.yaml: no packages section, so nothing to compare the deployed tree with");
+  const locked = new Set();
+  for (const entry of section.split(/\n(?=  \S)/)) {
+    // `  '@scope/name@1.2.3':`, or for a tarball `  '@scope/name@https://…':` with the version inside the entry.
+    const key = /^ *'?(@?[^@\s]+)@([^\s']+)'?:/.exec(entry);
+    if (key) locked.add(`${key[1]}@${/^    version: (\S+)$/m.exec(entry)?.[1] ?? key[2]}`);
+  }
+  const installed = packageDirs(root).map((dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8")));
+  const ids = installed.filter((p) => !p.name.startsWith("@plur1bus/")).map((p) => `${p.name}@${p.version}`);
+  return [...new Set(ids)].filter((id) => !locked.has(id)).sort();
+}
+
+/** Deploys the core with its production dependencies to the new directory `into`: the versions and patches of
+ *  pnpm-lock.yaml in a flat `node_modules`.
+ *
+ *  Never `deploy --legacy` here. With the hoisted linker it does not read the lockfile (pnpm 10.28.0 passes
+ *  `useLockfile: nodeLinker !== "hoisted"`) and takes the newest release in every range. pnpm's other deploy is a
+ *  frozen install from the lockfile; it wants injected workspace packages, a setting this one command gets. */
+export function deployCore(into) {
+  execFileSync("pnpm", ["--filter", "@plur1bus/core", "deploy", "--prod", "--config.inject-workspace-packages=true", "--config.node-linker=hoisted", into], {
+    cwd: ROOT,
+    stdio: ["ignore", "inherit", "inherit"],
+    shell: process.platform === "win32",
+  });
+  // pnpm's own records of this install carry the checkout's absolute paths. The core's manifest replaces the one with
+  // `file:` URLs; nothing reads the lockfiles at run time.
+  copyFileSync(join(ROOT, "packages/core/package.json"), join(into, "package.json"));
+  for (const p of ["pnpm-lock.yaml", "node_modules/.pnpm"]) rmSync(join(into, p), { recursive: true, force: true });
+  const unlocked = unlockedPackages(into, readFileSync(join(ROOT, "pnpm-lock.yaml"), "utf8"));
+  if (unlocked.length > 0) throw new Error(`the deployed tree has packages that pnpm-lock.yaml does not lock: ${unlocked.join(", ")}`);
+}
+
 // ---- payload -------------------------------------------------------------------------------------------------------
 
 function bundledModules(dir) {
@@ -161,12 +199,14 @@ function deploy() {
   mkdirSync(parent, { recursive: true });
   const dir = mkdtempSync(join(parent, "p1b-deploy-"));
   const into = join(dir, "core");
-  execFileSync("pnpm", ["--filter", "@plur1bus/core", "deploy", "--legacy", "--prod", "--config.node-linker=hoisted", into], {
-    cwd: ROOT,
-    stdio: ["ignore", "inherit", "inherit"],
-    shell: process.platform === "win32",
-  });
-  return { into, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    deployCore(into);
+  } catch (e) {
+    cleanup();
+    throw e;
+  }
+  return { into, cleanup };
 }
 
 /** Builds the payload for `target` at `out`, plus `<out>.sha256` and `<out minus .tar.gz>.json`; returns the

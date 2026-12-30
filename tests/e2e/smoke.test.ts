@@ -8,6 +8,8 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { dirname, join, parse, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
+// @ts-expect-error: a plain .mjs script without type declarations
+import { deployCore } from "../../scripts/release/assemble-payload.mjs";
 import { BIN, REAL, RERANK_FAILURE, waitEngineReady, waitFor, cli, daemonStatus, home, linkModelCache, reapHome, startDaemon, stopDaemon } from "../system/helpers.ts";
 
 const FAKE = { PLUR1BUS_ALLOW_TEST_INTERNALS: "1", PLUR1BUS_TEST_CHAT_PROVIDER: "fake" };
@@ -98,10 +100,9 @@ describe("E3 — CLI → daemon → core smoke", () => {
     if (REAL) delete installedEnv.PLUR1BUS_TEST_INTERNALS;
     if (process.env.PLUR1BUS_SMOKE_NODE_MIRROR) installedEnv.PLUR1BUS_NODE_MIRROR = process.env.PLUR1BUS_SMOKE_NODE_MIRROR;
     try {
-      // Deploy the same production payload shape used by setup; dependencies stay pinned.
-      // Hoisted, like the release payload (scripts/release/assemble-payload.mjs): setup copies link targets on
-      // Windows, which only resolves for a flat node_modules.
-      execFileSync("pnpm", ["--filter", "@plur1bus/core", "deploy", "--legacy", "--prod", "--config.node-linker=hoisted", payload], { stdio: ["ignore", "inherit", "inherit"], shell: process.platform === "win32" });
+      // The deploy of the release payload: the lockfile's versions, and a flat node_modules, because setup copies link
+      // targets on Windows.
+      deployCore(payload);
       cpSync(resolve("packages/core/dist"), payload, { recursive: true });
       assert.deepEqual(readdirSync(h1), [], "the home starts empty before installation");
       // Before `setup` starts the first core: without a cache that core begins the ~1 GB model download into the home,
