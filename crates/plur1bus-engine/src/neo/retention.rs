@@ -255,12 +255,19 @@ fn run(
     let mut archived = 0;
     for &name in FILES {
         check()?;
-        let Some((proof, before)) = SourceProof::read(dir, name, cancel)? else {
+        let Some((mut proof, mut before)) = SourceProof::read(dir, name, cancel)? else {
             continue;
         };
         let mut rows = Vec::new();
-        if !before.is_empty() && !before.ends_with(b"\n") {
-            return Err(StoreError::Corrupt.into());
+        let whole = before
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |i| i + 1);
+        if whole < before.len() {
+            // A line that its writer never finished is no record, and it must not stop this every day.
+            dir.truncate_jsonl_tail(name, before.len() as u64, whole as u64)?;
+            (proof, before) =
+                SourceProof::read(dir, name, cancel)?.ok_or(StoreError::Unavailable)?;
         }
         for line in before.split_inclusive(|byte| *byte == b'\n') {
             cancel.check()?;
@@ -657,6 +664,9 @@ mod tests {
             let value = parse_json(r#"{"episodeSessions":{"session":{"openEpisode":{"turns":[{"id":"open-turn"}]}}}}"#).unwrap();
             state.commit(value)
         }).unwrap();
+        let unfinished = dir.join("reconsolidation-events.jsonl");
+        let whole = lines(&expected[3..4]);
+        fs::write(&unfinished, format!("{whole}{{\"unfin")).unwrap();
         let archive = dir.join("archive");
         fs::write(&archive, "block archive").unwrap();
         assert!(run_for_job(&journal, &job, host.clone(), &cancel).is_err());
@@ -689,6 +699,7 @@ mod tests {
         host.set_now_ms(1_796_083_200_000); // 2026-12-01 UTC
         let count = run_for_job(&journal, &job, host.clone(), &cancel).unwrap();
         assert_eq!(count, 2);
+        assert_eq!(fs::read_to_string(&unfinished).unwrap(), whole);
         assert_eq!(fs::read(&archive_path).unwrap(), original_archive);
         assert!(!archive.join("turn-journal.2026-12.jsonl.gz").exists());
         assert_eq!(fs::read_to_string(&live).unwrap(), lines(&expected));

@@ -190,19 +190,21 @@ fn completed_curation_never_recreates_deleted_or_changed_evidence() {
     }
 }
 #[test]
-fn curation_preserves_unrelated_bytes_and_refuses_torn_or_oversized_logs() {
-    for mode in ["unrelated", "torn", "oversized"] {
+fn curation_preserves_unrelated_bytes_closes_unfinished_ones_and_refuses_oversized_logs() {
+    for mode in ["unrelated", "unfinished", "oversized"] {
         let f = stored();
         let path = log(f.base.root.path());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let unrelated = b"{\"event\": \"unrelated\", \"agentId\": \"another\"}\n";
-        match mode {
-            "unrelated" => std::fs::write(&path, unrelated).unwrap(),
-            "torn" => std::fs::write(&path, b"{\"unfinished\":").unwrap(),
-            _ => std::fs::File::create(&path)
+        let before: &[u8] = match mode {
+            "unfinished" => b"{\"unfinished\":",
+            _ => b"{\"event\": \"unrelated\", \"agentId\": \"another\"}\n",
+        };
+        std::fs::write(&path, before).unwrap();
+        if mode == "oversized" {
+            std::fs::File::create(&path)
                 .unwrap()
                 .set_len(64 * 1024 * 1024 + 1)
-                .unwrap(),
+                .unwrap();
         }
         let result = f.merge.publish_store_curation(
             operation(),
@@ -210,13 +212,15 @@ fn curation_preserves_unrelated_bytes_and_refuses_torn_or_oversized_logs() {
             &f.base.agent,
             &Cancel::never(),
         );
-        if mode == "unrelated" {
-            result.unwrap();
-            let bytes = std::fs::read(path).unwrap();
-            assert!(bytes.starts_with(unrelated));
-            assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 2);
+        if mode == "oversized" {
+            assert!(result.is_err());
         } else {
-            assert!(result.is_err(), "{mode}");
+            result.unwrap();
+            let bytes = std::fs::read_to_string(path).unwrap();
+            assert!(bytes.as_bytes().starts_with(before));
+            assert_eq!(bytes.matches('\n').count(), 2, "{mode}");
+            let event: Value = serde_json::from_str(bytes.lines().last().unwrap()).unwrap();
+            assert_eq!(event["memoryId"], operation().to_string());
         }
     }
 }

@@ -20,6 +20,7 @@ use crate::{
 };
 
 use super::{
+    ledger::{ends_without_newline, open_for_append},
     lock::{Lock, LockGuard},
     paths::{assert_trusted_path, secure_dir},
     row::RowPatch,
@@ -408,11 +409,7 @@ impl TombstoneRegistry {
         };
         let quarantine = self.file.with_extension("corrupt.log");
         assert_trusted_path(&quarantine)?;
-        let mut output = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(quarantine)
-            .map_err(io_error)?;
+        let mut output = open_for_append(&quarantine).map_err(io_error)?;
         output
             .write_all(format!("{fragment}\n").as_bytes())
             .map_err(io_error)?;
@@ -497,15 +494,16 @@ impl TombstoneRegistry {
         assert_trusted_path(&self.file)?;
         let _guard = self.acquire()?;
         self.repair_locked()?;
-        let mut output = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&self.file)
-            .map_err(io_error)?;
-        let lines: String = tombstones
-            .iter()
-            .map(|tombstone| format!("{}\n", write_json(tombstone)))
-            .collect();
+        let mut output = open_for_append(&self.file).map_err(io_error)?;
+        // A record that lacks only its line end is whole. The next one must not run into it.
+        let mut lines = String::new();
+        if ends_without_newline(&mut output).map_err(io_error)? {
+            lines.push('\n');
+        }
+        for tombstone in tombstones {
+            lines.push_str(&write_json(tombstone));
+            lines.push('\n');
+        }
         output.write_all(lines.as_bytes()).map_err(io_error)?;
         Ok(self.file.clone())
     }

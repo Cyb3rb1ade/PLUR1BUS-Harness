@@ -100,7 +100,7 @@ impl<T: JsonRecord> JsonlLedger<T> {
     }
 }
 
-fn open_for_append(path: &Path) -> io::Result<File> {
+pub(super) fn open_for_append(path: &Path) -> io::Result<File> {
     #[allow(unused_mut)] // Unix alone sets the private file mode.
     let mut options = OpenOptions::new();
     options.read(true).append(true).create(true);
@@ -112,7 +112,7 @@ fn open_for_append(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn ends_without_newline(file: &mut File) -> io::Result<bool> {
+pub(super) fn ends_without_newline(file: &mut File) -> io::Result<bool> {
     if file.metadata()?.len() == 0 {
         return Ok(false);
     }

@@ -122,9 +122,9 @@ pub(super) fn run(run: &Run<'_>) -> Result<usize, EngineError> {
         Err(error) => return Err(error.into()),
     };
     let log = io::read(&source, LOG, MAX_FILE, run.cancel)?;
-    let observations = lines(log.as_deref())?;
+    let observations = lines(log.as_deref());
     let prior_bytes = io::read(&source, RESOLVED, MAX_FILE, run.cancel)?;
-    let prior = lines(prior_bytes.as_deref())?;
+    let prior = lines(prior_bytes.as_deref());
     if observations.is_empty() {
         return Ok(0);
     }
@@ -132,7 +132,7 @@ pub(super) fn run(run: &Run<'_>) -> Result<usize, EngineError> {
     let lease =
         crate::store::kernel_lease::acquire(&target, "consolidation", run.cancel, &mut || {})?;
     let mut pending = io::read(&target, RESOLVED, MAX_FILE, run.cancel)?;
-    let local = lines(pending.as_deref())?;
+    let local = lines(pending.as_deref());
     let mut already: HashSet<_> = prior
         .iter()
         .chain(&local)

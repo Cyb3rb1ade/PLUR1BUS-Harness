@@ -127,6 +127,35 @@ fn corrupt_or_torn_journals_are_not_repaired_without_an_exact_prepared_append() 
         }
     }
 }
+/// Every writer of the workspace closes a line that another one left unfinished and goes on. Such a
+/// line in the deletion log stopped every later decision of the workspace.
+#[test]
+fn an_unfinished_line_in_the_deletion_log_stops_no_decision() {
+    let whole = r#"{"event":"memory.deleted","memoryId":"fixture"}"#;
+    let unfinished = &whole[..30];
+    for before in [
+        unfinished.to_owned(),
+        format!("{unfinished}\n{whole}\n"),
+        whole.to_owned(),
+    ] {
+        let (f, request) = seeded();
+        let audit = f.workspace.join(".adaptive-learning/destructive-ops.jsonl");
+        fs::create_dir(audit.parent().unwrap()).unwrap();
+        fs::write(&audit, &before).unwrap();
+        let decided = apply(&f, &request).unwrap();
+        let after = fs::read_to_string(&audit).unwrap();
+        let added = after
+            .strip_prefix(&before)
+            .unwrap()
+            .trim_start_matches('\n');
+        let entry = parse_json(added.strip_suffix('\n').unwrap()).unwrap();
+        let operation = text(&request.operation_id.to_string());
+        assert_eq!(field(&entry, "operationId"), &operation);
+        assert_eq!(after.lines().count(), before.lines().count() + 1);
+        assert_eq!(apply(&f, &request).unwrap().record, decided.record);
+        assert_eq!(fs::read_to_string(&audit).unwrap(), after);
+    }
+}
 #[test]
 fn existing_unwritable_audit_refuses_before_revision_and_queue() {
     let (f, request) = seeded();

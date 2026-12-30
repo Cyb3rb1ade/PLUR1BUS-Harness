@@ -221,16 +221,15 @@ impl ConflictLedger {
                     "agentId": ctx.agent_id.as_str(), "ownerUserId": ctx.owner_user_id,
                     "workspaceKey": ctx.workspace_key
                 });
-                let mut line = serde_json::to_vec(&row).map_err(|_| StoreError::Corrupt)?;
-                line.push(b'\n');
-                if line.len() > 1024 * 1024
-                    || bytes.len() + line.len() > io::MAX_BYTES
+                let line = serde_json::to_vec(&row).map_err(|_| StoreError::Corrupt)?;
+                io::push(&mut bytes, &line);
+                if line.len() >= 1024 * 1024
+                    || bytes.len() > io::MAX_BYTES
                     || rows.len() == io::MAX_ROWS
                 {
                     return Err(StoreError::InvalidInput.into());
                 }
-                rows.push((row, line.len()));
-                bytes.extend(line);
+                rows.push((row, line.len() + 1));
             }
             let summary =
                 conflict_summary::summarize(rows.iter().filter(|(v, _)| owned(v, ctx)), now);

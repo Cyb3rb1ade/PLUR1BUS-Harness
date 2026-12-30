@@ -271,6 +271,52 @@ fn append_repairs_a_torn_tail_and_registry_agent_mismatch_blocks() {
     );
 }
 
+/// A record that was written whole but for its line end counts, and the next one is not glued to it:
+/// that made both unreadable, and with them the registry and every write of the agent.
+#[test]
+fn a_record_without_its_line_end_does_not_swallow_the_next_one() {
+    let directory = scratch();
+    let base = directory.path().join("lancedb");
+    let registry = TombstoneRegistry::new(&base, "a1").unwrap();
+    registry
+        .append(&tombstone("first deletion", "agent-private"))
+        .unwrap();
+    let whole = fs::read(registry.path()).unwrap();
+    fs::write(registry.path(), whole.strip_suffix(b"\n").unwrap()).unwrap();
+    registry
+        .append(&tombstone("second deletion", "agent-private"))
+        .unwrap();
+    let read = registry.read(false).unwrap();
+    assert_eq!((read.tombstones.len(), read.corrupt_lines), (2, 0));
+    assert!(fs::read(registry.path()).unwrap().starts_with(&whole));
+    for text in ["first deletion", "second deletion"] {
+        assert_eq!(
+            assert_card_write_allowed(&base, &card(text)),
+            Err(StoreError::TombstoneBlocked),
+            "{text}"
+        );
+    }
+    assert_eq!(assert_card_write_allowed(&base, &card("another")), Ok(()));
+}
+/// The registry and what was cut from it name cards and their owners, so nobody else reads them.
+#[cfg(unix)]
+#[test]
+fn a_new_registry_is_readable_by_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = scratch();
+    let registry = TombstoneRegistry::new(&directory.path().join("lancedb"), "a1").unwrap();
+    registry.append(&tombstone("one", "agent-private")).unwrap();
+    let mut torn = fs::read(registry.path()).unwrap();
+    torn.extend_from_slice(b"{\"schemaVersion\":");
+    fs::write(registry.path(), torn).unwrap();
+    registry.read(true).unwrap();
+    for name in ["a1.jsonl", "a1.corrupt.log"] {
+        let file = directory.path().join("_tombstones").join(name);
+        let mode = fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+}
+
 #[test]
 fn lance_writes_and_content_patches_obey_the_persisted_tombstone_guard() {
     use plur1bus_engine::store::{RowFilter, Store};

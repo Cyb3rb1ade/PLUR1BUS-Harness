@@ -55,22 +55,34 @@ pub(super) fn read(
     dir.assert_unchanged()?;
     Ok(Some(bytes))
 }
+/// The entries of a log. What a killed writer left unfinished is none: [`push`] closes it, and it
+/// stops neither those who read nor the next one who writes.
 pub(super) fn records(bytes: &[u8]) -> Result<Vec<(Value, usize)>, EngineError> {
-    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-        return Err(StoreError::Corrupt.into());
-    }
     let mut rows = Vec::new();
     for line in bytes.split_inclusive(|v| *v == b'\n') {
-        if line.iter().all(u8::is_ascii_whitespace) {
+        let Ok(row) = serde_json::from_slice::<Value>(line) else {
             continue;
-        }
-        let row: Value = serde_json::from_slice(line).map_err(|_| StoreError::Corrupt)?;
+        };
         if !row.is_object() || rows.len() == MAX_ROWS {
             return Err(StoreError::Corrupt.into());
         }
         rows.push((row, line.len()));
     }
     Ok(rows)
+}
+/// Put one more line behind a log, which may end in an unfinished one.
+pub(super) fn push(log: &mut Vec<u8>, line: &[u8]) {
+    log.extend_from_slice(closing(log));
+    log.extend_from_slice(line);
+    log.push(b'\n');
+}
+/// What ends the last line of a log before the next one.
+pub(super) fn closing(log: &[u8]) -> &'static [u8] {
+    if log.is_empty() || log.ends_with(b"\n") {
+        b""
+    } else {
+        b"\n"
+    }
 }
 pub(super) fn replace(
     dir: &TrustedDirectory,

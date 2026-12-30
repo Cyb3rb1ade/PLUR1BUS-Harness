@@ -101,13 +101,47 @@
     },
     {
       "name": "malformed-existing-line",
-      "reason": "Native refuses malformed authoritative records instead of hiding them",
-      "refuse": true
+      "reason": "Native counts the bytes of authorized records only",
+      "after": [
+        {
+          "count": 1,
+          "oldestTimestamp": 1733011200000,
+          "newestTimestamp": 1733011200000,
+          "sizeBytes": 316,
+          "pendingCount": 0,
+          "lastUpdatedAt": "2025-01-01T00:00:00.000Z"
+        }
+      ],
+      "rebuilt": {
+        "count": 1,
+        "oldestTimestamp": 1733011200000,
+        "newestTimestamp": 1733011200000,
+        "sizeBytes": 316,
+        "pendingCount": 0,
+        "lastUpdatedAt": "2025-01-01T00:00:00.000Z"
+      }
     },
     {
       "name": "torn-existing-line",
-      "reason": "Native refuses preexisting torn records without repair authority",
-      "refuse": true
+      "reason": "Native closes a torn line before the next record, which the pin loses to it",
+      "after": [
+        {
+          "count": 1,
+          "oldestTimestamp": 1733011200000,
+          "newestTimestamp": 1733011200000,
+          "sizeBytes": 316,
+          "pendingCount": 0,
+          "lastUpdatedAt": "2025-01-01T00:00:00.000Z"
+        }
+      ],
+      "rebuilt": {
+        "count": 0,
+        "oldestTimestamp": null,
+        "newestTimestamp": null,
+        "sizeBytes": 0,
+        "pendingCount": 0,
+        "lastUpdatedAt": "2025-01-01T00:00:00.000Z"
+      }
     },
     {
       "name": "two-existing-records",

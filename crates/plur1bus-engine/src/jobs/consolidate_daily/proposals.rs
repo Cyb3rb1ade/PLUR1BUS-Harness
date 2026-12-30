@@ -242,7 +242,7 @@ fn compact_scope(
         run.cancel,
     )?;
     let bytes = io::read(&dir, PROPOSALS, MAX_FILE, run.cancel)?;
-    let existing = lines(bytes.as_deref())?;
+    let existing = lines(bytes.as_deref());
     let mut seen = HashSet::new();
     for action in existing
         .iter()
@@ -339,12 +339,12 @@ fn compact_scope(
     Ok(new.len())
 }
 
-fn lines(bytes: Option<&[u8]>) -> Result<Vec<Value>, StoreError> {
-    bytes
-        .unwrap_or_default()
-        .split(|byte| *byte == b'\n')
-        .filter(|row| !row.is_empty())
-        .map(|row| serde_json::from_slice(row).map_err(|_| StoreError::Corrupt))
+/// The entries of a log. A line that its writer never finished is none: [`publish`] closes it, and
+/// it stops neither the job nor the next entry.
+fn lines(bytes: Option<&[u8]>) -> Vec<Value> {
+    let lines = bytes.unwrap_or_default().split(|byte| *byte == b'\n');
+    lines
+        .filter_map(|line| serde_json::from_slice(line).ok())
         .collect()
 }
 
@@ -411,5 +411,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(after, b"{\"unrelated\":true}\n{\"proposal\":true}\n");
+    }
+
+    /// A job that was killed while it wrote leaves half a line. The log goes on behind it.
+    #[test]
+    fn an_unfinished_line_neither_stops_the_log_nor_swallows_the_next_entry() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = TrustedDirectory::open(root.path()).unwrap();
+        let (cancel, free) = (Cancel::never(), || Ok(()));
+        let seed = b"{\"first\":true}\n{\"unfin";
+        std::fs::write(root.path().join(PROPOSALS), seed).unwrap();
+        assert_eq!(lines(Some(seed)), [json!({"first":true})]);
+        let next = json!({"second":true});
+        publish(&dir, PROPOSALS, Some(seed), &next, &cancel, &free).unwrap();
+        let after = io::read(&dir, PROPOSALS, MAX_FILE, &cancel).unwrap();
+        let after = after.unwrap();
+        assert!(after.starts_with(seed));
+        assert_eq!(lines(Some(&after)), [json!({"first":true}), next]);
     }
 }

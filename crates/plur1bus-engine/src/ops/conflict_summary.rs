@@ -85,17 +85,10 @@ mod tests {
                 .unwrap()
                 .iter()
                 .find(|e| e["name"] == case["name"]);
-            if exception.is_some_and(|e| e["refuse"] == true) {
-                assert!(crate::ops::conflict_file::records(
-                    case["log"].as_str().unwrap().as_bytes()
-                )
-                .is_err());
-                continue;
-            }
             let mut bytes = case["prefix"].as_str().unwrap_or("").as_bytes().to_vec();
             for (i, entry) in case["entries"].as_array().unwrap().iter().enumerate() {
-                bytes.extend(serde_json::to_vec(entry).unwrap());
-                bytes.push(b'\n');
+                let line = serde_json::to_vec(entry).unwrap();
+                crate::ops::conflict_file::push(&mut bytes, &line);
                 let rows = crate::ops::conflict_file::records(&bytes).unwrap();
                 let actual =
                     serde_json::to_value(summarize(rows.iter(), "2025-01-01T00:00:00.000Z".into()))

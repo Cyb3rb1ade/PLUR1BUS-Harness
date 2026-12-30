@@ -216,7 +216,7 @@ fn recommendation_lookup_filters_before_tail_and_rechecks_current_access() {
         .is_err());
 }
 #[test]
-fn review_only_is_not_selected_and_torn_proposal_logs_refuse() {
+fn review_only_is_not_selected_and_an_unfinished_line_changes_nothing() {
     let f = setup();
     let cancel = Cancel::never();
     f.ledger
@@ -245,13 +245,29 @@ fn review_only_is_not_selected_and_torn_proposal_logs_refuse() {
         .join("workspace/.adaptive-learning/conflict-resolved.jsonl");
     let mut bytes = fs::read(&file).unwrap();
     bytes.push(b'{');
-    fs::write(file, bytes).unwrap();
-    assert!(f
-        .ledger
-        .find_resolution(&f.request.new.row.id, &f.principal, &f.agent, &cancel)
-        .is_err());
-    assert!(f
-        .ledger
+    fs::write(&file, &bytes).unwrap();
+    let found = |of: &str| {
+        f.ledger
+            .find_resolution(of, &f.principal, &f.agent, &cancel)
+            .unwrap()
+    };
+    assert!(found(&f.request.new.row.id).is_none());
+    f.ledger
         .propose_resolution(&request, &f.principal, &f.agent, &cancel)
-        .is_err());
+        .unwrap();
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    // The next proposal stands on a line of its own.
+    let decision =
+        parse_json(r#"{"resolution":"keep_a","confidence":0.95,"reason":"fixture"}"#).unwrap();
+    let strong = ResolutionRequest {
+        operation_id: uuid::Uuid::new_v4(),
+        conflict: &f.request,
+        decision: &decision,
+    };
+    let proposed = f
+        .ledger
+        .propose_resolution(&strong, &f.principal, &f.agent, &cancel)
+        .unwrap();
+    assert_eq!(found(&f.request.new.row.id), Some(proposed));
+    assert!(fs::read(&file).unwrap().starts_with(&bytes));
 }

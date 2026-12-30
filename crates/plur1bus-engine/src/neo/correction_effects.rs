@@ -7,6 +7,7 @@ use super::{
     journal_io,
     merged::{MetadataReader, RecordKind},
     merged_order::field,
+    revision_io::whole_rows,
 };
 use crate::{
     context::{is_user_principal, RequestContext},
@@ -172,7 +173,8 @@ impl CorrectionEffects for NativeCorrectionEffects {
                 &self.authority.cancel,
                 &|| self.check(ctx),
                 |dir, check| {
-                    let rows = read(dir, EVENTS, &self.authority.cancel)?;
+                    // A receipt that its writer never finished is none; `record` takes it away.
+                    let rows = journal_io::rows(dir, EVENTS, &self.authority.cancel)?;
                     check()?;
                     Ok(rows
                         .iter()
@@ -193,7 +195,7 @@ impl CorrectionEffects for NativeCorrectionEffects {
     ) -> Result<(), StoreError> {
         self.transaction(ctx, |dir, check| {
             let store = self.linkage(ctx, old, new)?;
-            let mut existing = read(dir, GRAPH, &self.authority.cancel)?;
+            let mut existing = whole_rows(dir, GRAPH, &self.authority.cancel)?;
             let mut seen: HashSet<[u8; 32]> = existing.iter().map(fingerprint).collect();
             // Use the established latest-revision/ACL-before-tail reader, including its safe
             // read-only legacy overlay. Writes always stay in the canonical directory.
@@ -285,7 +287,7 @@ impl CorrectionEffects for NativeCorrectionEffects {
             if !owned(&event, ctx) {
                 return Err(StoreError::InvalidInput.into());
             }
-            let existing = read(dir, EVENTS, &self.authority.cancel)?;
+            let existing = whole_rows(dir, EVENTS, &self.authority.cancel)?;
             for prior in existing
                 .iter()
                 .rev()
@@ -327,14 +329,6 @@ fn private(row: &MemoryRow, ctx: &RequestContext) -> bool {
         && row.workspace_key == ctx.workspace_key
         && (row.workspace_id.is_empty() || row.workspace_id == ctx.workspace_key)
         && !matches!(row.status.as_str(), "deleted" | "pruned" | "tombstoned")
-}
-fn read(dir: &TrustedDirectory, name: &str, cancel: &Cancel) -> Result<Vec<Json>, EngineError> {
-    if journal_io::bytes(dir, name, cancel)?
-        .is_some_and(|bytes| !bytes.is_empty() && !bytes.ends_with(b"\n"))
-    {
-        return Err(StoreError::Corrupt.into());
-    }
-    journal_io::rows(dir, name, cancel)
 }
 fn append(
     dir: &TrustedDirectory,

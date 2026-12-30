@@ -145,8 +145,8 @@ impl Files {
             return Ok(());
         }
         let mut bytes = old.clone().unwrap_or_default();
-        bytes.extend(serde_json::to_vec(expected).map_err(|_| StoreError::Corrupt)?);
-        bytes.push(b'\n');
+        let line = serde_json::to_vec(expected).map_err(|_| StoreError::Corrupt)?;
+        io::push(&mut bytes, &line);
         if rows.len() >= io::MAX_ROWS || bytes.len() > io::MAX_BYTES {
             return Err(StoreError::Unavailable.into());
         }

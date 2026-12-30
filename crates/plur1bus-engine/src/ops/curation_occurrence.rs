@@ -77,17 +77,16 @@ impl Files {
         let before = file::read(&self.directory, NAME, file::MAX_BYTES, cancel)?;
         let bytes = before.as_deref().unwrap_or_default();
         let count = file::records(bytes)?.len();
-        let mut line = self.snapshot.event_json.as_bytes().to_vec();
-        line.push(b'\n');
-        if self.snapshot.event_json.contains('\n') || file::records(&line)?.len() != 1 {
-            return Err(StoreError::Corrupt.into());
-        }
         let prefix = bytes
             .get(..self.snapshot.prefix_len)
             .ok_or(StoreError::Corrupt)?;
-        if hash(prefix) != self.snapshot.prefix_hash
-            || (!prefix.is_empty() && !prefix.ends_with(b"\n"))
-        {
+        if hash(prefix) != self.snapshot.prefix_hash {
+            return Err(StoreError::Corrupt.into());
+        }
+        let mut line = file::closing(prefix).to_vec();
+        line.extend_from_slice(self.snapshot.event_json.as_bytes());
+        line.push(b'\n');
+        if self.snapshot.event_json.contains('\n') || file::records(&line)?.len() != 1 {
             return Err(StoreError::Corrupt.into());
         }
         let suffix = &bytes[self.snapshot.prefix_len..];
@@ -120,8 +119,7 @@ impl Files {
             return Err(StoreError::Corrupt.into());
         }
         let mut bytes = before.clone().unwrap_or_default();
-        bytes.extend_from_slice(self.snapshot.event_json.as_bytes());
-        bytes.push(b'\n');
+        file::push(&mut bytes, self.snapshot.event_json.as_bytes());
         file::replace(
             &self.directory,
             NAME,

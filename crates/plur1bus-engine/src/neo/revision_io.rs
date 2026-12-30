@@ -141,16 +141,16 @@ pub(super) fn append_plan(
     row: Json,
     cancel: &Cancel,
 ) -> Result<Json, EngineError> {
-    let rows = strict(dir, file, cancel)?;
+    let rows = planned(dir, file, cancel)?;
     let bytes = journal_io::bytes(dir, file, cancel)?.unwrap_or_default();
     let added = if row == Json::Null {
         0
     } else {
-        write_json(&row).len() + 1
+        closing(&bytes).len() + write_json(&row).len() + 1
     };
     if added + 1 > MAX_RECORD
         || bytes.len() + added > journal_io::MAX_BYTES
-        || rows.len() + usize::from(added > 0) > journal_io::MAX_ROWS
+        || rows + usize::from(added > 0) > journal_io::MAX_ROWS
     {
         return Err(StoreError::InvalidInput.into());
     }
@@ -206,7 +206,7 @@ fn inspect(
     if prefix > bytes.len() || hash(&bytes[..prefix]) != *field(append, "prefix")? {
         return Err(StoreError::Corrupt.into());
     }
-    let row = field(append, "row")?;
+    let (closing, row) = (closing(&bytes[..prefix]), field(append, "row")?);
     if row == &Json::Null {
         let _ = strict(dir, file, cancel)?;
         return Ok(Progress {
@@ -216,7 +216,7 @@ fn inspect(
         });
     }
     validate_object(row)?;
-    let line = format!("{}\n", write_json(row));
+    let line = format!("{closing}{}\n", write_json(row));
     if line.len() + 1 > MAX_RECORD || prefix + line.len() > journal_io::MAX_BYTES {
         return Err(StoreError::Corrupt.into());
     }
@@ -226,11 +226,12 @@ fn inspect(
         return Err(StoreError::Corrupt.into());
     }
     if complete {
-        let _ = strict(dir, file, cancel)?;
+        let _ = planned(dir, file, cancel)?;
     }
     Ok(Progress {
         length: bytes.len(),
-        prefix,
+        // What closed the line before is no part of the entry that may have to go again.
+        prefix: bytes.len().min(prefix + closing.len()),
         complete,
     })
 }
@@ -354,11 +355,11 @@ pub(super) fn withdraw(
         super::derived_fields::set(&mut entry, "outcome", text("withdrawn"))?;
         Ok(entry)
     };
-    let missing = |dir: &TrustedDirectory, file: &str| -> Result<bool, EngineError> {
+    let missing = |rows: &[Json]| {
         let is = |row: &Json, key: &str, value: &Json| field(row, key) == Ok(value);
-        Ok(!whole_rows(dir, file, cancel)?
+        !rows
             .iter()
-            .any(|row| is(row, "operationId", operation) && is(row, "outcome", &text("withdrawn"))))
+            .any(|row| is(row, "operationId", operation) && is(row, "outcome", &text("withdrawn")))
     };
     let (revised, entry) = match plan() {
         Ok((target, revision, entry)) => (
@@ -369,14 +370,15 @@ pub(super) fn withdraw(
         Err(_) => (false, None),
     };
     if let (Some(audit), Some(entry)) = (audit, entry) {
-        let entered = whole_rows(audit, AUDIT, cancel)?.contains(entry);
+        let rows = audit_rows(audit, cancel)?;
+        let entered = rows.contains(entry);
         if revised && !entered {
             audit.append_jsonl_durable(AUDIT, entry, MAX_RECORD)?;
-        } else if !revised && entered && missing(audit, AUDIT)? {
+        } else if !revised && entered && missing(&rows) {
             audit.append_jsonl_durable(AUDIT, &withdrawn(entry)?, MAX_RECORD)?;
         }
     }
-    if !revised && missing(dir, WITHDRAWN)? {
+    if !revised && missing(&whole_rows(dir, WITHDRAWN, cancel)?) {
         let note = withdrawn(&object(vec![("operationId", operation.clone())]))?;
         dir.append_jsonl_durable(WITHDRAWN, &note, MAX_RECORD)?;
     }
@@ -387,8 +389,38 @@ pub(super) fn withdraw(
 pub(super) fn withdrawn(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Vec<Json>, EngineError> {
     journal_io::rows(dir, WITHDRAWN, cancel)
 }
+/// The entries of the deletion log. It lies in the workspace, where each writer closes a line that
+/// another one left unfinished and goes on. So what cannot be read there is no entry, and it stops
+/// nobody; nothing of it is taken away.
+fn audit_rows(dir: &TrustedDirectory, cancel: &Cancel) -> Result<Vec<Json>, EngineError> {
+    let bytes = journal_io::bytes(dir, AUDIT, cancel)?.unwrap_or_default();
+    let mut rows = Vec::new();
+    for line in bytes.split(|byte| *byte == b'\n') {
+        cancel.check()?;
+        let row = std::str::from_utf8(line).ok().map(parse_json);
+        let row = row.and_then(Result::ok);
+        rows.extend(row.filter(|row| validate_object(row).is_ok()));
+    }
+    Ok(rows)
+}
+/// How many entries a file of the plan holds.
+fn planned(dir: &TrustedDirectory, file: &str, cancel: &Cancel) -> Result<usize, EngineError> {
+    Ok(if file == AUDIT {
+        audit_rows(dir, cancel)?.len()
+    } else {
+        strict(dir, file, cancel)?.len()
+    })
+}
+/// What [`TrustedDirectory::append_jsonl_durable`] puts before a line behind these bytes.
+fn closing(bytes: &[u8]) -> &'static str {
+    if bytes.is_empty() || bytes.ends_with(b"\n") {
+        ""
+    } else {
+        "\n"
+    }
+}
 /// The complete rows of a journal. A torn last line, which its writer never finished, goes.
-fn whole_rows(
+pub(super) fn whole_rows(
     dir: &TrustedDirectory,
     file: &str,
     cancel: &Cancel,

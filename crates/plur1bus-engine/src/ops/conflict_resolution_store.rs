@@ -100,16 +100,15 @@ impl ConflictLedger {
                 current()?;
                 return Ok(row);
             }
-            let mut line = serde_json::to_vec(&row).map_err(|_| StoreError::Corrupt)?;
-            line.push(b'\n');
+            let line = serde_json::to_vec(&row).map_err(|_| StoreError::Corrupt)?;
             let mut bytes = old.clone().unwrap_or_default();
-            if line.len() > 1024 * 1024
-                || bytes.len() + line.len() > io::MAX_BYTES
+            io::push(&mut bytes, &line);
+            if line.len() >= 1024 * 1024
+                || bytes.len() > io::MAX_BYTES
                 || rows.len() == io::MAX_ROWS
             {
                 return Err(StoreError::InvalidInput.into());
             }
-            bytes.extend(line);
             io::replace(&dir, RESOLVED, old.as_deref(), &bytes, cancel, &current)?;
             current()?;
             Ok(row)

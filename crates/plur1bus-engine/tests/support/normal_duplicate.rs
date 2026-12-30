@@ -446,23 +446,33 @@ fn actual_sigkill_duplicate_recovery_keeps_one_original_occurrence_without_provi
 }
 
 #[test]
-fn malformed_or_oversized_audit_is_preserved_without_a_duplicate_intent() {
-    for oversized in [false, true] {
+fn an_oversized_audit_is_preserved_without_a_duplicate_intent() {
+    let f = setup();
+    let plan = selected(&f);
+    let path = log(f.base.root.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let len = 64 * 1024 * 1024 + 1;
+    std::fs::File::create(&path).unwrap().set_len(len).unwrap();
+    assert!(reject(&f, &plan).is_err());
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
+}
+/// What a killed writer left behind is closed, and the entry stands on a line of its own.
+#[test]
+fn an_unfinished_line_is_closed_before_the_duplicate_is_entered() {
+    let unfinished = "{\"unfinished\":";
+    for before in [unfinished.to_owned(), format!("{unfinished}\n")] {
         let f = setup();
         let plan = selected(&f);
         let path = log(f.base.root.path());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        if oversized {
-            std::fs::File::create(&path)
-                .unwrap()
-                .set_len(64 * 1024 * 1024 + 1)
-                .unwrap();
-        } else {
-            std::fs::write(&path, b"{\"unfinished\":").unwrap();
+        std::fs::write(&path, &before).unwrap();
+        for _ in 0..2 {
+            reject(&f, &plan).unwrap();
         }
-        let len = std::fs::metadata(&path).unwrap().len();
-        assert!(reject(&f, &plan).is_err());
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), len);
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        let entry = bytes.strip_prefix(unfinished).unwrap();
+        let entry: Value = serde_json::from_str(entry).unwrap();
+        assert_eq!(entry["event"], "memory.rejected_duplicate");
     }
 }
 #[cfg(unix)]

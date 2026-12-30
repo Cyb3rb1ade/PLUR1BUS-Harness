@@ -347,14 +347,36 @@ fn idempotency_read_never_runs_append_archival() {
 }
 
 #[test]
-fn corrupt_or_torn_receipts_refuse_without_rewriting_the_file() {
-    for bytes in [b"not-json\n".as_slice(), b"{\"partial\":true}".as_slice()] {
-        let f = fixture("metadata");
-        update(&f);
-        let path = f.directory.join("reconsolidation-events.jsonl");
-        fs::write(&path, bytes).unwrap();
-        assert!(f.effects.contains(&f.context, "fixture-key").is_err());
-        assert_eq!(fs::read(&path).unwrap(), bytes);
+fn corrupt_receipts_refuse_without_rewriting_the_file() {
+    let f = fixture("metadata");
+    update(&f);
+    let path = f.directory.join("reconsolidation-events.jsonl");
+    fs::write(&path, b"not-json\n").unwrap();
+    assert!(f.effects.contains(&f.context, "fixture-key").is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"not-json\n");
+}
+
+/// A correction that was killed while it wrote its receipt stopped every later one of the person.
+#[test]
+fn an_unfinished_receipt_or_edge_stops_no_later_correction() {
+    for unfinished in ["{\"partial\":", "{\"partial\":true}"] {
+        let f = fixture("version");
+        let events = f.directory.join("reconsolidation-events.jsonl");
+        let graph = f.directory.join("memory-graph.jsonl");
+        let edges = fs::read_to_string(&graph).unwrap();
+        fs::write(&events, unfinished).unwrap();
+        fs::write(&graph, format!("{edges}{unfinished}")).unwrap();
+        // Whoever only looks changes nothing.
+        assert!(!f.effects.contains(&f.context, "fixture-key").unwrap());
+        assert_eq!(fs::read_to_string(&events).unwrap(), unfinished);
+        let result = update(&f);
+        let written = rows(&f, "reconsolidation-events.jsonl");
+        assert_eq!(written.len(), 1);
+        let key = written[0]["idempotencyKey"].as_str().unwrap();
+        assert!(f.effects.contains(&f.context, key).unwrap());
+        let graph = rows(&f, "memory-graph.jsonl");
+        assert_eq!(graph.len(), 2);
+        assert_eq!(graph[1]["source"], result.new_id);
     }
 }
 

@@ -352,9 +352,31 @@ fn operation_uuid_reuse_with_a_different_observation_refuses_without_rewriting()
         .is_err());
     assert_eq!(fs::read(file).unwrap(), original);
 }
+/// What a killed writer left behind stops nobody: it is closed, and the new entry stands for itself.
 #[test]
-fn malformed_torn_and_linked_files_refuse_without_repair_or_external_writes() {
-    for mode in ["malformed", "torn", "symlink", "hardlink"] {
+fn an_unfinished_line_neither_stops_the_log_nor_swallows_the_next_entry() {
+    for before in ["{\"old\":", "{\"old\":\n", "{\"old\":true}\n{\"old\":"] {
+        let f = setup();
+        let dir = f.root.path().join("workspace/.adaptive-learning");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("conflict-log.jsonl");
+        fs::write(&file, before).unwrap();
+        for _ in 0..2 {
+            f.ledger
+                .record(&f.request, &f.principal, &f.agent, &Cancel::never())
+                .unwrap();
+        }
+        let after = fs::read_to_string(&file).unwrap();
+        let added = after.strip_prefix(before).unwrap().trim_start_matches('\n');
+        let entry: Value = serde_json::from_str(added).unwrap();
+        assert_eq!(entry["operationId"], f.request.operation_id.to_string());
+        let summary = f.ledger.summary(&f.principal, &f.agent, &Cancel::never());
+        assert_eq!(summary.unwrap().count, 1);
+    }
+}
+#[test]
+fn records_that_are_none_and_linked_files_refuse_without_repair_or_external_writes() {
+    for mode in ["malformed", "symlink", "hardlink"] {
         let f = setup();
         let dir = f.root.path().join("workspace/.adaptive-learning");
         fs::create_dir(&dir).unwrap();
@@ -362,8 +384,7 @@ fn malformed_torn_and_linked_files_refuse_without_repair_or_external_writes() {
         let outside = f.root.path().join("outside");
         fs::write(&outside, "foreign contents").unwrap();
         match mode {
-            "malformed" => fs::write(&file, "not-json\n").unwrap(),
-            "torn" => fs::write(&file, r#"{"old":"#).unwrap(),
+            "malformed" => fs::write(&file, "[\"no entry\"]\n").unwrap(),
             "symlink" => {
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(&outside, &file).unwrap();

@@ -164,8 +164,7 @@ impl Files {
             return Err(StoreError::Corrupt.into());
         }
         let mut bytes = old.clone().unwrap_or_default();
-        bytes.extend_from_slice(self.frozen.event_json.as_bytes());
-        bytes.push(b'\n');
+        file::push(&mut bytes, self.frozen.event_json.as_bytes());
         file::replace(
             &self.directory,
             "curation-log.jsonl",
