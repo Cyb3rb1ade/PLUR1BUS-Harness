@@ -71,7 +71,7 @@ fn read(
     if regular_file_identity(&current)? != identity {
         return Err(StoreError::UntrustedPath.into());
     }
-    workspace.assert_unchanged()?;
+    workspace.assert_in_step()?;
     Ok(extract(&String::from_utf8_lossy(&bytes)))
 }
 /// The caller checks original current policy before/after this closed two-file read.
@@ -81,11 +81,11 @@ pub(super) fn resolve(
     agent: &str,
     cancel: &Cancel,
 ) -> Result<ParticipantNames, EngineError> {
-    workspace.assert_unchanged()?;
+    workspace.assert_in_step()?;
     let user = read(workspace, "USER.md", cancel)?.unwrap_or_else(|| JsString::from("Nutzer"));
     let assistant = read(workspace, "IDENTITY.md", cancel)?
         .unwrap_or_else(|| JsString::from(if agent.is_empty() { "agent" } else { agent }));
-    workspace.assert_unchanged()?;
+    workspace.assert_in_step()?;
     cancel.check()?;
     Ok(ParticipantNames { user, assistant })
 }

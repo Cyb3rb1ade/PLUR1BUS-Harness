@@ -405,7 +405,7 @@ impl NeoGuard {
         let Some(directory) = self.directory.as_ref().filter(|_| !self.released) else {
             return Ok(false);
         };
-        directory.assert_unchanged()?;
+        directory.assert_in_step()?;
         let file = directory.open_file("owner.json")?;
         let identity = regular_file_identity(&file)?;
         if file.metadata()?.len() != self.owner_bytes.len() as u64 {
@@ -417,7 +417,7 @@ impl NeoGuard {
         file.take(self.owner_bytes.len() as u64 + 1)
             .read_to_end(&mut bytes)?;
         let current = directory.open_file("owner.json")?;
-        directory.assert_unchanged()?;
+        directory.assert_in_step()?;
         Ok(bytes == self.owner_bytes && regular_file_identity(&current)? == identity)
     }
     pub(crate) fn release(&mut self) {

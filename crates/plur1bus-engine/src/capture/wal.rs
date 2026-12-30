@@ -294,7 +294,7 @@ impl CaptureTicket {
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         cancel.check()?;
-        self.locks.assert_unchanged()?;
+        self.locks.assert_in_step()?;
         self.flight.check(&self.locks)?;
         let writer = lease(
             &self.locks,
@@ -373,7 +373,7 @@ fn valid_row(id: &str) -> bool {
 }
 
 fn read(directory: &TrustedDirectory, agent: &str) -> Result<Vec<Entry>, StoreError> {
-    directory.assert_unchanged()?;
+    directory.assert_in_step()?;
     let name = format!("{}.json", encode_component(agent));
     let path = directory.path().join(&name);
     match fs::symlink_metadata(&path) {
@@ -398,7 +398,7 @@ fn read(directory: &TrustedDirectory, agent: &str) -> Result<Vec<Entry>, StoreEr
         .take(MAX_BYTES + 1)
         .read_to_end(&mut raw)
         .map_err(StoreError::from)?;
-    directory.assert_unchanged()?;
+    directory.assert_in_step()?;
     if raw.len() as u64 > MAX_BYTES {
         return Err(StoreError::Corrupt);
     }

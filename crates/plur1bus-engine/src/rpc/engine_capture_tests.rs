@@ -198,6 +198,9 @@ fn keys_settled(engine: &ProcessEngine) {
 
 #[path = "engine_publication_recovery_tests.rs"]
 mod publication_recovery;
+#[cfg(unix)]
+#[path = "engine_capture_step_tests.rs"]
+mod step;
 
 #[path = "engine_durability_tests.rs"]
 mod durability;

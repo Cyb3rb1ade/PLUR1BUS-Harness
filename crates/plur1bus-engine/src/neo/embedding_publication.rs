@@ -268,12 +268,14 @@ pub(super) fn resume(session: &Session<'_>, cancel: &Cancel) -> Result<usize, En
     // RS1b (R-CAP-3): the seal goes before the derived files it describes.
     super::derived_seal::write(session.dir, cancel)?;
     finishing()?;
+    session.dir.assert_unchanged()?;
     atomic_write(
         &session.dir.path().join("candidate-index.jsonl"),
         candidates.as_bytes(),
     )
     .map_err(StoreError::from)?;
     finishing()?;
+    session.dir.assert_unchanged()?;
     StateFile::store(&session.dir.path().join("record-index.json"), &records)?;
     finishing()?;
     episode_io::write(session.dir, &session.name, session.proof, Json::Null)?;

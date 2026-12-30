@@ -318,9 +318,11 @@ pub(super) fn indices(
         return Err(StoreError::Corrupt.into());
     }
     check()?;
+    dir.assert_unchanged()?;
     atomic_write(&dir.path().join("candidate-index.jsonl"), output.as_bytes())
         .map_err(StoreError::from)?;
     check()?;
+    dir.assert_unchanged()?;
     StateFile::store(&dir.path().join("record-index.json"), &records)?;
     dir.assert_unchanged()?;
     Ok(())

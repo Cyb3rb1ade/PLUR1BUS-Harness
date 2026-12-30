@@ -194,21 +194,21 @@ impl CaptureJournal {
         self.root.path()
     }
     fn bind(&self, principal: &Principal, agent: &AgentContext) -> Result<Binding, EngineError> {
-        self.root.assert_unchanged()?;
+        self.root.assert_in_step()?;
         let (ctx, path) =
             RequestContext::build_with_host_path(principal, agent, self.host.as_ref())?;
         let path = path.ok_or(StoreError::InvalidInput)?;
         if ctx.workspace_key.is_empty() || !is_user_principal(&ctx.owner_user_id) {
             return Err(StoreError::InvalidInput.into());
         }
-        let workspace = TrustedDirectory::open(&path)?;
+        let workspace = TrustedDirectory::open_in_step(&path)?;
         if self.host.workspace_dir(&principal.agent_id)?.as_ref() != Some(&path) {
             return Err(StoreError::InvalidInput.into());
         }
         if !self.policy.allowed(&ctx)? {
             return Err(StoreError::Unavailable.into());
         }
-        workspace.assert_unchanged()?;
+        workspace.assert_in_step()?;
         // Only now, for a caller who may write: the root may get its ID here.
         let root_id = self.root_id.settle(&self.root, &NeoFiles)?;
         self.root_id.stays(&workspace)?;
@@ -277,7 +277,7 @@ impl CaptureJournal {
         cancel: &Cancel,
     ) -> Result<(), EngineError> {
         cancel.check()?;
-        binding.workspace.assert_unchanged()?;
+        binding.workspace.assert_in_step()?;
         // RS1b (R-CAP-5): the binding is decided afresh for every capture, once. Later
         // write steps of the same capture reuse that decision; the path checks above still
         // run. Work that hands text to a provider never reuses it ([`DecideAfresh`]).
@@ -577,8 +577,8 @@ impl CaptureJournal {
             #[cfg(test)]
             let _checking = Span::start(directory.path(), Phase::Check);
             cancel.check()?;
-            directory.assert_unchanged()?;
-            locks.assert_unchanged()?;
+            directory.assert_in_step()?;
+            locks.assert_in_step()?;
             kernel.check(&locks)?;
             if !neo.is_neo_owned() {
                 return Err(StoreError::Unavailable.into());
@@ -631,8 +631,8 @@ impl CaptureJournal {
         };
         let check = || -> Result<(), EngineError> {
             self.check(&binding, principal, agent, cancel)?;
-            directory.assert_unchanged()?;
-            locks.assert_unchanged()?;
+            directory.assert_in_step()?;
+            locks.assert_in_step()?;
             Ok(lease.check(&locks)?)
         };
         check()?;
@@ -739,6 +739,7 @@ impl CaptureJournal {
             if self.authorize_caller(&caller, &binding.proof, cancel)? != original {
                 return Err(StoreError::InvalidInput.into());
             }
+        directory.assert_unchanged()?;
             Ok(())
         };
         check()?;
@@ -837,6 +838,7 @@ impl CaptureJournal {
 }
 
 /// Take the forgotten messages out of a plan, with all that was derived from them.
+            directory.assert_unchanged()?;
 fn without_forgotten(plan: &mut [Vec<Json>], forgotten: &Forgotten) -> Result<(), StoreError> {
     let [sources @ .., queue] = plan else {
         return Err(StoreError::Corrupt);
@@ -844,6 +846,7 @@ fn without_forgotten(plan: &mut [Vec<Json>], forgotten: &Forgotten) -> Result<()
     let kinds = [
         RecordKind::Turns,
         RecordKind::Candidates,
+        directory.assert_unchanged()?;
         RecordKind::Reactions,
         RecordKind::Behavior,
     ];

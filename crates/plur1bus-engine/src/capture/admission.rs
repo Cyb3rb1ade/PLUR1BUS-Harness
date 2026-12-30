@@ -412,12 +412,12 @@ impl Admissions {
         let (ctx, path) = self.identity_workspace(turn, cancel)?;
         let workspace = path
             .as_ref()
-            .map(|p| TrustedDirectory::open(p))
+            .map(|p| TrustedDirectory::open_in_step(p))
             .transpose()?;
         if path != self.host.workspace_dir(&turn.principal.agent_id)? {
             return Err(StoreError::InvalidInput.into());
         }
-        dir.assert_unchanged()?;
+        dir.assert_in_step()?;
         let proof = Proof {
             agent: ctx.agent_id.to_string(),
             owner: ctx.owner_user_id.clone(),
@@ -506,7 +506,7 @@ impl Admissions {
             usage.bytes = usage.bytes.saturating_add(meta.len());
             usage.records += 1;
         }
-        dir.assert_unchanged()?;
+        dir.assert_in_step()?;
         Ok(usage)
     }
     /// Whether another owner scope retains a record for the same agent and turn key. Asked
@@ -553,7 +553,7 @@ impl Admissions {
             return Err(StoreError::InvalidInput.into());
         }
         secure_dir(&self.base)?;
-        let base = TrustedDirectory::open(&self.base)?;
+        let base = TrustedDirectory::open_in_step(&self.base)?;
         let root = base.create_child(ROOT)?;
         let (proof, place, pinned) = self.proof(turn, &root, cancel)?;
         if &pinned != ctx {
@@ -1281,9 +1281,9 @@ fn modified(dir: &TrustedDirectory, name: &str) -> Option<i64> {
 impl Admission<'_> {
     pub fn check(&self, cancel: &Cancel) -> Result<(), EngineError> {
         cancel.check()?;
-        self.root.assert_unchanged()?;
-        self.directory.assert_unchanged()?;
-        self.locks.assert_unchanged()?;
+        self.root.assert_in_step()?;
+        self.directory.assert_in_step()?;
+        self.locks.assert_in_step()?;
         self.lease.check(&self.locks)?;
         let (proof, place, ctx) = self.owner.proof(&self.record.turn, &self.root, cancel)?;
         if proof != self.record.proof || place != self.place {

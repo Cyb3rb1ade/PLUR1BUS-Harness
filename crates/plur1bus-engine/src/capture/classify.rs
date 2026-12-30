@@ -155,7 +155,7 @@ impl NativeCaptureClassifier {
             return Err(StoreError::InvalidInput.into());
         }
         let directory = before
-            .map(|path| TrustedDirectory::open(&path).map(|dir| dir.path().to_path_buf()))
+            .map(|path| TrustedDirectory::open_in_step(&path).map(|dir| dir.path().to_path_buf()))
             .transpose()?;
         Ok(Binding {
             agent: checked.agent_id.to_string(),

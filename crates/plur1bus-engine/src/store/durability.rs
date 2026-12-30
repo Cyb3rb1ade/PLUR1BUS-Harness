@@ -14,6 +14,12 @@
 //! attempt that wrote no source (Neo switched off) ends with one full sync of the last file
 //! it did write. Files written on other threads keep their
 //! full syncs; Lance rows are not synced here, inside a scope or outside.
+//!
+//! The scope is also the step within which a capture uses the directories it opened again
+//! ([`super::directory::TrustedDirectory::open_in_step`]): it holds their handles, and before
+//! the final syncs [`Capture::finish`] walks the path to each from the root.
+#[cfg(unix)]
+use super::directory::TrustedDirectory;
 use std::{
     cell::RefCell,
     fs::File,
@@ -38,6 +44,9 @@ struct Scope {
     last_file: Option<(PathBuf, File)>,
     #[cfg(unix)]
     directories: Vec<(PathBuf, File)>,
+    /// The directories this scope opened by path or appended to, one for each path.
+    #[cfg(unix)]
+    held: Vec<TrustedDirectory>,
     /// Work that hears whether the scope's sources became durable (RS1c, R-CAP-8).
     after: Vec<After>,
 }
@@ -57,6 +66,15 @@ pub(crate) fn scope_id() -> Option<u64> {
 /// Whether this thread runs inside a capture scope.
 pub(crate) fn active() -> bool {
     SCOPE.with(|scope| scope.borrow().is_some())
+}
+
+/// Look at, or add to, the directories of this thread's capture scope; `None` outside of one.
+#[cfg(unix)]
+pub(crate) fn in_step<T>(look: impl FnOnce(&mut Vec<TrustedDirectory>) -> T) -> Option<T> {
+    SCOPE.with(|scope| {
+        let mut scope = scope.borrow_mut();
+        scope.as_mut().map(|scope| look(&mut scope.held))
+    })
 }
 
 /// What runs after a scope's final syncs; it is told whether they succeeded.
@@ -215,7 +233,9 @@ impl Capture {
 
     /// Make the attempt durable: one full sync of the last source file (of the last file
     /// written if there was no source) and one of each source directory that owes one.
-    /// Nothing written, nothing synced. Ends the scope.
+    /// Nothing written, nothing synced. Before that the path to every directory the scope
+    /// worked in is walked in full: were one no longer the same or led to by a link, nothing is
+    /// acknowledged, as if the sync had failed. Ends the scope.
     pub(crate) fn finish(mut self) -> io::Result<()> {
         if !self.owner {
             return Ok(());
@@ -232,6 +252,10 @@ impl Capture {
     }
 
     fn sync(scope: &Scope) -> io::Result<()> {
+        #[cfg(unix)]
+        for directory in &scope.held {
+            directory.assert_unchanged().map_err(io::Error::other)?;
+        }
         if let Some((path, file)) = scope.last_source.as_ref().or(scope.last_file.as_ref()) {
             #[cfg(test)]
             super::durability_probe::full_sync_fails(path)?;

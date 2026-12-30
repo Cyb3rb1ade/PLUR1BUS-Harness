@@ -514,6 +514,7 @@ pub(super) fn next_waiting(
     });
     let Some(next) = next else {
         // Only an empty directory goes.
+        waiting.assert_unchanged()?;
         let _ = std::fs::remove_dir(waiting.path());
         return Ok(None);
     };

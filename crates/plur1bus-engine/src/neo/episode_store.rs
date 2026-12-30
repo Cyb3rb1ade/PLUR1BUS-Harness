@@ -248,8 +248,9 @@ fn names(
     cancel: &Cancel,
 ) -> Result<super::participant_names::ParticipantNames, EngineError> {
     check()?;
-    let workspace =
-        crate::store::directory::TrustedDirectory::open(Path::new(proof.workspace_directory()))?;
+    let workspace = crate::store::directory::TrustedDirectory::open_in_step(Path::new(
+        proof.workspace_directory(),
+    ))?;
     let names = super::participant_names::resolve(&workspace, context.agent_id.as_str(), cancel)?;
     check()?;
     Ok(names)

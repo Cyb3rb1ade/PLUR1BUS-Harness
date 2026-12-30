@@ -77,7 +77,7 @@ impl SessionStore {
     }
     /// Only a caller that `creates` files gives the root its ID.
     fn bind(&self, p: &Principal, a: &AgentContext, creates: bool) -> Result<Binding, EngineError> {
-        self.root.assert_unchanged()?;
+        self.root.assert_in_step()?;
         let first = self
             .host
             .workspace_dir(&p.agent_id)?
@@ -88,8 +88,8 @@ impl SessionStore {
         {
             return Err(StoreError::InvalidInput.into());
         }
-        let workspace = TrustedDirectory::open(&first)?;
-        workspace.assert_unchanged()?;
+        let workspace = TrustedDirectory::open_in_step(&first)?;
+        workspace.assert_in_step()?;
         let root_id = if creates {
             Some(self.root_id.settle(&self.root, &NeoFiles)?)
         } else {
@@ -269,8 +269,8 @@ impl SessionStore {
                 return Err(StoreError::InvalidInput.into());
             }
             lease.check(&locks)?;
-            directory.assert_unchanged()?;
-            binding.workspace.assert_unchanged()?;
+            directory.assert_in_step()?;
+            binding.workspace.assert_in_step()?;
             Ok(())
         };
         check()?;
@@ -293,6 +293,7 @@ impl SessionStore {
                 ("ownership", binding.proof.kept().clone()),
                 ("agentEnd", state.clone()),
             ]);
+            directory.assert_unchanged()?;
             StateFile::<Json>::store(&directory.path().join(&binding.file), &record)?;
             directory.assert_unchanged()?;
             self.root.assert_unchanged()?;
@@ -378,7 +379,7 @@ fn load(
     }
     let state = exact(&value, "agentEnd")?;
     watermark::validate_state(state)?;
-    directory.assert_unchanged()?;
+    directory.assert_in_step()?;
     cancel.check()?;
     Ok(state.clone())
 }

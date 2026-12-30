@@ -342,6 +342,7 @@ pub(super) fn publish(
     // No fresh row is visible until both the model identity and manifest are durable.
     for (name, key) in [(SPACE, "space"), (MANIFEST, "manifest")] {
         check()?;
+        dir.assert_unchanged()?;
         StateFile::store(&dir.path().join(name), field(plan, key)?)?;
         dir.assert_unchanged()?;
     }
@@ -372,6 +373,7 @@ pub(super) fn withdraw(
 ) -> Result<(), EngineError> {
     if plan != &Json::Null && field(plan, "oldSpace")? == &Json::Null {
         check()?;
+        dir.assert_unchanged()?;
         StateFile::store(&dir.path().join(SPACE), field(plan, "space")?)?;
         dir.assert_unchanged()?;
     }

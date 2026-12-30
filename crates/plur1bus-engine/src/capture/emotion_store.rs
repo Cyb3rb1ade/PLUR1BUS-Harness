@@ -132,7 +132,7 @@ impl MoodStore {
         if second.as_ref() != Some(&first) || ctx.workspace_key.is_empty() {
             return Err(StoreError::InvalidInput.into());
         }
-        let directory = TrustedDirectory::open(&first)?;
+        let directory = TrustedDirectory::open_in_step(&first)?;
         let physical = directory.path().to_str().ok_or(StoreError::InvalidInput)?;
         let binding = Binding {
             agent: ctx.agent_id.to_string(),
@@ -175,7 +175,7 @@ impl MoodStore {
         let now = self.host.now_ms();
         let mut state = self.state(&cache, &binding, record.as_ref(), now)?;
         let result = project(&mut state, now)?;
-        directory.assert_unchanged()?;
+        directory.assert_in_step()?;
         cancel.check()?;
         Ok(result)
     }
@@ -466,7 +466,7 @@ fn earlier(
             _ => unreadable = true,
         }
     }
-    directory.assert_unchanged()?;
+    directory.assert_in_step()?;
     found.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let record = found.pop().map(|newest| newest.2);
     let left = [
@@ -488,7 +488,7 @@ fn load(
         return Ok(None);
     };
     check(&value, binding)?;
-    directory.assert_unchanged()?;
+    directory.assert_in_step()?;
     Ok(Some(value))
 }
 

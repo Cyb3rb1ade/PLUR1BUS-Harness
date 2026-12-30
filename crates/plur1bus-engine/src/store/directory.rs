@@ -43,6 +43,9 @@ impl Leaf {
 #[cfg(test)]
 #[path = "directory_append_tests.rs"]
 mod append_tests;
+#[cfg(all(test, unix))]
+#[path = "directory_step_tests.rs"]
+mod step_tests;
 
 #[cfg(test)]
 thread_local! {
@@ -110,11 +113,78 @@ impl TrustedDirectory {
     /// Open an existing non-symlink directory, walking from the filesystem root without links.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let physical = absolute_path(path)?;
+        #[cfg(test)]
+        super::durability_probe::walked(&physical);
         assert_trusted_path(&physical)?;
         let anchor = open_chain(&physical)?;
         let directory = Self::from_anchor(physical, anchor)?;
         directory.assert_unchanged()?;
         Ok(directory)
+    }
+
+    /// [`Self::open`] for a directory that one capture goes back to again and again (macOS and Linux).
+    /// The first time in a capture it is walked to from the root. After that the handle opened then
+    /// serves again, as long as the path names the same directory, and before the capture answers the
+    /// path is walked once more ([`super::durability::Capture::finish`]). Another directory under the
+    /// path is opened like any, for the caller to compare. Outside a capture this is [`Self::open`].
+    pub(crate) fn open_in_step(path: &Path) -> Result<Self, StoreError> {
+        #[cfg(unix)]
+        {
+            let physical = absolute_path(path)?;
+            if let Some(known) = super::durability::in_step(|held| {
+                let known = held.iter().find(|known| known.physical == physical);
+                known.map(Self::again)
+            })
+            .flatten()
+            {
+                let known = known?;
+                if known.assert_held().is_ok() {
+                    return Ok(known);
+                }
+            }
+            let directory = Self::open(&physical)?;
+            directory.walk_again_before_the_answer()?;
+            Ok(directory)
+        }
+        #[cfg(not(unix))]
+        Self::open(path)
+    }
+
+    /// The same directory through a handle of its own.
+    #[cfg(unix)]
+    fn again(&self) -> Result<Self, StoreError> {
+        Self::from_anchor(
+            self.physical.clone(),
+            self.anchor.try_clone().map_err(io_error)?,
+        )
+    }
+
+    /// Have the capture on this thread check this directory in full before it answers. One that is
+    /// known under this path already stays: were it another, that check would tell.
+    #[cfg(unix)]
+    fn walk_again_before_the_answer(&self) -> Result<(), StoreError> {
+        let known = super::durability::in_step(|held| {
+            held.iter().any(|known| known.physical == self.physical)
+        });
+        if known == Some(false) {
+            let again = self.again()?;
+            super::durability::in_step(|held| held.push(again));
+        }
+        Ok(())
+    }
+
+    /// Refuse a directory in the place of another one that the capture on this thread has worked in. A
+    /// capture has several steps, and each opens its directories again.
+    #[cfg(unix)]
+    fn is_as_before_in_step(&self) -> Result<(), StoreError> {
+        let replaced = super::durability::in_step(|held| {
+            let known = held.iter().find(|known| known.physical == self.physical);
+            known.is_some_and(|known| known.identity != self.identity)
+        });
+        match replaced {
+            Some(true) => Err(StoreError::UntrustedPath),
+            Some(false) | None => Ok(()),
+        }
     }
 
     fn from_anchor(physical: PathBuf, anchor: File) -> Result<Self, StoreError> {
@@ -223,6 +293,8 @@ impl TrustedDirectory {
 
     /// Verify the held handle, every current pathname component, and its final directory id.
     pub fn assert_unchanged(&self) -> Result<(), StoreError> {
+        #[cfg(test)]
+        super::durability_probe::walked(&self.physical);
         if file_identity(&self.anchor)? != self.identity {
             return Err(StoreError::UntrustedPath);
         }
@@ -265,6 +337,22 @@ impl TrustedDirectory {
             }
         }
         #[cfg(not(unix))]
+        self.assert_unchanged()
+    }
+
+    /// The check around one access of many that a capture makes through this handle. The path was
+    /// walked in full when the directory was opened or its lease taken, and is again before the
+    /// capture answers; in between it has to name the held directory still. So a directory put in its
+    /// place, or a link to another one, refuses the very next access, and none is ever redirected,
+    /// because each goes through the handle. Only a link that leads to this same directory waits for
+    /// the next full walk. Outside a capture, and on Windows, where files are opened by path, this is
+    /// [`Self::assert_unchanged`]. So is what comes before every operation that goes by path or takes
+    /// something away: [`super::atomic_write`], Lance, removing, renaming and permissions.
+    pub(crate) fn assert_in_step(&self) -> Result<(), StoreError> {
+        #[cfg(unix)]
+        if super::durability::active() {
+            return self.assert_held();
+        }
         self.assert_unchanged()
     }
 
@@ -311,21 +399,23 @@ impl TrustedDirectory {
     /// Open one directory segment relative to this capability; names cannot escape the parent.
     pub fn open_child(&self, name: &str) -> Result<Self, StoreError> {
         valid_child(name)?;
-        self.assert_unchanged()?;
+        self.assert_in_step()?;
         #[cfg(unix)]
         let anchor = unix_child(&self.anchor, std::ffi::OsStr::new(name))?;
         #[cfg(windows)]
         let anchor = open_chain(&self.physical.join(name))?;
         let child = Self::from_anchor(self.physical.join(name), anchor)?;
-        self.assert_unchanged()?;
-        child.assert_unchanged()?;
+        self.assert_in_step()?;
+        child.assert_in_step()?;
+        #[cfg(unix)]
+        child.is_as_before_in_step()?;
         Ok(child)
     }
 
     /// Create or open one private directory segment without following a leaf link.
     pub(crate) fn create_child(&self, name: &str) -> Result<Self, StoreError> {
         valid_child(name)?;
-        self.assert_unchanged()?;
+        self.assert_in_step()?;
         super::schema_version::before_create(&self.physical.join(name))?;
         #[cfg(unix)]
         {
@@ -355,7 +445,7 @@ impl TrustedDirectory {
     /// files, symlinks and special files all fail; this never truncates a target.
     pub(crate) fn create_file(&self, name: &str) -> Result<File, StoreError> {
         valid_child(name)?;
-        self.assert_unchanged()?;
+        self.assert_in_step()?;
         #[cfg(unix)]
         let file = {
             use std::os::fd::{AsRawFd, FromRawFd};
@@ -385,7 +475,7 @@ impl TrustedDirectory {
             .create_new(true)
             .open(self.physical.join(name))
             .map_err(io_error)?;
-        self.assert_unchanged()?;
+        self.assert_in_step()?;
         Ok(file)
     }
 
@@ -436,7 +526,7 @@ impl TrustedDirectory {
     )]
     pub(crate) fn leaf(&self, name: &str) -> Result<Leaf, StoreError> {
         valid_child(name)?;
-        self.assert_unchanged()?;
+        self.assert_in_step()?;
         #[cfg(unix)]
         let leaf = {
             use std::os::fd::AsRawFd;
@@ -476,7 +566,7 @@ impl TrustedDirectory {
                 len: file.metadata().map_err(io_error)?.len(),
             }
         };
-        self.assert_unchanged()?;
+        self.assert_in_step()?;
         Ok(leaf)
     }
 

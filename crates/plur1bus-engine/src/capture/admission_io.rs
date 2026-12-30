@@ -60,7 +60,7 @@ pub(super) fn read_with_budget(
     if crate::store::directory::regular_file_identity(&dir.open_file(name)?)? != identity {
         return Err(StoreError::UntrustedPath.into());
     }
-    dir.assert_unchanged()?;
+    dir.assert_in_step()?;
     let value = crate::text::json::parse_exact(
         std::str::from_utf8(&bytes).map_err(|_| StoreError::Corrupt)?,
     )

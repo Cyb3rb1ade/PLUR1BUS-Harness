@@ -301,7 +301,10 @@ impl<'a> AppendFile<'a> {
         create: bool,
     ) -> Result<Self, StoreError> {
         valid_child(name)?;
-        directory.assert_unchanged()?;
+        directory.assert_in_step()?;
+        // What a capture appends counts only if the path still leads here when it answers.
+        #[cfg(unix)]
+        directory.walk_again_before_the_answer()?;
         let file = open_child(directory, name, create)?;
         let identity = identity(&file)?;
         let out = Self {
@@ -315,9 +318,8 @@ impl<'a> AppendFile<'a> {
         Ok(out)
     }
     fn check(&self) -> Result<(), StoreError> {
-        // Writes keep the full pathname walk: a held directory replaced at its path
-        // refuses the append before any target is opened (R-CAP-5 relaxes reads only).
-        self.directory.assert_unchanged()?;
+        // A held directory replaced at its path refuses the append before any target is opened.
+        self.directory.assert_in_step()?;
         let current = self.directory.open_file(self.name)?;
         if identity(&current)? != self.identity || identity(&self.file)? != self.identity {
             return Err(StoreError::UntrustedPath);

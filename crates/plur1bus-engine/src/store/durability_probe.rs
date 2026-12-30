@@ -12,6 +12,8 @@ type SyncCallback = (&'static str, Box<dyn FnOnce() + Send>);
 #[derive(Default)]
 struct Observation {
     counts: Counts,
+    /// By the capture scope of the thread that walked, if it had one.
+    walks: BTreeMap<Option<u64>, usize>,
     on_sync: Option<SyncCallback>,
 }
 
@@ -42,6 +44,20 @@ pub(crate) fn record(path: &Path, kind: &'static str) {
     }
     if let Some((_, callback)) = on_sync {
         callback();
+    }
+}
+
+/// The path to this directory was walked from the root.
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed test probe lock is a test failure"
+)]
+pub(crate) fn walked(path: &Path) {
+    let scope = super::durability::scope_id();
+    for (root, observation) in ACTIVE.lock().unwrap().iter_mut() {
+        if path.starts_with(root) {
+            *observation.walks.entry(scope).or_default() += 1;
+        }
     }
 }
 
@@ -93,6 +109,19 @@ impl Probe {
         let mut active = ACTIVE.lock().unwrap();
         let entry = active.get_mut(&self.0).unwrap();
         assert!(entry.on_sync.replace((kind, Box::new(callback))).is_none());
+    }
+
+    /// How often the path to a directory at or below the root of this probe was walked.
+    pub(crate) fn walks(&self) -> usize {
+        let active = ACTIVE.lock().unwrap();
+        active.get(&self.0).unwrap().walks.values().sum()
+    }
+
+    /// The same of one capture up to now, by the ID of its scope.
+    pub(crate) fn walks_in(&self, scope: u64) -> usize {
+        let active = ACTIVE.lock().unwrap();
+        let walks = &active.get(&self.0).unwrap().walks;
+        walks.get(&Some(scope)).copied().unwrap_or_default()
     }
 
     pub(crate) fn counts(&self) -> Counts {
