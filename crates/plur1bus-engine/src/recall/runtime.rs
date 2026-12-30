@@ -15,6 +15,7 @@ use super::{
     neo_prelude::NeoPrelude,
     render::{self, RenderRequest, SelectedRecall},
     trace::{self, TracePolicy},
+    widen::Widen,
 };
 use crate::{
     context::RequestContext,
@@ -133,6 +134,8 @@ fn run_inner(
     mut request: RuntimeRequest<'_>,
     selection: Option<&mut DiagnosticSelection>,
 ) -> Result<RecallOutcome, EngineError> {
+    // What came before, admission and locks and the mood, was a wait for the recall (Ü71).
+    let own_work = Instant::now();
     if request.render.context != AclSubject::from_context(request.pipeline.context) {
         return Err(EngineError::Invalid {
             field: "principal".into(),
@@ -141,6 +144,8 @@ fn run_inner(
     }
     let budget = RecallBudget::resolve(&request.budget_overrides, &request.render.config);
     let mut control = RecallControl::new(request.started, budget, request.pipeline.cancel);
+    let share = min_processing_ratio(&request.render.config["recall"]);
+    control.timer.promise(own_work, share);
     let diagnostics = if request.reranker_requested && request.pipeline.reranker.is_none() {
         vec![
             json!({"feature":"reranker","reason":"reranker-not-configured","fallback":"unreranked"}),
@@ -178,7 +183,9 @@ fn run_inner(
         .map(super::tombstone_mask::TombstoneMask::refreshed);
     let pipeline = BudgetedPipeline::new(request.pipeline, request.filter, request.started, budget)
         .with_trace_policy(policy.clone())
-        .with_soft_fallback(request.render.config["recall"]["softBudgetFallback"] != false);
+        .with_soft_fallback(request.render.config["recall"]["softBudgetFallback"] != false)
+        .with_widen(Widen::from_config(&request.render.config["recall"]))
+        .with_own_work(own_work, share);
     let namespace = namespace_request(request.routes, &pipeline, &request.render, &policy);
     control.timer.start("namespace_recall");
     let selected = namespaces::recall(&namespace).map_err(namespace_error)?;
@@ -281,6 +288,10 @@ fn run_inner(
     if let Some(selection) = selection {
         selection.soft_limited = stop == Some(super::control::Stop::SoftBudget);
     }
+    let (notes, child_reason) = pipeline.notes();
+    let soft_reason = child_reason
+        .or(control.soft_reason)
+        .filter(|_| stop == Some(super::control::Stop::SoftBudget));
     let degraded = degradation(stop).or(selected.result.degraded);
     let ledger_error = if control.cancel.is_cancelled() {
         rendered.effects = RenderEffects::default();
@@ -292,14 +303,36 @@ fn run_inner(
     } else {
         None
     };
+    let mut timing = json!({"phases":control.timer.summary(),"totalMs":control.timer.elapsed_ms(),"namespacePhases":pipeline.namespace_phases()});
+    if !notes.is_empty() {
+        let notes = notes.into_iter().map(super::widen::notes::Note::value);
+        timing["phases"]["additions"] = notes.collect();
+    }
+    if let Some(reason) = soft_reason {
+        timing["phases"]["softBudgetFallback"] = json!({ "reason": reason });
+        let word = match reason {
+            "queue" => "soft-budget-after-a-wait",
+            _ => "soft-budget-used-up",
+        };
+        crate::rpc::diagnostics::degraded("recall", word);
+    }
     Ok(RecallOutcome {
         rendered,
         degraded,
         trace,
         diagnostics,
         ledger_error,
-        timing: json!({"phases":control.timer.summary(),"totalMs":control.timer.elapsed_ms(),"namespacePhases":pipeline.namespace_phases()}),
+        timing,
     })
+}
+
+/// `recall.softBudgetMinProcessingRatio`: half of the soft budget unless somebody says otherwise.
+fn min_processing_ratio(recall: &Value) -> f64 {
+    recall["softBudgetMinProcessingRatio"]
+        .as_f64()
+        .filter(|share| share.is_finite())
+        .unwrap_or(0.5)
+        .clamp(0., 1.)
 }
 
 fn namespace_request<'a>(

@@ -10,6 +10,7 @@ use super::namespace_entry::project_entry;
 use super::namespace_query::RequestQueries;
 use super::namespaces::{CanonicalSource, NamespaceError, TableRecall};
 use super::stages::{self, StageClocks, StageFlags, StageInput, StageLimits};
+use super::widen::{admission::Admission, neighbors, notes::Addition};
 use super::{namespace_identity, namespace_rerank};
 use crate::context::RequestContext;
 use crate::contract::MemoryRow;
@@ -129,15 +130,61 @@ impl Pipeline<'_> {
                 Err(error) => return Err(NamespaceError::Stage(error)),
             };
         let marks = self.origin.map(|origin| (origin, store));
-        self.complete(
+        let mut result = self.complete(
             (namespace, routed.identity),
             snapshot,
             queries,
-            control,
+            control.as_deref_mut(),
             filter,
             marks,
-        )
+        )?;
+        if let Some(control) = control {
+            self.add_neighbors(store, control, &mut result);
+        }
+        Ok(result)
     }
+
+    /// `recall.neighborExpansion`, on the finished list of one table.
+    fn add_neighbors(
+        &self,
+        store: &Store,
+        control: &mut super::control::RecallControl,
+        result: &mut NamespaceResult,
+    ) {
+        let Some(settings) = control.widen.neighbors else {
+            return;
+        };
+        if result.memories.is_empty() || !control.checkpoint(true) {
+            return;
+        }
+        let phase = Addition::Neighbors.phase();
+        control.timer.start(phase);
+        let strict = control.strict(self.origin);
+        let admission = Admission {
+            store,
+            context: self.context,
+            denials: self.denials,
+            tombstones: self.tombstones,
+            origin: self.origin,
+            strict: strict.as_deref(),
+            now_ms: self.clocks.now_ms,
+            valid_at: self.clocks.valid_at,
+        };
+        let left = control.cancel.remaining();
+        let outcome = neighbors::add(settings, &admission, &mut result.memories, left);
+        if let Some(cause) = outcome.cause {
+            control.note(Addition::Neighbors, cause);
+        }
+        if let Some(trace) = result.trace.as_mut().filter(|_| outcome.placed > 0) {
+            let reason = format!("placed {} neighbors", outcome.placed);
+            trace
+                .guards
+                .push(json!({"name":"neighbor-expansion","passed":true,"reason":reason}));
+        }
+        control.timer.end(phase);
+        control.checkpoint(false);
+    }
+
     fn snapshot(
         &self,
         store: &Store,

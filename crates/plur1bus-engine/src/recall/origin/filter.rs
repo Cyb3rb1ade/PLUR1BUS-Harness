@@ -452,6 +452,20 @@ impl OriginFilter {
         }
     }
 
+    /// The question for cards that recall adds to its own hits (`recall::widen`), where this check only
+    /// counts: asked as in `active`. A switch that brings more cards must not bring one of another chat
+    /// that nobody released, whatever the mode is. `None` where this check is applied and says so itself.
+    pub(crate) fn for_added(&self) -> Option<Self> {
+        if self.is_active() {
+            return None;
+        }
+        let strict = Self::asked_by(self.request.clone(), self.surface, Mode::Active, &self.base);
+        if let Some(sources) = self.sources.get() {
+            strict.attach(sources.clone());
+        }
+        Some(strict)
+    }
+
     /// The same check, but it only counts.
     pub(crate) fn counting(mut self) -> Self {
         self.mode = Mode::Shadow;

@@ -4,6 +4,8 @@ use serde_json::{json, Value};
 use std::time::Instant;
 
 const MAX_COMPLETED_PHASES: usize = 32;
+/// See [`PhaseTimer::promise`].
+const MOST_AFTER_STAGES_MS: f64 = 2_000.0;
 
 /// One completed bounded phase, without request text or collaborator errors.
 #[derive(Clone, Debug)]
@@ -24,6 +26,10 @@ pub struct PhaseTimer {
     /// Time before the soft budget began to count.
     soft_from_ms: f64,
     hard_ms: f64,
+    /// How long the recall waited before its own work began, as far as somebody said so.
+    waited_ms: f64,
+    /// Until when it has its share of the soft budget for that work, whatever the wait was (Ü71).
+    promised_ms: Option<f64>,
 }
 
 impl PhaseTimer {
@@ -38,6 +44,36 @@ impl PhaseTimer {
             soft_ms,
             soft_from_ms: 0.0,
             hard_ms,
+            waited_ms: 0.0,
+            promised_ms: None,
+        }
+    }
+
+    /// However long the recall waited until `from`, it has `share` of its soft budget for its own work
+    /// from then on. A part of the hard limit stays for what comes after the last stage: two seconds,
+    /// but never more than a quarter. A share of nothing changes nothing.
+    pub(crate) fn promise(&mut self, from: Instant, share: f64) {
+        self.waited_ms = from.saturating_duration_since(self.started).as_secs_f64() * 1000.0;
+        if share > 0.0 {
+            let rest = MOST_AFTER_STAGES_MS.min(self.hard_ms / 4.0);
+            let until = self.waited_ms + self.soft_ms * share.min(1.0);
+            self.promised_ms = Some(until.min(self.hard_ms - rest));
+        }
+    }
+
+    /// When the soft budget is over, in milliseconds from the start. Never earlier than without a promise.
+    fn soft_end_ms(&self) -> f64 {
+        let plain = self.soft_from_ms + self.soft_ms;
+        self.promised_ms.map_or(plain, |until| until.max(plain))
+    }
+
+    /// What a recall that is out of its soft budget lost it to: to the wait in front of it (`queue`), or
+    /// to its own work (`processing`), whichever took longer.
+    pub(crate) fn soft_reason(&self) -> &'static str {
+        if self.waited_ms > self.elapsed_ms() - self.waited_ms {
+            "queue"
+        } else {
+            "processing"
         }
     }
 
@@ -107,7 +143,7 @@ impl PhaseTimer {
     /// Node uses a strict comparison against the soft budget.
     #[must_use]
     pub fn soft_exceeded(&self) -> bool {
-        self.elapsed_ms() - self.soft_from_ms > self.soft_ms
+        self.elapsed_ms() > self.soft_end_ms()
     }
 
     /// Completed phases for bounded namespace timing delivery.
@@ -130,4 +166,50 @@ impl PhaseTimer {
 fn cap<T>(values: &mut Vec<T>) {
     let excess = values.len().saturating_sub(MAX_COMPLETED_PHASES);
     values.drain(..excess);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A clock whose recall waited and has worked since, both in milliseconds.
+    fn clock(waited: u64, worked: u64, soft: f64, hard: f64, share: f64) -> PhaseTimer {
+        let before = |ms: u64| Instant::now().checked_sub(Duration::from_millis(ms));
+        let from = before(worked).unwrap_or_else(Instant::now);
+        let started = from.checked_sub(Duration::from_millis(waited));
+        let mut timer = PhaseTimer::new(started.unwrap_or(from), soft, hard);
+        timer.promise(from, share);
+        timer
+    }
+
+    #[test]
+    fn a_wait_leaves_a_share_of_the_soft_budget() {
+        let timer = clock(5_000, 100, 4_000.0, 20_000.0, 0.5);
+        assert_eq!(timer.soft_end_ms(), 7_000.0);
+        assert!(!timer.soft_exceeded());
+        // Without the promise the same recall has no time at all.
+        let timer = clock(5_000, 100, 4_000.0, 20_000.0, 0.0);
+        assert_eq!(timer.soft_end_ms(), 4_000.0);
+        assert!(timer.soft_exceeded());
+        assert_eq!(timer.soft_reason(), "queue");
+    }
+
+    #[test]
+    fn a_short_wait_changes_nothing() {
+        let timer = clock(100, 3_950, 4_000.0, 20_000.0, 0.5);
+        assert_eq!(timer.soft_end_ms(), 4_000.0);
+        assert!(timer.soft_exceeded());
+        assert_eq!(timer.soft_reason(), "processing");
+    }
+
+    #[test]
+    fn the_hard_limit_keeps_a_rest() {
+        // 0.5 of 400 ms after 390 ms would be 590 of 600 ms.
+        let timer = clock(390, 0, 400.0, 600.0, 0.5);
+        assert_eq!(timer.soft_end_ms(), 450.0);
+        // The rest never takes from the soft budget itself.
+        let timer = clock(390, 0, 590.0, 600.0, 1.0);
+        assert_eq!(timer.soft_end_ms(), 590.0);
+    }
 }

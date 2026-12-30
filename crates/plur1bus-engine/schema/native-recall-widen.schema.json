@@ -1,0 +1,92 @@
+{
+  "type": "object",
+  "properties": {
+    "neighborExpansion": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Adds the messages next to a hit, from the same chat. Off unless enabled is true. An added card passes every check of a hit, and one of another chat needs a release, also while contextWeighting is shadow.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Default false."
+        },
+        "window": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "description": "Messages on each side of a hit. Default 1."
+        },
+        "maxAnchorRecords": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "description": "How many of the first hits get neighbours. Default 8."
+        },
+        "maxAddedRecords": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "Most neighbours of one recall and table. Default 12."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 3000,
+          "description": "Time for all neighbours together. What is complete by then stays. Default 400."
+        }
+      }
+    },
+    "scopeArm": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A second vector search in the chats of the first three hits. Up to three of its cards get a reserved place, in front of the reranker or, without one, in the answer. Off unless enabled is true. The checks are those of neighborExpansion.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Default false."
+        },
+        "maxScopes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "Most chats searched. Default 2."
+        },
+        "maxCandidates": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 40,
+          "description": "Most cards added to the candidates. Default 15."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 3000,
+          "description": "Time for the search. After it the arm brings nothing. Default 300."
+        }
+      }
+    },
+    "lexicalArm": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The word search of hybridEnabled. Without that it has no effect.",
+      "properties": {
+        "germanVariants": {
+          "type": "boolean",
+          "description": "Also searches other forms of German words, and takes compounds apart and puts them together. Default false."
+        }
+      }
+    },
+    "temporalSoftBoost": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 0.08,
+      "description": "For a question that names a period: lift the cards of that period by this much instead of leaving out all others. Default 0, which leaves them out."
+    },
+    "softBudgetMinProcessingRatio": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Share of the soft time budget a recall keeps for its own work, however long it waited before. The hard limit stays. Default 0.5; 0 counts every wait in full."
+    }
+  }
+}

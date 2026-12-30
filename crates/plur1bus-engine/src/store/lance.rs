@@ -4,7 +4,7 @@ use super::{
     paths,
     plugin_columns::OriginColumns,
     row::{self, arrow_schema},
-    schema_version, RowFilter, RowPatch, Scored, StoreSchemaVersion,
+    schema_version, time_limit, RowFilter, RowPatch, Scored, StoreSchemaVersion,
 };
 use crate::contract::{MemoryRow, StoreError, VectorSpaceIdentity};
 use arrow_schema::SchemaRef;
@@ -15,7 +15,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bounded read-only vector inspection for copied legacy tables.
 #[path = "adopt_probe.rs"]
@@ -54,6 +54,8 @@ pub(crate) mod origin_step;
 #[cfg(test)]
 #[path = "origin_step_tests.rs"]
 mod origin_step_tests;
+#[path = "session_rows.rs"]
+pub(crate) mod session_rows;
 #[path = "shared_store.rs"]
 mod shared_store;
 
@@ -143,14 +145,32 @@ impl Executor {
         T: Send + 'static,
     {
         let (sender, receiver) = mpsc::sync_channel(1);
+        let limit = time_limit::until();
         self.sender
             .as_ref()
             .ok_or(StoreError::Unavailable)?
             .send(Box::new(move |runtime| {
-                let _ = sender.send(runtime.block_on(future));
+                let _ = sender.send(runtime.block_on(async move {
+                    match limit {
+                        None => Some(future.await),
+                        Some(at) => tokio::time::timeout_at(at.into(), future).await.ok(),
+                    }
+                }));
             }))
             .map_err(|_| StoreError::Unavailable)?;
-        receiver.recv().map_err(|_| StoreError::Unavailable)?
+        let answer = match limit {
+            None => receiver.recv().map_err(|_| StoreError::Unavailable)?,
+            // The wait for the work in front of this one counts as well.
+            Some(at) => match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(answer) => answer,
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(StoreError::Unavailable),
+            },
+        };
+        answer.unwrap_or_else(|| {
+            time_limit::reached();
+            Err(StoreError::Unavailable)
+        })
     }
 }
 impl Drop for Executor {

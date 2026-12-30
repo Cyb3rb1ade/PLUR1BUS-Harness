@@ -69,6 +69,36 @@ pub fn analyze_de(text: &str) -> Vec<String> {
 pub fn analyze_en(text: &str) -> Vec<String> {
     analyze(text, false)
 }
+/// The words of a text that are more than function words, folded as [`analyze_de`] folds them but not
+/// stemmed, each with its place in the text. Numbers and names with digits are left out.
+pub(crate) fn german_words(text: &str) -> Vec<(usize, String)> {
+    let folded: String = nfkc(text).case_fold().collect();
+    folded
+        .unicode_words()
+        .enumerate()
+        .filter(|(_, word)| !DE.contains(word) && word.chars().all(char::is_alphabetic))
+        .map(|(place, word)| (place, german_fold(word)))
+        .filter(|(_, word)| !word.is_empty())
+        .collect()
+}
+
+/// The term [`analyze_de`] makes of one folded word.
+pub(crate) fn german_stem(word: &str) -> String {
+    Stemmer::new(Algorithm::German).stem(word).into_owned()
+}
+
+/// Whether a text has more English function words than German ones.
+pub(crate) fn reads_english(text: &str) -> bool {
+    let folded: String = nfkc(text).case_fold().collect();
+    let count = |stops: &HashSet<&str>| {
+        folded
+            .unicode_words()
+            .filter(|word| stops.contains(word))
+            .count()
+    };
+    count(&EN) > count(&DE)
+}
+
 /// Emit word-internal four-character grams for the compound comparison.
 pub fn analyze_ngrams(text: &str) -> Vec<String> {
     let folded: String = nfkc(text).case_fold().collect();

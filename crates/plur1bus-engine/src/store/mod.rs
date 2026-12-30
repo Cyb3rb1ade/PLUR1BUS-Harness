@@ -41,6 +41,7 @@ pub mod shared_pool;
 pub mod shared_row;
 pub mod sqlite;
 pub mod state_file;
+pub(crate) mod time_limit;
 pub mod tombstone;
 pub use filter::RowFilter;
 pub(crate) use lance::FiledRow;

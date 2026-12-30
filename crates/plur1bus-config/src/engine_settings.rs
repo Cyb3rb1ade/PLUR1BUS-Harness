@@ -24,7 +24,7 @@ pub struct NativeFile {
     whole: bool,
 }
 
-pub const NATIVE: [NativeFile; 4] = [
+pub const NATIVE: [NativeFile; 5] = [
     NativeFile {
         name: "native-neo-n1.schema.json",
         text: include_str!("../../plur1bus-engine/schema/native-neo-n1.schema.json"),
@@ -46,6 +46,12 @@ pub const NATIVE: [NativeFile; 4] = [
     NativeFile {
         name: "native-recall-score.schema.json",
         text: include_str!("../../plur1bus-engine/schema/native-recall-score.schema.json"),
+        place: &["recall"],
+        whole: false,
+    },
+    NativeFile {
+        name: "native-recall-widen.schema.json",
+        text: include_str!("../../plur1bus-engine/schema/native-recall-widen.schema.json"),
         place: &["recall"],
         whole: false,
     },

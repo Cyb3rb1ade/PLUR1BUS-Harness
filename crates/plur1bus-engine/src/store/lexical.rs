@@ -224,17 +224,28 @@ impl Store {
 
     /// Search indexed and pending fragments. Callers hydrate the IDs before the row ACL.
     pub fn lexical_ids(&self, query: &str, limit: usize) -> Result<Vec<String>, StoreError> {
-        let path = self.lexical_path()?;
-        if limit == 0 || !self.path.join("_lexical.lance").is_dir() {
-            return Ok(Vec::new());
-        }
         let mut terms = analyze_de(query);
         terms.extend(analyze_en(query));
         terms.sort();
         terms.dedup();
-        if terms.is_empty() {
+        self.lexical_ids_of(&terms, &["de", "en"], limit)
+    }
+
+    /// The same search for terms as the index holds them, in these of its columns.
+    pub(crate) fn lexical_ids_of(
+        &self,
+        terms: &[String],
+        columns: &[&str],
+        limit: usize,
+    ) -> Result<Vec<String>, StoreError> {
+        let path = self.lexical_path()?;
+        if limit == 0 || !self.path.join("_lexical.lance").is_dir() || terms.is_empty() {
             return Ok(Vec::new());
         }
+        let columns = columns.iter().map(|&name| name.to_owned());
+        let query = FullTextSearchQuery::new(terms.join(" "))
+            .with_columns(&columns.collect::<Vec<_>>())
+            .map_err(|_| StoreError::InvalidInput)?;
         self.executor.run(async move {
             let db = lancedb::connect(&path)
                 .read_consistency_interval(Duration::ZERO)
@@ -246,9 +257,6 @@ impl Store {
                 .execute()
                 .await
                 .map_err(backend_error)?;
-            let query = FullTextSearchQuery::new(terms.join(" "))
-                .with_columns(&["de".into(), "en".into()])
-                .map_err(|_| StoreError::InvalidInput)?;
             let mut stream = table
                 .query()
                 .select(Select::columns(&["id"]))

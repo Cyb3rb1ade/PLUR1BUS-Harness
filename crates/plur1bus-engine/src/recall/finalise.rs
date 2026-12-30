@@ -14,6 +14,7 @@ use super::budget::apply_recall_budget;
 use super::candidate::RecallCandidate;
 use super::dedupe::dedup_results;
 use super::filter::{CandidateFilter, FilterOutcome};
+use super::widen::places;
 use crate::context::RequestContext;
 use crate::contract::{Cancel, EngineError, RerankHit};
 use crate::embedding::Reranker;
@@ -298,7 +299,11 @@ fn rerank_input(
     if cap == 0 {
         boosted.to_vec()
     } else {
-        boosted.iter().take(top_n.max(cap)).cloned().collect()
+        let of_the_scope_arm = |at: usize| boosted[at].source == places::SCOPE_ARM;
+        places::kept(boosted.len(), top_n.max(cap), of_the_scope_arm)
+            .into_iter()
+            .map(|at| boosted[at].clone())
+            .collect()
     }
 }
 

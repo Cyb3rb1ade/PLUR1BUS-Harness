@@ -101,7 +101,7 @@ impl Store {
     }
 
     /// A read of a few columns that goes over the arrays instead of over one JSON object for each row.
-    fn each_batch(
+    pub(super) fn each_batch(
         &self,
         columns: &[&str],
         filter: String,

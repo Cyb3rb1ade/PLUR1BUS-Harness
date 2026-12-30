@@ -410,6 +410,7 @@ fn main() {
         "schema/native-recall-hybrid.schema.json",
         "schema/native-recall-score.schema.json",
         "schema/native-recall-context.schema.json",
+        "schema/native-recall-widen.schema.json",
         "schema/DRIFT.json",
         "schema/input-limits.json",
     ] {
@@ -472,11 +473,13 @@ fn main() {
         "recall.contextWeighting",
         read("schema/native-recall-context.schema.json"),
     );
-    for (name, field) in read("schema/native-recall-score.schema.json")["properties"]
-        .as_object()
-        .expect("native recall score fields")
-    {
-        install_field(&mut config, &format!("recall.{name}"), field.clone());
+    for file in ["score", "widen"] {
+        for (name, field) in read(&format!("schema/native-recall-{file}.schema.json"))["properties"]
+            .as_object()
+            .expect("native recall fields")
+        {
+            install_field(&mut config, &format!("recall.{name}"), field.clone());
+        }
     }
     config["properties"]
         .as_object_mut()

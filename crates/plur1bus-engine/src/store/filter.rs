@@ -43,6 +43,9 @@ pub struct RowFilter {
     pub min_importance: Option<f64>,
     /// Only what one chat wrote.
     pub written_in: Option<Arc<WrittenIn>>,
+    /// Only cards whose `sessionKey` is one of these texts, exactly as they are stored. For a table with
+    /// that column.
+    pub sessions: Option<Vec<String>>,
 }
 
 /// The rows of one chat, by what their origin columns hold. A chat is written in many ways, and no
@@ -167,6 +170,13 @@ impl RowFilter {
         }
         if let Some(chat) = &self.written_in {
             clauses.push(chat.to_sql());
+        }
+        if let Some(sessions) = &self.sessions {
+            let texts = sessions.iter().map(|text| sql_string(text));
+            clauses.push(match texts.collect::<Vec<_>>() {
+                texts if texts.is_empty() => "false".into(),
+                texts => format!("sessionKey IN ({})", texts.join(", ")),
+            });
         }
         Ok(if clauses.is_empty() {
             "true".into()

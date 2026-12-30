@@ -120,6 +120,8 @@ mod temporal_constants;
 pub mod time_context;
 /// Read-only warm orchestration.
 pub mod warm;
+/// Switches that add cards to what the search finds (D142-2).
+pub(crate) mod widen;
 
 /// A1 statistics from complete final rendered records.
 pub mod stats;

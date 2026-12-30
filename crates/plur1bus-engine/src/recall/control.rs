@@ -1,9 +1,20 @@
 //! Request-local cooperative deadlines and safe partial-return classification.
 
-use std::time::Instant;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use super::{budget::RecallBudget, timing::PhaseTimer};
-use crate::contract::{Cancel, CancelReason};
+use super::{
+    budget::RecallBudget,
+    origin::OriginFilter,
+    timing::PhaseTimer,
+    widen::{
+        notes::{Addition, Cause, Note},
+        Widen,
+    },
+};
+use crate::contract::{Cancel, CancelReason, StoreError};
 use crate::embedding::{EmbedError, EmbedKind, EmbeddingProvider, VectorSpaceIdentity};
 use crate::embedding::{RerankError, RerankHit, Reranker};
 
@@ -80,7 +91,15 @@ pub struct RecallControl {
     pub timer: PhaseTimer,
     stop: Option<Stop>,
     pub(crate) soft_fallback: bool,
-    pub(crate) trace_policy: Option<std::sync::Arc<super::trace::TracePolicy>>,
+    pub(crate) trace_policy: Option<Arc<super::trace::TracePolicy>>,
+    /// What recall may add to its own hits. Nothing unless somebody turned it on.
+    pub(crate) widen: Widen,
+    /// What an addition could not do.
+    pub(crate) notes: Vec<Note>,
+    /// What the soft budget was lost to, if it stopped this one.
+    pub(crate) soft_reason: Option<&'static str>,
+    /// [`Self::strict`], made when an addition first needs it.
+    strict: Option<Option<Arc<OriginFilter>>>,
 }
 
 impl RecallControl {
@@ -93,6 +112,10 @@ impl RecallControl {
             stop: None,
             soft_fallback: true,
             trace_policy: None,
+            widen: Widen::default(),
+            notes: Vec::new(),
+            soft_reason: None,
+            strict: None,
         }
     }
 
@@ -104,6 +127,10 @@ impl RecallControl {
             stop: None,
             soft_fallback: true,
             trace_policy: None,
+            widen: Widen::default(),
+            notes: Vec::new(),
+            soft_reason: None,
+            strict: None,
         }
     }
 
@@ -120,8 +147,43 @@ impl RecallControl {
             && self.timer.soft_exceeded()
         {
             self.stop = Some(Stop::SoftBudget);
+            self.soft_reason = Some(self.timer.soft_reason());
         }
         self.stop.is_none()
+    }
+
+    /// The origin check for cards that recall adds, where the one of the request only counts. All
+    /// additions of a table ask the same one, so a card is judged once.
+    pub(crate) fn strict(&mut self, origin: Option<&OriginFilter>) -> Option<Arc<OriginFilter>> {
+        self.strict
+            .get_or_insert_with(|| origin.and_then(OriginFilter::for_added).map(Arc::new))
+            .clone()
+    }
+
+    /// Run an addition within its time and within that of the request. If it does not get done, that is
+    /// noted, nothing is added and the recall goes on (Ü69).
+    pub(crate) fn addition<T: Default>(
+        &mut self,
+        addition: Addition,
+        limit: Duration,
+        run: impl FnOnce() -> Result<T, StoreError>,
+    ) -> T {
+        let left = self.cancel.remaining();
+        let left = left.map_or(limit, |left| left.min(limit));
+        let cause = match crate::store::time_limit::within(left, run) {
+            Ok(Some(found)) => return found,
+            Ok(None) => Cause::TimeLimit,
+            Err(_) => Cause::Failed,
+        };
+        self.note(addition, cause);
+        T::default()
+    }
+
+    /// Say what an addition could not do.
+    pub(crate) fn note(&mut self, addition: Addition, cause: Cause) {
+        let note = Note { addition, cause };
+        crate::rpc::diagnostics::degraded("recall", note.reason());
+        self.notes.push(note);
     }
 
     /// Last boundary classification; error text from providers is never retained.

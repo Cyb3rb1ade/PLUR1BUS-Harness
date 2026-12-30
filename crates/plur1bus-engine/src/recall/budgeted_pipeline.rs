@@ -13,6 +13,7 @@ use super::{
     namespace_query::RequestQueries,
     namespaces::{CanonicalSource, NamespaceError, TableRecall},
     timing::Phase,
+    widen::{notes::Note, Widen},
 };
 use crate::store::Store;
 
@@ -21,6 +22,8 @@ struct Completed {
     phases: Vec<Phase>,
     stop: Option<Stop>,
     candidate_count: usize,
+    notes: Vec<Note>,
+    soft_reason: Option<&'static str>,
 }
 
 /// One request's table pipeline. All worker scopes settle before this object is read or dropped.
@@ -32,6 +35,8 @@ pub struct BudgetedPipeline<'a> {
     completed: Mutex<Vec<Completed>>,
     trace_policy: Option<std::sync::Arc<super::trace::TracePolicy>>,
     soft_fallback: bool,
+    widen: Widen,
+    own_work: Option<(Instant, f64)>,
 }
 
 impl<'a> BudgetedPipeline<'a> {
@@ -51,7 +56,23 @@ impl<'a> BudgetedPipeline<'a> {
             completed: Mutex::new(Vec::new()),
             trace_policy: None,
             soft_fallback: true,
+            widen: Widen::default(),
+            own_work: None,
         }
+    }
+
+    /// What this recall may add to its own hits.
+    #[must_use]
+    pub(crate) fn with_widen(mut self, widen: Widen) -> Self {
+        self.widen = widen;
+        self
+    }
+
+    /// When the wait was over and what share of the soft budget is promised from then on.
+    #[must_use]
+    pub(crate) fn with_own_work(mut self, from: Instant, share: f64) -> Self {
+        self.own_work = Some((from, share));
+        self
     }
 
     /// Redact full source previews before any truncation; final serialization applies the caps.
@@ -72,6 +93,10 @@ impl<'a> BudgetedPipeline<'a> {
         let mut control = RecallControl::new(self.started, self.budget, self.pipeline.cancel);
         control.trace_policy = self.trace_policy.clone();
         control.soft_fallback = self.soft_fallback;
+        control.widen = self.widen;
+        if let Some((from, share)) = self.own_work {
+            control.timer.promise(from, share);
+        }
         control
     }
 
@@ -84,7 +109,22 @@ impl<'a> BudgetedPipeline<'a> {
                 phases: control.timer.completed().to_vec(),
                 stop: control.stopped(),
                 candidate_count,
+                notes: control.notes.clone(),
+                soft_reason: control.soft_reason,
             });
+    }
+
+    /// What the additions of all tables could not do, and what the soft budget of one was lost to.
+    pub(super) fn notes(&self) -> (Vec<Note>, Option<&'static str>) {
+        let completed = self
+            .completed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut ordered = completed.iter().collect::<Vec<_>>();
+        ordered.sort_by(|left, right| left.namespace.cmp(&right.namespace));
+        let notes = ordered.iter().flat_map(|child| child.notes.iter().copied());
+        let reason = ordered.iter().find_map(|child| child.soft_reason);
+        (notes.collect(), reason)
     }
 
     /// Deterministic delivery, independent of worker completion order.
@@ -154,6 +194,10 @@ impl TableRecall for BudgetedPipeline<'_> {
 
     fn origin_filter(&self) -> Option<&super::origin::OriginFilter> {
         self.pipeline.origin_filter()
+    }
+
+    fn reserves_places(&self) -> bool {
+        self.widen.scope_arm.is_some()
     }
 
     fn recall(

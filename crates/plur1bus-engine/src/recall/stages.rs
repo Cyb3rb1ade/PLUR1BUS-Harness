@@ -31,6 +31,14 @@ use super::namespace_trace::{NamespaceTrace, TraceLimits};
 use super::origin::{Batch, OriginFilter, Refused};
 use super::score::{self, ScoreScale};
 use super::temporal::{self, range_from_anchor, Temporal};
+use super::widen::notes::Addition;
+
+/// Other forms of German words as a source of the hybrid search.
+#[path = "german_hits.rs"]
+mod german_hits;
+/// The second search in the chats of the best hits.
+#[path = "scope_arm.rs"]
+mod scope_arm;
 
 /// Limits copied from the pipeline arguments.
 #[derive(Clone, Debug)]
@@ -295,6 +303,7 @@ fn run_stages(
             "initial-acl",
             sink,
             &mut state.rejections,
+            control,
         )?;
         observations.rejections(&state.rejections);
         state.candidates = state.hits.iter().map(|hit| hit.id.clone()).collect();
@@ -311,7 +320,9 @@ fn run_stages(
                     .threshold(input.limits.recall_min_score),
             )
         {
-            if let Some(merged) = refine_hits(input, &state.hits, sink, &mut state.rejections)? {
+            if let Some(merged) =
+                refine_hits(input, &state.hits, sink, &mut state.rejections, control)?
+            {
                 state.hits = merged;
                 observations.rejections(&state.rejections);
                 observations.guard(
@@ -327,8 +338,37 @@ fn run_stages(
         }
         Ok(())
     });
+    if let Some(arm) = control.widen.scope_arm.filter(|_| !state.hits.is_empty()) {
+        phase!("scope_arm", true, {
+            let strict = control.strict(input.origin);
+            let (added, rejected) = control.addition(Addition::ScopeArm, arm.limit, || {
+                scope_arm::search(
+                    input,
+                    arm,
+                    strict.as_deref(),
+                    &state.hits,
+                    &state.vector,
+                    sink,
+                )
+                .map_err(|error| match error {
+                    StageError::Store(error) => error,
+                    StageError::Embed(_) => StoreError::Unavailable,
+                })
+            });
+            state.rejections.extend(rejected);
+            observations.rejections(&state.rejections);
+            if !added.is_empty() {
+                observe_vectors(&mut observations, &added);
+                let reason = format!("added {} candidates", added.len());
+                observations.guard("scope-arm", true, &reason, None);
+                state.hits = scope_arm::joined(input, std::mem::take(&mut state.hits), added);
+            }
+            Ok(())
+        });
+    }
     phase!("temporal", true, {
-        state.hits = apply_temporal(input, &mut state.hits, &mut state.rejections)?;
+        let boost = control.widen.soft_boost;
+        state.hits = apply_temporal(input, &mut state.hits, &mut state.rejections, boost)?;
         observations.rejections(&state.rejections);
         Ok(())
     });
@@ -488,6 +528,7 @@ fn search_hits(
     acl_stage: &str,
     sink: &dyn DenialSink,
     rejections: &mut Vec<Rejection>,
+    control: &mut super::control::RecallControl,
 ) -> Result<Vec<Hit>, StageError> {
     let hits = read_hits(
         input,
@@ -496,6 +537,7 @@ fn search_hits(
         acl_stage,
         sink,
         rejections,
+        control,
     )?;
     retain_unmasked(input, hits, rejections)
 }
@@ -529,6 +571,7 @@ fn read_hits(
     acl_stage: &str,
     sink: &dyn DenialSink,
     rejections: &mut Vec<Rejection>,
+    control: &mut super::control::RecallControl,
 ) -> Result<Vec<Hit>, StageError> {
     let scale = input.limits.score_scale;
     if !scale.accepts_vector(query_vector) {
@@ -572,7 +615,7 @@ fn read_hits(
         });
     }
     if input.flags.hybrid {
-        hits = hybrid_hits(input, query, &filter, hits).map_err(StageError::Store)?;
+        hits = hybrid_hits(input, query, &filter, hits, control).map_err(StageError::Store)?;
     }
     reject_inactive(input, &mut hits, rejections);
     hits.retain(|hit| acl_allows(input, hit, acl_stage, sink, rejections));
@@ -650,6 +693,15 @@ impl<'a> LexicalArm<'a> {
             Some((own, rows)) => self.own_ids(query, limit, own, *rows)?,
             None => self.store.lexical_ids(query, limit)?,
         };
+        self.rows(ids, limit)
+    }
+
+    /// These ids, each with its row.
+    fn rows(
+        &self,
+        ids: Vec<String>,
+        limit: usize,
+    ) -> Result<Batch<(String, Option<MemoryRow>)>, StoreError> {
         let mut rows = std::collections::HashMap::new();
         for part in ids.chunks(MAX_IDS) {
             let filter = RowFilter {
@@ -702,6 +754,7 @@ fn hybrid_hits(
     query: &str,
     filter: &RowFilter,
     vector: Vec<Hit>,
+    control: &mut super::control::RecallControl,
 ) -> Result<Vec<Hit>, StoreError> {
     use std::collections::HashMap;
     input.store.prepare_lexical_recall()?;
@@ -723,19 +776,29 @@ fn hybrid_hits(
         |limit| arm.read(query, limit),
         |(_, row): &(String, Option<MemoryRow>)| row.as_ref(),
     )?;
-    if exact.is_empty() && lexical.is_empty() {
+    let variants = if control.widen.german {
+        german_hits::search(input, query, &arm, control)
+    } else {
+        Vec::new()
+    };
+    if exact.is_empty() && lexical.is_empty() && variants.is_empty() {
         return Ok(vector);
     }
     let (lexical, lexical_rows): (Vec<String>, Vec<Option<MemoryRow>>) =
         lexical.into_iter().unzip();
     let lexical_rows = lexical_rows.into_iter().flatten().collect::<Vec<_>>();
     let exact_ids: Vec<_> = exact.iter().map(|row| row.id.clone()).collect();
+    let variant_ids: Vec<_> = variants.iter().map(|row| row.id.clone()).collect();
     let vector_ids: Vec<_> = vector.iter().map(|hit| hit.id.clone()).collect();
     let mut hits: HashMap<_, _> = vector
         .into_iter()
         .map(|hit| (hit.id.clone(), hit))
         .collect();
-    for (rows, source) in [(lexical_rows, "lexical"), (exact, "exact")] {
+    for (rows, source) in [
+        (variants, "lexical"),
+        (lexical_rows, "lexical"),
+        (exact, "exact"),
+    ] {
         for row in rows {
             hits.insert(
                 row.id.clone(),
@@ -755,7 +818,13 @@ fn hybrid_hits(
     let exact_ranks = ids(&exact_ids);
     let lexical_ranks = ids(&lexical);
     let vector_ranks = ids(&vector_ids);
-    let ranked = super::fusion::rrf(&[&exact_ranks, &lexical_ranks, &vector_ranks]);
+    let variant_ranks = ids(&variant_ids);
+    let ranked = super::fusion::weighted(&[
+        (&exact_ranks, 1.0),
+        (&lexical_ranks, 1.0),
+        (&vector_ranks, 1.0),
+        (&variant_ranks, german_hits::WEIGHT),
+    ]);
     Ok(ranked
         .into_iter()
         .enumerate()
@@ -812,6 +881,7 @@ fn refine_hits(
     hits: &[Hit],
     sink: &dyn DenialSink,
     rejections: &mut Vec<Rejection>,
+    control: &mut super::control::RecallControl,
 ) -> Result<Option<Vec<Hit>>, StageError> {
     let top = hits.first().map(|hit| super::query_refiner::RefinementTop {
         score: Some(hit.score),
@@ -834,7 +904,15 @@ fn refine_hits(
         Err(_) => return Ok(None),
     };
     let mut found = Vec::new();
-    let refined = match read_hits(input, &refined, &vector, "refined-acl", sink, &mut found) {
+    let refined = match read_hits(
+        input,
+        &refined,
+        &vector,
+        "refined-acl",
+        sink,
+        &mut found,
+        control,
+    ) {
         Ok(refined) => refined,
         Err(_) => return Ok(None),
     };
@@ -871,6 +949,7 @@ fn apply_temporal(
     input: &StageInput<'_>,
     hits: &mut Vec<Hit>,
     rejections: &mut Vec<Rejection>,
+    soft_boost: f64,
 ) -> Result<Vec<Hit>, StageError> {
     if input.clocks.valid_at.is_some() || hits.is_empty() {
         return Ok(std::mem::take(hits));
@@ -882,6 +961,17 @@ fn apply_temporal(
     let Some(temporal) = temporal else {
         return Ok(std::mem::take(hits));
     };
+    if soft_boost > 0. {
+        let mut hits = std::mem::take(hits);
+        for hit in &mut hits {
+            let row = hit.row.as_ref();
+            if row.is_some_and(|row| super::widen::period::belongs(row, &temporal)) {
+                hit.score += soft_boost;
+            }
+        }
+        hits.sort_by(|left, right| right.score.total_cmp(&left.score));
+        return Ok(hits);
+    }
     let rows = hit_rows(hits);
     let filtered = temporal::apply_temporal_filter_safe(&rows, &temporal);
     if filtered.dropped || filtered.kept.len() == hits.len() {

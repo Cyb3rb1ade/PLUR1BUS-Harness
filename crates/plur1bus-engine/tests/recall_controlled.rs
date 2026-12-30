@@ -485,6 +485,32 @@ fn disabling_soft_fallback_runs_optional_stages_with_the_original_hard_limit() {
         .any(|phase| phase["phase"] == "canonical"));
 }
 
+/// Ü71: a recall that waited for longer than the whole soft budget still gets its share of it. Where it
+/// gets none, the answer says what the budget was lost to.
+#[test]
+fn a_wait_leaves_a_recall_a_share_of_the_soft_budget() {
+    let caller = Cancel::never();
+    for (recall, calls, fallback) in [
+        (json!({}), 2, json!(null)),
+        (
+            json!({"softBudgetMinProcessingRatio":0}),
+            1,
+            json!({"reason":"queue"}),
+        ),
+    ] {
+        let fixture = Fixture::new(false);
+        let mut request = fixture.request(&caller);
+        request.started = Instant::now() - Duration::from_secs(30);
+        request.budget_overrides = json!({"softMs":20_000,"hardMs":120_000});
+        request.render.config = json!({ "recall": recall });
+        let result = plur1bus_engine::recall::runtime::run(request).unwrap();
+        assert!(result.degraded.is_none());
+        // The second call is for the knowledge file, a stage that is left out without time.
+        assert_eq!(fixture.provider.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(result.timing["phases"]["softBudgetFallback"], fallback);
+    }
+}
+
 struct AbortRanker {
     caller: Cancel,
     calls: AtomicUsize,

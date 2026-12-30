@@ -3,12 +3,16 @@
 //! T4 routes are all private: index zero is the first private canonical source.
 //! Shared/optional sources and strict single-source deadlines remain T6/RE-07 work.
 
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 use super::merge::{merge, MergeOptions, NamespaceResult};
 use super::namespace_budget::{self, MergedBudget};
 use super::namespace_query::RequestQueries;
+use super::origin::is_foreign;
 use super::stages::StageError;
+use super::widen::places;
 use super::{namespace_fanout, namespace_identity};
 use crate::contract::{EngineError, StoreError};
 use crate::store::ledger::JsonlLedger;
@@ -31,6 +35,10 @@ pub trait TableRecall: Sync {
     /// The origin and confidentiality check whose weights and cap apply to the merged result (RS2-3).
     fn origin_filter(&self) -> Option<&super::origin::OriginFilter> {
         None
+    }
+    /// Whether some cards have a reserved place in an answer without a reranker (`recall.scopeArm`).
+    fn reserves_places(&self) -> bool {
+        false
     }
     /// Rerank only after fusion, after every child passed its provider ACL.
     fn rerank_merged(
@@ -132,7 +140,8 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     let origin = request.pipeline.origin_filter();
     // Cards of other chats may lose their places, so the weights need the ones that follow.
     let weighed = origin.is_some_and(super::origin::OriginFilter::enforces);
-    if global_rerank || weighed {
+    let reserves = request.pipeline.reserves_places();
+    if global_rerank || weighed || reserves {
         options.max_out = CANDIDATE_HARD_LIMIT;
     }
     let mut result = if queries.is_multi_identity() {
@@ -143,21 +152,34 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     if global_rerank {
         request.pipeline.rerank_merged(&mut result, &queries)?;
     }
-    if weighed {
+    if weighed || reserves {
         result.canonical.truncate(request.merge.max_out);
     }
+    // A card of another chat is ranked down (R7), and a reserved place would take that back.
+    let entitled = |hit: &&Value| hit["source"] == places::SCOPE_ARM && !is_foreign(hit);
+    let entitled = result
+        .memories
+        .iter()
+        .filter(entitled)
+        .filter_map(|hit| hit["entry"]["id"].as_str().map(str::to_owned))
+        .collect::<HashSet<_>>();
     if let Some(origin) = origin {
         origin.settle_wrappers(&mut result.memories);
     }
-    if global_rerank || weighed {
+    let aside = step_aside(&mut result, request, &entitled);
+    if global_rerank || weighed || reserves {
+        let taken = result.canonical.len() + aside.len();
         result
             .memories
-            .truncate(request.merge.max_out.saturating_sub(result.canonical.len()));
+            .truncate(request.merge.max_out.saturating_sub(taken));
     }
     if let Some(degraded) = namespace_identity::degradation(&children) {
         result.degraded = Some(degraded);
     }
-    namespace_budget::apply(&mut result, request.budget);
+    let mut budget = request.budget;
+    budget.limit -= aside.len() as f64;
+    namespace_budget::apply(&mut result, budget);
+    result.memories.extend(aside);
     let ledger_error = if children.is_empty() {
         None
     } else {
@@ -169,6 +191,39 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
         result,
         ledger_error,
     })
+}
+
+/// Cards of the scope arm have a reserved place in an answer that is cut (`widen::places`). They step
+/// aside here, the rest is cut to what they leave, and the caller puts them behind it. A reranker has seen
+/// them and ranked them; then its word counts and nothing is reserved.
+fn step_aside(
+    result: &mut NamespaceResult,
+    request: &NamespaceRequest<'_>,
+    entitled: &HashSet<String>,
+) -> Vec<Value> {
+    let answer = match request.budget {
+        MergedBudget {
+            enabled: true,
+            limit,
+        } => request.merge.max_out.min(limit.max(1.) as usize),
+        MergedBudget { enabled: false, .. } => request.merge.max_out,
+    };
+    let most = answer.saturating_sub(result.canonical.len());
+    let reranked = |hit: &Value| hit["rerankScore"].is_number();
+    if result.memories.len() <= most || result.memories.iter().any(reranked) {
+        return Vec::new();
+    }
+    let reserved = places::RESERVED.min(most.saturating_sub(1));
+    let mut aside = Vec::new();
+    result.memories.retain(|hit| {
+        let id = hit["entry"]["id"].as_str().unwrap_or_default();
+        let goes = aside.len() < reserved && entitled.contains(id);
+        if goes {
+            aside.push(hit.clone());
+        }
+        !goes
+    });
+    aside
 }
 
 pub(crate) fn retrieval_line(
