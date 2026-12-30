@@ -1,9 +1,10 @@
 //! A turn cut off while the engine captures it, and its redelivery by the Core's journal.
 //!
-//! `memory add` hands the live capture and its journal line the same run ID, but not the same
-//! person key: the live turn acts as the local owner (`user:v2:`), the replayed line as the
-//! CLI caller (`user:v1:`). The Core's stop cancels a live capture, the CLI then journals the
-//! turn, and the next Core replays it. Whatever the first attempt left must neither refuse
+//! `memory add` hands the live capture and its journal line the same run ID, but not always the
+//! same person key: the live turn acts as the local owner (`user:v2:`), and so does the replayed
+//! line, unless it may be somebody else's or an earlier Core replays it; then it acts as the CLI
+//! caller (`user:v1:`, ADR-012 §7). The Core's stop cancels a live capture, the CLI then journals
+//! the turn, and the next Core replays it. Whatever the first attempt left must neither refuse
 //! that line for good nor store the turn twice.
 //!
 //! Neo is off except where a test needs it: its projection memos are shared by the whole
@@ -1119,6 +1120,34 @@ fn a_retained_turn_is_recovered_for_its_owner_before_any_redelivery() {
                     .all(|row| row.owner_user_id == owner),
                 "{case}"
             );
+        }
+    }
+}
+
+/// An update between two replays of one line: the earlier Core replayed it as the CLI caller's and
+/// was cut off, the next one replays it as the local owner's and changes nothing else about it. It
+/// drains, once. What the first attempt had finished, or left for recovery, stays without a person;
+/// otherwise the note is the owner's, and never partly the one and partly the other.
+#[test]
+fn a_replay_cut_off_before_an_update_drains_once_and_whole() {
+    let owner = crate::context::harness_user_principal("local-owner");
+    for after in [1, 2] {
+        for cancelled in [true, false] {
+            let case = format!("after {after}, cancelled {cancelled}");
+            let scratch = scratch();
+            let root = scratch.path();
+            let plan = after_rows(after);
+            let engine = cut_off_with(root, &journaled(root), plan, cancelled, None).0;
+            let mut value = serde_json::to_value(journaled(root)).unwrap();
+            value["principal"]["user"] = json!(owner);
+            let line: TurnRecord = serde_json::from_value(value).unwrap();
+            assert_drained_once(&case, root, &engine, &line);
+            assert!(engine.capture.degradation().is_none(), "{case}");
+            let anew = after == 1 && cancelled;
+            let whose = if anew { owner.as_str() } else { "" };
+            for row in rows(root, "agent") {
+                assert_eq!(row.owner_user_id, whose, "{case}: {}", row.text);
+            }
         }
     }
 }
