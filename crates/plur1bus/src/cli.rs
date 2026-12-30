@@ -746,6 +746,9 @@ pub enum MemoryCmd {
         /// skip the confirmation prompt (required outside a terminal)
         #[arg(long)]
         yes: bool,
+        /// also forget the other cards of the message it is from, which is stored as a whole and in parts (needs engine.implementation: rust)
+        #[arg(long)]
+        whole_message: bool,
     },
     /// [experimental] Correct a memory entry
     Correct {

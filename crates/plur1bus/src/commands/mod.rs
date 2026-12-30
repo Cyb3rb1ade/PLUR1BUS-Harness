@@ -39,6 +39,7 @@ pub mod media;
 pub mod media_search;
 pub mod memory;
 mod memory_chat_account;
+mod memory_forget;
 pub mod memory_ops;
 pub mod memory_reembed;
 pub(crate) mod memory_text;

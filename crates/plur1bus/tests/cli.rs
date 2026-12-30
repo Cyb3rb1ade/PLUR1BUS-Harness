@@ -1580,6 +1580,10 @@ fn memory_forget_human_output_prints_bare_id_without_json_quotes() {
     assert!(!s.contains("\"m-1\""), "id printed with JSON quotes: {s}");
 }
 
+#[cfg(unix)]
+#[path = "cli/memory_forget.rs"]
+mod memory_forget;
+
 /// Same pin for `proposals accept`'s human line (`v["proposalId"]`/`v["id"]`).
 #[cfg(unix)]
 #[test]
@@ -2812,7 +2816,7 @@ mod import_text {
 
     /// Runs the binary with a pseudo-terminal as stdin, answers the question with `answer`, returns (exit code,
     /// stdout, stderr).
-    fn run_on_tty(args: &[&str], answer: &str) -> (i32, String, String) {
+    pub(crate) fn run_on_tty(args: &[&str], answer: &str) -> (i32, String, String) {
         let (mut master, slave) = unsafe {
             let (mut m, mut s) = (0, 0);
             assert_eq!(

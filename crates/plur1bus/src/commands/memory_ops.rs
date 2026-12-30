@@ -7,7 +7,7 @@
 use crate::cli::{CurationCmd, MemoryCmd, ProposalStatus, ProposalsCmd, ShareTarget};
 use crate::commands::daemon::supervisor_detail;
 use crate::commands::memory::{connect, degraded_line, require_agent};
-use crate::commands::memory_text;
+use crate::commands::{memory_forget, memory_text};
 use crate::identity;
 use crate::output::Out;
 use crate::paths::Layout;
@@ -164,29 +164,6 @@ fn proposal_status_str(s: &ProposalStatus) -> &'static str {
     }
 }
 
-/// What `memory forget` says about the text. Only the Rust engine keeps a forgotten message from
-/// dreams, episodes and jobs; if the engine is not known, nothing is promised.
-fn what_stays(rust: Result<bool, &'static str>, already_forgotten: bool) -> &'static str {
-    match rust {
-        Ok(true) if already_forgotten => {
-            // The other engine or an older version may not have named the message.
-            "It was already forgotten. The text is not erased."
-        }
-        Ok(true) => {
-            "The text is not erased. If the card came from a message, that message stays in the \
-             conversation log, but new dreams, episodes and background jobs no longer use it, \
-             and earlier dreams made from it are hidden and taken out of the diary. Other cards \
-             and messages that say the same are still used. What was made from it before stays \
-             too, apart from the dreams: lines the agent learned about its tone, and notes on \
-             recurring topics."
-        }
-        Ok(false) | Err(_) => {
-            "The text is not erased. If the card came from a message, that message stays in the \
-             conversation log, and dreams, episodes and background jobs can still use it."
-        }
-    }
-}
-
 pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
     // Read without creating config.json: only the supervisor (or a config-writing command) writes it (M4).
     let config = cfg::read_for_lookup(&layout.config_path(), &[])
@@ -231,27 +208,26 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
                 params["limit"] = json!(l);
             }
             call(out, layout, "memory.list", params, "memory.list/1", |v| {
-                v["items"]
-                    .as_array()
-                    .map(|items| {
-                        items
-                            .iter()
-                            .map(|item| {
-                                format!(
-                                    "{}  {}{}  {}",
-                                    item["id"].as_str().unwrap_or("?"),
-                                    item["scope"].as_str().unwrap_or("?"),
-                                    item["sharedBy"]
-                                        .as_str()
-                                        .map(|s| format!(" · shared by {s}"))
-                                        .unwrap_or_default(),
-                                    item["summary"].as_str().unwrap_or("")
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n")
+                let items = v["items"].as_array().into_iter().flatten();
+                let mut lines: Vec<_> = items
+                    .map(|item| {
+                        format!(
+                            "{}  {}{}  {}",
+                            item["id"].as_str().unwrap_or("?"),
+                            item["scope"].as_str().unwrap_or("?"),
+                            item["sharedBy"]
+                                .as_str()
+                                .map(|s| format!(" · shared by {s}"))
+                                .unwrap_or_default(),
+                            item["summary"].as_str().unwrap_or("")
+                        )
                     })
-                    .unwrap_or_default()
+                    .collect();
+                // Ü98: what may not be seen here is counted, and nothing more is said about it.
+                if let Some(held) = v["withheld"].as_u64() {
+                    lines.push(format!("from other chats, not shown here: {held}"));
+                }
+                lines.join("\n")
             });
         }
         MemoryCmd::Show { agent, id } => {
@@ -265,47 +241,19 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
                 )
             });
         }
-        MemoryCmd::Forget { agent, id, yes } => {
-            require_agent(out, &config, &agent);
-            // G18: destructive — a TTY (and not --json) is prompted; a script needs --yes.
-            if !yes {
-                if std::io::stdin().is_terminal() && !out.json {
-                    eprint!("forget {id} for {agent}? [y/N] ");
-                    std::io::stderr().flush().ok();
-                    let mut line = String::new();
-                    std::io::stdin().read_line(&mut line).ok();
-                    if !line.trim().eq_ignore_ascii_case("y") {
-                        out.fail("E_CANCELLED", "not applied", json!({ "applied": false }));
-                    }
-                } else {
-                    out.fail(
-                        "E_INVALID_PARAMS",
-                        &format!("re-run with --yes to forget {id}"),
-                        json!({ "applied": false }),
-                    );
-                }
-            }
-            let params = json!({ "caller": &caller, "agentId": &agent, "id": &id });
-            call(
-                out,
-                layout,
-                "memory.forget",
-                params,
-                "memory.forget/1",
-                |v| {
-                    // Of a shared card only the copy is withdrawn; it has no tombstone.
-                    let rust = crate::engine_process::selected(&config);
-                    let kept = what_stays(rust, v["alreadyForgotten"] == true);
-                    format!(
-                        "forgot {}{}",
-                        v["id"].as_str().unwrap_or("?"),
-                        v["tombstoneId"]
-                            .as_str()
-                            .map(|t| format!(" (tombstone {t})\n{kept}"))
-                            .unwrap_or_default()
-                    )
-                },
-            );
+        MemoryCmd::Forget {
+            agent,
+            id,
+            yes,
+            whole_message,
+        } => {
+            let asked = memory_forget::Forget {
+                agent,
+                id,
+                yes,
+                whole_message,
+            };
+            memory_forget::run(out, layout, &config, &json!(caller), asked);
         }
         MemoryCmd::Correct { agent, id, text } => {
             require_agent(out, &config, &agent);
@@ -673,32 +621,6 @@ pub fn run(out: &Out, layout: &Layout, cmd: MemoryCmd) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Only a selection that can be read and names the Rust engine promises anything.
-    #[test]
-    fn forget_promises_only_what_the_selected_engine_keeps() {
-        let says = |config: Value, already: bool| {
-            what_stays(crate::engine_process::selected(&config), already)
-        };
-        let rust = json!({"engine":{"implementation":"rust"}});
-        assert!(says(rust.clone(), false).contains("no longer use it"));
-        assert!(says(rust.clone(), false).contains("are hidden and taken out of the diary"));
-        assert!(!says(rust, true).contains("use it"));
-        for config in [
-            json!({}),
-            json!({"engine":{"implementation":"node"}}),
-            json!({"engine":{"implementation":"else"}}),
-            json!({"engine":{"implementation":7}}),
-            json!("unreadable"),
-        ] {
-            for already in [false, true] {
-                let said = says(config.clone(), already);
-                assert!(said.contains("can still use it"), "{config}: {said}");
-                assert!(!said.contains("no longer"), "{config}: {said}");
-                assert!(!said.contains("hidden"), "{config}: {said}");
-            }
-        }
-    }
 
     #[test]
     fn parse_time_arg_accepts_epoch_millis() {

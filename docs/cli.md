@@ -1026,6 +1026,7 @@ Recall relevant memory blocks through the core (stable, ADR-016 §4)
 
 * `--agent <AGENT>`
 * `--yes` — skip the confirmation prompt (required outside a terminal)
+* `--whole-message` — also forget the other cards of the message it is from, which is stored as a whole and in parts (needs engine.implementation: rust)
 
 
 
