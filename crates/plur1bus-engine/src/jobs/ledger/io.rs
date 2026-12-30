@@ -1,7 +1,10 @@
 //! Bounded ordinary-file reads beneath held directories; no link-following fallback.
 use crate::{
     contract::{Cancel, EngineError, StoreError},
-    store::directory::{regular_file_identity, TrustedDirectory},
+    store::{
+        atomic_write::stale_temporaries,
+        directory::{regular_file_identity, TrustedDirectory},
+    },
 };
 use std::io::{Read, Write};
 pub(super) fn child(
@@ -112,6 +115,19 @@ pub(crate) fn identity(
     }
 }
 
+/// A job that was killed between writing and renaming leaves everything the file was to hold. Nobody else
+/// knows of it, so the next one that writes the file takes it away.
+pub(crate) fn remove_leftovers(dir: &TrustedDirectory, target: &str) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(0));
+    let own = format!(".{target}.");
+    for name in stale_temporaries(dir.path(), now).unwrap_or_default() {
+        if name.starts_with(&own) {
+            let _ = dir.remove_file_unsynced(&name);
+        }
+    }
+}
+
 pub(crate) fn replace(
     dir: &TrustedDirectory,
     target: &str,
@@ -121,7 +137,12 @@ pub(crate) fn replace(
     cancel: &Cancel,
     check: &dyn Fn() -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
-    let name = format!(".job-{}.tmp", uuid::Uuid::new_v4());
+    remove_leftovers(dir, target);
+    let name = format!(
+        ".{target}.{}.{:012x}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().as_u128() & 0xffff_ffff_ffff
+    );
     let mut file = dir.create_file(&name)?;
     let staged_identity = regular_file_identity(&file)?;
     let result = (|| {
@@ -141,4 +162,51 @@ pub(crate) fn replace(
         let _ = dir.remove_file(&name);
     }
     result
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "synthetic files")]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
+
+    #[test]
+    fn what_a_killed_job_left_of_the_file_goes_with_the_next_write() {
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let dir = TrustedDirectory::open(root.path()).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        let names = [
+            ("own", ".state.json.4242.0123456789ab.tmp", old),
+            (
+                "in work",
+                ".state.json.4243.0123456789ab.tmp",
+                SystemTime::now(),
+            ),
+            ("another", ".notes.json.4242.0123456789ab.tmp", old),
+            ("somebody", ".state.json.swp", old),
+        ];
+        for (text, name, at) in names {
+            let file = fs::File::create(root.path().join(name)).unwrap();
+            (&file).write_all(text.as_bytes()).unwrap();
+            file.set_modified(at).unwrap();
+        }
+        let (cancel, free) = (Cancel::never(), || Ok(()));
+        replace(&dir, "state.json", None, b"{}", 100, &cancel, &free).unwrap();
+        // One that is stopped leaves nothing.
+        let stop = || Err(StoreError::Unavailable.into());
+        let stopped = replace(&dir, "state.json", Some(b"{}"), b"[]", 100, &cancel, &stop);
+        assert!(stopped.is_err());
+        let left = fs::read_dir(root.path()).unwrap();
+        let mut left = left
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        left.sort();
+        let mut wanted = [names[1].1, names[2].1, names[3].1, "state.json"];
+        wanted.sort_unstable();
+        assert_eq!(left, wanted);
+        assert_eq!(fs::read(root.path().join("state.json")).unwrap(), b"{}");
+    }
 }

@@ -3,6 +3,7 @@ use super::{context::error, import_primitives::field};
 use crate::{
     contract::{Cancel, EngineError, MemoryOpErrorCode},
     store::{
+        atomic_write::atomic_write,
         ledger::JsonlLedger,
         lock::{Lock, LockGuard},
         paths::{assert_trusted_path, secure_dir},
@@ -16,8 +17,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
-    fs::{self, File, OpenOptions},
-    io::Write,
+    fs::{self, File},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -215,29 +215,14 @@ impl RebindLease {
             .parent()
             .ok_or_else(|| error(MemoryOpErrorCode::Storage))?;
         secure_dir(parent).map_err(storage)?;
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        // A file of another shape is no claim, but it is not ours to replace either.
+        if fs::symlink_metadata(&path).is_ok() {
+            return Err(error(MemoryOpErrorCode::IdentityAlreadyBound));
         }
-        let mut file = match options.open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return match self.ledger.read_claim(from)? {
-                    Some(old) if string(&old, "toOwner").as_deref() == Some(to) => Ok(()),
-                    _ => Err(error(MemoryOpErrorCode::IdentityAlreadyBound)),
-                };
-            }
-            Err(e) => return Err(storage(e)),
-        };
         let row = serde_json::json!({"v":1,"fromOwner":from,"toOwner":to,"createdAt":now});
         self.assert_held()?;
-        file.write_all(format!("{row}\n").as_bytes())
-            .map_err(storage)?;
-        file.sync_all().map_err(storage)?;
-        sync_dir(parent);
+        // Half a claim would keep the identity from ever being bound: it cannot be read and is never removed.
+        atomic_write(&path, format!("{row}\n").as_bytes()).map_err(storage)?;
         sync_dir(&self.ledger.root());
         Ok(())
     }

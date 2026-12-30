@@ -239,3 +239,35 @@ fn engine_wide_claim_conflict_and_nonce_loss_are_fenced() {
     drop(lease);
     assert_eq!(fs::read(lock).unwrap(), foreign);
 }
+
+/// A claim is there as a whole or not at all. Half of one cannot be read, and then the identity could never be
+/// bound again. Whoever looks at that moment tells whether there is a moment with half a claim.
+#[test]
+fn nobody_ever_sees_half_a_claim() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const CLAIMS: usize = 200;
+    let root = tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
+    let ledger = RebindLedger::new(root.path());
+    let lease = ledger
+        .acquire(&Cancel::never(), std::time::Duration::from_secs(5))
+        .unwrap();
+    let at = AtomicUsize::new(0);
+    let owner = |number: usize| format!("source-{number}");
+    std::thread::scope(|scope| {
+        let looks = scope.spawn(|| loop {
+            let number = at.load(Ordering::SeqCst);
+            if number == CLAIMS {
+                return Ok(());
+            }
+            ledger.read_claim(&owner(number))?;
+        });
+        for number in 0..CLAIMS {
+            lease.write_claim(&owner(number), "target", 1).unwrap();
+            at.store(number + 1, Ordering::SeqCst);
+        }
+        let looked: Result<(), EngineError> = looks.join().unwrap();
+        looked.unwrap();
+    });
+    let claims = std::fs::read_dir(root.path().join("_rebinds/by-identity")).unwrap();
+    assert_eq!(claims.count(), CLAIMS);
+}

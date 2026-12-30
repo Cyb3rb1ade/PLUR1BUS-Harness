@@ -155,6 +155,7 @@ pub fn append(
     if next.len() > MAX_BYTES {
         return Err(StoreError::InvalidInput.into());
     }
+    io::remove_leftovers(&dir, DIARY);
     let staged = format!(
         ".{DIARY}.{}.{:012x}.tmp",
         std::process::id(),
