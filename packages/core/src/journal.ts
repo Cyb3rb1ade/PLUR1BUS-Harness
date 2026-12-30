@@ -350,7 +350,9 @@ async function processReplayingFile(o: JournalOpts, replayingPath: string, agent
 
       let line: JournalLine;
       try {
-        const parsed = JSON.parse(clean);
+        let parsed;
+        // The parser quotes what it cannot read. That is what somebody said, and the log is no place for it.
+        try { parsed = JSON.parse(clean); } catch { throw new Error("journal: the line is not valid JSON"); }
         const v = validateJournalLine(parsed);
         if (!v.ok) throw new Error(v.errors.join("; "));
         line = parsed;

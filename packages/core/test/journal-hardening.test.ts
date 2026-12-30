@@ -50,6 +50,17 @@ describe("journal hardening (c02)", () => {
     assert.deepEqual(r, { replayed: 1, kept: 1 });
   });
 
+  it("the log names a line that cannot be read and does not quote it", async () => {
+    const { l, agents, logger, engine } = setup();
+    writeFileSync(join(l.journal, "bernd.jsonl"), "synthetic words of somebody\nsynthetic words without an end");
+    assert.deepEqual(await replayJournal({ dir: l.journal, agents, engine, logger, clock: () => 1 }), { replayed: 0, kept: 2 });
+    await logger.close();
+    const log = readFileSync(l.logFile("core"), "utf8");
+    assert.match(log, /journal: unparseable line kept/);
+    assert.match(log, /journal: torn tail kept/);
+    assert.ok(!log.includes("synthetic"), log);
+  });
+
   it("appendJournalLine refuses an agentId that is not a plain agent id (no path traversal out of the journal)", () => {
     const l = layout(tempDir("p1b-journal-hard-"));
     for (const bad of ["../escape", "a/b", "..", "", "A"]) {
