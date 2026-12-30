@@ -2,16 +2,19 @@
 use super::{context::error, memory::valid_id};
 use crate::{
     context::RequestContext,
-    contract::{EngineError, MemoryOpErrorCode, MemoryProposal},
+    contract::{EngineError, MemoryOpErrorCode, MemoryProposal, MemoryRow},
     recall::origin::RowOrigin,
-    store::{paths::assert_trusted_path, state_file::StateFile},
+    store::{directory::TrustedDirectory, paths::assert_trusted_path, state_file::StateFile},
     text::{
         js::JsString,
         json::{parse_json, TolerantJsonValue},
     },
 };
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 const KEYS: &[&str] = &[
     "id",
     "sharedId",
@@ -218,6 +221,28 @@ impl ProposalStore {
             }
         }
         Ok(records)
+    }
+    /// Take away what was proposed for this shared copy, or for one made of the `earlier` versions of its card.
+    pub fn take_out(
+        &self,
+        ctx: &RequestContext,
+        copy: &MemoryRow,
+        earlier: &HashSet<String>,
+    ) -> Result<(), EngineError> {
+        let agent = ctx.agent_id.as_str();
+        for p in self.records(agent)? {
+            let names = |key| p.text(key).eq_ignore_ascii_case(&copy.id);
+            let about = names("sharedId") || names("resultId");
+            if (about || earlier.contains(p.text("sourceId")))
+                && p.text("target") == copy.scope
+                && p.reachable(ctx)
+            {
+                TrustedDirectory::open(&self.directory(agent)?)
+                    .and_then(|files| files.remove_file(&format!("{}.json", p.text("id"))))
+                    .map_err(|_| storage())?;
+            }
+        }
+        Ok(())
     }
     /// Whether this agent has an open proposal for this card, among those `shown` lets through.
     pub fn pending(

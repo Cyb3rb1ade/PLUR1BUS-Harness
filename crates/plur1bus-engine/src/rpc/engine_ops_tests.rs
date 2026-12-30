@@ -2222,6 +2222,8 @@ mod ue9_gate {
     }
 }
 
+#[path = "engine_forgotten_proposals_tests.rs"]
+mod forgotten_proposals;
 #[path = "engine_missing_workspace_tests.rs"]
 mod missing_workspace;
 #[path = "engine_who_decided_tests.rs"]

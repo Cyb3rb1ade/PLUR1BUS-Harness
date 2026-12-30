@@ -436,12 +436,13 @@ A log tells that something was done, when, to which card and who decided. It doe
 | `curation-log.jsonl` | ID, action and `textLength` in UTF-16 units; a merge names the other card | stays |
 | `conflict-log.jsonl`, `conflict-resolved.jsonl`, `merge-proposals.jsonl` | IDs, score, decision, confidence and fingerprints, and which file has the words (`evidenceId`, `evidenceHash`) | stays |
 | `conflict-evidence/<id>.json` | the words of the cards and of the model | goes |
+| `_proposals/<agent>/<id>.json` | the words of a shared copy and those another agent proposes instead | goes, also with the copy alone |
 | `destructive-ops.jsonl` | event, IDs, path of the archive, who decided | stays |
 | `_tombstones/<agent>.jsonl` | IDs, a fingerprint of the text, who decided | is written |
 | `memory/_archive/`, `archive/` | the whole card, private | stays: it is the way back |
 
-All but the last two are in `.adaptive-learning/` of the workspace, and what the daily job proposes in the directory of
-the same name below `_consolidation/<owner-binding>/`. A line from before can hold words of its cards. It is read as it
+The first four are in `.adaptive-learning/` of the workspace, and what the daily job proposes in the directory of the same
+name below `_consolidation/<owner-binding>/`. A line from before can hold words of its cards. It is read as it
 is and stays as it is.
 
 **The evidence of a conflict.** The file is written before its line and holds the whole entry. If the line does not come
@@ -449,7 +450,9 @@ about, the file goes again. A line whose file is gone, was changed or is about o
 or applies it. `forget` removes every file that names the card, one it replaced or was merged from, or a dream made of
 it, in the workspace of its agent and among the proposals of every person. The recovery pass does what is left
 (`evidence-not-taken-out`), also for deletions that a restore or `import deletions` added and for a file that came back.
-It does not look into the workspace of an agent of which no card was ever forgotten.
+It does not look into the workspace of an agent of which no card was ever forgotten. What was proposed for a shared copy
+of the card goes in the same way, whatever was decided about it. When a copy alone is forgotten, no tombstone names it, so
+the proposals for it and for those it replaced go before it, and a proposal that cannot be removed keeps the copy.
 
 **Who decided.** `actor` in `destructive-ops.jsonl` and in a tombstone is the person for what was said in a chat, or
 `principal:<agent>` if the request proves nobody (`actorType` `human`). It is `operator`, the word of the audit chain, for

@@ -4,6 +4,7 @@ use super::{
     context::{error, OperationContext},
     memory::valid_id,
     promoted_copy,
+    proposal_store::ProposalStore,
 };
 use crate::{
     context::RequestContext,
@@ -18,6 +19,7 @@ use crate::{
         origin::{OriginFilter, Surface},
     },
     store::{
+        shared_row::MemoryRecord,
         tombstone::{content_fingerprint, TombstoneRegistry},
         RowPatch, Store,
     },
@@ -31,6 +33,9 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+/// How long a forget looks after what else quotes the card.
+const TIME: Duration = Duration::from_secs(1);
 
 /// Existing writable store lookup. Forget must not create an absent table.
 pub trait MutationStores: Send + Sync {
@@ -114,7 +119,6 @@ impl MemoryWriter {
     /// stands whatever comes of it, and the recovery pass does what is left. The dreams that go with it are
     /// in `tombstone`.
     fn clear_copies(&self, agent: &str, forgotten: &[MemoryRow], tombstone: &Value) {
-        const TIME: Duration = Duration::from_secs(1);
         let dreams = tombstone["refs"]["neo"]["dreams"].as_array();
         let dreams = dreams.into_iter().flatten().filter_map(Value::as_str);
         let cards = forgotten.iter().map(|card| card.id.as_str()).chain(dreams);
@@ -127,6 +131,28 @@ impl MemoryWriter {
         }
         let files = conflict_evidence::Files::of(host, &self.base, &[agent.to_owned()]);
         let _ = files.take_out(&cards, &cancel);
+    }
+    /// What others proposed for a shared copy, or for one it replaced, quotes it. No tombstone names a copy
+    /// that was taken back, so nobody would look for it later: it goes first, and if it cannot go, the copy
+    /// is not forgotten.
+    fn clear_proposals(
+        &self,
+        copy: &MemoryRecord,
+        ctx: &RequestContext,
+        private: Option<&Store>,
+    ) -> Result<(), EngineError> {
+        let source = copy.sharing.as_ref().map(|own| &*own.source_memory_id);
+        let source = private.zip(source).and_then(|(store, id)| {
+            let card = store.get(id).ok().flatten()?;
+            Some(lineage(&card, store))
+        });
+        let earlier = source.into_iter().flatten().skip(1).map(|card| card.id);
+        ProposalStore::new(&self.base)?.take_out(ctx, &copy.row, &earlier.collect())?;
+        let (host, agent) = (self.context.host(), ctx.agent_id.to_string());
+        let files = conflict_evidence::Files::of(host, &self.base, &[agent]);
+        let cancel = Cancel::with_deadline(Instant::now() + TIME);
+        let _ = files.take_out(&HashSet::from([copy.row.id.clone()]), &cancel);
+        Ok(())
     }
     /// Process parity substitutes only the source of newly allocated receipt IDs.
     pub(crate) fn set_tombstone_id_source(
@@ -196,6 +222,7 @@ impl MemoryWriter {
         let row = readable(origin.as_ref(), store.as_deref(), id, row, |row| row)?;
         let Some(row) = row else {
             let card = self.require_shared(id, ctx, now, origin.as_ref())?;
+            self.clear_proposals(&card, ctx, store.as_deref())?;
             return self.retract_locked(&card, ctx, now, "MemoryOps.forget");
         };
         let store = store.ok_or_else(|| error(MemoryOpErrorCode::NotFound))?;

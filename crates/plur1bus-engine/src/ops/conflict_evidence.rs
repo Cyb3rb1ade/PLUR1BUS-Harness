@@ -4,6 +4,9 @@
 //! checksum. The words of the cards and of the model are in the file alone. So the log tells nothing of a
 //! memory, and once one of its cards is forgotten the file goes too ([`Files::take_out`]). A file is as plugin
 //! 7.29.5 writes it. A line from before holds the words itself: it is read as it is, and stays as it is.
+//!
+//! What other agents propose for a card that was shared with them quotes the card as well, so it goes in the
+//! same way (`ops::proposal_store`).
 
 use super::{
     conflict_file as file,
@@ -24,6 +27,8 @@ const LOGS: &str = ".adaptive-learning";
 const DIRECTORY: &str = "conflict-evidence";
 /// Where the daily job keeps what it proposes, one directory for each person.
 const PROPOSED: &str = "_consolidation";
+/// Where it is kept what others propose for the shared copies of an agent, one directory for each agent.
+const PROPOSALS: &str = "_proposals";
 const MAX_BODY: usize = 1024 * 1024;
 /// What a line says itself. None of it holds a word of a card or of the model.
 const SAID: [&str; 23] = [
@@ -205,8 +210,12 @@ pub(crate) struct Done {
     pub(crate) left: bool,
 }
 
-/// The files that can name cards of these agents: those in their workspaces, and those of every person in
-/// the store.
+fn below(root: Result<TrustedDirectory, StoreError>) -> Result<TrustedDirectory, StoreError> {
+    root?.open_child(LOGS)?.open_child(DIRECTORY)
+}
+
+/// The files that can name cards of these agents: those in their workspaces, what was proposed for their
+/// cards, and the files of every person in the store.
 #[derive(Default)]
 pub(crate) struct Files {
     files: Vec<(TrustedDirectory, Vec<String>)>,
@@ -216,19 +225,26 @@ pub(crate) struct Files {
 impl Files {
     pub(crate) fn of(host: &dyn HostServices, base: &Path, agents: &[String]) -> Self {
         let mut found = Self::default();
-        for agent in agents {
-            let agent = agent.parse::<AgentId>().ok();
-            match agent.map(|agent| host.workspace_dir(&agent)).transpose() {
-                Ok(Some(Some(path))) => found.look(TrustedDirectory::open(&path)),
-                Ok(_) => {}
+        let proposals = base.parent().map(|parent| parent.join(PROPOSALS));
+        for agent in agents
+            .iter()
+            .filter_map(|agent| agent.parse::<AgentId>().ok())
+        {
+            match host.workspace_dir(&agent) {
+                Ok(Some(path)) => found.look(below(TrustedDirectory::open(&path))),
+                Ok(None) => {}
                 Err(_) => found.unread = true,
+            }
+            if let Some(proposals) = &proposals {
+                let proposals = TrustedDirectory::open(proposals);
+                found.look(proposals.and_then(|all| all.open_child(agent.as_str())));
             }
         }
         match there(TrustedDirectory::open(&base.join(PROPOSED))) {
             Ok(Some(persons)) => match entries(&persons, |kind| kind.is_dir()) {
                 Ok(names) => names
                     .iter()
-                    .for_each(|name| found.look(persons.open_child(name))),
+                    .for_each(|name| found.look(below(persons.open_child(name)))),
                 Err(_) => found.unread = true,
             },
             Ok(None) => {}
@@ -237,10 +253,7 @@ impl Files {
         found
     }
 
-    fn look(&mut self, root: Result<TrustedDirectory, StoreError>) {
-        let files = root
-            .and_then(|root| root.open_child(LOGS))
-            .and_then(|logs| logs.open_child(DIRECTORY));
+    fn look(&mut self, files: Result<TrustedDirectory, StoreError>) {
         let files = match there(files) {
             // Two agents can have one workspace.
             Ok(Some(files)) if self.files.iter().all(|(own, _)| own.path() != files.path()) => {
@@ -434,8 +447,9 @@ mod tests {
         host.set_workspace(&"beta".parse().unwrap(), workspace.clone());
         let mine = workspace.join(LOGS).join(DIRECTORY);
         let persons = base.join(PROPOSED).join("one").join(LOGS).join(DIRECTORY);
+        let proposals = root.path().join(PROPOSALS).join("alpha");
         let other = "33333333-3333-4333-8333-333333333333";
-        for directory in [&mine, &persons] {
+        for directory in [&mine, &persons, &proposals] {
             fs::create_dir_all(directory).unwrap();
             fs::write(directory.join("a.json"), entry().to_string()).unwrap();
             // A writer that was killed leaves this.
@@ -445,17 +459,18 @@ mod tests {
         }
         let agents = ["alpha", "beta", "gamma"].map(str::to_owned);
         let files = Files::of(&host, &base, &agents);
-        assert_eq!(files.stand().len(), 6);
+        assert_eq!(files.stand().len(), 9);
         let cancel = Cancel::never();
         assert!(files.named(&cancel).unwrap().contains(other));
         let nobody = HashSet::from([uuid::Uuid::new_v4().to_string()]);
         assert_eq!(files.take_out(&nobody, &cancel).unwrap(), Done::default());
         let gone = HashSet::from([NEW.to_owned()]);
         let done = files.take_out(&gone, &cancel).unwrap();
-        assert_eq!((done.removed, done.left), (4, false));
+        assert_eq!((done.removed, done.left), (6, false));
         // Once more: they are gone already.
         assert_eq!(files.take_out(&gone, &cancel).unwrap(), Done::default());
         let left = Files::of(&host, &base, &agents).stand();
-        assert_eq!(left, [mine.join("c.json"), persons.join("c.json")]);
+        let directories = [&mine, &proposals, &persons];
+        assert_eq!(left, directories.map(|own| own.join("c.json")));
     }
 }
