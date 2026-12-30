@@ -48,8 +48,10 @@ import type * as simple from "./simple.ts";
 import type * as simpleToday from "./simple-today.ts";
 import type * as simpleApprovals from "./simple-approvals.ts";
 import type * as simpleChat from "./simple-chat.ts";
+import type * as simpleProjects from "./simple-projects.ts";
 import type * as simpleAgents from "./simple-agents.ts";
 import type * as simpleMemories from "./simple-memories.ts";
+import type * as simpleLibrary from "./simple-library.ts";
 import type * as simpleSettings from "./simple-settings.ts";
 import type * as simpleMore from "./simple-more.ts";
 import type * as simpleSetup from "./simple-setup.ts";
@@ -102,8 +104,10 @@ type LazyAreaName =
   | "simpleToday"
   | "simpleApprovals"
   | "simpleChat"
+  | "simpleProjects"
   | "simpleAgents"
   | "simpleMemories"
+  | "simpleLibrary"
   | "simpleSettings"
   | "simpleMore"
   | "simpleSetup";
@@ -111,7 +115,7 @@ type LazyAreaName =
 const LAZY_ORDER: readonly string[] = [
   "surfaces", "core", "chat", "projects", "memory", "mediasearch", "models", "budget", "doctor", "palette", "shared", "setup", "agents", "settings", "users",
   "providers", "secrets", "switchboard", "devices", "logs", "activity", "audit", "sessions", "approvals", "voice", "extensions", "imports", "recurring", "homeHelpLibrary", "inbox", "breakglass", "modules", "libmedia", "oauth",
-  "simple", "simpleToday", "simpleApprovals", "simpleChat", "simpleAgents", "simpleMemories", "simpleSettings", "simpleMore", "simpleSetup",
+  "simple", "simpleToday", "simpleApprovals", "simpleChat", "simpleProjects", "simpleAgents", "simpleMemories", "simpleLibrary", "simpleSettings", "simpleMore", "simpleSetup",
 ];
 
 type AreaEn =
@@ -147,8 +151,10 @@ type AreaEn =
   | typeof simpleToday.en
   | typeof simpleApprovals.en
   | typeof simpleChat.en
+  | typeof simpleProjects.en
   | typeof simpleAgents.en
   | typeof simpleMemories.en
+  | typeof simpleLibrary.en
   | typeof simpleSettings.en
   | typeof simpleMore.en
   | typeof simpleSetup.en;

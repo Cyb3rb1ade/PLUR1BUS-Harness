@@ -79,12 +79,17 @@ The web UI has two looks (owner decision D143). The **simple view** (`src/simple
 
 - **Addresses decide what opens, the choice does not.** Every simple page has an address of its own under `#/simple/<page>`; every other
   address opens the page it always opened, with the expert frame. So old links, bookmarks and links from messages work in both looks. The
-  choice decides two things: where the app starts, and the frame around the pages that both looks show (Projects, Library, "not found").
+  choice decides where the app starts, and the frame around "not found".
 - **The choice is kept per person** (`src/ui-mode.ts`, `prefs.ts` key `mode.<user id>`), simple until they choose otherwise. "Expert mode" in the
   simple sidebar and "Simple view" in the expert header change it and stay on the subject; a link to one page of expert mode does not.
 - **Frame** (`src/simple/shell.ts`, a lazy chunk): sidebar with six goals, the settings and expert mode; below 768 px a bar with four goals, the
   rest behind "More". The badge beside Today counts the open approvals (`approval.list`, asked again on `approval.requested` and
-  `approval.resolved`). An unknown count shows no badge.
+  `approval.resolved`). An unknown count shows no badge. A page that fills a phone (a conversation, one question) sets `data-alone` on its
+  root, and the bar goes away. Language and light or dark are at the top right of every page, on a phone behind "More".
+- **Colours** (`src/simple/simple-tokens.css`): the canvas has its own values for light and dark. Inside its frame the simple view gives the
+  shared token names (`--ink`, `--surface`, …) these values, so blocks and pages use the names they know.
+- **Events**: the frame and all pages share one `/events` stream, `listen` in `src/simple/events.ts` (a browser keeps six connections to one
+  host over all its tabs). `streamStatus` says how it is doing.
 - **Pages**: one line in `src/simple/nav.ts` and one in `src/simple/registry.ts`; everything else of a page is in `src/simple/<page>/`,
   `src/i18n/simple-<page>.ts` and `test/simple-<page>.test.ts`. Building blocks are in `src/simple/ui/`; a gallery build shows them all at
   `#/simple/gallery`. `test/simple-structure.test.ts` keeps the pages apart.
@@ -96,8 +101,10 @@ The web UI has two looks (owner decision D143). The **simple view** (`src/simple
 | `#/simple/today` | Today | Placeholder |
 | `#/simple/approvals` | Questions, one after the other | Placeholder |
 | `#/simple/chat` | Chat | Placeholder |
+| `#/simple/projects` | Projects | Placeholder |
 | `#/simple/agents` | Agents | Placeholder |
 | `#/simple/memories` | Memories | Placeholder |
+| `#/simple/library` | Library | Placeholder |
 | `#/simple/settings` | Settings | Language, appearance, sign-out |
 | `#/simple/more` | More (phone) | Built |
 | `#/simple/setup` | First-run setup, open before sign-in | Placeholder, leads to `#/setup` |

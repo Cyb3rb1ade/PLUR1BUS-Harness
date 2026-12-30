@@ -4,7 +4,7 @@
 import type { Key } from "../i18n.ts";
 import { GALLERY_ENABLED } from "../nav.ts";
 
-export type SimplePageId = "today" | "approvals" | "chat" | "agents" | "memories" | "settings" | "more" | "setup";
+export type SimplePageId = "today" | "approvals" | "chat" | "projects" | "agents" | "memories" | "library" | "settings" | "more" | "setup";
 
 export type SimpleItem = {
   id: SimplePageId | "gallery";
@@ -26,8 +26,10 @@ export const SIMPLE_ITEMS: readonly SimpleItem[] = [
   page("today", "nav.today", "/home"),
   page("approvals", "nav.approvals", "/approvals"),
   page("chat", "nav.chat", "/chat", { sameSub: true }),
+  page("projects", "nav.projects", "/projects", { sameSub: true }),
   page("agents", "nav.agents", "/agents", { sameSub: true }),
   page("memories", "nav.memoriesShort", "/memories"),
+  page("library", "nav.library", "/library"),
   page("settings", "nav.settings", "/settings"),
   page("more", "app.more", "/home"),
   page("setup", "nav.setup", "/setup", { bare: true }),
@@ -46,7 +48,3 @@ export function simpleItem(id: string): SimpleItem | undefined {
 export function simplePath(id: SimplePageId, ...sub: readonly string[]): string {
   return [`/simple/${id}`, ...sub.map(encodeURIComponent)].join("/");
 }
-
-/** Pages of the expert UI that the simple sidebar lists as they are, because there is no simple version of them. In the simple view they
- * keep its frame; their addresses and contents are the same in both. */
-export const BORROWED: readonly string[] = ["projects", "library"];

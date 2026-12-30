@@ -3,6 +3,8 @@
 export const en = {
   "simple.questions.one": "{n} question is waiting for you",
   "simple.questions.many": "{n} questions are waiting for you",
+  "simple.theme.dark": "Dark mode",
+  "simple.theme.light": "Light mode",
   "simple.expertAbout": "Everything about {about} in expert mode",
   "simple.openExpert": "Open in expert mode",
   "simple.backToToday": "Back to Today",
@@ -133,6 +135,8 @@ export const en = {
 export const de: Record<keyof typeof en, string> = {
   "simple.questions.one": "{n} Frage wartet auf dich",
   "simple.questions.many": "{n} Fragen warten auf dich",
+  "simple.theme.dark": "Dunkles Design",
+  "simple.theme.light": "Helles Design",
   "simple.expertAbout": "Alles zu {about} im Expertenmodus",
   "simple.openExpert": "Im Expertenmodus öffnen",
   "simple.backToToday": "Zurück zu Heute",
