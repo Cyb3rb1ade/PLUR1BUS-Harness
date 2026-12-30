@@ -1636,7 +1636,8 @@ checks active through durable publication; RE-D83 owns source CAS after deletion
 becomes legitimate.
 
 The host route honors enabled/explicit autoApply, feature model, agent feature and
-agent-default overrides, then global default. Missing host route or unavailable,
+agent-default overrides, then global default. Since Ü96 autoApply counts only with
+`merging.policy: "semantic"`; without it no model is asked. Missing host route or unavailable,
 failed or malformed completion yields no merge; denied authority and cancellation
 remain errors. Direct transport and thinking controls unsupported by frozen
 LlmParams refuse instead of silently using the host route. The cooperative decision
@@ -2750,6 +2751,7 @@ its own value:
 | `captureMaxChars` | the length from which a message is summarized or truncated |
 | `summaryMaxWords` | the stored row summary |
 | `merging.enabled` | whether an over-long message is summarized or truncated |
+| `merging.policy` | which stored card makes an item superfluous. It counts only where it is `semantic`, so that a record from before the key stays open |
 | `emotion.tier`, `emotion.t2.enabled`, `emotion.t3.enabled`, `emotion.t3.onlyWhenProviderAvailable`, `emotion.t3.escalationConfidence`, `emotion.t3.captureMode`, `emotion.t3.refineImportanceMin` | the classifier tier and the emotion status written into each row |
 | `emotion.moodInfluence`, `emotion.intensityHalfLifeFactor`, `emotion.temperaments` | the mood and dynamics values written into each row |
 | `memoryDynamics.flashbulbEncoding`, `recall.halfLifeDaysMap` | the memory class, strength and half-life encoded at capture |
@@ -3982,11 +3984,15 @@ At the Core flip, the host must invoke the authorized path after recording the c
 
 ### Daily compaction and conflict proposals (RY-B3)
 
-The daily job takes candidates from the authorized agent's physical Lance generation. Its scan is scoped to agent, workspace, owner and the current ACL partition. It considers live, non-protected cards from the last 30 days. It groups identical normalized text across batch boundaries. Remaining rows can form similarity groups in batches of 50 at cosine 0.88 when the table's embedding identity is verified. The newest row anchors each group. Compatible rows may receive a merge suggestion from the configured merging route. Deterministic actions cover other cases. The proposal retains the source IDs, evidence state and validity bounds. Changes to those inputs, ownership or tombstones are checked before publication.
+The daily job takes candidates from the authorized agent's physical Lance generation. Its scan is scoped to agent, workspace, owner and the current ACL partition. It considers live, non-protected cards from the last 30 days. It groups identical normalized text across batch boundaries. Remaining rows can form similarity groups in batches of 50 at cosine 0.88 when the table's embedding identity is verified. The newest row anchors each group, the newest of each chat where the text is the same. The proposal retains the source IDs, evidence state and validity bounds. Changes to those inputs, ownership or tombstones are checked before publication.
+
+`delete` is proposed only for the same card a second time: the rule of `exact` below, said both times by the person or both times by the assistant, certainly in one chat, and the card that stays is kept at least as private (Ü96). Everything else that looks alike is a hint, `mark_redundant` or `mark_conflict`, with the reason why it is no more. Cards of two chats give no hint about each other (Ü57); one of an unknown chat gives a hint at most. The configured merging route is asked about two statements of the person in one chat of which one contains the other. What it answers is proposed as `merge` only if it passes the rules for a merged text below. Nothing applies a proposal.
 
 Native proposals and the compatible compaction cursor fields live below `_consolidation/<owner-binding>/.adaptive-learning`. The partition hash incorporates agent, workspace and owner. The job keeps the existing Node envelope fields in `merge-proposals.jsonl`. It advances the per-partition cursor after durable proposal publication and reuses matching exact candidates from the preceding page. A retry after publication recognizes the existing snapshots. Private output stays in the bound sink.
 
-A configured host completion route can review up to 20 unresolved, explicitly owned conflict pairs at least seven days old. The job checks both current rows and the workspace log before model access and again before publication. `conflict-resolved.jsonl` keeps the original observation and unknown fields, the Node-compatible recommendation and a timestamp. Missing, stale or ambiguous observations remain pending in the source log. The Node resolver recognizes an exported native receipt when reopening the same synthetic observation. Appending a recommendation grants no authority to apply it.
+A configured host completion route can review up to 20 unresolved, explicitly owned conflict pairs at least seven days old. The job checks both current rows and the workspace log before model access and again before publication. `conflict-resolved.jsonl` keeps the original observation and unknown fields, the Node-compatible recommendation and a timestamp. Missing, stale or ambiguous observations remain pending in the source log. The Node resolver recognizes an exported native receipt when reopening the same synthetic observation. Appending a recommendation grants no authority to apply it. A pair from two chats is not looked at. A merged text that loses a number, a sign or an address of one of the two cards makes the answer `uncertain`; as the model sees the first 500 characters of each, that holds for most long cards.
+
+What a model gives as the reason of a decision is in no proposal, receipt or log, because it can repeat a card. `llm_merge` or `model` stands there.
 
 ### Where a new card comes from (RS2-7a)
 
@@ -4014,17 +4020,35 @@ A merge or conflict receipt that is already there is finished without that quest
 
 A shared copy has the chat and the level of its original, whose text it has. The copy of an old card gets the empty text, never NULL, because a copy is a new card. The key names a peer or a group, and other people read the shared table: it is a note for the origin check and in no answer, refusal, event, log line or archive. Copies made before this keep the empty text. In `active` a copy with a chat is served in that chat only, to everybody who may read the shared table and asks there; whether sharing should let a card out of its chat is not decided.
 
-### When a text counts as stored already (RS2-7d)
+### When a text counts as stored already (RS2-7d, Ü96)
 
-Capture drops a text whose vector is as near to an active card as `duplicateThreshold` asks. Such a card does not count if it was certainly made in another chat than the one that speaks: each chat keeps what was said in it, once. Both chats have to be known. A card without a chat, one from before the origin columns and a request without a proved chat count as before, so an old card does not make every text come twice. The role of the speaker is not compared. `recall::origin::elsewhere` is the one place that says when two chats are different. The direct chats of one person, such as the terminal and Telegram, are two chats there until the owner has decided otherwise.
+`merging.policy` says when a card goes without a question. `exact` is the default, and every value but `semantic` means it. Only this engine has the key. The Node engine does not start with it.
 
-One scan of the table finds the cards that are near enough, the nearest 640 at most, and reads only their ids and chats. In `active` the cards that remain are read whole. If none of 640 cards with the same text counts, the text is stored.
+With `exact` capture drops a text only for a card that says all of it (`capture::merge_policy`): the same text up to its line ends, said by the same person in the same role and the same chat, with the same source, evidence, validity and expiry, believed at least as much and kept at least as private. How near two vectors are never drops anything. The chat has to be certain on both sides. So an old card, or one without a chat, makes a text that is said again one card more in each chat, and a request without a proved chat stores every repetition. A table without the chat column is not asked, because the new card could not name its chat either. One scan over the texts finds the cards, 640 at most, and no vector is compared.
+
+With `semantic` a near vector finds the card, as `duplicateThreshold` asks. It counts if it says the same in the same words: only case, spaces and stops may differ, and `-5` is not `5`, `MW` not `mW`, "is" not "was" (`capture::merge_facts`). Person, role, validity and expiry are compared as with `exact`, but a card that names none counts, and so does one of an unknown chat, or for a request without one. Only a card that was certainly made in another chat does not: each chat keeps what was said in it, once. `recall::origin::elsewhere` is the one place that says when two chats are different. The direct chats of one person, such as the terminal and Telegram, are two chats there until the owner has decided otherwise.
+
+What the person and the assistant both say in one turn is a card of each. A `duplicateThreshold` above one switches the whole question off, with either rule.
 
 In `active` a card also counts only if the speaker's request could read it: alive, not forgotten, allowed by the ACL and kept by the origin check. What was just said can therefore always be found, and `skipped` does not tell of a card the speaker may not know. If the check cannot answer, the text is stored. **When a store is switched from `shadow` to `active`**, a text that `shadow` skipped because of a card without a chat cannot be found until it is said again.
 
-A reminder is not asked about its chat, see the next section.
+A reminder is not asked about its chat, see "Reminders and whose they are".
 
-The normal store path finds duplicates by the same rule and proposes only cards for a merge that a fact of this request may be folded into. In `active` recall keeps the card of the asking chat of two that say nearly the same, wherever it ranked. `memory.propose` answers for a card that is held back as for one that does not exist, whatever text is proposed, and leaves no file, event or log line that a missing card would not leave.
+The normal store path finds duplicates by the same rules. A source or an evidence that was cut at its limit is never the same as another one there. It proposes only cards for a merge that a fact of this request may be folded into, and with `exact` none. In `active` recall keeps the card of the asking chat of two that say nearly the same, wherever it ranked. `memory.propose` answers for a card that is held back as for one that does not exist, whatever text is proposed, and leaves no file, event or log line that a missing card would not leave.
+
+### What a merged text has to keep (Ü97)
+
+`merge_safety::preserves_facts` is the guard of the pin. It takes a text for a set of words without signs and small words, so to it "Anna helps Karl" is "Karl helps Anna". `capture::merge_facts` comes on top. It reads word for word, in German and in English, and every doubt refuses, which costs a second card and nothing else:
+
+- Every sentence of both sources is there with its words in their order, from its beginning. Only another item of a list may stand in it: "a dog and a cat" says "a cat". Behind it a further phrase may follow, but no second part of a compound or a verb.
+- A sentence that takes one over has no further "or", time, use or liking, person or doubt, and one with a number, a sign, a path or an address has no further one.
+- What has a "not", "without", "only" or "always" in it is never put together with anything.
+- The sentences of one source stay together. A source that refers to something ("she", "there") is taken as it is and does not come behind another one if it begins that way.
+- There is no name, number or sentence that neither source has.
+
+No model is asked about a card that is protected or lasts longer or shorter than the fact. The merged card keeps the critical type of its source and what a person said about it, and cards of two critical types are never merged. A text that settles a contradiction gives up one of two statements on purpose, and a person confirms it. It has to have every number, sign, path and address of both cards and no other.
+
+The audit of a merge in `destructive-ops.jsonl` names the actor, the scope, both cards and the result, and no text.
 
 ### Reminders and whose they are
 
