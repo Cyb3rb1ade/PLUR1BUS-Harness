@@ -26,7 +26,7 @@ line.
 3. The command then reports the saved sign-in: its ID, workspace and expiry. The token itself is never printed.
 
 The sign-in waits 600 seconds by default. Change this with `--timeout <seconds>`. Ctrl-C cancels; then nothing is saved.
-If your subscription's allowance is used up, Plur1bus reports it and does not quietly switch to another billing route.
+If your subscription's allowance is used up, Plur1bus reports it and does not quietly switch to another account or access route.
 
 ### Without a browser: servers, SSH, containers
 

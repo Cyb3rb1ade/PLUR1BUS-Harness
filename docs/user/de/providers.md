@@ -29,7 +29,7 @@ Kommandozeile.
 
 Die Anmeldung wartet standardmäßig 600 Sekunden. Mit `--timeout <sekunden>` änderst du das. Ctrl-C bricht ab, dann wird
 nichts gespeichert. Ist das Kontingent deines Abos aufgebraucht, meldet Plur1bus das und wechselt nicht stillschweigend
-auf eine andere Abrechnung.
+auf ein anderes Konto oder einen anderen Zugang.
 
 ### Ohne Browser: Server, SSH, Container
 

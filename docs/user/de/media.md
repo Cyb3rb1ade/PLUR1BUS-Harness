@@ -114,16 +114,16 @@ abschickt.
 |---|---|
 | `plur1bus media jobs` | Zeigt deine Aufträge. Mit `--agent main` nur die eines Agenten. |
 | `plur1bus media job <auftrags-id>` | Zeigt Stand, Fehler und Ergebnis eines Auftrags. |
-| `plur1bus media cancel <auftrags-id>` | Bricht einen Auftrag ab. Der Anbieter wird nach Möglichkeit ebenfalls gestoppt; ein schon begonnener Auftrag kann beim Anbieter trotzdem abgerechnet werden. |
+| `plur1bus media cancel <auftrags-id>` | Bricht einen Auftrag ab. Der Anbieter wird nach Möglichkeit ebenfalls gestoppt; ein schon begonnener Auftrag kann trotzdem deinem Konto beim Anbieter angerechnet werden. |
 | `plur1bus media outputs` | Zeigt deine gespeicherten Bilder. Mit `--adapter` filterst du nach Anbieter. |
 | `plur1bus media output <ausgabe-id> --out bild.png` | Lädt ein gespeichertes Bild in eine Datei. |
 | `plur1bus media rm <ausgabe-id>` | Löscht ein gespeichertes Bild. Der Auftrag bleibt in der Historie erhalten. |
 
 Ein Auftrag durchläuft die Zustände `queued`, `running` und endet in `succeeded`, `failed` oder `cancelled`.
 
-## Kosten und Grenzen
+## Nutzung und Grenzen
 
-- Cloud-Anbieter berechnen ihre Bilder selbst. Plur1bus rechnet nicht in Geld: es schätzt keine Kosten und zeigt keine an.
+- Bilder eines Cloud-Anbieters werden deinem Konto bei diesem Anbieter angerechnet. Plur1bus zählt Bilder und Videosekunden, nie Geld.
 - Ist das Budget erschöpft, schickt Plur1bus den Auftrag gar nicht erst an den Anbieter. Medien haben eigene Limits in Bildern und Videosekunden (siehe [budgets.md](budgets.md)); eine Anfrage nach mehr Bildern als übrig sind, wird ganz abgelehnt.
 - Referenz- und Maskenbilder werden vor dem Versand von Metadaten befreit, etwa Standort aus EXIF.
 - Lehnt ein Anbieter einen Auftrag inhaltlich ab, wird er nicht über einen anderen Anbieter umgangen und nicht automatisch

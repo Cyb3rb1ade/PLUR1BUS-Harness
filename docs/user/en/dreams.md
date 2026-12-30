@@ -2,7 +2,7 @@
 
 Dreaming is the memory's background clean-up. At set times, and when enough new material has been captured, the harness has the memory engine go through an agent's recent captures. You see what ran, when and with which result on the Dreams tab of the Memories page (`#/memories/dreams`). The German version of this page is [../de/traeume.md](../de/traeume.md).
 
-The harness only schedules and guards the runs and keeps a ledger. The work itself is done by the memory engine. Every run costs model tokens, which the ledger records per run. Tokens are measured, not capped.
+The harness only schedules and guards the runs and keeps a ledger. The work itself is done by the memory engine. Every run uses model tokens, which the ledger records per run. Tokens are measured, not capped.
 
 ## The three phases
 

@@ -37,7 +37,7 @@ Echtzeit-Sprachinteraktionen laufen in engen Zeitfenstern ab. Du kannst Teilsyst
 - **compaction:** Zusammenfassung und Kürzung des Kontexts.
 - **toolSchemas:** Bereitstellung von Werkzeugdefinitionen für das Modell.
 
-Jedem Feature kann ein individuelles Zeitbudget in Millisekunden (10 ms bis 5000 ms) zugewiesen werden. Neben jedem Schalter zeigt Plur1bus die gemessenen Latenzkosten (Median und p95) an. Features mit dem Hinweis „Vom System vorgegeben" wirken erst, sobald die Engine sie unterstützt.
+Jedem Feature kann ein individuelles Zeitbudget in Millisekunden (10 ms bis 5000 ms) zugewiesen werden. Neben jedem Schalter zeigt Plur1bus die gemessene Latenz (Median und p95) an. Features mit dem Hinweis „Vom System vorgegeben" wirken erst, sobald die Engine sie unterstützt.
 
 ## Agenten-spezifische Anpassungen
 
