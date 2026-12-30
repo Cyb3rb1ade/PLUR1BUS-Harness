@@ -303,6 +303,84 @@ fn each_store_reports_rows_identity_columns_and_the_companion_data() {
     }
 }
 
+/// What the plugin keeps beside a store since 7.29.5 is named where it is, with a word about it.
+#[test]
+fn what_newer_plugins_keep_beside_a_store_has_a_name_and_a_reason() {
+    let installed = installed();
+    let source = &installed.source;
+    let removal = json!({"schemaVersion":1, "memoryId":"00000000-0000-4000-8000-000000000009",
+        "agentId":FRESH_AGENT, "status":"removed", "source":"memory_forget",
+        "at":"2026-12-03T00:00:00.000Z", "previousVersions":[]});
+    let zeros = "0".repeat(64);
+    let neo = plugin_7293::neo_workspace_dir("fixture-workspace");
+    let beside = [
+        (
+            "agent-alpha.removals.log",
+            format!("{removal}\n{{\"broken\n"),
+        ),
+        ("agent-gamma.removals.log", format!("{removal}\n")),
+        ("agent-alpha.mirrors.log", "x 1\n".to_owned()),
+    ];
+    let below = [
+        format!("_neo/workspaces/{neo}/turn-history-{zeros}.json"),
+        "_neo/.retrieval-receipts/user/receipts.jsonl".into(),
+        "_critical-review/agent-alpha.json".into(),
+        ".plur1bus-authority/generated/agent-alpha.json".into(),
+        ".plur1bus-authority/legacy-exports/0123456789abcdef/memories/a.md".into(),
+        ".plur1bus-authority/legacy-exports/0123456789abcdef/memories/b.md".into(),
+    ];
+    let evidence = source
+        .workspace
+        .join(".adaptive-learning/conflict-evidence/a.json");
+    let files = beside
+        .map(|(name, text)| (source.memory.join("_tombstones").join(name), text))
+        .into_iter()
+        .chain(below.map(|name| (source.base.join(name), "raised beds".to_owned())))
+        .chain([(evidence, "green tea".to_owned())]);
+    for (path, text) in files {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let args: [&dyn AsRef<std::ffi::OsStr>; 4] =
+        [&"--root", &source.base, &"--workspace", &source.workspace];
+    let (exit, envelope, stdout) = verify(&args);
+    assert_eq!(exit, 0, "{stdout}");
+    let tree = &envelope["value"]["checked"];
+    assert_eq!(
+        tree["tombstones"],
+        json!([{"agentId":FRESH_AGENT, "records":1, "removals":1, "unreadableLines":1},
+            {"agentId":"agent-gamma", "records":0, "removals":1, "unreadableLines":0}])
+    );
+    let item = |kind: &str| find(&tree["notCarriedByImport"], "kind", kind);
+    assert_eq!(item("tombstones")["files"], 3);
+    assert_eq!(item("tombstones")["records"], 3);
+    let human = envelope["human"].as_str().unwrap();
+    assert!(
+        human.contains(", notes of other removals: 1 (1 unreadable lines)"),
+        "{human}"
+    );
+    for (kind, files) in [
+        ("neo-turn-history", 1),
+        ("neo-retrieval-receipts", 1),
+        ("conflict-evidence", 1),
+        ("critical-review", 1),
+        ("vault-mirrors", 1),
+        ("vault-records", 1),
+        ("vault-originals", 2),
+    ] {
+        assert_eq!(item(kind)["files"], files, "{kind}");
+        let note = item(kind)["note"].as_str().unwrap();
+        assert!(human.contains(&format!(" ({note})\n")), "{kind}: {human}");
+    }
+    // What has a name of its own is not counted twice.
+    assert_eq!(item("neo")["files"], 4);
+    assert_eq!(item("adaptive-learning")["files"], 1);
+    assert_eq!(tree["unrecognised"], json!([]));
+    for content in CONTENT {
+        assert!(!stdout.contains(content), "content in output: {content}");
+    }
+}
+
 /// What a capture leaves beside the tables is the engine's own; a name that only begins like it is not.
 #[test]
 fn the_directories_of_a_capture_are_known() {

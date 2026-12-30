@@ -122,7 +122,7 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
             let _ = writeln!(
                 out,
                 "      missing columns: open this store once for writing with the current plugin \
-                 (7.29.3), which appends them, then verify again"
+                 (7.29.7), which appends them, then verify again"
             );
         }
         if !columns.unknown.is_empty() {
@@ -153,6 +153,9 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
             "  deletion records of {}: {}",
             tombstones.agent_id, tombstones.records
         );
+        if let Some(removals) = tombstones.removals {
+            let _ = write!(out, ", notes of other removals: {removals}");
+        }
         if tombstones.unreadable_lines > 0 {
             let _ = write!(out, " ({} unreadable lines)", tombstones.unreadable_lines);
         }
@@ -184,6 +187,9 @@ fn tree(out: &mut String, title: &str, tree: &Inventory) {
         );
         if let Some(records) = item.records {
             let _ = write!(out, ", records {records}");
+        }
+        if let Some(note) = item.note {
+            let _ = write!(out, " ({note})");
         }
         let _ = writeln!(out);
     }

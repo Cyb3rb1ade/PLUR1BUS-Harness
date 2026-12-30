@@ -2,7 +2,7 @@
 //! created without them. Lance takes type and nullability from the SQL literal, so such a
 //! column is required, and a number appended with an integer literal is `Int64`.
 //!
-//! The list is read from the plugin's history (tags v1.0.0 to v7.29.3): every baseline column
+//! The list is read from the plugin's history (tags v1.0.0 to v7.29.7): every baseline column
 //! except `id`, `text`, `vector`, `importance`, `category` and `createdAt` was appended by some
 //! version, with the literal kind recorded here. Nothing else is accepted.
 use crate::contract::{MemoryRow, StoreError};

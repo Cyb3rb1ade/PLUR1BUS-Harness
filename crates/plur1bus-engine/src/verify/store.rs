@@ -170,7 +170,7 @@ fn inspect_here(directory: &Path) -> Facts {
 }
 
 /// Column names come from the file, so only plain identifiers are echoed.
-pub(super) fn safe_name(name: &str) -> String {
+pub(crate) fn safe_name(name: &str) -> String {
     let plain = !name.is_empty()
         && name.len() <= 64
         && name

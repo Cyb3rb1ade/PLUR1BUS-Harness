@@ -1,7 +1,8 @@
 //! What one tree holds: its tables and the companion data beside them. Names and sizes only;
 //! no companion file is opened except to count records, and no symlink is followed.
 
-use super::store::{self, safe_name, Facts};
+pub(crate) use super::store::safe_name;
+use super::store::{self, Facts};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -11,6 +12,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// The end of the file with the notes about removed cards, behind the agent (`ops/import_removals.rs`).
+const REMOVALS: &str = ".removals.log";
 /// Bound on the files walked for one kind of companion data.
 const MAX_FILES: u64 = 200_000;
 
@@ -35,6 +38,9 @@ pub(super) struct Tombstones {
     pub agent_id: String,
     /// Deletion records.
     pub records: u64,
+    /// Notes about cards that were removed without a ban on their words, where there is a file of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removals: Option<u64>,
     pub unreadable_lines: u64,
 }
 
@@ -49,6 +55,9 @@ pub(super) struct Companion {
     /// Entries inside the files, where they are line records.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub records: Option<u64>,
+    /// Why it stays there on purpose, or what to know about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -279,6 +288,7 @@ fn measure(
         files: size.files,
         bytes: size.bytes,
         records: None,
+        note: None,
     }
 }
 
@@ -318,19 +328,28 @@ fn tombstones(root: &Path) -> Vec<Tombstones> {
     let mut out: BTreeMap<String, Tombstones> = BTreeMap::new();
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name();
-        let Some(agent) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else {
-            continue;
+        let name = name.to_str().unwrap_or_default();
+        let (agent, removals) = match name.strip_suffix(REMOVALS) {
+            Some(agent) => (agent, true),
+            None => match name.strip_suffix(".jsonl") {
+                Some(agent) => (agent, false),
+                None => continue,
+            },
         };
         let (records, unreadable_lines) = lines(&entry.path());
         let agent_id = safe_name(agent);
-        out.insert(
-            agent_id.clone(),
-            Tombstones {
-                agent_id,
-                records,
-                unreadable_lines,
-            },
-        );
+        let of = out.entry(agent_id.clone()).or_insert(Tombstones {
+            agent_id,
+            records: 0,
+            removals: None,
+            unreadable_lines: 0,
+        });
+        of.unreadable_lines += unreadable_lines;
+        if removals {
+            *of.removals.get_or_insert(0) += records;
+        } else {
+            of.records += records;
+        }
     }
     out.into_values().collect()
 }
@@ -343,9 +362,10 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
 
     let tombstone_dirs: Vec<PathBuf> = beside("_tombstones");
     let mut out = vec![measure("tombstones", &tombstone_dirs, &|n| {
-        n.ends_with(".jsonl")
+        n.ends_with(".jsonl") || n.ends_with(REMOVALS)
     })];
-    out[0].records = Some(tombstones.iter().map(|t| t.records).sum());
+    let records = |t: &Tombstones| t.records + t.removals.unwrap_or_default();
+    out[0].records = Some(tombstones.iter().map(records).sum());
     let mut verdicts = measure("sensitivity-verdicts", &below("_sensitivity"), &|n| {
         n == "verdicts.jsonl"
     });
@@ -371,12 +391,88 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
     adaptive.inspected = !workspaces.is_empty();
     out.push(episodes);
     out.push(adaptive);
+
+    let turns = |n: &str| n.starts_with("turn-history-") && n.ends_with(".json");
+    let mirrors = |n: &str| n.ends_with(".mirrors.log") || n.ends_with(".mirrors.log.damaged");
+    let evidence = inside(".adaptive-learning/conflict-evidence");
+    let left: [Left<'_>; 7] = [
+        (
+            "neo-turn-history",
+            "neo",
+            below("_neo/workspaces"),
+            &turns,
+            "not needed: the Harness keeps the turns of its own sessions",
+        ),
+        (
+            "neo-retrieval-receipts",
+            "neo",
+            below("_neo/.retrieval-receipts"),
+            &any,
+            "not needed: a count that was cut off there is not made up for",
+        ),
+        (
+            "conflict-evidence",
+            "adaptive-learning",
+            evidence,
+            &any,
+            "of use only with the log of the conflicts, which stays there as well",
+        ),
+        (
+            "critical-review",
+            "",
+            below("_critical-review"),
+            &any,
+            "not needed: since when a critical card waits for an answer; the Harness counts that itself",
+        ),
+        (
+            "vault-mirrors",
+            "",
+            tombstone_dirs,
+            &mirrors,
+            "files of the Obsidian vault the plugin still meant to put away; the Harness writes none",
+        ),
+        (
+            "vault-records",
+            "",
+            below(".plur1bus-authority"),
+            &any,
+            "about files of the Obsidian vault; the Harness writes none",
+        ),
+        (
+            "vault-originals",
+            "vault-records",
+            below(".plur1bus-authority/legacy-exports"),
+            &any,
+            "whole files from the Obsidian vault as plain text. They can tell of deleted cards, no deletion reaches them, and nothing copies them",
+        ),
+    ];
+    for (kind, part_of, directories, wanted, note) in left {
+        let mut item = measure(kind, &directories, wanted);
+        item.note = Some(note);
+        // Counted on its own, not once more with the rest.
+        if let Some(rest) = out.iter_mut().find(|rest| rest.kind == part_of) {
+            rest.files = rest.files.saturating_sub(item.files);
+            rest.bytes = rest.bytes.saturating_sub(item.bytes);
+        }
+        out.push(item);
+    }
+    out.retain(|item| item.note.is_none() || item.files > 0);
     out
 }
 
+/// What stays there on purpose and is named only where it is: its kind, the kind it lies in, its
+/// directories, its files and the reason.
+type Left<'a> = (
+    &'static str,
+    &'static str,
+    Vec<PathBuf>,
+    &'a dyn Fn(&str) -> bool,
+    &'static str,
+);
+
 fn unrecognised(root: &Path, stores: &[StoreEntry]) -> Vec<String> {
     use crate::capture::{ADMISSIONS, LEASES, TURNS};
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 15] = [
         ADMISSIONS,
         TURNS,
         "_neo",
@@ -384,6 +480,8 @@ fn unrecognised(root: &Path, stores: &[StoreEntry]) -> Vec<String> {
         "_workspace-keys",
         "_media",
         "_semantic-lens",
+        "_critical-review",
+        ".plur1bus-authority",
         "_schema.json",
         ".plur1bus-shared",
         "control",
