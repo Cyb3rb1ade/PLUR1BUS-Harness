@@ -4,6 +4,7 @@ import { signal } from "@preact/signals";
 import { getApi } from "../api/shared.ts";
 import type { SseEvent } from "../api/sse.ts";
 import type { ApprovalRecord } from "../pages/common/surfaces-rpc.ts";
+import { listen } from "./events.ts";
 
 /** The open approvals, the one that waits longest first (the server answers newest first); null while unknown (not asked yet, no right to see them, or the call failed). */
 export const openQuestions = signal<readonly ApprovalRecord[] | null>(null);
@@ -34,11 +35,11 @@ export function watchQuestions(): () => void {
   const again = (): void => { void refreshQuestions(); };
   const seen = (): void => { if (document.visibilityState === "visible") again(); };
   again();
-  const stream = getApi().events({ onEvent: (e) => { if (isQuestionEvent(e)) again(); }, onRestart: again });
+  const stop = listen((e) => { if (isQuestionEvent(e)) again(); }, again);
   window.addEventListener("online", again);
   document.addEventListener("visibilitychange", seen);
   return () => {
-    stream.close();
+    stop();
     window.removeEventListener("online", again);
     document.removeEventListener("visibilitychange", seen);
     turn++;
