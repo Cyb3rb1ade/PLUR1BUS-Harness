@@ -160,7 +160,22 @@ impl Form {
     }
     /// Whether the version that wrote [`OLD`] noted the chat.
     pub fn old_card_names_its_chat(&self) -> bool {
-        matches!(self.seed, Seed::Newest | Seed::Previous)
+        let seed = self.seed_fields(1);
+        seed.iter().any(|field| field.name() == "sessionKey")
+    }
+    fn seed_fields(&self, dimension: usize) -> Vec<Arc<Field>> {
+        match self.seed {
+            Seed::Newest => newest_fields(dimension),
+            Seed::Previous => fields(dimension, false),
+            Seed::Baseline => fields(dimension, true),
+            Seed::Grown(stage) => {
+                let all = fields(dimension, false);
+                let names = grown_forms()["seeds"][stage]["columns"].clone();
+                let field = |name: &Value| all.iter().find(|f| *name == f.name().as_str());
+                let names = names.as_array().unwrap().iter();
+                names.map(|name| field(name).unwrap().clone()).collect()
+            }
+        }
     }
     /// The columns of [`LATE`] the table has.
     pub fn columns(&self) -> Vec<&'static str> {
@@ -286,13 +301,18 @@ async fn apply(table: &Table, step: Step) {
 }
 
 /// The words of a card.
-pub fn words(number: u32) -> String {
-    format!("Fixture lantern {number} hangs over the pier.")
+pub fn words(number: u32) -> &'static str {
+    match number {
+        OLD => "The fixture lantern hangs over the pier.",
+        PLAIN => "The fixture crane lifts old timber.",
+        number if number == FULL[0] => "The fixture boat is painted in blue.",
+        _ => "The fixture harbour closes at night.",
+    }
 }
 
 /// A card of `agent` as the fixture's tables hold it; `more` overrides what it says.
 pub fn row(number: u32, agent: &str, shared: bool, more: &Value) -> Map<String, Value> {
-    let mut row = card(number, agent, &words(number), json!({(MARKER):"{}"}));
+    let mut row = card(number, agent, words(number), json!({(MARKER):"{}"}));
     if shared {
         let copy = json!({"scope":"workspace", "workspaceId":"workspace:v1:fixture",
             "workspaceKey":"workspace:v1:fixture", "sourceMemoryId":card_id(number + 100),
@@ -306,19 +326,7 @@ pub fn row(number: u32, agent: &str, shared: bool, more: &Value) -> Map<String, 
 
 /// A table of this form in `directory`, with the cards above; `more` is in each of them.
 pub async fn write(directory: &Path, setup: &Setup<'_>, form: &Form, more: &Value) {
-    let seed = match form.seed {
-        Seed::Newest => newest_fields(setup.dimension),
-        Seed::Previous => fields(setup.dimension, false),
-        Seed::Baseline => fields(setup.dimension, true),
-        Seed::Grown(stage) => {
-            let all = fields(setup.dimension, false);
-            let names = grown_forms()["seeds"][stage]["columns"].clone();
-            let field = |name: &Value| all.iter().find(|f| *name == f.name().as_str()).cloned();
-            let names = names.as_array().unwrap().iter();
-            names.map(|name| field(name).unwrap()).collect()
-        }
-    };
-    let table = create(directory, seed).await;
+    let table = create(directory, form.seed_fields(setup.dimension)).await;
     let row = |number, late: &Value| {
         let mut row = row(number, form.name, form.shared(), more);
         row.extend(late.as_object().unwrap().clone());

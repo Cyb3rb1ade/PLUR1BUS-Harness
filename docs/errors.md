@@ -247,6 +247,7 @@ Reasons of `plur1bus import deletions` ([`import.md`](import.md) 10.8). Messages
 | `source-too-large` | `E_STORAGE` | A file of the old store is larger than 64 MiB. |
 | `source-unreadable` | `E_STORAGE` | A file of the old store cannot be read. Check its rights. |
 | `source-damaged` | `E_STORAGE` | Some lines cannot be read; each may name something forgotten or private. Repair them, or leave them out with `--skip-unreadable`. |
+| `source-unknown-file` | `E_STORAGE` | Beside the deletion records of the old store lies a file this version does not know. It may name something forgotten. Use a newer version, or leave it out with `--skip-unreadable`. |
 | `verdicts-too-large` | `E_STORAGE` | The verdicts of both stores together are larger than 64 MiB. Nothing was changed. |
 | `target-damaged`, `target-untrusted`, `target-busy`, `io` | `E_STORAGE` | The store of this home cannot be read or written. The change may be half done; run the same command again when it can. |
 | `deletions-crashed` | `E_INTERNAL` | The engine ended without a result. Run the same command again; it goes on where it stopped. |

@@ -200,10 +200,13 @@ fn existing(
         }
         return Ok(Existing::Rejected("previously-imported-deleted"));
     }
+    // A record a move brought can be about a card whose row is gone. It would hide the new one as well.
+    let recorded = registry.find_by_origin(&plan.id, false)?.is_some();
     Ok(
-        if index
-            .by_key
-            .contains_key(&JsString::from(plan.key.as_str()))
+        if recorded
+            || index
+                .by_key
+                .contains_key(&JsString::from(plan.key.as_str()))
         {
             Existing::Rejected("previously-imported-deleted")
         } else {

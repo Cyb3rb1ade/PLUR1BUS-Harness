@@ -56,7 +56,7 @@ fn assign(base: &Path) {
 
 /// A backup of `home/state`, brought into `to`: the store as the engine copies it, the records of what was
 /// forgotten as the archive does (`backup/restore.rs`).
-fn restored(home: &Path, to: &Path) {
+pub(super) fn restored(home: &Path, to: &Path) {
     let state = home.join("state");
     let out = state.join("memory/.snapshots");
     let request = CreateRequest {

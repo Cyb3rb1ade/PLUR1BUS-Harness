@@ -116,8 +116,9 @@ pub(super) fn run(out: &Out, layout: &Layout, a: &ImportArgs) {
     }
     let value = &answer["value"];
     if value["applied"] == true {
-        let detail = json!({ "forgotten": value["forgotten"], "verdicts": value["verdicts"],
-            "unreadableLines": value["unreadableLines"], "tables": value["tables"] });
+        let detail = json!({ "forgotten": value["forgotten"], "removed": value["removed"],
+            "verdicts": value["verdicts"], "unreadableLines": value["unreadableLines"],
+            "unknownFiles": value["unknownFiles"], "tables": value["tables"] });
         // Best effort, as for a restore: the change is made.
         if let Err(error) = crate::audit::append(layout, "import.deletions", "", detail) {
             crate::output::say_err(&format!("could not write the audit log: {error}"));

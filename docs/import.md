@@ -111,8 +111,9 @@ Auftrag §4.2: "**PLUR1BUS-Stores vollständig** übernehmen … Übernahme ohne
 | Shared pools (`workspace`, `user` partitions) | `.plur1bus-shared/` under the workspace, populated only by `/share` | plur1bus-crons-embedding-portability.md §1 (`rem-dream` gap note: "shared workspace/user partitions read only `.plur1bus-shared/`") | Same take-over rule; each pool carries its own embedding identity independently (auftrag §6.2: "wählbar pro Agent/Store") |
 | Journals / embedding cache | SQLite-backed embedding cache, columns `key_hash, provider, model, dimensions, scope_id, cache_version, text_hash, vector, debug_text, created_at, accessed_at, expires_at` | `lib/embedding-cache.js:57-58,216,485` @ `89148f9`, per plur1bus-crons-embedding-portability.md §2 | **Not copied today.** Target: copy verbatim; cache keys already include `dimensions`, so a mismatched-identity cache entry simply misses rather than corrupts anything — no migration needed for the cache itself, only for the vector store it accelerates |
 | `.adaptive-learning/` (includes `acl-audit.jsonl`) | under the agent workspace | `lib/acl-middleware.js:183-215` @ `89148f9` (audit log path) | **Not copied today.** Target: copy verbatim (audit history); not re-interpreted by the importer |
-| Tombstones | `_tombstones/<agent>.jsonl` beside the store, one JSON object per line; older installations also have some inside it | `lib/tombstone.js` @ 7.29.3 | Not copied by the import itself. `plur1bus import deletions` takes them over afterwards (10.8) |
-| Sensitivity verdicts | `_sensitivity/verdicts.jsonl` in the store | `lib/sensitivity-queue.js` @ 7.29.3 | As the tombstones (10.8) |
+| Tombstones | `_tombstones/<agent>.jsonl` beside the store, one JSON object per line; older installations also have some inside it. Since 7.29.5 also `<agent>.removals.log`: what was removed without a ban on its words | `lib/tombstone.js` @ 7.29.7 | Not copied by the import itself. `plur1bus import deletions` takes both over afterwards (10.8) |
+| Sensitivity verdicts | `_sensitivity/verdicts.jsonl` in the store | `lib/sensitivity-queue.js` @ 7.29.7 | As the tombstones (10.8). The mark `full`, which says that the whole card was judged, is not kept; a level without it holds just the same |
+| Kept beside a store since 7.29.5 | the table in 10.7 | plugin 7.29.7 | **Not copied**, on purpose: each has its reason there |
 | Audit logs | `.adaptive-learning/acl-audit.jsonl` (ACL denials) and the separate destructive-op log via `appendDestructiveOpLog` (`lib/sql-safety.js:192`, body not read — plur1bus-crons-embedding-portability.md §3 Gaps) | `89148f9` | **Not copied today.** Target: copy verbatim; report only counts, never entries (report format, §5.6) |
 | Obsidian vault | Vault directory referenced by `lib/obsidian-bridge.js`, `lib/obsidian/*` @ `89148f9` (paths not independently opened this pass) | plur1bus-crons-embedding-portability.md §4 (symlink-refusal citations touch `lib/obsidian/archive-rotation.js:68-75`, `lib/obsidian-bridge.js:1102,1120`) | **Not copied today.** Target: copy verbatim as a directory tree; the importer does not re-render or re-index it — PLUR1BUS's own vault watcher (`registerService`, per openclaw-layout-dreaming-ui.md §4) picks it up once the agent is running under the harness |
 | `runs.json` | per-agent, `completed[runKey]` entries for rem-dream/reflection/compaction plus a 20-hour bootstrap-throttle marker | `lib/neo-arch.js:1916-1925` @ `89148f9`, per plur1bus-crons-embedding-portability.md §1 | **Not copied today.** Target: copy verbatim so the harness's re-provisioned feature crons see prior completion state and don't immediately re-run everything; **do not** copy the OpenClaw-plugin-version bootstrap marker itself, since the harness's provisioning path has a different identity and must run its own first-time reconciliation |
@@ -751,9 +752,19 @@ Per agent and shared pool it reports:
 - physical rows and, apart from them, active, archived, superseded, deleted and other rows;
 - the embedding identity and vector dimension;
 - the grown form of a table: baseline columns that an older plugin version appended to it. The engine reads and writes such a table. Where `halfLifeDays` was appended, it holds whole days only: a fraction is rounded to the nearest day, at least 1, and the engine logs that once per table and process. A fraction for any other such column fails with `store-fractional-value` and changes nothing. A table that lacks columns the current plugin appends is refused; `import verify` then says to open the store once for writing with that plugin;
-- known and unknown columns. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`), unless `imported` opens it for direct chats.
+- known and unknown columns. Known are those of the plugin up to 7.29.7, in every place where one of its versions puts them; a later version that adds more makes the table `newer-schema`. A table with plugin columns is marked: native recall refuses it (`native-recall-origin-unverified`), unless `imported` opens it for direct chats.
 
-For the tree it reports the deletion records per agent and an inventory of the companion data that the import **does not take over**: tombstones and sensitivity verdicts (not in the readable output once `import deletions` took them over), proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`.
+For the tree it reports the deletion records per agent, with the notes of other removals, and an inventory of the companion data that the import **does not take over**: tombstones and sensitivity verdicts (not in the readable output once `import deletions` took them over), proposals, `_neo`, `_media`, `_semantic-lens` and, for each `--workspace`, `memory/episodes/` and `.adaptive-learning/`. What newer versions of the plugin keep has a name of its own and is listed only where it is, with the reason why it stays:
+
+| Name | Place | Why it stays |
+|---|---|---|
+| `neo-turn-history` | `_neo/workspaces/<workspace>/turn-history-<hash>.json` | The Harness keeps the turns of its own sessions. |
+| `neo-retrieval-receipts` | `_neo/.retrieval-receipts/` | Only for a count that was cut off in the plugin; it is not made up for. |
+| `conflict-evidence` | `.adaptive-learning/conflict-evidence/` in a workspace | Of use only with the log of the conflicts, which stays as well. |
+| `critical-review` | `_critical-review/<agent>.json` | Since when a critical card waits for an answer, kept for seven days at most. The Harness counts that itself. |
+| `vault-mirrors` | `_tombstones/<agent>.mirrors.log` | Files of the Obsidian vault the plugin still meant to put away. The Harness writes none. |
+| `vault-records` | `.plur1bus-authority/` | As above. |
+| `vault-originals` | `.plur1bus-authority/legacy-exports/` (7.29.7) | Whole files from the vault as plain text, from before the plugin replaced them. **They can tell of forgotten cards, and no deletion reaches them.** The import from OpenClaw leaves them there. The one for Hermes copies the directory of a store as a whole, also such files. Who does not need the old versions any more can delete them. |
 
 For a store with plugin tables it also says whether the tombstones and the verdicts of the old store are taken over (10.8), as `deletionsTakenOver`: `yes`, `no`, or `incomplete` if they were once and not all of it is here now, with the tables nothing is said about. The readable output then lists the commands with which people find the cards of their own direct chats again.
 
@@ -780,7 +791,8 @@ The import takes over the tables. What was forgotten, and which cards were judge
 - Without `--apply` nothing is written; the numbers say what would come over. `--json` prints `import.deletions/1`.
 - What the Harness has on record stays. A second run adds nothing, and after an interruption the same command goes on.
 - In doubt a card stays forgotten: a deletion that was cut off in the plugin counts. A verdict that would release a card is left out.
-- If lines of the old store cannot be read, `--apply` refuses and says how many, because each may name something forgotten. Repair them there, or leave them out with `--skip-unreadable`.
+- What was removed without a ban on its words comes along too, from `_tombstones/<agent>.removals.log`: a card the model forgot or somebody deleted in the wiki, a shared copy or an import that was taken back, a picture. The card stays away; the same words may become one again. A card that came back there, or a copy a newer one replaced, is left out. The versions a card had before go with it.
+- If lines of the old store cannot be read, `--apply` refuses and says how many, because each may name something forgotten. Repair them there, or leave them out with `--skip-unreadable`. The same goes for a file beside the records that this version does not know: it is named, and without `--skip-unreadable` nothing is taken over and nothing proved.
 - Another import replaces the store, so run the command again after it.
 - Copies of forgotten cards that the plugin wrote into `memory/KNOWLEDGE.md` of the workspace are taken out soon after the next start, as long as nobody changed them.
 
@@ -804,6 +816,7 @@ The Node engine does not know the last setting and does not start with it. Each 
 | `source-unknown` | No import took over a store in this home: name it with `--against`. |
 | `source-root-missing`, `source-has-no-such-table`, `source-is-target` | The directory does not exist, has none of the imported tables, or belongs to the Harness store. |
 | `source-damaged` | Lines cannot be read; see above. |
+| `source-unknown-file` | Beside the records lies a file nobody here knows; see above. |
 | `source-untrusted`, `source-unreadable`, `source-too-large` | A file is a link, cannot be read, or is larger than 64 MiB. |
 | `target-damaged`, `target-busy`, `target-untrusted`, `io`, `verdicts-too-large` | The records of the Harness store cannot be read or written. |
 | `core-running` | Stop the Core first (`plur1bus daemon stop`). |

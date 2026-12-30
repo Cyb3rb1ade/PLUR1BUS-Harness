@@ -4864,7 +4864,7 @@ Examples:
 * `--report <FILE>` — `verify`: report.json of an applied import run, to compare the row counts with
 * `--against <DIR>` — The store the import read from (the plugin's baseDbPath). `verify` compares the active rows; `deletions` reads from it (default: the one of the last import)
 * `--workspace <DIR>` — `verify`: an agent workspace whose episode and learning files to list (repeatable)
-* `--skip-unreadable` — `deletions`: go on although lines of the old store cannot be read; they are left out and counted
+* `--skip-unreadable` — `deletions`: go on although lines of the old store cannot be read, or files beside its deletion records are unknown; they are left out and named
 
 
 

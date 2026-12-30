@@ -463,11 +463,20 @@ fn deletions_forwards_to_the_engine_and_notes_what_was_applied() {
 
     fake_engine(
         dir.path(),
-        r#"{"ok":true,"schema":"import.deletions/1","value":{"applied":true,"changes":true,"forgotten":2},"human":"x","exit":0}"#,
+        r#"{"ok":true,"schema":"import.deletions/1","value":{"applied":true,"changes":true,"forgotten":2,"removed":{"cards":3},"unknownFiles":["notes.txt"]},"human":"x","exit":0}"#,
     );
     run(&["--against", "/old", "--apply"], 0);
     assert_eq!(argv(), format!("{expected}--apply\n"));
     assert_eq!(audited(), 1);
+    let log = std::fs::read_to_string(home.join("logs/audit.log")).unwrap();
+    // What was left out is on record too.
+    for noted in [
+        r#""forgotten":2"#,
+        r#""removed":{"cards":3}"#,
+        r#""unknownFiles":["notes.txt"]"#,
+    ] {
+        assert!(log.contains(noted), "{log}");
+    }
 
     fake_engine(
         dir.path(),

@@ -443,7 +443,7 @@ fn companions(root: &Path, workspaces: &[PathBuf], tombstones: &[Tombstones]) ->
             "vault-records",
             below(".plur1bus-authority/legacy-exports"),
             &any,
-            "whole files from the Obsidian vault as plain text. They can tell of deleted cards, no deletion reaches them, and nothing copies them",
+            "whole files from the Obsidian vault as plain text; they can tell of deleted cards, and no deletion reaches them",
         ),
     ];
     for (kind, part_of, directories, wanted, note) in left {

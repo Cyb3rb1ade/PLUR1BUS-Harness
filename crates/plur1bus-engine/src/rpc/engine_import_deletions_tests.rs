@@ -90,6 +90,31 @@ fn engine_in(home: &Path) -> (ProcessEngine, Arc<FakeHost>) {
     (engine, host)
 }
 
+/// What the tables of an installation in `root` have to know of the engine and its workspace.
+fn with_setup<T>(
+    root: &Path,
+    workspace: &Path,
+    build: impl FnOnce(&plugin_7293::Setup<'_>) -> T,
+) -> T {
+    // The engine is only asked for its embedding identity.
+    let host = Arc::new(FakeHost::new(
+        root.join("probe/state"),
+        serde_json::from_value(json!({"baseDbPath":root.join("probe/db")})).unwrap(),
+    ));
+    let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
+    let space = engine.embedding().identities().remove(0).space.unwrap();
+    engine.close(None).unwrap();
+    let (identity, identity_json, identity_id) = canonical_identity(&space).unwrap();
+    build(&plugin_7293::Setup {
+        identity_json: &identity_json,
+        identity_id: &identity_id,
+        dimension: usize::try_from(identity.dimension.as_u64().unwrap()).unwrap(),
+        // As with the old workspace key fixed, so that shared cards are found.
+        workspace_identity: &format!("workspace-dir:v1:{}", workspace.display()),
+        user_principal: "user:v1:fixture",
+    })
+}
+
 impl World {
     fn new() -> Self {
         let scratch =
@@ -106,26 +131,7 @@ impl World {
         world
     }
     fn plugin(root: &Path, workspace: &Path) -> Fixture {
-        // The engine is only asked for its embedding identity.
-        let host = Arc::new(FakeHost::new(
-            root.join("probe/state"),
-            serde_json::from_value(json!({"baseDbPath":root.join("probe/db")})).unwrap(),
-        ));
-        let engine = ProcessEngine::new(host, Some(Seam::FlatEmbedder)).unwrap();
-        let space = engine.embedding().identities().remove(0).space.unwrap();
-        engine.close(None).unwrap();
-        let (identity, identity_json, identity_id) = canonical_identity(&space).unwrap();
-        plugin_7293::build(
-            root,
-            &plugin_7293::Setup {
-                identity_json: &identity_json,
-                identity_id: &identity_id,
-                dimension: usize::try_from(identity.dimension.as_u64().unwrap()).unwrap(),
-                // As with the old workspace key fixed, so that shared cards are found.
-                workspace_identity: &format!("workspace-dir:v1:{}", workspace.display()),
-                user_principal: "user:v1:fixture",
-            },
-        )
+        with_setup(root, workspace, |setup| plugin_7293::build(root, setup))
     }
     /// The tables come over, in the place of whatever was there.
     fn import(&self) {
@@ -622,5 +628,9 @@ fn a_link_in_the_source_is_refused() {
     assert_eq!(world.state(), "no");
 }
 
+#[path = "engine_import_removals_tests.rs"]
+mod removals;
+#[path = "engine_plugin_7297_tests.rs"]
+mod upgraded;
 #[path = "engine_whole_move_tests.rs"]
 mod whole_move;

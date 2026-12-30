@@ -453,7 +453,7 @@ pub struct ImportArgs {
     /// `verify`: an agent workspace whose episode and learning files to list (repeatable)
     #[arg(long = "workspace", value_name = "DIR")]
     pub workspaces: Vec<PathBuf>,
-    /// `deletions`: go on although lines of the old store cannot be read; they are left out and counted
+    /// `deletions`: go on although lines of the old store cannot be read, or files beside its deletion records are unknown; they are left out and named
     #[arg(long)]
     pub skip_unreadable: bool,
 }

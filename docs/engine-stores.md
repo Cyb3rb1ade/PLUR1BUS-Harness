@@ -4269,6 +4269,21 @@ The Node engine knows one mood per directory, for all persons: `.emotional-state
 
 **The read lock comes first.** With the old key a shared folder that a plugin wrote is reachable again. While `native-recall-origin-unverified` stands, that refuses recall, listing and show for every agent with this key, also for one whose own table is clean and who was served before the entry. Capture goes on. `imported` opens only recall in direct chats. So do not give an agent the key of a plugin's workspace if it has to be served elsewhere too.
 
+### Columns of the plugin since 7.29.5
+
+The plugin adds two text columns to `memories`: `retrievalOperationId`, the receipt of the last update of the retrieval counter, and `sourceTextHash`, the hash of a message of which the card keeps only the beginning. In a table it creates they stand behind `retrievalCount`. To an older one it appends them, nullable, so that its earlier versions can still write. They can then stand between required columns, and an upgrade can be cut off after the first, so where the row a table was created from ends is told without them (`store/plugin_columns.rs`). `migrate-legacy-shared --apply` appends a third to private tables, `legacyShareMigrationMarker`. In any other place, or as another type, they are refused as before. Each of them counts as a plugin column for the read lock.
+
+The engine reads none of the three. What it writes:
+
+| | receipt | hash | marker |
+|---|---|---|---|
+| counters, summary, anything but the text changes | stays, NULL too | stays, NULL too | stays |
+| the text changes | stays | empty | stays |
+| a new card, a shared copy | empty | empty | `{}` |
+| a new version of a card | empty | stays with the same text, else empty | `{}` |
+
+A new embedding copies them. Tables of these versions in every form: `tests/fixtures/plugin-7297`.
+
 ### Taken over deletions
 
 An import takes over the tables of a plugin store and nothing beside them. What the plugin knows of forgotten and of private cards comes with `plur1bus import deletions` (`ops/import_deletions.rs`; for users: `docs/import.md` 10.8). Until then nobody can say whether a card in such a table was forgotten.
@@ -4296,6 +4311,11 @@ An import takes over the tables of a plugin store and nothing beside them. What 
 - *Fingerprints.* 7.18.4 takes the fingerprint of the whole text of a group message, 7.29.3 leaves out the line with the speaker. If the card is still in a table, both are recorded. If not, a text with such a line is also compared without it.
 - *Workspaces and persons.* The plugin names both otherwise (`workspace:v1:`, `user:v1:`), and a fixed workspace key settles only one of them. A record with the mark therefore holds for every request of the same kind (private, workspace, person) to that agent, with a fixed key or without.
 - *Verdicts.* Only `personal` and `confidential` go in, and only where they are stricter than what is there. A level that cannot be read counts as `confidential`. A `banal` is left out; it would release nothing here anyway.
+- *Other removals.* Since 7.29.5 the plugin notes in `_tombstones/<agent>.removals.log` what went without a ban on its words (`ops/import_removals.rs`). The last note about a card counts: it can be `restored`, and a copy with `replacedBy` is gone only together with the newer one. A note that holds becomes a record of its own, `sourceOp: "removal"`, with 64 zeros in place of a fingerprint, so it hides the card and blocks no text. Only a card that somebody or the model forgot is looked for in what was said and dreamt; for a shared copy, an undone import and a picture the record says that nothing is to be found.
+- *Earlier versions.* `previousVersion`, `refs.previousVersions` and the `previousVersions` of a note name what the card was made from. The plugin closes these with it, so each gets such a record as well.
+- *What is not known.* Locks, cut-off temporary files and `*.corrupt.log` are known to say nothing. `*.mirrors.log` is reported and stays. Any other file in the directory may tell of a deletion: `source-unknown-file`, no proof.
+
+An id can come again only for an imported card, whose id follows from its key. If a record hides it, `memory import` answers `previously-imported-deleted` instead of storing a card nobody would see. What was taken over stays, also if the plugin takes a note back later.
 
 **Limits.** If a card is gone from every table and 7.18.4 recorded it with its speaker, the same words without that line can become a card again. Old light dreams and other things the plugin made of a forgotten card are not looked for; native recall shows none of the plugin's dreams. Copies the plugin promoted into `KNOWLEDGE.md` do go, with the next recovery pass ("What was promoted from the card").
 

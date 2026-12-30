@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 )]
 #[path = "../../tests/support/plugin_7293.rs"]
 mod plugin_7293;
+#[allow(
+    clippy::duplicate_mod,
+    reason = "each unit suite mounts its own fixture"
+)]
 #[path = "../../tests/support/plugin_7297.rs"]
 mod plugin_7297;
 

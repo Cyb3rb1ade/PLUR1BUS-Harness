@@ -3,6 +3,7 @@
 //!
 //! * The records of what was forgotten (`_tombstones`). Without them a forgotten card can be read again
 //!   wherever only the record hides it, and the same words can become a card again.
+//! * The notes of what else was removed, beside those records ([`removals`]).
 //! * The verdicts about how private a card is (`_sensitivity/verdicts.jsonl`).
 //!
 //! The source is only read. What the store has stays, what the plugin knows is added, and a second run
@@ -43,6 +44,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "import_removals.rs"]
+mod removals;
+use removals::Removals;
+
 /// Schema id of the `--json` document.
 pub const SCHEMA: &str = "import.deletions/1";
 const REGISTRIES: &str = "_tombstones";
@@ -61,7 +66,7 @@ pub struct Request {
     pub from: PathBuf,
     /// Write; otherwise only say what would be written.
     pub apply: bool,
-    /// Go on although lines of the source cannot be read.
+    /// Go on although lines of the source cannot be read, or files beside its records are unknown.
     pub skip_unreadable: bool,
     /// The host's clock.
     pub now_ms: i64,
@@ -176,6 +181,12 @@ struct Source {
     failed: usize,
     /// Fragments the plugin set aside.
     set_aside: usize,
+    /// By agent: what was removed without a ban on its words.
+    removed: BTreeMap<String, Removals>,
+    /// Files beside the records that nothing here needs.
+    left_behind: BTreeSet<String>,
+    /// Files beside the records that nobody here knows.
+    unknown: BTreeSet<String>,
     verdicts: HashMap<String, (Level, Value)>,
     releasing: usize,
     /// By file: the lines nobody can read.
@@ -193,6 +204,40 @@ impl Level {
             Self::Banal => "banal",
             Self::Personal => "personal",
             Self::Confidential => "confidential",
+        }
+    }
+}
+
+/// What a file in the directory of the records is.
+enum File<'a> {
+    Deletions(&'a str),
+    Removals(&'a str),
+    SetAside,
+    LeftBehind,
+    /// A lock, what a writer that was cut off left, or what a file manager did.
+    Nothing,
+    Unknown,
+}
+impl<'a> File<'a> {
+    fn of(name: &'a str) -> Self {
+        let locked = [".jsonl.lock", ".log.lock"]
+            .iter()
+            .any(|it| name.contains(it));
+        // macOS puts `._<name>` beside a file on a disk that is not its own.
+        let system = matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini");
+        if locked || system || name.starts_with("._") || name.ends_with(".tmp") {
+            Self::Nothing
+        } else if let Some(agent) = name.strip_suffix(".jsonl") {
+            Self::Deletions(agent)
+        } else if let Some(agent) = name.strip_suffix(removals::SUFFIX) {
+            Self::Removals(agent)
+        } else if name.ends_with(".corrupt.log") {
+            Self::SetAside
+        } else if name.ends_with(".mirrors.log") || name.ends_with(".mirrors.log.damaged") {
+            // Cards whose file in the Obsidian vault the plugin still meant to put away.
+            Self::LeftBehind
+        } else {
+            Self::Unknown
         }
     }
 }
@@ -259,13 +304,30 @@ impl Source {
         }
         names.sort();
         for name in names {
-            if name.ends_with(".corrupt.log") {
-                self.set_aside += full_lines(&read(directory, &name)?).count();
-                continue;
-            }
-            // A lock, or what a file manager leaves.
-            let Some(agent) = name.strip_suffix(".jsonl") else {
-                continue;
+            let agent = match File::of(&name) {
+                File::Deletions(agent) => agent,
+                File::Removals(agent) => {
+                    let (found, unreadable) = Removals::read(&read(directory, &name)?, agent);
+                    if unreadable > 0 {
+                        *self.unreadable.entry(name.clone()).or_default() += unreadable;
+                    }
+                    let removed = self.removed.entry(agent.to_owned()).or_default();
+                    removed.add(found);
+                    continue;
+                }
+                File::SetAside => {
+                    self.set_aside += full_lines(&read(directory, &name)?).count();
+                    continue;
+                }
+                File::LeftBehind => {
+                    self.left_behind.insert(inventory::safe_name(&name));
+                    continue;
+                }
+                File::Nothing => continue,
+                File::Unknown => {
+                    self.unknown.insert(inventory::safe_name(&name));
+                    continue;
+                }
             };
             let content = read(directory, &name)?;
             let mut unreadable = 0;
@@ -402,8 +464,13 @@ fn flat_name(root: &Path, table: &Path) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// The rows of one agent that the store lacks.
-fn rows_to_add(root: &Path, agent: &str, theirs: &[Json]) -> Result<Vec<Json>, Failure> {
+/// The rows of one agent that the store lacks. `removed` are records already.
+fn rows_to_add(
+    root: &Path,
+    agent: &str,
+    theirs: &[Json],
+    removed: &[Json],
+) -> Result<Vec<Json>, Failure> {
     let registry = TombstoneRegistry::new(root, agent)
         .and_then(|registry| registry.read(false))
         .map_err(target("a record of what was forgotten"))?;
@@ -447,7 +514,11 @@ fn rows_to_add(root: &Path, agent: &str, theirs: &[Json]) -> Result<Vec<Json>, F
             ));
         }
     }
+    // The plugin closes the versions a card had before with it.
+    let earlier = theirs.iter().flat_map(|row| removals::earlier(agent, row));
+    both.extend(earlier);
     theirs.append(&mut both);
+    theirs.extend_from_slice(removed);
     for row in theirs {
         if known.insert(string(&row, "tombstoneId")) {
             add.push(row);
@@ -498,7 +569,12 @@ fn existing_verdicts(root: &Path) -> Result<String, Failure> {
 impl Plan {
     fn of(request: &Request, source: &Source, tables: &BTreeSet<String>) -> Result<Self, Failure> {
         let root = &request.root;
-        let mut agents: BTreeSet<&str> = source.deletions.keys().map(String::as_str).collect();
+        let removed = source.removed.iter().filter(|(_, it)| !it.rows.is_empty());
+        let known = source
+            .deletions
+            .keys()
+            .chain(removed.map(|(agent, _)| agent));
+        let mut agents: BTreeSet<&str> = known.map(String::as_str).collect();
         // Every agent with a table, so that there is always something the proof can count.
         agents.extend(tables.iter().filter_map(|table| {
             let name = table.rsplit('/').next()?;
@@ -507,7 +583,8 @@ impl Plan {
         let mut rows = BTreeMap::new();
         for agent in agents {
             let theirs = source.deletions.get(agent).map_or(&[][..], Vec::as_slice);
-            rows.insert(agent.to_owned(), rows_to_add(root, agent, theirs)?);
+            let removed = source.removed.get(agent).map_or(&[][..], |it| &it.rows);
+            rows.insert(agent.to_owned(), rows_to_add(root, agent, theirs, removed)?);
         }
         let mut deletions = Vec::new();
         for (agent, add) in &rows {
@@ -680,11 +757,24 @@ pub(crate) fn run_with(request: &Request, step: Step<'_>) -> Result<Outcome, Fai
             ),
         ));
     }
+    if request.apply && !request.skip_unreadable && !source.unknown.is_empty() {
+        return Err(failure(
+            "E_STORAGE",
+            "source-unknown-file",
+            format!(
+                "beside its records of what was forgotten the old store has files that this version does not know ({}). Each may name something that was forgotten. Nothing was changed. Use a newer version, or accept that they are left out with --skip-unreadable",
+                names(&source.unknown)
+            ),
+        ));
+    }
     let changes = plan.changes() && !tables.is_empty();
     if request.apply && changes {
         plan.write(&request.root, step)?;
     }
     Ok(outcome(request, &source, &plan, &elsewhere, changes))
+}
+fn names(files: &BTreeSet<String>) -> String {
+    files.iter().cloned().collect::<Vec<_>>().join(", ")
 }
 fn files(unreadable: &BTreeMap<String, usize>) -> String {
     let files = unreadable
@@ -707,10 +797,15 @@ fn outcome(
         .iter()
         .map(|taken| {
             let theirs = source.deletions.get(&taken.agent_id).map_or(0, Vec::len);
+            let removed = source.removed.get(&taken.agent_id).map_or(0, |it| it.cards);
             let add = plan.rows.get(&taken.agent_id).map_or(0, Vec::len);
-            json!({"agentId":taken.agent_id,"forgotten":theirs,"linesAdded":add})
+            json!({"agentId":taken.agent_id,"forgotten":theirs,"removed":removed,"linesAdded":add})
         })
         .collect();
+    let removals =
+        |count: fn(&Removals) -> usize| source.removed.values().map(count).sum::<usize>();
+    let removed = removals(|it| it.cards);
+    let (withdrawn, replaced) = (removals(|it| it.withdrawn), removals(|it| it.replaced));
     let verdicts_added = plan.verdicts.as_ref().map_or(0, |(_, added)| *added);
     let unreadable: usize = source.unreadable.values().sum();
     let applied = request.apply && changes;
@@ -724,6 +819,9 @@ fn outcome(
         "openAttemptsCountedAsForgotten": source.open,
         "failedAttemptsLeftOut": source.failed,
         "setAsideByThePlugin": source.set_aside,
+        "removed": {"cards": removed, "cameBack": withdrawn, "replacedByNewerCopy": replaced},
+        "leftBehind": source.left_behind,
+        "unknownFiles": source.unknown,
         "verdicts": {"inSource": source.verdicts.len(), "added": verdicts_added,
             "releasingLeftOut": source.releasing},
         "unreadableLines": source.unreadable,
@@ -737,13 +835,24 @@ fn outcome(
             open => format!(" (of these {open} that were cut off there; they count as forgotten)"),
         }
     );
+    let _ = writeln!(
+        human,
+        "removed there, while the same words are allowed again: {removed}"
+    );
     for agent in &agents {
         let _ = writeln!(
             human,
-            "  {}: {} forgotten, {} lines to add",
+            "  {}: {} forgotten, {} removed, {} lines to add",
             agent["agentId"].as_str().unwrap_or("?"),
             agent["forgotten"],
+            agent["removed"],
             agent["linesAdded"]
+        );
+    }
+    if withdrawn + replaced > 0 {
+        let _ = writeln!(
+            human,
+            "  {withdrawn} cards came back there and {replaced} copies have a newer one in their place; nothing is taken over about them"
         );
     }
     let _ = writeln!(
@@ -784,11 +893,30 @@ fn outcome(
             }
         );
     }
+    if !source.unknown.is_empty() {
+        let _ = writeln!(
+            human,
+            "this version does not know these files beside the records: {}{}",
+            names(&source.unknown),
+            if request.skip_unreadable {
+                ", they are left out"
+            } else {
+                ": --apply refuses, or with --skip-unreadable leaves them out"
+            }
+        );
+    }
+    if !source.left_behind.is_empty() {
+        let _ = writeln!(
+            human,
+            "stays there, it is about files of the Obsidian vault: {}",
+            names(&source.left_behind)
+        );
+    }
     if !elsewhere.is_empty() {
         let _ = writeln!(
             human,
             "not in the old store, so nothing is said about them: {}",
-            elsewhere.iter().cloned().collect::<Vec<_>>().join(", ")
+            names(elsewhere)
         );
     }
     human.push_str(if applied {

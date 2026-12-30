@@ -52,6 +52,8 @@ Beside the stores: `_schema.json`, `_tombstones/` and `_proposals/` (siblings of
 
 ## When the plugin moves on
 
+What 7.29.5 to 7.29.7 change is in `../plugin-7297`.
+
 `schema.json` is a transcription, so a new plugin column goes unnoticed until someone compares.
 For a new plugin version, compare the seed row and the `addColumns` list of
 `engine/store/memory-db.js` with `columns` and `migrationAppend`, and update the pinned blob ids.
