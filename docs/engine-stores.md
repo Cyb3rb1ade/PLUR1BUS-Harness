@@ -3265,6 +3265,18 @@ RX known gaps → RY. These are known limits that RX leaves as they are:
 - Plan and temporary file ages compare file times with the host's clock; a skew
   between the two shifts the bound by that skew.
 
+### What a capture does once
+
+Most of the time a capture needs went into looking at the same things again and again. This is about how often it looks and writes. What is checked, the order of the writes and what is durable before the answer are as before.
+
+**The way to a directory.** A capture opens the same few directories many times: the admissions, the files of Neo, the workspace. Every access used to walk the path from the root, before and after. On macOS and Linux a capture now walks it when it opens a directory for the first time, and once more before its last syncs, right before it answers. In between every access goes through the open directory and only looks whether the path still names it (device and inode). So another directory in its place, or a link to another one, refuses the next access, and nothing is written there or read from there. A link that leads back to the same directory is found by the last walk. If that walk fails, the turn is not acknowledged, as after a failed sync, and a redelivery finishes it. Whatever goes by path keeps the whole walk right before it: replacing a file, renaming, removing, permissions, Lance. So does all work outside a capture, and Windows, where files are opened by path.
+
+**Neo's journal.** The turn goes into the journal once, before its cards are stored. The step after the cards makes the episode and does not look for the turn again. Only a turn that is resumed, for example after a restart, is looked for again, and with it what was forgotten meanwhile.
+
+**The record of the turn.** It is written when the turn is admitted, before each card, and when the cards are stored. This last time it also says that the classifier and Neo begin, so their start needs no write of its own. When both are done it is removed. In between it is written only for what has to be kept, a reminder for example, or a step that was refused. After a crash a step whose start is recorded is resumed: the classifier finds its reminders in the record, Neo its rows in the journal.
+
+**A new card.** Its ID is new, so there is no earlier row whose values have to stay, and none is looked for. If the table has the ID after all, nothing is inserted, and the ordinary write follows, which keeps what a plugin wrote into its own columns. The ID is compared in its column, not through the index that a plugin puts on it: through that index Lance reads every column of all rows added since the index was built. The cards are read back from the newest fragments, and from the whole table only if one of them is not there.
+
 ### Fragment compaction after capture (RE-D161)
 
 Every stored capture row is a new LanceDB fragment of the agent table. The pin
