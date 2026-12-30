@@ -12,6 +12,7 @@
 
 use serde_json::Value;
 use std::time::Duration;
+use width::Width;
 
 pub(crate) mod admission;
 pub(crate) mod german;
@@ -19,6 +20,7 @@ pub(crate) mod neighbors;
 pub(crate) mod notes;
 pub(crate) mod period;
 pub(crate) mod places;
+pub(crate) mod width;
 
 /// `recall.neighborExpansion`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,8 @@ pub(crate) struct Widen {
     pub(crate) german: bool,
     /// `recall.temporalSoftBoost`, 0 for off.
     pub(crate) soft_boost: f64,
+    /// `recall.adaptiveWidth`, where its mode is `shadow` or `on`.
+    pub(crate) width: Option<Width>,
 }
 
 /// The most `recall.temporalSoftBoost` may add.
@@ -62,6 +66,7 @@ impl Widen {
     pub(crate) fn from_config(recall: &Value) -> Self {
         let on = |block: &Value| block["enabled"] == true;
         let (near, scope) = (&recall["neighborExpansion"], &recall["scopeArm"]);
+        let width = &recall["adaptiveWidth"];
         Self {
             neighbors: on(near).then(|| Neighbors {
                 window: whole(&near["window"], 1, 1, 2),
@@ -80,6 +85,19 @@ impl Widen {
                 .filter(|boost| boost.is_finite())
                 .unwrap_or(0.)
                 .clamp(0., MAX_SOFT_BOOST),
+            width: ["shadow", "on"]
+                .iter()
+                .find(|mode| width["mode"] == **mode)
+                .map(|mode| Width {
+                    on: *mode == "on",
+                    min_anchor: width["minAnchorScore"]
+                        .as_f64()
+                        .filter(|score| score.is_finite())
+                        .unwrap_or(0.5)
+                        .clamp(0., 0.99),
+                    most: whole(&width["maxExpandedMemories"], 50, 1, 100),
+                    chars: whole(&width["maxExpandedChars"], 32_000, 4_000, 100_000),
+                }),
         }
     }
 }
@@ -118,7 +136,9 @@ mod tests {
             json!({}),
             json!(null),
             json!({"neighborExpansion":{},"scopeArm":{"maxScopes":2},"lexicalArm":{},"temporalSoftBoost":0}),
-            json!({"neighborExpansion":{"enabled":"true"},"scopeArm":{"enabled":1},"lexicalArm":{"germanVariants":"on"}}),
+            json!({"neighborExpansion":{"enabled":"true"},"scopeArm":{"enabled":1},"lexicalArm":{"germanVariants":"on"},
+                "adaptiveWidth":{"mode":true}}),
+            json!({"adaptiveWidth":{"mode":"off","minAnchorScore":0.1}}),
         ] {
             assert_eq!(Widen::from_config(&recall), Widen::default(), "{recall}");
         }
@@ -143,6 +163,21 @@ mod tests {
         };
         assert_eq!((on.neighbors, on.scope_arm), (Some(near), Some(scope)));
         assert_eq!((on.german, on.soft_boost), (true, 0.05));
+        let width = |mode| Widen::from_config(&json!({"adaptiveWidth":{"mode":mode}})).width;
+        let expected = Width {
+            on: true,
+            min_anchor: 0.5,
+            most: 50,
+            chars: 32_000,
+        };
+        assert_eq!(width("on"), Some(expected));
+        assert_eq!(
+            width("shadow"),
+            Some(Width {
+                on: false,
+                ..expected
+            })
+        );
         let far = Widen::from_config(
             &json!({"neighborExpansion":{"enabled":true,"window":9,"maxAnchorRecords":0,
             "maxAddedRecords":99,"timeoutMs":1},"scopeArm":{"enabled":true,"maxScopes":9,"maxCandidates":999,

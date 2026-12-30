@@ -10,14 +10,19 @@ use super::namespace_entry::project_entry;
 use super::namespace_query::RequestQueries;
 use super::namespaces::{CanonicalSource, NamespaceError, TableRecall};
 use super::stages::{self, StageClocks, StageFlags, StageInput, StageLimits};
-use super::widen::{admission::Admission, neighbors, notes::Addition};
+use super::widen::{
+    admission::Admission,
+    neighbors,
+    notes::Addition,
+    width::{self, Width},
+};
 use super::{namespace_identity, namespace_rerank};
 use crate::context::RequestContext;
 use crate::contract::MemoryRow;
 use crate::embedding::{Cancel, EmbeddingProvider, Reranker};
 use crate::store::Store;
 use serde_json::json;
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 /// Per-table dependencies shared across a namespace fan-out.
 pub struct Pipeline<'a> {
@@ -199,6 +204,9 @@ impl Pipeline<'_> {
         flags.defer_final_cap = true;
         let mut limits = self.limits.clone();
         limits.candidate_hard_limit = super::namespaces::CANDIDATE_HARD_LIMIT;
+        if let Some(width) = grows(control.as_deref()) {
+            limits.candidate_top_k = limits.candidate_top_k.max(width.most);
+        }
         let input = StageInput {
             query: queries.query(),
             store,
@@ -239,7 +247,7 @@ impl Pipeline<'_> {
         filter: Option<&dyn super::filter::CandidateFilter>,
         marks: Option<(&super::origin::OriginFilter, &Store)>,
     ) -> Result<NamespaceResult, NamespaceError> {
-        let candidates = snapshot
+        let mut candidates = snapshot
             .hydrated
             .iter()
             .map(|hit| candidate(&hit.row, hit.score, hit.source))
@@ -263,6 +271,14 @@ impl Pipeline<'_> {
             .as_ref()
             .map(|provider| provider as &dyn Reranker)
             .or(self.reranker);
+        let width = grows(control.as_deref());
+        let steps = width
+            .zip(reranker)
+            .and_then(|(width, reranker)| width.in_two_steps(reranker, &mut limits));
+        if let Some(steps) = &steps {
+            candidates = steps.first_in_front(candidates);
+        }
+        let reranker = steps.as_ref().map_or(reranker, |steps| Some(steps));
         let mut request = FinaliseRequest {
             query: queries.query(),
             rows: &candidates,
@@ -295,7 +311,10 @@ impl Pipeline<'_> {
             output
         }
         .map_err(|failure| NamespaceError::Finalise(failure.error))?;
-        let memories = wrappers(&snapshot.hydrated, &finalised, marks);
+        let mut memories = wrappers(&snapshot.hydrated, &finalised, marks);
+        if let (Some(_), Some(control), Some(marks)) = (width, control.as_mut(), marks) {
+            hold_back(control, marks, &snapshot.hydrated, &mut memories);
+        }
         let mut trace = snapshot.trace;
         append_final_observations(&mut trace, &finalised);
         Ok(NamespaceResult {
@@ -311,6 +330,35 @@ impl Pipeline<'_> {
                 value
             }).collect(), ..NamespaceResult::default()
         })
+    }
+}
+
+/// `recall.adaptiveWidth`, where it is on.
+fn grows(control: Option<&super::control::RecallControl>) -> Option<Width> {
+    control?.widen.width.filter(|width| width.on)
+}
+
+/// An answer that grows takes no card of another chat that nobody released, also where the check of the request only
+/// counts. Where that cannot be asked in time it takes none at all.
+fn hold_back(
+    control: &mut super::control::RecallControl,
+    (origin, store): (&super::origin::OriginFilter, &Store),
+    hydrated: &[stages::HydratedMemory],
+    memories: &mut [serde_json::Value],
+) {
+    let Some(strict) = control.strict(Some(origin)) else {
+        return;
+    };
+    let rows = hydrated.iter().map(|hit| &hit.row).collect::<Vec<_>>();
+    let free = control.addition(Addition::Width, width::LIMIT, || {
+        let verdicts = strict.judge(store, &rows)?.into_iter().zip(&rows);
+        let free = verdicts.filter(|(verdict, _)| verdict.keeps());
+        Ok(free.map(|(_, row)| row.id.as_str()).collect::<HashSet<_>>())
+    });
+    for card in memories {
+        if !free.contains(card["entry"]["id"].as_str().unwrap_or_default()) {
+            width::not_added(card);
+        }
     }
 }
 

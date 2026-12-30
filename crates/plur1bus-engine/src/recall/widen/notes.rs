@@ -11,6 +11,7 @@ pub(crate) enum Addition {
     Neighbors,
     ScopeArm,
     German,
+    Width,
 }
 
 impl Addition {
@@ -20,6 +21,7 @@ impl Addition {
             Self::Neighbors => "neighbor_expansion",
             Self::ScopeArm => "scope_arm",
             Self::German => "german_variants",
+            Self::Width => "adaptive_width",
         }
     }
 }
@@ -64,6 +66,9 @@ impl Note {
             (Addition::German, Cause::TimeLimit) => "german-variants-time-limit",
             (Addition::German, Cause::CutOff) => "german-variants-cut-off",
             (Addition::German, Cause::Failed) => "german-variants-failed",
+            (Addition::Width, Cause::TimeLimit) => "adaptive-width-time-limit",
+            (Addition::Width, Cause::CutOff) => "adaptive-width-cut-off",
+            (Addition::Width, Cause::Failed) => "adaptive-width-failed",
         }
     }
 }

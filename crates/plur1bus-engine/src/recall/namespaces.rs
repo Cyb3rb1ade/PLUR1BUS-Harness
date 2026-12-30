@@ -12,7 +12,10 @@ use super::namespace_budget::{self, MergedBudget};
 use super::namespace_query::RequestQueries;
 use super::origin::is_foreign;
 use super::stages::StageError;
-use super::widen::places;
+use super::widen::{
+    places,
+    width::{Decision, Width},
+};
 use super::{namespace_fanout, namespace_identity};
 use crate::contract::{EngineError, StoreError};
 use crate::store::ledger::JsonlLedger;
@@ -39,6 +42,10 @@ pub trait TableRecall: Sync {
     /// Whether some cards have a reserved place in an answer without a reranker (`recall.scopeArm`).
     fn reserves_places(&self) -> bool {
         false
+    }
+    /// `recall.adaptiveWidth`, unless it is off.
+    fn width(&self) -> Option<Width> {
+        None
     }
     /// Rerank only after fusion, after every child passed its provider ACL.
     fn rerank_merged(
@@ -99,6 +106,8 @@ pub struct NamespaceOutput {
     pub result: NamespaceResult,
     /// A failed ledger append does not replace an otherwise successful Node recall.
     pub ledger_error: Option<StoreError>,
+    /// What `recall.adaptiveWidth` said, and the setting. `None` where it is off.
+    pub(crate) width: Option<(Width, Decision)>,
 }
 
 /// Bounded failures from a required namespace, never containing row text or paths.
@@ -141,7 +150,9 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     // Cards of other chats may lose their places, so the weights need the ones that follow.
     let weighed = origin.is_some_and(super::origin::OriginFilter::enforces);
     let reserves = request.pipeline.reserves_places();
-    if global_rerank || weighed || reserves {
+    let width = request.pipeline.width();
+    let sees_all = global_rerank || weighed || reserves || width.is_some();
+    if sees_all {
         options.max_out = CANDIDATE_HARD_LIMIT;
     }
     let mut result = if queries.is_multi_identity() {
@@ -152,7 +163,7 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     if global_rerank {
         request.pipeline.rerank_merged(&mut result, &queries)?;
     }
-    if weighed || reserves {
+    if weighed || reserves || width.is_some() {
         result.canonical.truncate(request.merge.max_out);
     }
     // A card of another chat is ranked down (R7), and a reserved place would take that back.
@@ -166,8 +177,13 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     if let Some(origin) = origin {
         origin.settle_wrappers(&mut result.memories);
     }
-    let aside = step_aside(&mut result, request, &entitled);
-    if global_rerank || weighed || reserves {
+    let usual = places_for_cards(&result, request);
+    let (width, added) = width.map_or_else(Default::default, |width| {
+        let (decision, added) = width.split(&mut result.memories, usual);
+        (Some((width, decision)), added)
+    });
+    let aside = step_aside(&mut result, usual, &entitled);
+    if sees_all {
         let taken = result.canonical.len() + aside.len();
         result
             .memories
@@ -179,7 +195,7 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     let mut budget = request.budget;
     budget.limit -= aside.len() as f64;
     namespace_budget::apply(&mut result, budget);
-    result.memories.extend(aside);
+    result.memories.extend(aside.into_iter().chain(added));
     let ledger_error = if children.is_empty() {
         None
     } else {
@@ -190,17 +206,12 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     Ok(NamespaceOutput {
         result,
         ledger_error,
+        width,
     })
 }
 
-/// Cards of the scope arm have a reserved place in an answer that is cut (`widen::places`). They step
-/// aside here, the rest is cut to what they leave, and the caller puts them behind it. A reranker has seen
-/// them and ranked them; then its word counts and nothing is reserved.
-fn step_aside(
-    result: &mut NamespaceResult,
-    request: &NamespaceRequest<'_>,
-    entitled: &HashSet<String>,
-) -> Vec<Value> {
+/// How many cards the answer has room for, next to its sections of the knowledge file.
+fn places_for_cards(result: &NamespaceResult, request: &NamespaceRequest<'_>) -> usize {
     let answer = match request.budget {
         MergedBudget {
             enabled: true,
@@ -208,7 +219,13 @@ fn step_aside(
         } => request.merge.max_out.min(limit.max(1.) as usize),
         MergedBudget { enabled: false, .. } => request.merge.max_out,
     };
-    let most = answer.saturating_sub(result.canonical.len());
+    answer.saturating_sub(result.canonical.len())
+}
+
+/// Cards of the scope arm have a reserved place in an answer that is cut (`widen::places`). They step
+/// aside here, the rest is cut to what they leave, and the caller puts them behind it. A reranker has seen
+/// them and ranked them; then its word counts and nothing is reserved.
+fn step_aside(result: &mut NamespaceResult, most: usize, entitled: &HashSet<String>) -> Vec<Value> {
     let reranked = |hit: &Value| hit["rerankScore"].is_number();
     if result.memories.len() <= most || result.memories.iter().any(reranked) {
         return Vec::new();

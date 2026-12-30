@@ -87,6 +87,40 @@
       "minimum": 0,
       "maximum": 1,
       "description": "Share of the soft time budget a recall keeps for its own work, however long it waited before. The hard limit stays. Default 0.5; 0 counts every wait in full."
+    },
+    "adaptiveWidth": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "More cards in an answer whose good ones do not end at its usual number, going by the scores of the reranker. Without a reranker it has no effect. An added card of another chat needs a release, also while contextWeighting is shadow.",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "shadow",
+            "on"
+          ],
+          "description": "Default off. shadow changes no answer and says in the timing and the log what on would have done."
+        },
+        "minAnchorScore": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.99,
+          "description": "The score the third hit needs. Below it no card is added. Default 0.5."
+        },
+        "maxExpandedMemories": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Most cards of such an answer. Default 50."
+        },
+        "maxExpandedChars": {
+          "type": "integer",
+          "minimum": 4000,
+          "maximum": 100000,
+          "description": "Most characters of its memory block. A limit that the caller sets stays. Default 32000."
+        }
+      }
     }
   }
 }

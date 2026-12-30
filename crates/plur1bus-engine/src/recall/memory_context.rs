@@ -51,6 +51,8 @@ pub struct FormatOptions {
     pub include_trace: bool,
     /// Caller clock, milliseconds.
     pub now_ms: f64,
+    /// Tell the reader that there are more records than usual.
+    pub widened: bool,
 }
 
 impl FormatOptions {
@@ -74,6 +76,7 @@ impl FormatOptions {
             trace: value.get("decisionTrace").filter(|v| !v.is_null()).cloned(),
             include_trace: value["traceOptions"]["includeInPrompt"] == true,
             now_ms,
+            widened: false,
         }
     }
 }
@@ -140,9 +143,14 @@ fn header(
     let mut result = format!(
         concat!(
             "<relevant-memories untrusted=\"true\" ",
-            "mode=\"historical-evidence-only\">\n{}{}{}{}\n{}",
+            "mode=\"historical-evidence-only\">\n{}{}{}{}{}\n{}",
         ),
         COMPACT_SAFETY,
+        if options.widened {
+            super::widen::width::FOR_THE_READER
+        } else {
+            ""
+        },
         if faded { FADED_INSTRUCTION } else { "" },
         if uncertain { UNCERTAIN_INSTRUCTION } else { "" },
         if state.truncated {

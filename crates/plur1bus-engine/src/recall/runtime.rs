@@ -244,7 +244,22 @@ fn run_inner(
             .filter_map(|hit| hit.entry["id"].as_str().map(str::to_owned))
             .collect();
     }
-    request.render.config["recall"]["globalInjectMaxChars"] = json!(budget.cap_chars);
+    let widened = selected
+        .width
+        .filter(|(width, decision)| width.on && decision.to > decision.from);
+    let mut cap_chars = budget.cap_chars;
+    if let Some((width, _)) = widened {
+        let usual = request.render.config["recall"]["memoriesMaxChars"].as_f64();
+        let usual = usual.unwrap_or(super::render::MEMORIES_MAX_CHARS);
+        let chars = usual.max(width.chars as f64);
+        request.render.config["recall"]["memoriesMaxChars"] = json!(chars);
+        // What the caller itself says about the length of an answer stays.
+        if request.budget_overrides["capChars"].is_null() && cap_chars > 0. {
+            cap_chars += chars - usual;
+        }
+        request.render.widened = true;
+    }
+    request.render.config["recall"]["globalInjectMaxChars"] = json!(cap_chars);
     if let Some(source) = request.pattern_source {
         request.render.patterns.clear();
         if request.render.config["continuityEngine"]["enabled"] != false
@@ -307,6 +322,17 @@ fn run_inner(
     if !notes.is_empty() {
         let notes = notes.into_iter().map(super::widen::notes::Note::value);
         timing["phases"]["additions"] = notes.collect();
+    }
+    if let Some((width, decision)) = selected.width {
+        let mode = if width.on { "on" } else { "shadow" };
+        log::info!(
+            "recall width: mode={mode} from={} to={} reason={}",
+            decision.from,
+            decision.to,
+            decision.reason
+        );
+        timing["phases"]["adaptiveWidth"] =
+            json!({"mode":mode,"from":decision.from,"to":decision.to,"reason":decision.reason});
     }
     if let Some(reason) = soft_reason {
         timing["phases"]["softBudgetFallback"] = json!({ "reason": reason });

@@ -3966,6 +3966,34 @@ Native `recall.hybridEnabled` opts into exact ID and metadata lookup, BM25 over 
 
 The writer maintains a separate Lance table named `_lexical`. It indexes the analyzed text and summary with whitespace tokenization on both fields. The match query uses OR, unit boosts and no stored positions. The watermark in `lexical-state.json` records the memories version and analyzer version. A repair compares SHA-256 over text, NUL, summary, NUL and status. It adds missing rows, updates changed terms and deletes terms for absent or inactive rows. A store-local file lock serializes repair. Read-only leases can consume an existing index. Writers can rebuild an index from committed text without loading a model.
 
+### Switches that let recall find more (D142-2)
+
+These settings under `recall` bring cards that the search leaves out by itself. All of them are off by default, and with all of them off an answer is the same as without them. The code is in `recall::widen`.
+
+| Setting | What it does |
+|---|---|
+| `neighborExpansion.enabled` | adds the messages next to a hit, from the same chat |
+| `scopeArm.enabled` | searches once more, only in the chats of the first three hits |
+| `lexicalArm.germanVariants` | with `hybridEnabled`: also looks for other forms of the German words of a question |
+| `temporalSoftBoost` (0 to 0.08) | lifts the cards of a period the question names by this much, instead of leaving out all others |
+| `adaptiveWidth.mode` (`off`, `shadow`, `on`) | with a reranker: an answer takes more cards where many more are about as good |
+
+**Checks.** An added card passes what a hit passes, before anything ranks or cuts it: lifecycle and validity, row authorization, committed tombstones, origin and confidentiality (`widen::admission`). In one point it is stricter. While `contextWeighting` is `shadow`, the search still serves cards of other chats; an added card of another chat has to be one that `active` would release. The switches therefore bring less from other chats than the search does, and never one that nobody judged.
+
+**Time.** Each addition has a limit of its own, `timeoutMs`, or 300 ms for the word variants. It covers all of its reads and checks and the wait for other work on the same table. When it is over, or a read fails, that addition brings nothing and the rest of the recall stays. (Neighbours that a first round had completed in time stay too.) `timing.phases.additions` of the answer names the phase and the cause (`time-limit`, `cut-off`, `failed`), and the process log has a line for it. `degraded` stays empty: the answer lacks nothing it would have had without the switch.
+
+**Neighbours.** The search finds the sentence that is like the question, and the answer often stands in the message before or after it. For the first `maxAnchorRecords` hits (8) this takes `window` messages (1 or 2) on each side, at most `maxAddedRecords` (12) for a table. They have to be from the same chat, by the exact text in `sessionKey`, and at most three days away. All hits are read about together, first an hour around each, then three days around those that still miss a neighbour. A read that reaches its row limit (80 for each hit) holds arbitrary cards and is thrown away. A message that was cut into parts is one neighbour; question and answer of one turn stand in their order. A neighbour gets 95 % of the score of its hit, the second one 90 %. A card that the search had already found further down moves up instead. A table without `sessionKey` has no neighbours.
+
+**Scope arm.** In a large table the cards of the conversation a question is about can stand behind cards of others that sound alike. The chats of the first three hits (at most `maxScopes`, 2) are searched once more, and up to `maxCandidates` (15) of their cards join the candidates behind every hit, those with most words of the question first. Up to three of them have a reserved place where the list is cut: in front of a reranker, or in the answer where there is none. In the answer only cards of the asking chat have one, because a card of another chat is ranked down on purpose.
+
+**German variants.** The word index holds Snowball stems. It finds "Häuser" for "Haus", but not "Buchung" for "gebucht", and "Fahrradreparatur" is one word to it that has nothing to do with "die Reparatur vom Fahrrad". Rules without a dictionary make these forms from the words of the question. The parts of a compound count only together. What they find is a list of its own in the rank fusion. A question that reads English is left alone, and the index does not change.
+
+**Named periods.** A question that names a period leaves out every card from outside of it as soon as one from inside was found. Often the period belongs to what happens and not to when somebody spoke of it ("When do the doors open on Friday?"). With a value above 0 nothing is left out for that reason; cards made in the period, or valid in it, get the value on top of their score.
+
+**Width.** The rule goes by the scores of the reranker. The third hit needs `minAnchorScore` (0.5). A card behind the usual number counts if it has at least 0.35 and 55 % of the third hit's score, and from six such cards on the answer takes them, up to `maxExpandedMemories` (50) cards and `maxExpandedChars` (32000) characters. The block then tells its reader that the records can belong to different things. The reranker sees the usual candidates first and the others in a second call, only where the good ones go on past the usual answer. A question without a good hit gets no more cards. `shadow` changes no answer; `timing.phases.adaptiveWidth` and the log say what `on` would have done.
+
+`recall.softBudgetMinProcessingRatio` (default 0.5) adds nothing. The soft time budget counts from the arrival of a request, so a recall that had to wait could start with none of it left. This share of the budget is now its own from the moment it starts, up to two seconds (or a quarter) before the hard limit. `timing.phases.softBudgetFallback.reason` says what a recall lost its budget to, `queue` or `processing`, and so does the log.
+
 ### Group reasoning filter (D137 Ü2)
 
 The native input filter checks the start of the supplied group message bodies. It strips one transport label followed by a colon and whitespace, with a limit of 80 UTF-16 units inside brackets and 61 for a plain label. A plain display name can start with a bracketed tag. It accepts the effective enable flag, the configured prefix list and the channel adapter's verified sender identifier. An individual exact entry in `allowFrom` or `groupAllowFrom` exempts that sender. Wildcard entries grant no exemption. A matching event returns an ignore decision with at most a hash of the sender. Direct conversations pass through.

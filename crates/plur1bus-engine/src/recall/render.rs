@@ -96,6 +96,8 @@ pub trait SelectedRecallPipeline {
     fn select(&self, parameters: &SelectionParameters<'_>) -> Result<SelectedRecall, RenderError>;
 }
 
+/// `recall.memoriesMaxChars` where nobody says otherwise.
+pub(super) const MEMORIES_MAX_CHARS: f64 = 12_000.0;
 const DEFAULT_PROMPT_MEMORIES: usize = 12;
 const MAX_PROMPT_MEMORIES: usize = 100;
 const DEFAULT_SUMMARY_WORDS: f64 = 150.0;
@@ -198,6 +200,8 @@ pub struct RenderRequest {
     pub pending_reminders: Vec<Value>,
     /// Other already-authorized text services.
     pub additions: ContextAdditions,
+    /// The answer holds more cards than usual (`recall.adaptiveWidth`).
+    pub widened: bool,
 }
 
 impl RenderRequest {
@@ -229,6 +233,7 @@ impl RenderRequest {
             due_reminders: Vec::new(),
             pending_reminders: Vec::new(),
             additions: ContextAdditions::default(),
+            widened: false,
         }
     }
 }
@@ -442,7 +447,8 @@ fn format_options(request: &RenderRequest, lens: Vec<PromptItem>, trace: Value) 
     options.faded_threshold = super::memory_context::faded_threshold(&config["recall"]);
     options.max_total_chars = config["recall"]["memoriesMaxChars"]
         .as_f64()
-        .unwrap_or(12_000.0);
+        .unwrap_or(MEMORIES_MAX_CHARS);
+    options.widened = request.widened;
     if request.has_workspace
         && config["continuityEngine"]["enabled"] != false
         && config["continuityEngine"]["overlays"]["enabled"] != false

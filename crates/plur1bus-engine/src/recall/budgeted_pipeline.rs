@@ -13,7 +13,7 @@ use super::{
     namespace_query::RequestQueries,
     namespaces::{CanonicalSource, NamespaceError, TableRecall},
     timing::Phase,
-    widen::{notes::Note, Widen},
+    widen::{notes::Note, width::Width, Widen},
 };
 use crate::store::Store;
 
@@ -198,6 +198,10 @@ impl TableRecall for BudgetedPipeline<'_> {
 
     fn reserves_places(&self) -> bool {
         self.widen.scope_arm.is_some()
+    }
+
+    fn width(&self) -> Option<Width> {
+        self.widen.width
     }
 
     fn recall(

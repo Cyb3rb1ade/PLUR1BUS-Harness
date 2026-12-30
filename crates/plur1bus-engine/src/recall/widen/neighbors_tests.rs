@@ -1,4 +1,5 @@
 //! What a neighbour is and where it stands, without a table.
+#![allow(clippy::unwrap_used, reason = "a broken fixture stops the test")]
 use super::*;
 use crate::capture::row_defaults::schema_defaults;
 

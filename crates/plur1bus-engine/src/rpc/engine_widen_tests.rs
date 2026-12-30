@@ -193,7 +193,7 @@ fn no_switch_brings_a_card_that_is_refused_forgotten_or_expired() {
 #[test]
 fn switched_off_nothing_changes() {
     let off = json!({"neighborExpansion":{"enabled":false},"scopeArm":{"enabled":false},
-        "lexicalArm":{"germanVariants":false},"temporalSoftBoost":0});
+        "lexicalArm":{"germanVariants":false},"temporalSoftBoost":0,"adaptiveWidth":{"mode":"off"}});
     for scenario in scenarios(OWN) {
         let answer = |extra: &Value| {
             let mut config = settings(&scenario, "active", false);
@@ -242,6 +242,26 @@ fn an_addition_that_fails_leaves_the_rest_and_a_note() {
         let notes = &answer["timing"]["phases"]["additions"];
         assert_eq!(notes[0]["cause"], "failed", "{notes}");
     }
+}
+
+/// A table that does not answer in time does not hold up the recall, and what came of it is not used.
+#[test]
+fn an_addition_out_of_time_brings_nothing_and_says_so() {
+    use crate::recall::{
+        control::RecallControl,
+        widen::notes::{Addition, Cause},
+    };
+    let fixture = plugin(&weighting("shadow"), &CASES[..2]);
+    let store = table(&fixture, OpenMode::ReadOnly);
+    let mut control = RecallControl::unbounded();
+    let mut chats = |limit| {
+        let read = || store.sessions_of(&[&id(1), &id(2)]);
+        let found = control.addition(Addition::Neighbors, limit, read);
+        let causes = control.notes.iter().map(|note| note.cause);
+        (found.len(), causes.collect::<Vec<_>>())
+    };
+    assert_eq!(chats(Duration::from_secs(60)), (2, vec![]));
+    assert_eq!(chats(Duration::ZERO), (0, vec![Cause::TimeLimit]));
 }
 
 /// `window`, the order of an answer, and what a neighbour is: the next message of the same chat, however many cards it
@@ -309,5 +329,86 @@ fn a_named_period_lifts_its_cards_and_leaves_out_no_other() {
         request["query"]["query"] = json!("When do the doors open on Friday?");
         let served = without_read_lock(|| fixture.served("recall", &request));
         assert_eq!(served, expected, "{boost} {mode}");
+    }
+}
+
+/// Finds every card equally good.
+struct AllAlike;
+impl crate::embedding::Reranker for AllAlike {
+    fn rerank(
+        &self,
+        _: &str,
+        docs: &[String],
+        _: usize,
+        _: &Cancel,
+    ) -> Result<Vec<RerankHit>, crate::embedding::RerankError> {
+        let hit = |at: usize| RerankHit {
+            index: (at as u64).into(),
+            score: serde_json::Number::from_f64(0.9).unwrap(),
+        };
+        Ok((0..docs.len()).map(hit).collect())
+    }
+    fn empty_result_is_valid(&self) -> bool {
+        false
+    }
+}
+
+/// `adaptiveWidth`: where many more cards are as good, the answer takes them too and says so to its reader. It takes none
+/// of another chat that nobody released, also where recall still serves such cards among its usual ones.
+#[test]
+fn an_answer_with_many_good_cards_grows_and_stays_within_its_chat() {
+    let mut cards = (1..=11)
+        .map(|number| Card(number, "Own orchard note", OWN, "dm", "", ""))
+        .collect::<Vec<_>>();
+    cards.extend(
+        (12..=20).map(|number| Card(number, "Sealed cellar note", OTHER_DIRECT, "dm", "", "")),
+    );
+    cards.push(Card(
+        21,
+        "Banal bicycle note",
+        OTHER_DIRECT,
+        "dm",
+        "banal",
+        "llm",
+    ));
+    cards.extend((22..=30).map(|number| Card(number, "Own orchard note", OWN, "dm", "", "")));
+    let usual = (1..=12).collect::<Vec<u128>>();
+    let own = (1..=11).chain(22..=30).collect::<Vec<u128>>();
+    let with_released = (1..=12).chain(21..=30).collect::<Vec<u128>>();
+    for (width, mode, expected, grows_to) in [
+        (json!("off"), "shadow", usual.clone(), None),
+        (json!("shadow"), "shadow", usual.clone(), Some(30)),
+        (json!("on"), "shadow", with_released, Some(22)),
+        // The released card is ranked down, and then it is not as good as the others.
+        (json!("on"), "active", own, Some(20)),
+    ] {
+        let mut config = weighting(mode);
+        config["recall"]["adaptiveWidth"] = json!({ "mode": width });
+        let mut fixture = plugin_in_bulk(&config, &cards, &|_, _| {});
+        let identity = fixture.engine.embedding().identities().remove(0);
+        let space = identity.space.clone().unwrap();
+        let size = space.dimension.as_u64().unwrap() as usize;
+        fixture.engine.embedding = Arc::new(
+            Service::new(
+                Seam::FlatEmbedder.embedder(size, &space).unwrap(),
+                Some(Box::new(AllAlike)),
+                identity,
+                None,
+                ServiceOptions::default(),
+            )
+            .unwrap(),
+        );
+        let mut request = fixture.direct();
+        request["options"]["reranker"] = json!("on");
+        let answer = without_read_lock(|| fixture.call("engine.recall", &request).unwrap());
+        assert_eq!(rendered(&answer), expected, "{width} {mode}");
+        let said = &answer["timing"]["phases"]["adaptiveWidth"];
+        assert_eq!(said["to"].as_u64(), grows_to, "{said}");
+        let grown = expected.len() > 12;
+        assert_eq!(
+            memories(&answer).contains("SCOPE CHECK"),
+            grown,
+            "{width} {mode}"
+        );
     }
 }
