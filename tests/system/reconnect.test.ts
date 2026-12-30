@@ -1,10 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   CI_RECALL_HARD_MS, ENGINE_IMPL, REAL, alive, cli, coreChild, corePid, engineBin, home, killPid, reapHome, restartSupervisor, sleep, startCore, startDaemon, stopCore, stopDaemon,
-  supervisorPid, waitFor, waitJournalDrained,
+  supervisorPid, waitEngineReady, waitFor, waitJournalDrained,
 } from "./helpers.ts";
 
 const FACT = "Please remember that the boiler service is on Tuesday.";
@@ -135,6 +136,41 @@ describe("RY-B — Rust engine startup", { skip: ENGINE_IMPL !== "rust" || REAL 
         await waitJournalDrained(h, 10_000);
         const cards = cli(h, ["memory", "list", "--agent", "bernd", "--since", "0", "--limit", "100"]);
         assert.equal(cards.items.filter((card: { text: string }) => card.text.includes(FACT)).length, 1);
+      } finally {
+        await stopCore(core);
+      }
+    } finally {
+      await reapHome(h);
+      rmSync(h, { recursive: true, force: true });
+    }
+  });
+
+  it("a note taken while the core is down is the same person's as a direct one (ADR-012 §7)", async () => {
+    const h = home();
+    const REMINDER = "Please remind me in 0 minutes about the boiler key.";
+    const add = (text: string) => cli(h, ["memory", "add", "--agent", "bernd", "--session", "notes", text]);
+    try {
+      cli(h, ["agent", "create", "bernd"]);
+      // The flat embedder gives every text the same vector; above 1 the duplicate check never matches.
+      cli(h, ["config", "set", "engine.duplicateThreshold", "1.01", "--yes"]);
+      // A reminder comes up once: the recall that asks for it must not be cut off.
+      for (const key of ["hardBudgetMs", "softBudgetMs"]) cli(h, ["config", "set", `core.recall.${key}`, "5000", "--yes"]);
+      for (const text of [FACT, REMINDER]) assert.equal(add(text).journaled, true);
+      const core = await startCore(h);
+      try {
+        await waitJournalDrained(h, 30_000);
+        await waitEngineReady(h, 60_000);
+        assert.equal(add("Please remember that the boiler room is locked.").stored, 1);
+        const r = cli(h, ["memory", "recall", "--agent", "bernd", "boiler service"]);
+        assert.equal(r.degraded, null, JSON.stringify(r.degraded));
+        const block = (name: string): string => r.blocks.find((b: { name: string }) => b.name === name)?.text ?? "";
+        assert.ok(block("memories").includes(FACT), block("memories"));
+        // The engine shows a reminder to nobody but the person who made it.
+        assert.ok(block("reminder").includes("boiler key"), `the reminder comes up: ${JSON.stringify(r.blocks)}`);
+        // Background work and the file of a person take no card that names nobody.
+        const inventory = execFileSync(engineBin(), ["ownerless-inventory", "--store", join(h, "state", "lancedb", "bernd")], { encoding: "utf8" });
+        assert.deepEqual(JSON.parse(inventory), { ownerlessRows: 0 });
+        assert.equal(cli(h, ["memory", "list", "--agent", "bernd", "--since", "0", "--limit", "100"]).items.length, 4, "three notes and the reminder");
       } finally {
         await stopCore(core);
       }
