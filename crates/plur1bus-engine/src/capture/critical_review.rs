@@ -165,7 +165,10 @@ impl Reviews {
     #[must_use]
     pub fn answer_by(&self, row: &MemoryRow) -> i64 {
         let made = row.created_at.as_f64().unwrap_or_default() as i64;
-        let last = made.saturating_add(LONGEST_MS);
+        let expires = row.expires_at.as_f64().filter(|at| *at > 0.);
+        let last = made
+            .saturating_add(LONGEST_MS)
+            .min(expires.map_or(i64::MAX, |at| at as i64));
         let Some(times) = self.times(owner(row)) else {
             return last;
         };

@@ -40,6 +40,11 @@ fn a_card_waits_a_day_from_its_classification_and_not_from_its_making() {
             assert!(reviews.is_waiting(row, NOW + ANSWER_MS - 1));
             assert!(!reviews.is_waiting(row, NOW + ANSWER_MS));
         }
+        // Nobody is asked about a card past its own expiry.
+        let mut brief = row.clone();
+        brief.expires_at = (NOW + HOUR_MS).into();
+        assert_eq!(reviews.answer_by(&brief), NOW + HOUR_MS);
+        assert!(!reviews.is_waiting(&brief, NOW + HOUR_MS));
         // An answer ends it at once.
         let mut confirmed = row.clone();
         confirmed.confirmed = true;
