@@ -84,6 +84,10 @@ pub struct ReminderEffect {
 pub trait CapturePostStore {
     /// Frozen reference for relative reminder times across process restarts.
     fn reference_time(&self) -> i64;
+    /// When this message of the turn was written, if the host said so.
+    fn said_at(&self, _message: usize) -> Option<i64> {
+        None
+    }
     /// Read the exact previously prepared selected-message effect.
     fn reminder(&self, position: usize) -> Option<ReminderEffect>;
     /// Save before any reminder write. A failed save forbids the effect.

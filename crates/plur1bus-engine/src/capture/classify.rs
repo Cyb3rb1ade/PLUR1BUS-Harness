@@ -325,8 +325,8 @@ impl NativeCaptureClassifier {
                 });
             }
         }
-        // Original selected items, not expanded rows: one reminder per source message.
-        for (position, item) in super::pipeline::prepare::select_items(turn)?
+        // Original messages, not expanded rows: one reminder per source message.
+        for (position, (message, text)) in super::pipeline::prepare::person_messages(turn)?
             .into_iter()
             .enumerate()
         {
@@ -334,9 +334,10 @@ impl NativeCaptureClassifier {
             let result = if let Some(journal) = journal.as_deref_mut() {
                 self.reminders.capture_recoverable(
                     super::reminder_store::ReminderInput {
-                        text: &item.text,
-                        role: &item.role,
+                        text: &text,
+                        role: "user",
                         enabled: self.config["reminders"]["autoExtract"] != false,
+                        said_at: journal.said_at(message),
                         principal: &turn.principal,
                         agent: &turn.agent,
                     },
@@ -346,8 +347,8 @@ impl NativeCaptureClassifier {
                 )
             } else {
                 self.reminders.capture(
-                    &item.text,
-                    &item.role,
+                    &text,
+                    "user",
                     self.config["reminders"]["autoExtract"] != false,
                     &turn.principal,
                     &turn.agent,

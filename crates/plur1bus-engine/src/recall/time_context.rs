@@ -202,10 +202,22 @@ pub fn format_reminders(reminders: &[Value], language: &str, now: f64) -> String
             String::new()
         };
         let escaped = super::memory_sanitize::escape(&raw).replace('"', "&quot;");
+        // Its delivery was begun, and nobody knows whether it arrived.
+        let unconfirmed = row["unconfirmed"] == true;
         lines.push(if language == "de" {
-            format!("  • \"{escaped}\" (fällig seit {elapsed})")
+            let word = if unconfirmed {
+                ", vielleicht schon zugestellt"
+            } else {
+                ""
+            };
+            format!("  • \"{escaped}\" (fällig seit {elapsed}{word})")
         } else {
-            format!("  • \"{escaped}\" (due {elapsed} ago)")
+            let word = if unconfirmed {
+                ", may have been delivered already"
+            } else {
+                ""
+            };
+            format!("  • \"{escaped}\" (due {elapsed} ago{word})")
         });
     }
     format!("<reminder-nudge>\n{}\n</reminder-nudge>", lines.join("\n"))

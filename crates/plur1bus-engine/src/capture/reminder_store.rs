@@ -2,8 +2,8 @@
 use super::pipeline::{CapturePostStore, ReminderEffect};
 use super::{
     output_unicode::external,
-    reminders::{self, ReminderPlan},
-    row_defaults,
+    reminder_request::{self, Reading, Why},
+    reminders, row_defaults,
     wal::kernel_lock,
 };
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
         StoreError,
     },
     embedding::{batch::validate_vectors, EmbeddingProvider},
+    jobs::reminder_delivery::{host_delivers, Address, Question, ReminderDesk},
     recall::origin::CardOrigin,
     store::{directory::TrustedDirectory, origin_stamp::OriginStamp, StorePool},
     text::js::JsString,
@@ -20,10 +21,29 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+/// A time further back than this belongs to an old conversation that is only now taken in.
+const LONG_PAST_MS: i64 = 7 * 24 * 60 * 60_000;
+
+/// The time zone a person's days are counted in: the configured one, else that of this computer.
+pub(crate) fn time_zone(config: &serde_json::Value) -> chrono_tz::Tz {
+    config["timezone"]
+        .as_str()
+        .and_then(|name| name.parse().ok())
+        .or_else(|| crate::rpc::engine::host_timezone().parse().ok())
+        .unwrap_or(chrono_tz::UTC)
+}
+
 /// A skipped extraction or a durable existing/new reminder.
 pub enum ReminderCapture {
-    /// Deterministic extraction gate declined the item.
+    /// The message asks for no reminder, or none may be set for it.
     Skipped(&'static str),
+    /// It asks for one, but not clearly enough to set it. A host that delivers reminders is told.
+    Asked {
+        /// What is open.
+        why: Why,
+        /// The likelier moment in epoch milliseconds, where there is one to suggest.
+        at: Option<i64>,
+    },
     /// The existing or committed row and whether this call created it.
     Stored {
         /// The authenticated existing or durably committed reminder.
@@ -41,6 +61,8 @@ pub struct ReminderInput<'a> {
     pub role: &'a str,
     /// Effective auto-extraction gate.
     pub enabled: bool,
+    /// When the message was written, if the host said so. "In zwei Stunden" counts from then.
+    pub said_at: Option<i64>,
     /// Original caller, revalidated on replay.
     pub principal: &'a Principal,
     /// Original agent execution context.
@@ -56,6 +78,7 @@ pub struct ReminderStore {
     host: Arc<dyn HostServices>,
     stores: Arc<StorePool>,
     embedder: Arc<dyn EmbeddingProvider>,
+    desk: Arc<ReminderDesk>,
 }
 impl ReminderStore {
     /// Compose against the same active store/embedding identity as the capture pipeline.
@@ -68,7 +91,14 @@ impl ReminderStore {
             host,
             stores,
             embedder,
+            desk: Arc::default(),
         }
+    }
+    /// Leave what is not clear enough to set on this desk, for the host to ask about.
+    #[must_use]
+    pub(crate) fn with_desk(mut self, desk: Arc<ReminderDesk>) -> Self {
+        self.desk = desk;
+        self
     }
     /// Parse one actual capture item and store only a user reminder with a usable time/topic.
     pub fn capture(
@@ -85,6 +115,7 @@ impl ReminderStore {
                 text: input,
                 role,
                 enabled,
+                said_at: None,
                 principal: p,
                 agent: a,
             },
@@ -112,6 +143,7 @@ impl ReminderStore {
             text: input,
             role,
             enabled,
+            said_at,
             principal: p,
             agent: a,
         } = input;
@@ -127,21 +159,50 @@ impl ReminderStore {
         let now = replay
             .as_ref()
             .map_or_else(|| self.host.now_ms(), |r| r.journal.reference_time());
-        let plan = reminders::plan(input, role, enabled, now)?;
-        let (intent, text) = match plan {
-            ReminderPlan::Candidate { intent, text } => (intent, text),
-            ReminderPlan::Skip(reason) => return Ok(ReminderCapture::Skipped(reason)),
-        };
-        // A reminder comes up for its person only. The text itself is kept as a card all the same.
-        if context.owner_user_id.is_empty() || context.workspace_key.is_empty() {
-            crate::rpc::diagnostics::degraded("reminders", "no-person");
-            return Ok(ReminderCapture::Skipped("no_person"));
+        let skipped = |reason| Ok(ReminderCapture::Skipped(reason));
+        if !enabled {
+            return skipped("disabled");
         }
-        let timestamp = intent
-            .remind_at
-            .filter(|v| v.is_finite() && *v >= 0. && *v <= 1e15)
-            .ok_or(StoreError::InvalidInput)?
-            .floor() as i64;
+        // Only what a person says to the agent alone is a request: no answer, no scheduled turn, no group.
+        if role != "user" || context.background() || context.origin_wire() != "user" {
+            return skipped("not_from_a_person");
+        }
+        if context.chat_kind() == "group" {
+            return skipped("group");
+        }
+        let config = serde_json::to_value(self.host.config()).map_err(|_| StoreError::Corrupt)?;
+        // A clock ahead of this one says nothing about the message.
+        let said_at = said_at.filter(|at| (1..=now).contains(at)).unwrap_or(now);
+        let said = reminders::strip_nudge(input)?.to_utf8_lossy();
+        let reading = reminder_request::read(&said, said_at, time_zone(&config));
+        // A reminder comes up for its person only. The text itself is kept as a card all the same.
+        if reading != Reading::Nothing
+            && (context.owner_user_id.is_empty() || context.workspace_key.is_empty())
+        {
+            crate::rpc::diagnostics::degraded("reminders", "no-person");
+            return skipped("no_person");
+        }
+        let address = Address::of(p, &context);
+        let (timestamp, text) = match reading {
+            Reading::Nothing => return skipped("no_request"),
+            Reading::Ask { .. } if now - said_at > LONG_PAST_MS => return skipped("long_past"),
+            Reading::Set { at, .. } if now - at > LONG_PAST_MS => return skipped("long_past"),
+            Reading::Set { at, text } => (at, JsString::from(text.as_str())),
+            Reading::Ask { why, at } => {
+                if let Some(address) = address.filter(|_| host_delivers(&config)) {
+                    self.desk.ask(Question {
+                        agent: context.agent_id.to_string(),
+                        owner: context.owner_user_id.clone(),
+                        since: now,
+                        address,
+                        text: external(&reminder_request::shortened(&said)),
+                        why,
+                        at,
+                    });
+                }
+                return Ok(ReminderCapture::Asked { why, at });
+            }
+        };
         // A reminder names its workspace by the bare path, as the pin does. With a fixed key that
         // is the path in the key, so a reminder is recognised again after a move.
         let workspace = if let Some(path) = first {
@@ -270,6 +331,8 @@ impl ReminderStore {
         row.half_life_days = 30.into();
         // This writer omits an explicit capture trust decision in Node; the last-line store default is untrusted.
         row.epistemic_status = "untrusted".into();
+        // Where it goes when it is due: the direct chat it was asked for in.
+        row.source_url = address.map(|chat| chat.source()).unwrap_or_default();
         let origin = CardOrigin::of(&context);
         row.origin = origin.word().into();
         let stamp = origin.stamp(&store, &row.text);
@@ -354,6 +417,7 @@ fn validate_replay_row(expected: &MemoryRow, current: &MemoryRow) -> Result<(), 
             | "due"
             | "pending"
             | "failed"
+            | "dispatching"
             | "dispatched"
             | "presented"
             | "acknowledged"

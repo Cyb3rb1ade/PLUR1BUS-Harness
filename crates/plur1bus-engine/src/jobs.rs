@@ -30,6 +30,7 @@ pub mod rate_limit;
 pub mod registry;
 pub(crate) mod rem_clusters;
 pub(crate) mod rem_dream;
+pub(crate) mod reminder_delivery;
 pub(crate) mod reminder_dispatch;
 mod reply_feedback;
 pub mod review_approval;

@@ -23,6 +23,9 @@ use crate::contract::{
 use crate::contract::{MaintenanceGrant, MaintenanceMethod, MaintenanceOps};
 use crate::contract::{SnapshotGrant, SnapshotMethod, SnapshotOps};
 
+#[path = "server_reminders.rs"]
+mod reminders;
+
 /// Proof created only after this adapter has authenticated the actual Core link.
 pub(crate) struct AuthenticatedCoreLink {
     instance: String,
@@ -1126,6 +1129,8 @@ impl Shared {
                     RunTransitionResult::Conflict => Err(WireError::dream_run_conflict()),
                 }
             }
+            "engine.reminders.claim" => self.claim_reminders(connection, params),
+            "engine.reminders.settle" => self.settle_reminder(connection, params),
             "engine.dreams.schedule" => {
                 self.live_core_instance(connection)?;
                 let agent: String = decode(&params["agentId"])?;

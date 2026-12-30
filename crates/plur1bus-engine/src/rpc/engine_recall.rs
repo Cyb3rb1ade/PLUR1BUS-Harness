@@ -743,7 +743,8 @@ fn retrieve(
     let mut reminded = reminder_dispatch::Reminders::default();
     if let Some(reminders) = &reminders {
         let cancel = &control.cancel;
-        match reminder_dispatch::recall_rows(reminders, context, &tombstones, now, cancel) {
+        let desk = &engine.reminders;
+        match reminder_dispatch::recall_rows(reminders, context, &tombstones, desk, now, cancel) {
             Ok(found) => reminded = found,
             Err(_) => log::debug!("recall: scoped reminders unavailable"),
         }

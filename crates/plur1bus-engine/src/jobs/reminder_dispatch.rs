@@ -2,6 +2,7 @@
 use super::{
     lance_scope::LanceScope,
     registry::{JobBody, JobContext, JobReport},
+    reminder_delivery::{ReminderDesk, MAX_LATE_MS},
 };
 use crate::{
     context::{resolve_canonical, RequestContext},
@@ -23,8 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RETRY_MS: i64 = 300_000;
-const MAX_ATTEMPTS: f64 = 5.;
+pub(super) const RETRY_MS: i64 = 300_000;
+pub(super) const MAX_ATTEMPTS: f64 = 5.;
 /// Longer in the tests: what they do before the webhook answers takes more than ten seconds on a
 /// slow machine.
 const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 10 });
@@ -34,7 +35,7 @@ pub(crate) struct ReminderDispatch {
     pub base: PathBuf,
 }
 
-fn filter(request: &RequestContext) -> RowFilter {
+pub(super) fn filter(request: &RequestContext) -> RowFilter {
     RowFilter {
         agent_id: Some(request.agent_id.to_string()),
         scope: Some(MemoryScope::AgentPrivate),
@@ -48,7 +49,7 @@ fn filter(request: &RequestContext) -> RowFilter {
 
 /// Whether `row` is a reminder of the person who asks. One from before reminders named their person was
 /// looked up by its direct chat, and its bare directory has to be the workspace.
-fn owned(row: &MemoryRow, request: &RequestContext) -> bool {
+pub(super) fn owned(row: &MemoryRow, request: &RequestContext) -> bool {
     let whose = if row.owner_user_id.is_empty() {
         let directory = Some(row.workspace_key.as_str());
         resolve_canonical(None, None, directory, request.aliases())
@@ -125,10 +126,15 @@ impl Reminders {
 ///
 /// The chat a reminder was made in is not asked, also where the origin check is applied: it is made for
 /// its person, who is the only one to see it here. One made in a group comes up here too, never there.
+///
+/// One the host is about to deliver to its chat stays with the host. Here come those nobody delivers, those
+/// that are too late for it, those the host was refused with to the last, and, with a word about it, those of
+/// which nobody knows whether they arrived.
 pub(crate) fn recall_rows(
     stores: &dyn MutationStores,
     request: &RequestContext,
     tombstones: &TombstoneMask,
+    desk: &ReminderDesk,
     now: i64,
     cancel: &Cancel,
 ) -> Result<Reminders, EngineError> {
@@ -156,12 +162,15 @@ pub(crate) fn recall_rows(
     for row in rows {
         cancel.check()?;
         let here = !row.owner_user_id.is_empty() || said_here.contains(&row.id);
-        if here && owned(&row, request) && !tombstones.masks(&row)? {
-            let value = json!({"id":row.id,"text":row.text,"remindAt":row.remind_at});
-            if row.reminder_status == "pending" {
-                reminders.pending.push(value);
-            } else {
-                reminders.due.push(value);
+        if here && owned(&row, request) && !desk.holds(&row, now) && !tombstones.masks(&row)? {
+            let mut value = json!({"id":row.id,"text":row.text,"remindAt":row.remind_at});
+            match row.reminder_status.as_str() {
+                "pending" => reminders.pending.push(value),
+                "dispatching" => {
+                    value["unconfirmed"] = true.into();
+                    reminders.pending.push(value);
+                }
+                _ => reminders.due.push(value),
             }
             found.push(row);
         }
@@ -228,7 +237,9 @@ impl JobBody for ReminderDispatch {
         let mut failed = 0;
         let mut unsettled = 0;
         let mut unconfirmed = 0;
-        for row in store.reminders_for_dispatch(&filter, now)? {
+        // A webhook disturbs nobody with what is long past; the next conversation mentions it.
+        let since = endpoint.map_or(0, |_| now - MAX_LATE_MS);
+        for row in store.reminders_for_dispatch(&filter, since, now)? {
             if !owned(&row, request) {
                 continue;
             }
@@ -262,11 +273,14 @@ impl JobBody for ReminderDispatch {
                 continue;
             };
             let ok = match deliver(scope, request, &row, endpoint, now, cancel) {
-                Ok(status) => (200..300).contains(&status),
-                // A connection may have received the POST before the client
-                // lost its response. Preserve pending and the local recall path.
+                Ok(200..=299) => true,
+                // Only a plain no opens the way to another attempt.
+                Ok(status @ 400..=499) if status != 408 => false,
                 Err(DeliveryFailure::BeforeSend) => false,
-                Err(DeliveryFailure::MayHaveSent) => {
+                // A connection may have received the POST before the client lost its response, and a
+                // server that broke down over it may have passed it on. Preserve pending and the local
+                // recall path.
+                Ok(_) | Err(DeliveryFailure::MayHaveSent) => {
                     unconfirmed += usize::from(!shown(&store, &row.id));
                     continue;
                 }
