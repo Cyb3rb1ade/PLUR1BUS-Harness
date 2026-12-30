@@ -4161,7 +4161,7 @@ A judgment milder than confidential is what lets a card leave its chat, so it co
 | ID and level are there, the end is missing | the verdict counts, as one about the beginning of the text |
 | ID is there, the level is missing or unknown, or the line says `"lost":true` | this card is presumed confidential |
 | cut off within the ID, or `idStart` with `"lost":true` | the same for every card whose ID begins like that |
-| names no card | every card without a verdict of its own is presumed confidential |
+| names no card, or holds a damaged byte | every card without a verdict of its own is presumed confidential |
 | cut off before the ID begins | nothing, this verdict was never given |
 | the file cannot be read or is larger than 64 MiB | no card leaves its chat |
 

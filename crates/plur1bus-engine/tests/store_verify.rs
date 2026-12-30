@@ -329,15 +329,17 @@ fn lost_verdicts_are_counted_and_said() {
     let installed = installed();
     let there = installed.target.join("_sensitivity");
     fs::create_dir_all(&there).unwrap();
-    let ask = |content: &[u8]| {
-        fs::write(there.join("verdicts.jsonl"), content).unwrap();
+    let ask = |content: Option<&[u8]>| {
+        if let Some(content) = content {
+            fs::write(there.join("verdicts.jsonl"), content).unwrap();
+        }
         let (exit, envelope, _) = verify(&[&"--root", &installed.target]);
         assert_eq!(exit, 0);
         let human = envelope["human"].as_str().unwrap().to_owned();
         (envelope["value"]["checked"]["lostVerdicts"].clone(), human)
     };
     let whole = "{\"id\":\"a\",\"sensitivity\":\"banal\",\"at\":1,\"full\":true}\n";
-    let (lost, human) = ask(whole.as_bytes());
+    let (lost, human) = ask(Some(whole.as_bytes()));
     assert_eq!(lost, Value::Null);
     assert!(!human.contains("damaged"), "{human}");
     for damaged in [
@@ -345,7 +347,7 @@ fn lost_verdicts_are_counted_and_said() {
         // As `import deletions` hands it on.
         "{\"id\":\"b\",\"sensitivity\":\"confidential\",\"lost\":true}\n{\"lost\":true}\n{\"lost\":true}\n",
     ] {
-        let (lost, human) = ask((whole.to_owned() + damaged).as_bytes());
+        let (lost, human) = ask(Some((whole.to_owned() + damaged).as_bytes()));
         assert_eq!(
             lost,
             json!({"unreadable":false,"cards":1,"namingNoCard":2}),
@@ -359,7 +361,10 @@ fn lost_verdicts_are_counted_and_said() {
             assert!(human.contains(said), "{human}");
         }
     }
-    let (lost, human) = ask(b"\xff\n");
+    assert_eq!(ask(Some(b"\xff\n")).0["namingNoCard"], 1);
+    fs::remove_file(there.join("verdicts.jsonl")).unwrap();
+    fs::create_dir(there.join("verdicts.jsonl")).unwrap();
+    let (lost, human) = ask(None);
     assert_eq!(lost["unreadable"], true);
     assert!(human.contains("cannot be read"), "{human}");
 }

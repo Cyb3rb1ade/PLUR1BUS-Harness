@@ -3,6 +3,7 @@
 //! Each rule has a card that stays away because of it and one that is served all the same.
 
 use super::*;
+use crate::rpc::diagnostics::reported;
 
 /// The entries that answer with cards. Warm-up hands over texts and asks the same check.
 const SERVING: [&str; 5] = ["recall", "compare", "topic", "window", "show"];
@@ -32,7 +33,7 @@ fn served(fixture: &Fixture, cards: &[u128], what: &str) -> Vec<u128> {
     std::mem::take(&mut answers[0])
 }
 
-fn verdict_file(fixture: &Fixture, content: &str) {
+fn verdict_file(fixture: &Fixture, content: impl AsRef<[u8]>) {
     let dir = fixture.root.join("db/_sensitivity");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("verdicts.jsonl"), content).unwrap();
@@ -232,6 +233,44 @@ fn a_copy_of_a_later_version_needs_its_original() {
     }
 }
 
+/// Ü93: what is said about a shared copy counts for every version with its text, however many versions ago
+/// the copy was made.
+#[test]
+fn a_judgment_of_a_shared_copy_reaches_every_version_of_its_text() {
+    for (original, level, text, readable) in [
+        (2, "banal", BICYCLE, true),
+        (2, "personal", BICYCLE, false),
+        (3, "personal", BICYCLE, false),
+        (4, "personal", BICYCLE, false),
+        (2, "personal", "Banal bicycle notes", true),
+        (77, "personal", BICYCLE, true),
+    ] {
+        let copy = Card(5, text, OTHER_DIRECT, "dm", level, "llm");
+        let cards = [CASES[0], banal(2), banal(3), banal(4), copy];
+        let fixture = plugin_with(&weighting("active"), &cards, &|number, row| match number {
+            2 | 5 => row.status = "superseded".into(),
+            3 => {
+                row.status = "superseded".into();
+                row.previous_version = id(2);
+            }
+            4 => row.previous_version = id(3),
+            _ => {}
+        });
+        append_plugin_values(
+            &fixture.root.join("db/current/agent"),
+            &[
+                ("sourceMemoryId", "''"),
+                ("sourceAgentId", "'agent'"),
+                ("shareIdempotencyKey", "''"),
+                ("shareProvenance", "''"),
+            ],
+        );
+        sql_update(&fixture, 5, "sourceMemoryId", &id(original));
+        let what = format!("{level} copy of {original}: {text}");
+        assert_eq!(served(&fixture, &[4], &what) == [4], readable, "{what}");
+    }
+}
+
 /// Ü93: a verdict of the file about a card counts for what it was merged into, and one about a shared copy
 /// for the original, which has the same text.
 #[test]
@@ -326,7 +365,38 @@ fn a_damaged_line_of_the_verdict_file_makes_nothing_milder() {
         ),
     ] {
         verdict_file(&fixture, &(whole(3, "banal") + &damage));
+        reported::take();
         assert_eq!(served(&fixture, &[2, 3, 31], what), expected, "{what}");
+        // Only what concerns every card is worth a record of its own in the log.
+        let trouble = reported::take();
+        let damaged = trouble.contains(&("recall", "imported-verdicts-damaged"));
+        assert_eq!(damaged, expected == judged, "{what}: {trouble:?}");
+    }
+    // A damaged byte costs its line, not the file. This one is the last of the id.
+    let bytes = [
+        whole(3, "banal").as_bytes(),
+        format!(r#"{{"id":"{}"#, &named[..35]).as_bytes(),
+        &b"\xff\",\"sensitivity\":\"confidential\",\"at\":1}\n"[..],
+    ]
+    .concat();
+    verdict_file(&fixture, bytes);
+    assert_eq!(served(&fixture, &[2, 3, 31], "a byte"), judged);
+    // Suspected is counted apart from found.
+    for (content, counted) in [
+        (
+            "\0\n".to_owned(),
+            " private=0 unjudged=0 notCurrent=0 presumed=3 ",
+        ),
+        (
+            whole(2, "confidential") + &torn(""),
+            " private=1 unjudged=0 notCurrent=0 presumed=1 ",
+        ),
+    ] {
+        verdict_file(&fixture, &content);
+        reports::take();
+        without_read_lock(|| fixture.served("recall", &fixture.direct()));
+        let lines = reports::take();
+        assert!(lines[0].contains(counted), "{lines:?}");
     }
     // The default changes no answer, whatever is lost.
     let fixture = plugin(&weighting("shadow"), &[CASES[0], banal(2)]);

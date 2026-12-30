@@ -37,6 +37,8 @@ pub struct ImportedVerdicts {
     cut: Vec<(String, usize)>,
     /// Lines that may have held a verdict and name no card.
     unnamed: usize,
+    /// How many statements there are. The next one gets this place.
+    heard: usize,
 }
 
 /// What the lines about one card say. A place is the number of a statement in the file.
@@ -51,6 +53,27 @@ struct Said {
     /// The last line whose verdict about the card cannot be read.
     lost: Option<usize>,
     at: Option<u64>,
+}
+
+impl Said {
+    /// The last verdict about a text longer than [`UNMARKED_TEXT`], and about one that is not.
+    fn judged(&self) -> [Option<usize>; 2] {
+        [self.whole, self.whole.max(self.unmarked)]
+    }
+
+    /// Whether a verdict is lost that no later one makes up for, for the same two.
+    fn open(&self) -> [bool; 2] {
+        self.judged().map(|judged| self.lost > judged)
+    }
+
+    /// Whether the verdict of `other` about the whole text or about its beginning is news here, or ends a
+    /// loss.
+    fn lacks(&self, other: &Self, whole: bool) -> bool {
+        let of = |text: usize| {
+            self.judged()[text].is_none() || (self.open()[text] && !other.open()[text])
+        };
+        other.level > self.level || (self.level != CERTAIN && (of(1) || (whole && of(0))))
+    }
 }
 
 /// One thing a line says.
@@ -106,34 +129,46 @@ impl ImportedVerdicts {
     pub fn from_jsonl(content: &str) -> Self {
         let mut read = Self::default();
         let lines = content.trim_start_matches('\u{feff}').split('\n');
-        let lines = lines.filter(|line| !line.trim().is_empty());
-        for (place, statement) in lines.flat_map(statements).enumerate() {
-            read.hear(statement, place);
+        for line in lines.filter(|line| !line.trim().is_empty()) {
+            read.hear(line);
         }
         read
     }
 
-    fn hear(&mut self, statement: Statement, place: usize) {
-        match statement {
-            Statement::Verdict {
-                id,
-                level,
-                whole,
-                at,
-            } => {
-                let said = self.cards.entry(id).or_default();
-                said.level = said.level.max(Some(level));
-                said.at = said.at.max(at);
-                if whole {
-                    said.whole = Some(place);
-                } else {
-                    said.unmarked = Some(place);
+    /// The next line of the file.
+    fn hear(&mut self, line: &str) {
+        for statement in statements(line) {
+            let place = self.heard;
+            self.heard += 1;
+            match statement {
+                Statement::Verdict {
+                    id,
+                    level,
+                    whole,
+                    at,
+                } => {
+                    let said = self.cards.entry(id).or_default();
+                    said.level = said.level.max(Some(level));
+                    said.at = said.at.max(at);
+                    if whole {
+                        said.whole = Some(place);
+                    } else {
+                        said.unmarked = Some(place);
+                    }
                 }
+                Statement::Lost { id } => self.cards.entry(id).or_default().lost = Some(place),
+                Statement::Cut { start } => self.cut.push((start, place)),
+                Statement::Unnamed => self.unnamed += 1,
             }
-            Statement::Lost { id } => self.cards.entry(id).or_default().lost = Some(place),
-            Statement::Cut { start } => self.cut.push((start, place)),
-            Statement::Unnamed => self.unnamed += 1,
         }
+    }
+
+    /// What the lines say about the card with this id. One that was cut off in an id like it is about it.
+    fn said(&self, id: &str) -> Said {
+        let mut said = self.cards.get(id).copied().unwrap_or_default();
+        let cut = self.cut.iter().filter(|(start, _)| id.starts_with(start));
+        said.lost = said.lost.max(cut.map(|(_, place)| *place).max());
+        said
     }
 
     /// How many lines may have held a verdict and name no card. While there is one, no card without a
@@ -145,8 +180,8 @@ impl ImportedVerdicts {
 
     /// How many cards the file names whose verdict is lost, ids that were cut off included.
     pub(crate) fn lost_cards(&self) -> usize {
-        let open = |said: &&Said| said.lost > said.whole;
-        self.cards.values().filter(open).count() + self.cut.len()
+        let lost = |said: &&Said| said.open()[0] && said.level != CERTAIN;
+        self.cards.values().filter(lost).count() + self.cut.len()
     }
 
     /// How many cards have a verdict here.
@@ -162,23 +197,18 @@ impl ImportedVerdicts {
 
     /// What the file says about the card with this id, if its text is `text`.
     pub(super) fn word(&self, id: &str, text: &str) -> Word {
-        let said = self.cards.get(id).copied().unwrap_or_default();
-        let judged = if saw_whole(text, UNMARKED_TEXT) {
-            said.whole.max(said.unmarked)
-        } else {
-            said.whole
-        };
+        let said = self.said(id);
+        let of = usize::from(saw_whole(text, UNMARKED_TEXT));
+        let judged = said.judged()[of].is_some();
         let level = match said.level {
-            Some(Level::Banal) if judged.is_none() => None,
-            Some(Level::Personal) if judged.is_none() => Some(Level::Unclassified),
+            Some(Level::Banal) if !judged => None,
+            Some(Level::Personal) if !judged => Some(Level::Unclassified),
             level => level,
         };
-        let cut = self.cut.iter().filter(|(start, _)| id.starts_with(start));
-        let lost = cut.map(|(_, place)| *place).chain(said.lost).max();
-        let lost = if lost > judged {
+        let lost = if said.open()[of] {
             Some(Lost::Named)
         } else {
-            (self.unnamed > 0 && judged.is_none()).then_some(Lost::Unnamed)
+            (self.unnamed > 0 && !judged).then_some(Lost::Unnamed)
         };
         Word { level, lost }
     }
@@ -196,37 +226,69 @@ impl ImportedVerdicts {
     }
 
     /// The lines another file lacks to say at least what this one says, in the order of this one, because
-    /// a later verdict makes up for a loss. What the other file has stays, so nothing gets milder by them.
+    /// a later verdict makes up for a loss. What the other file has stays, and a loss there ends only by a
+    /// verdict of this file, so nothing gets milder by them.
     pub(crate) fn missing_in(&self, there: &Self) -> Vec<String> {
-        let mut lines = Vec::new();
-        for (id, said) in &self.cards {
-            let known = there.cards.get(id).copied().unwrap_or_default();
-            let more = said.level > known.level
-                || (said.whole.is_some() && known.whole.is_none() && known.level != CERTAIN);
-            if let Some(level) = said.level.filter(|_| more) {
-                let mut line = json!({"id":id,"sensitivity":level.word(),"at":said.at});
-                // Somebody read the whole text and found at most this level in it.
-                if said.whole.is_some() {
-                    line["full"] = json!(true);
+        #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+        enum What {
+            Cut,
+            Whole,
+            Start,
+            Lost,
+        }
+        let cut = self.cut.iter();
+        let mut all = cut
+            .map(|(start, place)| (Some(*place), What::Cut, start))
+            .collect::<Vec<_>>();
+        // A line that was cut off in an id may be about a card that only the other file names in full.
+        for id in self.cards.keys().chain(there.cards.keys()) {
+            let said = self.said(id);
+            if said.whole.is_some() {
+                all.push((said.whole, What::Whole, id));
+            }
+            // What was read of a beginning before that adds nothing but its level.
+            if said.unmarked > said.whole {
+                all.push((said.unmarked, What::Start, id));
+            }
+            if said.open()[0] {
+                all.push((said.lost, What::Lost, id));
+            }
+        }
+        all.sort_unstable();
+        all.dedup();
+        let (mut there, mut lines) = (there.clone(), Vec::new());
+        for (_, what, id) in all {
+            let (said, known) = (self.said(id), there.said(id));
+            let lost = || said.open().into_iter().zip(known.open());
+            let missing = match what {
+                What::Cut => !there.cut.iter().any(|(start, _)| start == id),
+                What::Whole => known.lacks(&said, true),
+                What::Start => known.lacks(&said, false),
+                What::Lost => known.level != CERTAIN && lost().any(|(lost, known)| lost && !known),
+            };
+            if !missing {
+                continue;
+            }
+            // The id comes first, as the plugin writes it: cut off later, a line still names its card.
+            let id = json!(id);
+            let line = match what {
+                What::Cut => format!(r#"{{"idStart":{id},"lost":true}}"#),
+                What::Lost => format!(r#"{{"id":{id},"sensitivity":"confidential","lost":true}}"#),
+                // Whoever read the whole text found at most this level in it.
+                What::Whole | What::Start => {
+                    let level = said.level.map_or("", Level::word);
+                    let at = said.at.map(|at| format!(r#","at":{at}"#));
+                    let full = (what == What::Whole).then_some(r#","full":true"#);
+                    let (at, full) = (at.unwrap_or_default(), full.unwrap_or_default());
+                    format!(r#"{{"id":{id},"sensitivity":"{level}"{at}{full}}}"#)
                 }
-                lines.push((said.whole.or(said.unmarked), line));
-            }
-            if said.lost > said.whole && known.lost.is_none() {
-                let level = Level::Confidential.word();
-                let line = json!({"id":id,"sensitivity":level,"lost":true});
-                lines.push((said.lost, line));
-            }
+            };
+            there.hear(&line);
+            lines.push(line);
         }
-        for (start, place) in &self.cut {
-            if !there.cut.iter().any(|(known, _)| known == start) {
-                lines.push((Some(*place), json!({"idStart":start,"lost":true})));
-            }
-        }
-        lines.sort_by_key(|(place, _)| *place);
         let unnamed = self.unnamed.saturating_sub(there.unnamed);
-        let unnamed = std::iter::repeat_n(json!({"lost":true}), unnamed);
-        let lines = lines.into_iter().map(|(_, line)| line).chain(unnamed);
-        lines.map(|line| line.to_string()).collect()
+        lines.extend(std::iter::repeat_n(r#"{"lost":true}"#.to_owned(), unnamed));
+        lines
     }
 }
 
@@ -236,9 +298,10 @@ const CERTAIN: Option<Level> = Some(Level::Confidential);
 /// What one line says. Nothing, if it was cut off before it named a card.
 fn statements(line: &str) -> Vec<Statement> {
     match serde_json::from_str::<Value>(line) {
-        Ok(Value::Object(row)) => vec![whole_line(&row)],
+        // A byte that was damaged may belong to the id.
+        Ok(Value::Object(row)) if !line.contains('\u{fffd}') => vec![whole_line(&row)],
+        Ok(Value::Object(_)) | Err(_) => salvaged(line),
         Ok(_) => vec![Statement::Unnamed],
-        Err(_) => salvaged(line),
     }
 }
 

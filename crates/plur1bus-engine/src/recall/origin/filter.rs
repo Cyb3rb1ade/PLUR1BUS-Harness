@@ -871,56 +871,49 @@ impl OriginFilter {
             }
             verdicts.push(verdict);
         }
-        let family = |chain: &Chain| {
-            let mut family = chain.next.keys().cloned().collect::<Vec<_>>();
-            family.push(rows[chain.card].id.clone());
-            family
-        };
-        let originals = chains.iter().flat_map(family).collect::<HashSet<_>>();
-        let originals = originals.iter().map(String::as_str).collect::<Vec<_>>();
-        let mut shared = Vec::new();
-        let speaking = |(_, columns): &&(&Store, OriginColumns)| *columns != OriginColumns::Absent;
-        for (table, _) in tables.iter().filter(speaking) {
-            shared.extend(table.copies_of(&originals)?);
-        }
-        if !shared.is_empty() {
-            chains.retain(|chain| {
-                let (row, family) = (rows[chain.card], family(chain));
-                let same = shared.iter().filter(|copy| {
-                    family.iter().any(|id| copy["sourceMemoryId"] == **id)
-                        && chat_evidence::same_content(copy, row)
-                });
-                let against = strictest(same.filter_map(|copy| self.copy_objects(row, copy)));
-                if let Some(outcome) = against {
-                    verdicts[chain.card].outcome = outcome;
-                }
-                against.is_none()
-            });
-        }
-        let tables = tables.iter().map(|(table, _)| *table).collect::<Vec<_>>();
-        for (at, outcome) in self.objected(&tables, rows, chains)? {
+        let own = chains.iter().map(|chain| rows[chain.card].id.as_str());
+        let copies = shared_copies(tables, &own.collect::<Vec<_>>())?;
+        chains.retain(|chain| {
+            let row = rows[chain.card];
+            let against = self.copies_object(row, &copies, [&row.id]);
+            if let Some(outcome) = against {
+                verdicts[chain.card].outcome = outcome;
+            }
+            against.is_none()
+        });
+        for (at, outcome) in self.objected(tables, rows, chains)? {
             verdicts[at].outcome = outcome;
         }
         Ok(verdicts)
     }
 
-    /// What a shared copy with the same text has against letting the card go: the level in its row and what
-    /// a verdict says about its own id. That a line of the file names nobody is no word about the copy.
-    fn copy_objects(&self, row: &MemoryRow, copy: &Value) -> Option<Outcome> {
-        let stored = self.release(row, copy);
-        let stored = matches!(stored, Outcome::Private | Outcome::Presumed).then_some(stored);
-        let imported = copy["id"].as_str().zip(self.imported());
-        let named = imported.and_then(|(id, imported)| imported.objection(id, &row.text));
-        let named = named.filter(|objection| *objection != Objection::Suspicion);
-        strictest(stored.into_iter().chain(named.map(Outcome::from)))
+    /// What the shared copies of these cards with the text of `row` have against letting it go: the level in
+    /// the row of a copy and what a verdict says about its own id. That a line of the file names nobody is
+    /// no word about the copy.
+    fn copies_object<'a>(
+        &self,
+        row: &MemoryRow,
+        copies: &HashMap<String, Vec<Value>>,
+        of: impl IntoIterator<Item = &'a String>,
+    ) -> Option<Outcome> {
+        let copies = of.into_iter().filter_map(|id| copies.get(id)).flatten();
+        let same = copies.filter(|copy| chat_evidence::same_content(copy, row));
+        strictest(same.flat_map(|copy| {
+            let stored = self.release(row, copy);
+            let stored = matches!(stored, Outcome::Private | Outcome::Presumed).then_some(stored);
+            let imported = copy["id"].as_str().zip(self.imported());
+            let named = imported.and_then(|(id, imported)| imported.objection(id, &row.text));
+            let named = named.filter(|objection| *objection != Objection::Suspicion);
+            stored.into_iter().chain(named.map(Outcome::from))
+        }))
     }
 
     /// The chains that keep their card back, each with why. All chains go back one step at a time together,
     /// so a step is one query per table. What keeps a card back, however many versions ago:
     ///
     /// - An imported verdict about anything it was made from, or that one may be lost (Ü94).
-    /// - A stricter level stored with an earlier version of the same text, and confidential from a model
-    ///   whatever the text was (Ü93).
+    /// - A stricter level stored with an earlier version of the same text, what is said about a shared copy
+    ///   of one, and confidential from a model whatever the text was (Ü93).
     /// - Another text or summary, or a version that is gone, that comes back to itself or that lies beyond
     ///   [`LINEAGE`]. The judgment the card would go by may then be about that text: a plugin copied it onto
     ///   corrected and merged cards. The word of a person or of a model of the Harness is bound to the
@@ -930,7 +923,7 @@ impl OriginFilter {
     /// judgment together, so that alone hides nothing but an imported verdict.
     fn objected(
         &self,
-        tables: &[&Store],
+        tables: &[(&Store, OriginColumns)],
         rows: &[&MemoryRow],
         mut open: Vec<Chain>,
     ) -> Result<Vec<(usize, Outcome)>, StoreError> {
@@ -943,6 +936,7 @@ impl OriginFilter {
         };
         let mut objected = Vec::new();
         let mut known: HashMap<String, Vec<Value>> = HashMap::new();
+        let mut copies = HashMap::new();
         loop {
             open.retain(|chain| {
                 let text = &rows[chain.card].text;
@@ -963,12 +957,13 @@ impl OriginFilter {
                 .map(String::to_owned)
                 .collect::<HashSet<_>>();
             let ask = ask.iter().map(String::as_str).collect::<Vec<_>>();
-            for table in tables {
+            for (table, _) in tables {
                 for version in table.earlier_versions(&ask)? {
                     let id = version["id"].as_str().ok_or(StoreError::Corrupt)?;
                     known.entry(id.to_owned()).or_default().push(version);
                 }
             }
+            copies.extend(shared_copies(tables, &ask)?);
             open.retain_mut(|chain| {
                 let row = rows[chain.card];
                 let versions = |id: &String| known.get(id).map_or(&[][..], Vec::as_slice);
@@ -982,7 +977,8 @@ impl OriginFilter {
                 });
                 let there = chain.next.keys().flat_map(versions);
                 let said = there.clone().filter_map(|version| earlier(row, version));
-                let against = strictest(gone.chain(said));
+                let copied = self.copies_object(row, &copies, chain.next.keys());
+                let against = strictest(gone.chain(said).chain(copied));
                 objected.extend(against.map(|outcome| (chain.card, outcome)));
                 let there = there.collect::<Vec<_>>();
                 chain.go_on(there.into_iter());
@@ -1257,6 +1253,22 @@ fn strictest(outcomes: impl Iterator<Item = Outcome>) -> Option<Outcome> {
     outcomes.max_by_key(|outcome| outcome.strictness())
 }
 
+/// The shared copies of these cards, by the card.
+fn shared_copies(
+    tables: &[(&Store, OriginColumns)],
+    of: &[&str],
+) -> Result<HashMap<String, Vec<Value>>, StoreError> {
+    let mut copies: HashMap<String, Vec<Value>> = HashMap::new();
+    let speaking = |(_, columns): &&(&Store, OriginColumns)| *columns != OriginColumns::Absent;
+    for (table, _) in tables.iter().filter(speaking) {
+        for copy in table.copies_of(of)? {
+            let original = copy["sourceMemoryId"].as_str().ok_or(StoreError::Corrupt)?;
+            copies.entry(original.to_owned()).or_default().push(copy);
+        }
+    }
+    Ok(copies)
+}
+
 /// What a version a card was made from has against letting the card go on a stored judgment.
 fn earlier(row: &MemoryRow, version: &Value) -> Option<Outcome> {
     let stored = SensitivityColumns::from_json_row(version);
@@ -1370,11 +1382,13 @@ fn read_verdicts(base: &Path, limit: u64) -> Result<ImportedVerdicts, StoreError
         }) => return Ok(ImportedVerdicts::default()),
         Err(error) => return Err(error),
     };
-    let mut content = String::new();
-    file.take(limit + 1).read_to_string(&mut content)?;
+    let mut content = Vec::new();
+    file.take(limit + 1).read_to_end(&mut content)?;
     if content.len() as u64 > limit {
         return Err(StoreError::Corrupt);
     }
+    // A damaged byte costs its line, not the file (Ü94).
+    let content = String::from_utf8_lossy(&content);
     Ok(ImportedVerdicts::from_jsonl(&content))
 }
 

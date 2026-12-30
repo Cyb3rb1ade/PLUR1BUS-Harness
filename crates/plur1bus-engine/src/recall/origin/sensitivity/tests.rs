@@ -766,7 +766,7 @@ fn of_a_text_made_of_two_parts_one_suspicion_is_enough() {
 // Ü94: what is left of a damaged file.
 
 /// The line, and what the file then has against the card it is about and against one nobody judged.
-const DAMAGED: [(&str, Option<Objection>, Option<Objection>); 16] = [
+const DAMAGED: [(&str, Option<Objection>, Option<Objection>); 18] = [
     (r#"{"id":"card-1","sensi"#, Some(Objection::Lost), None),
     (
         r#"{"id":"card-1","sensitivity":"confid"#,
@@ -822,6 +822,17 @@ const DAMAGED: [(&str, Option<Objection>, Option<Objection>); 16] = [
         None,
         Some(Objection::Suspicion),
     ),
+    // A damaged byte, in the id and behind it. Both lines are still JSON.
+    (
+        "{\"id\":\"card-\u{fffd}\",\"sensitivity\":\"confidential\"}",
+        Some(Objection::Lost),
+        Some(Objection::Lost),
+    ),
+    (
+        "{\"id\":\"card-1\",\"sensitivity\":\"banal\",\"by\":\"\u{fffd}\"}",
+        None,
+        Some(Objection::Suspicion),
+    ),
     // As `import deletions` hands it on.
     (
         r#"{"id":"card-1","lost":true,"sensitivity":"confidential"}"#,
@@ -869,6 +880,65 @@ fn a_loss_ends_with_a_later_verdict_about_the_card() {
     // In one line the order of the parts counts.
     let glued = ImportedVerdicts::from_jsonl(&(start[..40].to_owned() + lost));
     assert_eq!(glued.objection("card-1", &short), loss);
+}
+
+/// Two files in which a card comes up in every order. With the lines it lacks, the one says at least what the
+/// other does, what is lost in it stays lost but for a verdict of the other, and a second time nothing is
+/// missing.
+#[test]
+fn no_file_gets_milder_by_the_lines_of_another() {
+    const LINES: [&str; 7] = [
+        r#"{"id":"card-1","sensitivity":"banal","at":1}"#,
+        r#"{"id":"card-1","sensitivity":"personal","at":1}"#,
+        r#"{"id":"card-1","sensitivity":"banal","at":1,"full":true}"#,
+        r#"{"id":"card-1","sensi"#,
+        r#"{"id":"card-1"#,
+        r#"{"id":"card-"#,
+        "\0",
+    ];
+    // Every file of up to so many of these lines, each as the numbers of its lines.
+    let files = |most: usize| {
+        let mut files = vec![Vec::new()];
+        let mut longest = 0..1;
+        for _ in 0..most {
+            let end = files.len();
+            for at in longest {
+                for line in 0..LINES.len() {
+                    files.push([&files[at][..], &[line]].concat());
+                }
+            }
+            longest = end..files.len();
+        }
+        let read = |file: Vec<usize>| {
+            let lines = file.iter().map(|line| LINES[*line]).collect::<Vec<_>>();
+            (ImportedVerdicts::from_jsonl(&lines.join("\n")), file)
+        };
+        files.into_iter().map(read).collect::<Vec<_>>()
+    };
+    let texts = [long(600), long(601)];
+    let new = files(3);
+    for (here, known) in &files(2) {
+        let before = here.missing_in(&ImportedVerdicts::default());
+        for (from, news) in &new {
+            let lines = [before.clone(), from.missing_in(here)].concat();
+            let got = ImportedVerdicts::from_jsonl(&lines.join("\n"));
+            assert_eq!(from.missing_in(&got), Vec::<String>::new(), "{lines:?}");
+            for (id, text) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let (short, text, id) = (text == 0, &texts[text], ["card-1", "card-2"][id]);
+                let own = |file: &[usize]| {
+                    let covers = |line: &usize| *line == 2 || (short && *line < 2);
+                    id == "card-1" && file.iter().any(covers)
+                };
+                let [got, from, here] = [&got, from, here].map(|file| file.objection(id, text));
+                let what = || format!("{id}, short: {short}, {known:?} and {news:?}: {lines:?}");
+                assert!(got == from || !known.is_empty(), "{}", what());
+                // That a line names nobody is no word about a card with a verdict, in whichever file.
+                let suspected = from == Some(Objection::Suspicion);
+                assert!(got >= from || (suspected && own(known)), "{}", what());
+                assert!(got >= here || own(news), "{}", what());
+            }
+        }
+    }
 }
 
 /// What `import deletions` writes says the same as what it read, and a second time there is nothing to add.
