@@ -12,12 +12,12 @@ use crate::{
     capture::{
         accept::CaptureRuntime,
         classify::{CaptureEmotionRoutes, NativeCaptureClassifier},
-        pipeline::{CapturePipeline, NeoCaptureHook},
+        holds_text,
+        pipeline::{CapturePipeline, NeoCaptureHook, Retried},
         queue::{CaptureQueue, PressureSnapshot, RuntimeConfig},
         reminder_store::ReminderStore,
         replay_guard::ReplayGuard,
         retained::Bounds,
-        retained_work,
         shared_scope::{CapturePolicy, WorkspaceCapturePolicy},
     },
     context::{is_user_principal, RequestContext},
@@ -299,7 +299,8 @@ impl ProcessCapture {
         let config = serde_json::to_value(engine.operations.host_handle().config());
         let config = config.unwrap_or_default();
         let neo = engine_warm::neo_root(&config["neo"], base);
-        let records = retained_work(base).is_ok_and(|(records, _)| !records.is_empty());
+        // Also what is only set aside: its text has an end, whether anybody says something or not.
+        let records = holds_text(base);
         let plans = || pending_work(&neo).is_ok_and(|(plans, _)| !plans.is_empty());
         let entries = || {
             crate::config::effective_config(&config).is_ok_and(|config| entries_wait(&neo, &config))
@@ -755,8 +756,8 @@ impl NeoCaptureHook for UserScopedNeo {
         self.hook.recover_retained(bounds);
         self.missing.run(&bounds.shutdown);
     }
-    fn retry_retained(&self, bounds: &Bounds) {
-        self.hook.retry_retained(bounds);
+    fn retry_retained(&self, bounds: &Bounds, round: Instant) -> Retried {
+        self.hook.retry_retained(bounds, round)
     }
     fn waiting_callers(
         &self,

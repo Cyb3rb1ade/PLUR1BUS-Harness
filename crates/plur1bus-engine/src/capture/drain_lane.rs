@@ -58,6 +58,12 @@ pub(crate) struct Owner {
     pub(crate) workspace: String,
 }
 
+impl Owner {
+    fn name(&self) -> String {
+        format!("{}\n{}\n{}", self.agent, self.person, self.workspace)
+    }
+}
+
 /// One handed-over drain. It counts as finished once it has run or was dropped unrun, so
 /// no waiter outlives its drain.
 pub(crate) struct Ticket {
@@ -133,12 +139,14 @@ pub(crate) fn wait(base: &Path, agent: &str, person: &str, deadline: Instant) ->
 /// stands for all.
 pub(crate) struct Unfinished<T> {
     left: Mutex<Vec<(Owner, T)>>,
+    waits: super::Waits,
     wake: OnceLock<super::retained::Wake>,
 }
 impl<T> Default for Unfinished<T> {
     fn default() -> Self {
         Self {
             left: Mutex::default(),
+            waits: super::Waits::default(),
             wake: OnceLock::new(),
         }
     }
@@ -148,22 +156,38 @@ impl<T> Unfinished<T> {
     pub(crate) fn on_left(&self, wake: super::retained::Wake) {
         let _ = self.wake.set(wake);
     }
-    /// `owner`'s drain ended: with what it takes to run it again, or finished.
-    pub(crate) fn ended(&self, owner: Owner, again: Option<T>) {
+    /// `owner`'s drain ended: with what it takes to run it again, or finished. One that ran for the
+    /// recovery (`anew` false) waits on as [`Self::due`] has said, any other one starts anew.
+    pub(crate) fn ended(&self, owner: Owner, again: Option<T>, anew: bool) {
         let mut left = lock(&self.left);
         left.retain(|(one, _)| *one != owner);
+        if anew || again.is_none() {
+            self.waits.over(&owner.name());
+        }
         let Some(again) = again else { return };
         left.push((owner, again));
         drop(left);
-        if let Some(wake) = self.wake.get() {
+        if let (true, Some(wake)) = (anew, self.wake.get()) {
             wake();
         }
     }
-    pub(crate) fn take(&self) -> Vec<(Owner, T)> {
-        std::mem::take(&mut *lock(&self.left))
+    /// Those whose turn has come. Each waits longer for its next one, unless it ends well.
+    pub(crate) fn due(&self, round: Instant) -> Vec<T> {
+        let mut left = lock(&self.left);
+        let (due, others) = std::mem::take(&mut *left)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(owner, _)| self.waits.due(&owner.name(), round));
+        *left = others;
+        let due = due.into_iter().map(|(owner, again)| {
+            self.waits.later(&owner.name(), round);
+            again
+        });
+        due.collect()
     }
-    pub(crate) fn any(&self) -> bool {
-        !lock(&self.left).is_empty()
+    /// The round is over: when the next one is due.
+    pub(crate) fn next(&self, round: Instant) -> Option<Instant> {
+        self.waits.settle(round);
+        self.waits.next()
     }
 }
 

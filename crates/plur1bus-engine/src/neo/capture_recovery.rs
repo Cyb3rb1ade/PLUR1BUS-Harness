@@ -601,6 +601,10 @@ impl CaptureJournal {
         let Some((caller, ownership)) = &plans.caller else {
             return Ok(PlanAssessment::Changed);
         };
+        // Its channel was registered when the plan was made. Not yet again is no other caller.
+        if RequestContext::waits_for_channel(&caller.principal) {
+            return Err(crate::contract::HostError::Unavailable.into());
+        }
         let ctx = RequestContext::build(&caller.principal, &caller.agent, self.host.as_ref())?;
         match self.policy.decision(&ctx)? {
             crate::capture::shared_scope::PolicyDecision::Allowed => {}
