@@ -297,12 +297,13 @@ impl WarmVectors<'_> {
         top_n: usize,
     ) -> Result<(), RenderError> {
         self.timer.start("vector_search");
+        // As the served recall: read past what this chat may not see.
+        let mask = TombstoneMask::for_recall(self.base, self.now);
         let filter = RowFilter {
             memory_kind: Some("memory".into()),
+            unless_waiting_at: mask.waiting_at(),
             ..RowFilter::default()
         };
-        // As the served recall: read past what this chat may not see.
-        let mask = TombstoneMask::new(self.base);
         let refused = Refused {
             context: Some(self.context),
             mask: Some(&mask),
@@ -351,6 +352,7 @@ impl WarmVectors<'_> {
             let row = &record.row;
             if !is_recall_entry_live(row, self.now, None)
                 || acl::allowed(row, self.context).is_err()
+                || mask.withholds(row)
             {
                 continue;
             }

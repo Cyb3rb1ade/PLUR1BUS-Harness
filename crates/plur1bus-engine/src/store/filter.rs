@@ -43,6 +43,9 @@ pub struct RowFilter {
     pub min_importance: Option<f64>,
     /// Only what one chat wrote.
     pub written_in: Option<Arc<WrittenIn>>,
+    /// Leave out the critical cards that certainly wait for an answer at this time. Not every card that
+    /// waits can be told from its row, so whoever sets this asks for each card as well.
+    pub unless_waiting_at: Option<i64>,
 }
 
 /// The rows of one chat, by what their origin columns hold. A chat is written in many ways, and no
@@ -167,6 +170,9 @@ impl RowFilter {
         }
         if let Some(chat) = &self.written_in {
             clauses.push(chat.to_sql());
+        }
+        if let Some(now) = self.unless_waiting_at {
+            clauses.push(crate::capture::critical_review::unless_waiting_sql(now));
         }
         Ok(if clauses.is_empty() {
             "true".into()

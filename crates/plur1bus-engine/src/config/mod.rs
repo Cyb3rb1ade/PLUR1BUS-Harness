@@ -99,6 +99,12 @@ fn schema() -> &'static Value {
         for (name, field) in recall["properties"].as_object().embedded("native recall properties") {
             schema["properties"]["recall"]["properties"][name] = field.clone();
         }
+        let critical: Value = serde_json::from_str(include_str!(
+            "../../schema/native-critical-push.schema.json"
+        )).embedded("native critical card schema");
+        for (name, field) in critical["properties"].as_object().embedded("native critical card properties") {
+            schema["properties"]["criticalPush"]["properties"][name] = field.clone();
+        }
         schema
     })
 }

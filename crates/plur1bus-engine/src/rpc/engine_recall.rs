@@ -650,7 +650,7 @@ fn retrieve(
     let graph = optional(BoundGraphSource::open(&neo, context))?;
     let patterns = optional(BoundPatternSource::open(&neo, context))?;
     // The same registry the memory readers consult (RE-D153).
-    let tombstones = TombstoneMask::new(base);
+    let tombstones = TombstoneMask::for_recall(base, now);
     let recall = &raw["recall"];
     let continuity = raw["continuityEngine"]["enabled"] != false;
     let top_n = engine_warm::bounded(&recall["maxPromptMemories"], 12, 1, 100);

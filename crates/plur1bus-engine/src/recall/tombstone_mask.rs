@@ -5,11 +5,15 @@
 //! active writer returns through a physically retained legacy copy. The native
 //! forget keeps such copies (RE-D142); recall masks them with the same predicate
 //! as the warm path: a committed deletion or a still-interrupted attempt.
+//!
+//! Some readers may use less than is there. A mask made for recall also takes out the critical cards that
+//! wait for their person's answer, and one made for further work the disputed ones as well.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use crate::capture::critical_review::{is_disputed, Reviews};
 use crate::contract::{MemoryRow, StoreError};
 use crate::store::tombstone::{registry_owners, TombstoneRegistry};
 
@@ -24,6 +28,15 @@ pub struct TombstoneMask {
     resolved: Arc<Mutex<HashMap<String, Resolved>>>,
     /// Agents that have a registry, listed on first use.
     owners: Arc<OnceLock<Result<Vec<String>, StoreError>>>,
+    withheld: Option<Withheld>,
+}
+
+/// The cards a reader leaves alone although they are there.
+#[derive(Clone, Debug)]
+struct Withheld {
+    reviews: Reviews,
+    now_ms: i64,
+    disputed: bool,
 }
 
 impl TombstoneMask {
@@ -34,18 +47,61 @@ impl TombstoneMask {
             base: base.to_owned(),
             resolved: Arc::default(),
             owners: Arc::default(),
+            withheld: None,
         }
+    }
+
+    /// The mask of a recall at `now_ms`, which also leaves out what waits for an answer.
+    #[must_use]
+    pub fn for_recall(base: &Path, now_ms: i64) -> Self {
+        Self {
+            withheld: Some(Withheld {
+                reviews: Reviews::new(base),
+                now_ms,
+                disputed: false,
+            }),
+            ..Self::new(base)
+        }
+    }
+
+    /// The mask of work that makes something new from cards: a merge, a derivation, the knowledge file.
+    /// Neither a card that waits for an answer nor a disputed one is a ground for that.
+    #[must_use]
+    pub fn for_further_work(base: &Path, now_ms: i64) -> Self {
+        let mut mask = Self::for_recall(base, now_ms);
+        if let Some(withheld) = &mut mask.withheld {
+            withheld.disputed = true;
+        }
+        mask
     }
 
     /// Whether the row owner's registry blocks this id: a committed deletion, or an
     /// interrupted attempt not yet reconciled by S5 (the warm path's predicate).
     /// A row without an owner binding cannot have been forgotten by its owner.
+    /// A card that is [withheld](Self::withholds) counts as well.
     ///
     /// # Errors
     ///
     /// An unreadable or untrusted registry is an error, never an unmasked read.
     pub fn masks(&self, row: &MemoryRow) -> Result<bool, StoreError> {
+        if self.withholds(row) {
+            return Ok(true);
+        }
         self.masks_id(&row.id, &row.agent_id, &row.stored_by)
+    }
+
+    /// Whether the card is there, but not for this reader.
+    #[must_use]
+    pub fn withholds(&self, row: &MemoryRow) -> bool {
+        self.withheld.as_ref().is_some_and(|withheld| {
+            withheld.disputed && is_disputed(row)
+                || withheld.reviews.is_waiting(row, withheld.now_ms)
+        })
+    }
+
+    /// The time from which on a search need not bring cards that wait ([`Self::withholds`]).
+    pub(crate) fn waiting_at(&self) -> Option<i64> {
+        self.withheld.as_ref().map(|withheld| withheld.now_ms)
     }
 
     /// The same check over a selected entry's projected `id`, `agentId` and `storedBy`.
@@ -85,7 +141,13 @@ impl TombstoneMask {
     /// A mask over the same base with nothing resolved yet: a second, fresh snapshot.
     #[must_use]
     pub fn refreshed(&self) -> Self {
-        Self::new(&self.base)
+        Self {
+            withheld: self.withheld.as_ref().map(|withheld| Withheld {
+                reviews: Reviews::new(&self.base),
+                ..withheld.clone()
+            }),
+            ..Self::new(&self.base)
+        }
     }
 
     /// Whether any registry blocks this card, for text that a workspace's agents share and

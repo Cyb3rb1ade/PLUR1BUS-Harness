@@ -5,6 +5,7 @@
 //! [`DenialSink`]; the JSONL audit writer stays out.
 
 use crate::{
+    capture::critical_review::is_critical,
     context::{
         canonical_stored_workspace, is_user_principal, normalize_aliases, safe_agent_id,
         validated_identity, RequestContext, WorkspaceAliases,
@@ -15,15 +16,6 @@ use crate::{
     },
     text::js,
 };
-
-const CRITICAL_TYPES: &[&str] = &[
-    "person",
-    "beziehung",
-    "geburtstag",
-    "geld_konto",
-    "gesundheit",
-    "zugang_passwort",
-];
 
 /// Stable ACL reason. `name` is the Node `reason` string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,9 +187,7 @@ pub fn enforce_default_scope(scope: Option<&str>, type_name: &str) -> Option<Str
     if let Some(scope) = scope.filter(|value| !value.is_empty()) {
         return Some(scope.to_owned());
     }
-    CRITICAL_TYPES
-        .contains(&type_name)
-        .then(|| "agent-private".to_owned())
+    is_critical(type_name).then(|| "agent-private".to_owned())
 }
 
 fn requester_agent(agent_id: &str) -> Result<String, Rule> {

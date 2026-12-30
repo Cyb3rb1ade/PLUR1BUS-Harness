@@ -232,4 +232,4 @@ pub(super) fn confirmed_literal(schema: &Schema, confirmed: bool) -> &'static st
 
 #[cfg(test)]
 #[path = "grown_column_tests.rs"]
-mod tests;
+pub(super) mod tests;

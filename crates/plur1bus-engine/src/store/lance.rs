@@ -40,6 +40,8 @@ mod plugin_column_tests;
 mod capture_compare;
 #[path = "chat_evidence.rs"]
 pub(crate) mod chat_evidence;
+#[path = "critical_cards.rs"]
+pub(crate) mod critical_cards;
 #[path = "daily_decay.rs"]
 mod daily_decay;
 /// Bounded fragment statistics and compaction (RE-D161).
@@ -625,103 +627,6 @@ impl Store {
         let unchanged = unchanged_reminder(row);
         let predicate = format!("{} AND {due} AND {unchanged}", scope.to_sql()?);
         self.patch_where(predicate, patch, Some(row))
-    }
-
-    /// Read the pinned bounded page of unconfirmed criticals for an exact background owner.
-    pub(crate) fn stale_criticals(
-        &self,
-        scope: &RowFilter,
-        cutoff: i64,
-    ) -> Result<Vec<MemoryRow>, StoreError> {
-        let open = super::grown_columns::confirmed_literal(&self.schema, false);
-        self.scan_where(stale_critical_predicate(scope, cutoff, open)?, 500)
-    }
-
-    /// Expire the same row only if its live scope, type and unconfirmed status still match.
-    pub(crate) fn expire_critical(
-        &self,
-        scope: &RowFilter,
-        cutoff: i64,
-        row: &MemoryRow,
-    ) -> Result<usize, StoreError> {
-        use super::filter::sql_string;
-        self.writable()?;
-        let open = super::grown_columns::confirmed_literal(&self.schema, false);
-        let predicate = format!(
-            "{} AND id = {} AND type = {} AND agentId = {} AND storedBy = {} AND workspaceKey = {}",
-            stale_critical_predicate(scope, cutoff, open)?,
-            sql_string(&row.id),
-            sql_string(&row.type_),
-            sql_string(&row.agent_id),
-            sql_string(&row.stored_by),
-            sql_string(&row.workspace_key)
-        );
-        let table = self.table.clone();
-        let confirmed = super::grown_columns::confirmed_literal(&self.schema, true);
-        self.executor.run(async move {
-            let result = table
-                .update()
-                .only_if(predicate)
-                .column("confirmed", confirmed)
-                .column("type", "'note'")
-                .execute()
-                .await
-                .map_err(backend_error)?;
-            usize::try_from(result.rows_updated).map_err(|_| StoreError::Corrupt)
-        })
-    }
-
-    pub(crate) fn recent_unclassified(
-        &self,
-        scope: &RowFilter,
-    ) -> Result<Vec<MemoryRow>, StoreError> {
-        self.scan_where(unclassified_predicate(scope)?, 500)
-    }
-
-    pub(crate) fn classify_critical_row(
-        &self,
-        scope: &RowFilter,
-        row: &MemoryRow,
-        kind: &str,
-    ) -> Result<usize, StoreError> {
-        use super::filter::{sql_string, uuid};
-        self.writable()?;
-        if !uuid(&row.id)
-            || (kind != "fakt"
-                && kind != "note"
-                && !crate::capture::critical::TYPES.contains(&kind))
-        {
-            return Err(StoreError::InvalidInput);
-        }
-        let binding = [
-            ("id", row.id.as_str()),
-            ("agentId", row.agent_id.as_str()),
-            ("storedBy", row.stored_by.as_str()),
-            ("workspaceKey", row.workspace_key.as_str()),
-            ("text", row.text.as_str()),
-            ("summary", row.summary.as_str()),
-            ("sourceMessageRole", row.source_message_role.as_str()),
-        ]
-        .map(|(column, value)| format!("{column} = {}", sql_string(value)))
-        .join(" AND ");
-        let predicate = format!(
-            "{} AND {binding} AND versionNumber = {} AND updatedAt = {}",
-            unclassified_predicate(scope)?,
-            number(&row.version_number),
-            number(&row.updated_at),
-        );
-        let kind = sql_string(kind);
-        let table = self.table.clone();
-        self.executor.run(async move {
-            let result = table
-                .update()
-                .only_if(predicate)
-                .column("type", kind)
-                .execute()
-                .await
-                .map_err(backend_error)?;
-            usize::try_from(result.rows_updated).map_err(|_| StoreError::Corrupt)
-        })
     }
 
     pub(crate) fn pending_job_refinement(
@@ -1678,37 +1583,6 @@ fn rem_candidate_predicate(
         (memoryClass IS NULL OR memoryClass != 'dream') AND
         (epistemicStatus IS NULL OR epistemicStatus != 'invalidated')",
         scope.to_sql()?
-    ))
-}
-
-fn unclassified_predicate(scope: &RowFilter) -> Result<String, StoreError> {
-    Ok(format!(
-        "{} AND (type IS NULL OR type = '' OR type = 'memory') \
-         AND (origin IS NULL OR origin != 'dream') \
-         AND (memoryClass IS NULL OR memoryClass != 'dream') \
-         AND (epistemicStatus IS NULL OR lower(trim(epistemicStatus)) != 'invalidated')",
-        scope.to_sql()?,
-    ))
-}
-
-fn stale_critical_predicate(
-    scope: &RowFilter,
-    cutoff: i64,
-    unconfirmed: &str,
-) -> Result<String, StoreError> {
-    let kinds = crate::capture::critical::TYPES
-        .iter()
-        .map(|kind| super::filter::sql_string(kind))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Ok(format!(
-        "{} AND createdAt <= {} AND type IN ({}) \
-         AND (confirmed IS NULL OR confirmed = {}) \
-         AND (epistemicStatus IS NULL OR lower(trim(epistemicStatus)) != 'invalidated')",
-        scope.to_sql()?,
-        cutoff,
-        kinds,
-        unconfirmed
     ))
 }
 

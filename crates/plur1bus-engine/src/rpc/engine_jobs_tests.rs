@@ -1852,7 +1852,7 @@ fn classify_recent_checks_source_scope_and_leaves_provider_failures_retryable() 
     };
     assert_eq!(
         actual(),
-        ["person", "fakt", "fakt", "note", "memory", "memory", "memory"]
+        ["person", "person", "person", "note", "memory", "memory", "memory"]
     );
     retry_ready.store(true, Ordering::Release);
     let second = run();
@@ -1862,7 +1862,7 @@ fn classify_recent_checks_source_scope_and_leaves_provider_failures_retryable() 
     assert_eq!(store.get(&forgotten.id).unwrap().unwrap().type_, "memory");
     assert_eq!(
         actual(),
-        ["person", "fakt", "fakt", "note", "fakt", "memory", "memory"]
+        ["person", "person", "person", "note", "fakt", "memory", "memory"]
     );
     assert_eq!(run().counts["classified"].as_u64(), Some(0));
     assert_eq!(calls.load(Ordering::Relaxed), 4);

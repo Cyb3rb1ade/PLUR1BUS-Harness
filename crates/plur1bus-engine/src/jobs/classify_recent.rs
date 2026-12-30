@@ -5,19 +5,26 @@ use super::{
     registry::{JobBody, JobContext, JobReport},
 };
 use crate::{
-    capture::critical,
-    contract::{Cancel, EngineError, JobName, JobOutcome, MemoryRow, StoreError},
-    recall::{acl, lifecycle::is_recall_entry_live, tombstone_mask::TombstoneMask},
-    text::{js::js_to_lower_case, json::parse_json},
+    capture::{
+        critical,
+        critical_review::{content, is_critical, whole_messages, Reviews, MAX_LOOKBACK_HOURS},
+    },
+    contract::{Cancel, EngineError, JobName, JobOutcome, StoreError},
+    recall::{acl, tombstone_mask::TombstoneMask},
+    text::json::parse_json,
 };
 use std::{
-    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-const DEFAULT_WINDOW_MINUTES: f64 = 1440.;
+const LIMIT: Duration = Duration::from_secs(300);
+/// No new question to the model after this, so that the last one can still be answered.
+const LAST_CALL: Duration = Duration::from_secs(240);
+const LOOKBACK_HOURS: i64 = 24;
+const CARDS_PER_RUN: i64 = 100;
+const MAX_CARDS_PER_RUN: i64 = 500;
 pub(crate) struct ClassifyRecent {
     pub scope: Arc<LanceScope>,
     pub base: PathBuf,
@@ -30,7 +37,8 @@ impl JobBody for ClassifyRecent {
     }
 
     fn run(&self, context: &JobContext, cancel: &Cancel) -> Result<JobReport, EngineError> {
-        let cancel = cancel.limited_to(Instant::now() + Duration::from_secs(300));
+        let started = Instant::now();
+        let cancel = cancel.limited_to(started + LIMIT);
         let authority = context.authority()?;
         let host = self.scope.operations.host();
         let config = serde_json::to_value(host.config()).map_err(|_| StoreError::Corrupt)?;
@@ -61,43 +69,47 @@ impl JobBody for ClassifyRecent {
         let Some(store) = self.scope.stores.existing_private(request)? else {
             return Ok(JobReport::completed());
         };
+        let number = |key: &str, otherwise: i64, most: i64| {
+            let value = settings[key]
+                .as_f64()
+                .map_or(otherwise, |value| value as i64);
+            value.clamp(1, most)
+        };
+        let hours = number("lookbackHours", LOOKBACK_HOURS, MAX_LOOKBACK_HOURS);
+        let most = number("maxCardsPerRun", CARDS_PER_RUN, MAX_CARDS_PER_RUN);
         let mut filter = LanceScope::filter(authority);
-        filter.status = Some("active".into());
-        let minutes = settings["sinceMinutes"]
-            .as_f64()
-            .filter(|value| value.is_finite() && *value > 0.)
-            .unwrap_or(DEFAULT_WINDOW_MINUTES);
-        filter.since = Some((context.now_ms as f64 - minutes * 60_000.).ceil() as i64);
+        filter.since = Some(context.now_ms.saturating_sub(hours * 3_600_000));
+        let reviews = Reviews::new(&self.base);
         let tombstones = TombstoneMask::new(&self.base);
         let mut rows = Vec::new();
-        for row in store.recent_unclassified(&filter)? {
+        for row in store.classifiable_cards(&filter, context.now_ms)? {
             cancel.check()?;
             if row.stored_by == context.agent.as_str()
                 && row.workspace_key == request.workspace_key
                 && acl::allowed(&row, request).is_ok()
-                && is_recall_entry_live(&row, context.now_ms, None)
                 && !tombstones.masks(&row)?
             {
                 rows.push(row);
             }
         }
-        let covered = covered_chunks(&rows, &cancel)?;
-        let mut classified = 0;
-        let mut chunks = 0;
-        let mut errors = 0;
-        // A covered piece may be labelled only when its whole actually made it
-        // through classification, so a transport failure leaves the group retryable.
-        let mut classified_wholes = HashSet::new();
+        let whole_of = whole_messages(&rows, &cancel)?;
+        let (mut calls, mut classified, mut chunks, mut errors, mut deferred) = (0, 0, 0, 0, 0);
         for row in rows
             .iter()
-            .filter(|row| !covered.contains_key(row.id.as_str()))
+            .filter(|row| !whole_of.contains_key(row.id.as_str()))
         {
+            // What is left comes with the next run, as long as it is not too old by then.
+            if calls >= most || calls > 0 && started.elapsed() >= LAST_CALL {
+                deferred += 1;
+                continue;
+            }
             if let Some(skip) = self.scope.check(authority, &cancel)? {
                 return Ok(skip);
             }
             if tombstones.refreshed().masks(row)? {
                 continue;
             }
+            calls += 1;
             let kind = match critical::classify_with_limit(
                 content(row),
                 &completion,
@@ -130,31 +142,30 @@ impl JobBody for ClassifyRecent {
             if let Some(skip) = self.scope.check(authority, &cancel)? {
                 return Ok(skip);
             }
-            if tombstones.refreshed().masks(row)? {
+            let fresh = tombstones.refreshed();
+            if fresh.masks(row)? {
                 continue;
             }
-            let written = store.classify_critical_row(&filter, row, kind)?;
-            classified += written;
-            if written > 0 && row.chunk_group_id.is_empty() && !row.source_turn_id.is_empty() {
-                classified_wholes.insert(row.id.as_str());
+            // The parts of a message say what the message says. With another type of their own they would
+            // give away in recall what waits for an answer.
+            let mut group = vec![row];
+            for part in &rows {
+                if whole_of.get(part.id.as_str()) == Some(&row.id.as_str()) && !fresh.masks(part)? {
+                    group.push(part);
+                }
             }
-        }
-        for row in rows.iter().filter(|row| {
-            covered
-                .get(row.id.as_str())
-                .is_some_and(|matching| matching.iter().any(|id| classified_wholes.contains(id)))
-        }) {
-            let _mutation = self.scope.operations.mutation()?;
-            if let Some(skip) = self.scope.check(authority, &cancel)? {
-                return Ok(skip);
+            let now = host.now_ms();
+            if is_critical(kind) {
+                reviews.begin(&group, kind, now, &cancel)?;
             }
-            if !tombstones.refreshed().masks(row)? {
-                chunks += store.classify_critical_row(&filter, row, "fakt")?;
-            }
+            let written = store.classify_cards(&filter, now, &group, kind)?;
+            classified += written.min(1);
+            chunks += written.saturating_sub(1);
         }
         context.note_count("classified", classified)?;
         context.note_count("skippedChunks", chunks)?;
         context.note_count("errors", errors)?;
+        context.note_count("deferred", deferred)?;
         if errors > 0 {
             return Ok(JobReport {
                 outcome: JobOutcome::Incomplete,
@@ -170,83 +181,4 @@ fn skip(reason: &str) -> JobReport {
         outcome: JobOutcome::Skipped,
         reason: Some(reason.into()),
     }
-}
-
-fn content(row: &MemoryRow) -> &str {
-    if row.text.is_empty() {
-        &row.summary
-    } else {
-        &row.text
-    }
-}
-
-fn normalized(content: &str) -> String {
-    static NON_WORD: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
-    let lower = js_to_lower_case(content);
-    let Some(non_word) = NON_WORD.get_or_init(|| regex::Regex::new(r"[^\p{L}\p{N}]+").ok()) else {
-        return String::new();
-    };
-    non_word.replace_all(&lower, " ").trim().to_owned()
-}
-
-fn covered_chunks<'a>(
-    rows: &'a [MemoryRow],
-    cancel: &Cancel,
-) -> Result<HashMap<&'a str, HashSet<&'a str>>, EngineError> {
-    let mut groups = HashMap::<&str, Vec<&MemoryRow>>::new();
-    let mut wholes = HashMap::<&str, Vec<(&str, String)>>::new();
-    for row in rows {
-        cancel.check()?;
-        if row.source_turn_id.is_empty() {
-            continue;
-        }
-        if row.chunk_group_id.is_empty() {
-            wholes
-                .entry(&row.source_turn_id)
-                .or_default()
-                .push((row.id.as_str(), normalized(content(row))));
-        } else {
-            groups.entry(&row.chunk_group_id).or_default().push(row);
-        }
-    }
-    let mut covered = HashMap::new();
-    for parts in groups.into_values() {
-        cancel.check()?;
-        let Some(first) = parts.first() else { continue };
-        let turn = first.source_turn_id.as_str();
-        if parts.iter().any(|part| part.source_turn_id != turn) {
-            continue;
-        }
-        let Some(wholes) = wholes.get(turn) else {
-            continue;
-        };
-        let parts_text = parts
-            .iter()
-            .map(|part| normalized(content(part)))
-            .filter(|value| !value.is_empty())
-            .collect::<Vec<_>>();
-        if parts_text.is_empty() {
-            continue;
-        }
-        let covering: HashSet<_> = wholes
-            .iter()
-            .filter(|(_, whole)| {
-                parts_text
-                    .iter()
-                    .filter(|text| whole.contains(text.as_str()))
-                    .count()
-                    * 2
-                    >= parts_text.len()
-            })
-            .map(|(id, _)| *id)
-            .collect();
-        if !covering.is_empty() {
-            covered.extend(
-                parts
-                    .iter()
-                    .map(|part| (part.id.as_str(), covering.clone())),
-            );
-        }
-    }
-    Ok(covered)
 }

@@ -117,6 +117,8 @@ pub mod emotion_pool;
 
 /// Critical type classification and source eligibility, without push delivery.
 pub mod critical;
+/// Which critical cards still need a type or an answer, and until when.
+pub mod critical_review;
 
 /// Deferred reply-outcome reinforcement with per-agent FIFO lanes.
 pub mod deferred_dynamics;

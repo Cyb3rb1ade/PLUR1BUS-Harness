@@ -335,3 +335,32 @@ fn a_changed_node_runtime_default_is_detected_without_rerecording() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("runtime.deferPostTurnLlm drift"));
 }
+
+/// Settings only this engine has. No default is filled in, so a recorded configuration stays as it was.
+#[test]
+fn the_classification_of_critical_cards_has_a_window_and_a_most() {
+    let with = |settings: Value| config::validate(&json!({ "criticalPush": settings }));
+    for settings in [
+        json!({"lookbackHours":1,"maxCardsPerRun":1}),
+        json!({"lookbackHours":168,"maxCardsPerRun":500}),
+    ] {
+        let config = with(settings.clone()).unwrap();
+        let kept = serde_json::to_value(config).unwrap()["criticalPush"].clone();
+        assert_eq!(kept, settings);
+    }
+    for (name, value) in [
+        ("lookbackHours", json!(0)),
+        ("lookbackHours", json!(169)),
+        ("lookbackHours", json!(1.5)),
+        ("lookbackHours", json!("24")),
+        ("maxCardsPerRun", json!(0)),
+        ("maxCardsPerRun", json!(501)),
+    ] {
+        let mut settings = json!({});
+        settings[name] = value.clone();
+        let errors = with(settings).unwrap_err();
+        assert_eq!(errors[0].path, format!("criticalPush.{name}"), "{value}");
+    }
+    let effective = config::effective_config(&json!({})).unwrap();
+    assert!(effective["criticalPush"].get("lookbackHours").is_none());
+}

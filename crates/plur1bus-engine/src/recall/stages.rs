@@ -31,6 +31,7 @@ use super::namespace_trace::{NamespaceTrace, TraceLimits};
 use super::origin::{Batch, OriginFilter, Refused};
 use super::score::{self, ScoreScale};
 use super::temporal::{self, range_from_anchor, Temporal};
+use super::tombstone_mask::TombstoneMask;
 
 /// Limits copied from the pipeline arguments.
 #[derive(Clone, Debug)]
@@ -96,7 +97,7 @@ pub struct StageInput<'a> {
     /// Authorized Neo source read after providers, immediately before traversal.
     pub bound_graph: Option<&'a super::graph_source::BoundGraphSource>,
     /// Committed-deletion mask applied after the ACL to every row source (RE-D153).
-    pub tombstones: Option<&'a super::tombstone_mask::TombstoneMask>,
+    pub tombstones: Option<&'a TombstoneMask>,
     /// Origin and confidentiality check applied after ACL and mask to every row source (RS2-3).
     pub origin: Option<&'a OriginFilter>,
     /// Numeric limits.
@@ -597,6 +598,7 @@ fn readable(input: &StageInput<'_>) -> Result<RowFilter, StoreError> {
     };
     Ok(RowFilter {
         written_in,
+        unless_waiting_at: input.tombstones.and_then(TombstoneMask::waiting_at),
         ..RowFilter::default()
     })
 }
@@ -768,8 +770,9 @@ fn hybrid_hits(
         .collect())
 }
 
-/// RE-D153: drop rows whose owner committed their deletion. Only the id and a fixed
-/// reason are recorded. An unreadable registry fails the stage; it never reads unmasked.
+/// RE-D153: drop rows whose owner committed their deletion, and critical cards that wait for an
+/// answer. Only the id and a fixed reason are recorded. An unreadable registry fails the stage; it
+/// never reads unmasked.
 fn retain_unmasked(
     input: &StageInput<'_>,
     hits: Vec<Hit>,
@@ -796,10 +799,15 @@ fn masked(
     if !mask.masks(row).map_err(StageError::Store)? {
         return Ok(false);
     }
+    let (stage, reason) = if mask.withholds(row) {
+        ("critical-review", "waits for an answer")
+    } else {
+        ("tombstone", "tombstoned")
+    };
     rejections.push(Rejection {
         memory_id: hit.id.clone(),
-        stage: "tombstone".to_owned(),
-        reason: "tombstoned".to_owned(),
+        stage: stage.to_owned(),
+        reason: reason.to_owned(),
     });
     Ok(true)
 }
