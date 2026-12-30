@@ -12,8 +12,11 @@ before(setup);
 after(teardown);
 
 const approval = (id: string): unknown => ({ id, subject: { kind: "agent", id: "forge" }, capability: "shell.exec", summary: "x", status: "pending", createdAt: "2026-12-30T06:00:00Z", expiresAt: "2026-12-30T07:00:00Z", actionHash: "0".repeat(64) });
-/** What Today says depends on the situation (simple-today.test.ts); for the frame it only has to be there. */
-const TODAY = 'main[data-page="today"] h1';
+/** The heading of a page, whatever it says: these tests are about the frame, and a page's own words are its own business. */
+const heading = (id: string): string => `main[data-page="${id}"] h1`;
+const TODAY = heading("today");
+/** The page itself has arrived, not only its waiting frame. */
+const arrived = (page: Page): Promise<void> => page.locator(".s-arriving").waitFor({ state: "detached" });
 const stored = (page: Page): Promise<string | null> => page.evaluate((k) => localStorage.getItem(k), `plur1bus.web.${modeKey("owner")}`);
 
 describe("simple frame", { skip: browserSkip }, () => {
@@ -56,8 +59,8 @@ describe("simple frame", { skip: browserSkip }, () => {
   });
 
   test("a look at one page of expert mode is not a choice: the next start is simple again", async () => {
-    await withSimple("agents", {}, async ({ page }) => {
-      await page.getByRole("link", { name: "Open in expert mode" }).click();
+    await withSimple("gallery", {}, async ({ page }) => {
+      await page.getByRole("link", { name: /in expert mode$/ }).click();
       await page.locator(".sidebar").waitFor();
       assert.equal(await stored(page), null);
       await page.goto(page.url().split("#")[0]!);
@@ -130,13 +133,13 @@ describe("simple frame", { skip: browserSkip }, () => {
   test("the address asked for before signing in is opened afterwards", async () => {
     await withSimple("memories", {}, async (app) => {
       assert.match(app.page.url(), /#\/simple\/memories$/);
-      await expectSimplePage(app, "Memories");
+      await app.page.locator(heading("memories")).waitFor();
     });
   });
 
   test("the setup is open before anybody has signed in, without the navigation", async () => {
     await withApp({ mode: "default", hash: "#/simple/setup" }, async ({ page }) => {
-      await page.getByRole("heading", { name: "Setup", level: 1 }).waitFor();
+      await page.locator(heading("setup")).waitFor();
       assert.equal(await page.getByRole("navigation").count(), 0);
     });
   });
@@ -147,7 +150,8 @@ describe("simple frame: keyboard and focus", { skip: browserSkip }, () => {
     await withSimple("today", {}, async ({ page }) => {
       await page.locator(".s-side").getByRole("link", { name: "Agents" }).focus();
       await page.keyboard.press("Enter");
-      await page.waitForFunction(() => document.activeElement?.tagName === "H1" && document.activeElement.textContent === "Agents");
+      await page.locator(heading("agents")).waitFor();
+      await page.waitForFunction(() => document.activeElement?.tagName === "H1");
       await page.locator(".skip-link").focus();
       await page.keyboard.press("Enter");
       await page.waitForFunction(() => document.activeElement?.tagName === "H1");
@@ -181,7 +185,7 @@ describe("simple frame: open questions", { skip: browserSkip }, () => {
       open = [];
       server.events.push({ event: "approval.resolved", data: { method: "approval.resolved" } });
       await today.locator(".s-count").waitFor({ state: "detached" });
-      await expectSimplePage(app, "Chat");
+      await page.locator(heading("chat")).waitFor();
     });
   });
 
@@ -226,7 +230,8 @@ describe("simple frame: failures", { skip: browserSkip }, () => {
       await page.getByRole("heading", { name: "That didn’t work just now." }).waitFor();
       await page.unroute(CHUNK);
       await page.getByRole("button", { name: "Try again" }).click();
-      await page.getByRole("link", { name: "Open in expert mode" }).waitFor();
+      await page.locator(heading("agents")).waitFor();
+      await arrived(page);
     });
   });
 
@@ -234,7 +239,7 @@ describe("simple frame: failures", { skip: browserSkip }, () => {
     await withSimple("gallery/boom", {}, async ({ page }) => {
       await page.getByRole("heading", { name: "That didn’t work just now." }).waitFor();
       await page.locator(".s-side").getByRole("link", { name: "Agents" }).click();
-      await page.getByRole("heading", { name: "Agents", level: 1 }).waitFor();
+      await page.locator(heading("agents")).waitFor();
     });
   });
 });
