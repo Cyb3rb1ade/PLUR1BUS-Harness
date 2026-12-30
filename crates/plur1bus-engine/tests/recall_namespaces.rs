@@ -329,6 +329,7 @@ fn assert_runtime(name: &str) {
             now_ms: runtime["now"].as_i64().unwrap(),
             temporal_now_ms: runtime["now"].as_i64().unwrap(),
             valid_at: None,
+            time_zone: chrono_tz::UTC,
         },
         finalise_limits: FinaliseLimits {
             top_n: 4.0,

@@ -1435,6 +1435,7 @@ fn the_acl_runs_on_the_fused_pool_before_the_reranker() {
                 now_ms: host.now_ms(),
                 temporal_now_ms: host.now_ms(),
                 valid_at: None,
+                time_zone: chrono_tz::UTC,
             },
         },
         &Denials,
@@ -2280,3 +2281,6 @@ fn a_disabled_or_unusable_persona_file_leaves_recall_as_it_was() {
 
 #[path = "engine_origin_tests.rs"]
 mod rs2_3;
+
+#[path = "engine_recall_days_tests.rs"]
+mod days;

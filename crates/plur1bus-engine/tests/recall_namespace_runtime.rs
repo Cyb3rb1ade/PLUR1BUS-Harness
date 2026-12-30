@@ -482,6 +482,7 @@ fn pipeline<'a>(
             now_ms: fixture["now"].as_i64().unwrap(),
             temporal_now_ms: fixture["now"].as_i64().unwrap(),
             valid_at: None,
+            time_zone: chrono_tz::UTC,
         },
         finalise_limits: FinaliseLimits {
             top_n: top as f64,

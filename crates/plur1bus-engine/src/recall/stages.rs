@@ -68,7 +68,7 @@ pub struct StageFlags {
     pub persist_knowledge: bool,
 }
 
-/// The two clocks the pinned pipeline keeps separate.
+/// The two clocks the pinned pipeline keeps separate, and whose days a query means.
 #[derive(Clone, Debug)]
 pub struct StageClocks {
     /// Lifecycle, expiry and graph authorization.
@@ -77,6 +77,8 @@ pub struct StageClocks {
     pub temporal_now_ms: i64,
     /// Bi-temporal instant. `None` means no valid-time predicate and the createdAt parser runs.
     pub valid_at: Option<i64>,
+    /// Time zone of the days, weeks and months a query names (Ü112).
+    pub time_zone: chrono_tz::Tz,
 }
 
 /// Inputs for one stage-7 recall.
@@ -875,7 +877,10 @@ fn apply_temporal(
     if input.clocks.valid_at.is_some() || hits.is_empty() {
         return Ok(std::mem::take(hits));
     }
-    let Some(temporal) = temporal::parse_temporal(input.query, input.clocks.temporal_now_ms) else {
+    let clocks = &input.clocks;
+    let Some(temporal) =
+        temporal::parse_temporal(input.query, clocks.temporal_now_ms, clocks.time_zone)
+    else {
         return Ok(std::mem::take(hits));
     };
     let temporal = resolve_anchor(input, temporal)?;

@@ -399,6 +399,7 @@ fn clocks_of(scenario: &Value) -> StageClocks {
         now_ms: scenario["now"].as_i64().unwrap(),
         temporal_now_ms: scenario["now"].as_i64().unwrap(),
         valid_at: scenario["validAt"].as_i64(),
+        time_zone: chrono_tz::UTC,
     }
 }
 

@@ -164,7 +164,7 @@ pub struct RenderRequest {
     pub previous_activity: Option<f64>,
     /// Resolved de/en language.
     pub language: String,
-    /// Host-local timezone used by temporal continuity.
+    /// Time zone used by temporal continuity: that of the caller's days.
     pub timezone: String,
     /// Whether activity/reminder presentation has a caller-owned workspace.
     pub has_workspace: bool,

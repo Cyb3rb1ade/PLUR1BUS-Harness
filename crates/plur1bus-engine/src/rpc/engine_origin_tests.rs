@@ -967,6 +967,7 @@ fn with_stages<T>(
                 now_ms: fixture.host.now_ms(),
                 temporal_now_ms: fixture.host.now_ms(),
                 valid_at: None,
+                time_zone: chrono_tz::UTC,
             },
         },
         &Denials,

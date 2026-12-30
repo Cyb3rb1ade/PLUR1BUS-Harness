@@ -259,6 +259,7 @@ fn fixture_with_routes(
             now_ms: 1,
             temporal_now_ms: 1,
             valid_at: None,
+            time_zone: chrono_tz::UTC,
         },
         finalise_limits: FinaliseLimits {
             top_n: 20.0,

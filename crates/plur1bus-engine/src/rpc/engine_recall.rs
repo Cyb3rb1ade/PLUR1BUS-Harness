@@ -652,6 +652,7 @@ fn retrieve(
     // The same registry the memory readers consult (RE-D153).
     let tombstones = TombstoneMask::new(base);
     let recall = &raw["recall"];
+    let zone = time_zone(raw);
     let continuity = raw["continuityEngine"]["enabled"] != false;
     let top_n = engine_warm::bounded(&recall["maxPromptMemories"], 12, 1, 100);
     let top_k = match &diagnostic {
@@ -695,6 +696,7 @@ fn retrieve(
             now_ms: now,
             temporal_now_ms: now,
             valid_at: None,
+            time_zone: zone,
         },
         finalise_limits: FinaliseLimits {
             top_n: top_n as f64,
@@ -729,7 +731,7 @@ fn retrieve(
         }],
         "en",
     );
-    render.timezone = host_timezone();
+    render.timezone = zone.name().into();
     render.has_workspace = workspace.is_some();
     let checked = origin.is_active();
     render.additions.persona = crate::jobs::persona_evolve::persona(
@@ -862,6 +864,26 @@ pub(crate) fn host_timezone() -> String {
                 .and_then(|index| valid(&target[index + "zoneinfo/".len()..]))
         })
         .unwrap_or_else(|| "UTC".into())
+}
+
+/// Whose days recall counts: the configured `timezone`, else the time zone of this computer, else UTC. The
+/// configuration takes names in any case. What it takes beside the names of the database, an offset or an
+/// old abbreviation, has no days of its own here.
+fn time_zone(config: &Value) -> chrono_tz::Tz {
+    let named = |name: &str| {
+        let zones = chrono_tz::TZ_VARIANTS.iter().copied();
+        let any_case = || {
+            zones
+                .clone()
+                .find(|zone| zone.name().eq_ignore_ascii_case(name))
+        };
+        name.parse().ok().or_else(any_case)
+    };
+    config["timezone"]
+        .as_str()
+        .and_then(named)
+        .or_else(|| host_timezone().parse().ok())
+        .unwrap_or(chrono_tz::UTC)
 }
 
 /// The ACL sink always receives denials; the process records only the rule at debug level.

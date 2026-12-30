@@ -121,6 +121,7 @@ impl Fixture {
                     now_ms: 0,
                     temporal_now_ms: 0,
                     valid_at: None,
+                    time_zone: chrono_tz::UTC,
                 },
             },
             &Sink,

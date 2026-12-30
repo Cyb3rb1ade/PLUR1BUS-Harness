@@ -47,6 +47,8 @@ mod recall_sources;
 mod recall_stages;
 #[path = "../recall_stats_render.rs"]
 mod recall_stats_render;
+#[path = "../recall_temporal.rs"]
+mod recall_temporal;
 #[path = "../recall_tombstone_mask.rs"]
 mod recall_tombstone_mask;
 #[path = "../text_analyzer.rs"]

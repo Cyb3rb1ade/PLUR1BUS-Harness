@@ -2379,6 +2379,21 @@ otherwise `en`. The time and reminder blocks use it. The detection is
 deterministic and reads nothing; `tests/fixtures/recall/locale.json` binds the
 word list and 44 recorded cases. SOUL.md tone is not composed.
 
+### The days a question names (Ü112)
+
+A question that names a time ("gestern", "on Tuesday", "im Dezember", "last week", "2026") limits recall to cards made
+then. Days, weeks, months and years are those of `engine.timezone`. Without the setting, or with an offset such as
+`+02:00`, which names no zone, they are those of the computer: `TZ`, then the system zone, then UTC. The light dream
+looks in the same order. The pin counts in UTC, where "yesterday", asked half an hour after midnight in Berlin, is the
+day before the one that has just ended. The temporal block names the same zone; the time block says Europe/Zurich and
+UTC, as at the pin.
+
+A day lasts from its first instant to the first of the next day, so it has 23 or 25 hours when the clocks change. No
+window reaches beyond now. A weekday is the latest one before today, and a month without a year the latest that has
+begun: in January, "December" is the month just past. Weeks begin on Monday. "Last week" and "last month" take in both
+things people mean by them, the calendar week or month before this one and the last 7 or 30 days, up to now. Hours are
+hours that passed. When no card lies in the window, recall answers without it, as at the pin.
+
 ### Tombstoned ids in recall (RE-D153)
 
 The pin filters recall candidates only by lifecycle and ACL

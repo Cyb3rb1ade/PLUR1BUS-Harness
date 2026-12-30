@@ -3,8 +3,13 @@
 //! JavaScript `\b` is an ASCII boundary. Patterns use `(?-u:\b)` so a Unicode letter
 //! does not count as a word character. `parse_temporal` takes the clock the pinned
 //! pipeline actually reads: `Date.now()`, not the pipeline's `now` argument.
+//!
+//! The pin counts days, months and years in UTC. Here they are those of the caller's time zone (Ü112): at
+//! half past midnight in Berlin, "yesterday" is the day that has just ended there. A day begins with its
+//! first instant and ends with that of the next one, so it can have 23 or 25 hours.
 
-use chrono::Datelike;
+use chrono::{DateTime, Datelike, Days, Duration, Months, NaiveDate, TimeZone};
+use chrono_tz::Tz;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -41,9 +46,10 @@ pub struct TemporalFilter {
     pub dropped: bool,
 }
 
-/// Parse `query` at `now_ms`. `None` means the pipeline does not filter on createdAt.
+/// Parse `query` at `now_ms`, with the days of `zone`. `None` means the pipeline does not filter on
+/// createdAt.
 #[must_use]
-pub fn parse_temporal(query: &str, now_ms: i64) -> Option<Temporal> {
+pub fn parse_temporal(query: &str, now_ms: i64, zone: Tz) -> Option<Temporal> {
     if query.is_empty() {
         return None;
     }
@@ -53,27 +59,26 @@ pub fn parse_temporal(query: &str, now_ms: i64) -> Option<Temporal> {
             reference_query: reference,
         });
     }
+    let calendar = Calendar::at(now_ms, zone)?;
     if has(&lower, r"(?-u:\b)(?:heute|today)(?-u:\b)") {
-        let from = start_of_utc_day(now_ms);
-        return Some(Temporal::Range { from, to: now_ms });
+        return calendar.since(calendar.today, now_ms);
+    }
+    // Before "yesterday", which the English phrase ends with.
+    if has(
+        &lower,
+        r"(?-u:\b)(?:vorgestern|day\s+before\s+yesterday)(?-u:\b)",
+    ) {
+        return calendar.day(2);
     }
     if has(&lower, r"(?-u:\b)(?:gestern|yesterday)(?-u:\b)") {
-        let today = start_of_utc_day(now_ms);
-        return Some(Temporal::Range {
-            from: today - DAY_MS,
-            to: today,
-        });
+        return calendar.day(1);
     }
     if let Some(days) = capture_u32(
         &lower,
         r"(?-u:\b)vor\s+(\d+)\s+tagen(?-u:\b)|(?-u:\b)(\d+)\s+days?\s+ago(?-u:\b)",
     ) {
         if (1..10_000).contains(&days) {
-            let from = start_of_utc_day(now_ms - i64::from(days) * DAY_MS);
-            return Some(Temporal::Range {
-                from,
-                to: from + DAY_MS,
-            });
+            return calendar.day(days);
         }
     }
     if let Some(hours) = capture_u32(
@@ -87,34 +92,112 @@ pub fn parse_temporal(query: &str, now_ms: i64) -> Option<Temporal> {
             });
         }
     }
+    // People say both for the calendar week or month before this one and for the last seven or thirty
+    // days. The window takes in either, so that it hides nothing they can have meant.
     if has(&lower, r"(?-u:\b)(?:letzte\s+woche|last\s+week)(?-u:\b)") {
-        return Some(Temporal::Range {
-            from: now_ms - 7 * DAY_MS,
-            to: now_ms,
-        });
+        return calendar.since(calendar.last_week()?, now_ms - 7 * DAY_MS);
     }
     if has(&lower, r"(?-u:\b)(?:letzten?\s+monat|last\s+month)(?-u:\b)") {
-        return Some(Temporal::Range {
-            from: now_ms - 30 * DAY_MS,
-            to: now_ms,
-        });
+        return calendar.since(calendar.last_month()?, now_ms - 30 * DAY_MS);
     }
-    if let Some(range) = month_year(&lower) {
+    if let Some(range) = month_year(&lower, &calendar) {
         return Some(range);
     }
-    if let Some(range) = month_only(&lower, now_ms) {
+    if let Some(range) = month_only(&lower, &calendar) {
         return Some(range);
     }
-    if let Some(range) = weekday(&lower, now_ms) {
+    if let Some(range) = weekday(&lower, &calendar) {
         return Some(range);
     }
-    if let Some(year) = first_year(&lower) {
-        return Some(Temporal::Range {
-            from: utc_month_start(year, 0),
-            to: utc_month_start(year + 1, 0),
-        });
+    first_year(&lower).and_then(|year| {
+        let first = NaiveDate::from_ymd_opt(year, 1, 1)?;
+        calendar.months(first, 12)
+    })
+}
+
+/// The days of one person at one moment.
+struct Calendar {
+    now_ms: i64,
+    today: NaiveDate,
+    zone: Tz,
+}
+
+impl Calendar {
+    fn at(now_ms: i64, zone: Tz) -> Option<Self> {
+        let now = DateTime::from_timestamp_millis(now_ms)?;
+        Some(Self {
+            now_ms,
+            today: now.with_timezone(&zone).date_naive(),
+            zone,
+        })
     }
-    None
+
+    /// From the beginning of `first`, or from `at_the_latest` if that is earlier, until now.
+    fn since(&self, first: NaiveDate, at_the_latest: i64) -> Option<Temporal> {
+        Some(Temporal::Range {
+            from: day_start(first, self.zone)?.min(at_the_latest),
+            to: self.now_ms,
+        })
+    }
+
+    /// The whole day so many days before today.
+    fn day(&self, back: u32) -> Option<Temporal> {
+        let day = self.today.checked_sub_days(Days::new(back.into()))?;
+        self.between(day, day.succ_opt()?)
+    }
+
+    /// Whole months from `first` on.
+    fn months(&self, first: NaiveDate, count: u32) -> Option<Temporal> {
+        self.between(first, first.checked_add_months(Months::new(count))?)
+    }
+
+    /// From the beginning of `first` to that of `end`, but not beyond now.
+    fn between(&self, first: NaiveDate, end: NaiveDate) -> Option<Temporal> {
+        Some(Temporal::Range {
+            from: day_start(first, self.zone)?,
+            to: day_start(end, self.zone)?.min(self.now_ms),
+        })
+    }
+
+    /// The Monday of the week before this one. A week begins on Monday, as for the weekly dream and the
+    /// budgets of the Core.
+    fn last_week(&self) -> Option<NaiveDate> {
+        let days = u64::from(self.today.weekday().num_days_from_monday()) + 7;
+        self.today.checked_sub_days(Days::new(days))
+    }
+
+    /// The first day of the month before this one.
+    fn last_month(&self) -> Option<NaiveDate> {
+        self.today.with_day(1)?.checked_sub_months(Months::new(1))
+    }
+
+    /// The first day of the latest month of that name that has begun: in January, "December" is the one
+    /// just past.
+    fn latest_month(&self, month: u32) -> Option<NaiveDate> {
+        let year = self.today.year() - i32::from(month > self.today.month());
+        NaiveDate::from_ymd_opt(year, month, 1)
+    }
+
+    /// The latest such day before today.
+    fn latest_weekday(&self, target: u32) -> Option<Temporal> {
+        let days = (self.today.weekday().num_days_from_sunday() + 7 - target) % 7;
+        self.day(if days == 0 { 7 } else { days })
+    }
+}
+
+/// The first instant of a local day. Where the clock skips midnight, the day begins with the first minute
+/// there is; where midnight comes twice, with the first. Twenty-four hours are the most a clock skipped: a
+/// place that crossed the date line.
+fn day_start(day: NaiveDate, zone: Tz) -> Option<i64> {
+    let midnight = day.and_hms_opt(0, 0, 0)?;
+    (0..=24 * 60).find_map(|minutes| {
+        let local = midnight.checked_add_signed(Duration::minutes(minutes))?;
+        Some(
+            zone.from_local_datetime(&local)
+                .earliest()?
+                .timestamp_millis(),
+        )
+    })
 }
 
 /// Keep indexes whose `createdAt` lies inside a range. An anchor is not applied here.
@@ -262,44 +345,31 @@ fn anchor_reference(query: &str) -> Option<String> {
     }
 }
 
-fn month_year(lower: &str) -> Option<Temporal> {
+fn month_year(lower: &str, calendar: &Calendar) -> Option<Temporal> {
     let found = pattern(r"(?-u:\b)im\s+([a-zäöüß]+)\s+(\d{4})(?-u:\b)")
         .captures(lower)
         .or_else(|| pattern(r"(?-u:\b)in\s+([a-z]+)\s+(\d{4})(?-u:\b)").captures(lower))?;
-    let month = month_index(found.get(1)?.as_str())?;
+    let month = month_number(found.get(1)?.as_str())?;
     let year = found.get(2)?.as_str().parse::<i32>().ok()?;
     if !(1970..3000).contains(&year) {
         return None;
     }
-    Some(Temporal::Range {
-        from: utc_month_start(year, month),
-        to: utc_month_start(year, month + 1),
-    })
+    calendar.months(NaiveDate::from_ymd_opt(year, month, 1)?, 1)
 }
 
-fn month_only(lower: &str, now_ms: i64) -> Option<Temporal> {
+fn month_only(lower: &str, calendar: &Calendar) -> Option<Temporal> {
     let found = pattern(r"(?-u:\b)im\s+([a-zäöüß]+)(?-u:\b)")
         .captures(lower)
         .or_else(|| pattern(r"(?-u:\b)in\s+([a-z]+)(?-u:\b)").captures(lower))?;
-    let month = month_index(found.get(1)?.as_str())?;
-    let year = chrono::DateTime::from_timestamp_millis(now_ms)?.year();
-    let end = utc_month_start(year, month + 1).min(now_ms);
-    Some(Temporal::Range {
-        from: utc_month_start(year, month),
-        to: end,
-    })
+    let month = month_number(found.get(1)?.as_str())?;
+    calendar.months(calendar.latest_month(month)?, 1)
 }
 
-fn weekday(lower: &str, now_ms: i64) -> Option<Temporal> {
+fn weekday(lower: &str, calendar: &Calendar) -> Option<Temporal> {
     let found = pattern(r"(?-u:\b)am\s+([a-z]+)(?-u:\b)")
         .captures(lower)
         .or_else(|| pattern(r"(?-u:\b)on\s+([a-z]+)(?-u:\b)").captures(lower))?;
-    let day = weekday_index(found.get(1)?.as_str())?;
-    let from = previous_weekday_utc(now_ms, day);
-    Some(Temporal::Range {
-        from,
-        to: from + DAY_MS,
-    })
+    calendar.latest_weekday(weekday_index(found.get(1)?.as_str())?)
 }
 
 fn first_year(lower: &str) -> Option<i32> {
@@ -308,20 +378,20 @@ fn first_year(lower: &str) -> Option<i32> {
     (1970..3000).contains(&year).then_some(year)
 }
 
-fn month_index(name: &str) -> Option<i32> {
+fn month_number(name: &str) -> Option<u32> {
     Some(match name {
-        "januar" | "january" => 0,
-        "februar" | "february" => 1,
-        "märz" | "maerz" | "march" => 2,
-        "april" => 3,
-        "mai" | "may" => 4,
-        "juni" | "june" => 5,
-        "juli" | "july" => 6,
-        "august" => 7,
-        "september" => 8,
-        "oktober" | "october" => 9,
-        "november" => 10,
-        "dezember" | "december" => 11,
+        "januar" | "january" => 1,
+        "februar" | "february" => 2,
+        "märz" | "maerz" | "march" => 3,
+        "april" => 4,
+        "mai" | "may" => 5,
+        "juni" | "june" => 6,
+        "juli" | "july" => 7,
+        "august" => 8,
+        "september" => 9,
+        "oktober" | "october" => 10,
+        "november" => 11,
+        "dezember" | "december" => 12,
         _ => return None,
     })
 }
@@ -373,46 +443,4 @@ fn pattern(source: &'static str) -> Regex {
 )]
 fn compile_pattern(source: &str) -> Regex {
     Regex::new(source).expect("temporal pattern")
-}
-
-fn start_of_utc_day(timestamp: i64) -> i64 {
-    let Some(date) = chrono::DateTime::from_timestamp_millis(timestamp) else {
-        return timestamp;
-    };
-    date.date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|naive| naive.and_utc().timestamp_millis())
-        .unwrap_or(timestamp)
-}
-
-fn previous_weekday_utc(timestamp: i64, target_day: u32) -> i64 {
-    let Some(date) = chrono::DateTime::from_timestamp_millis(timestamp) else {
-        return timestamp;
-    };
-    let current = date.weekday().num_days_from_sunday();
-    let mut diff = i64::from(current) - i64::from(target_day);
-    if diff <= 0 {
-        diff += 7;
-    }
-    start_of_utc_day((date - chrono::Duration::days(diff)).timestamp_millis())
-}
-
-fn utc_month_start(year: i32, month_index: i32) -> i64 {
-    let (year, month) = civil_month(year, month_index);
-    chrono::NaiveDate::from_ymd_opt(year, month, 1)
-        .and_then(|date| date.and_hms_opt(0, 0, 0))
-        .map(|naive| naive.and_utc().timestamp_millis())
-        .unwrap_or(0)
-}
-
-fn civil_month(mut year: i32, mut month_index: i32) -> (i32, u32) {
-    while month_index > 11 {
-        month_index -= 12;
-        year += 1;
-    }
-    while month_index < 0 {
-        month_index += 12;
-        year -= 1;
-    }
-    (year, u32::try_from(month_index + 1).unwrap_or(1))
 }
