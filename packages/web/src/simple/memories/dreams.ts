@@ -29,7 +29,7 @@ export function DreamsView({ state }: { state: FeedState }): View {
   const dreams = state.shown(feed.dreams).filter((k) => k.card.id !== state.last?.k.card.id);
   const back = (): void => { const n = feed.dreams.length; void load(() => feed.dreams.length > n, PART); };
   useEffect(() => {
-    if (busy || looked.current) return;
+    if (state.refresh() || busy || looked.current) return;
     looked.current = true;
     if (feed.more && feed.dreams.length < ENOUGH) void load(() => feed.dreams.length >= ENOUGH, PART);
   }, [busy]);
@@ -47,7 +47,7 @@ export function DreamsView({ state }: { state: FeedState }): View {
   const tale = taleOf(dream.card);
   // Whose dream it was is part of the list only when more than one agent dreams.
   const several = new Set(dreams.map((k) => k.agent.id)).size > 1;
-  return h("section", { class: "memories-stage", "data-alone": String(dreams.length === 1 && older === null) },
+  return h("section", { class: "memories-stage", "data-single": String(dreams.length === 1 && older === null) },
     h("article", { class: "memories-dream" },
       h("p", { class: "memories-night" }, t("simpleMemories.dreams.by", { day: nightHeading(dream.card.createdAt), who: dream.agent.name })),
       h("h2", { ref: head, tabIndex: -1 }, tale.title),

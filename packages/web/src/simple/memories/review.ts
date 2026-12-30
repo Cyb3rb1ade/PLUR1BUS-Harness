@@ -57,12 +57,15 @@ export function ReviewView({ s }: { s: ReviewState }): View {
   // What became of the question before, and whether there was one: then the focus follows to the next.
   const [note, setNote] = useState("");
   const moved = useRef(false);
+  const end = useRef<HTMLDivElement>(null);
+  const over = s.current === undefined;
+  useEffect(() => { if (over && moved.current) end.current?.focus(); }, [over]);
   if (s.loading && s.current === undefined) return h(Waiting, {});
   if (s.failure !== null) return h(Failed, { failure: s.failure, onRetry: s.reload });
   const past = note === "" ? null : h("p", { class: "memories-past", role: "status" }, note);
   if (s.current === undefined) {
     const n = s.open.length;
-    return h("div", { class: "memories-review" },
+    return h("div", { ref: end, class: "memories-review", tabIndex: -1 },
       n === 0 ? h(AllDone, { title: t("simpleMemories.review.clear"), text: t("simpleMemories.review.clearText") })
         : h(Empty, { title: t("simpleMemories.review.paused"), text: t(n === 1 ? "simpleMemories.review.pausedOne" : "simpleMemories.review.pausedMany", { n }), icon: "check" },
           h(Button, { onClick: () => { setNote(""); s.again(); } }, t("simpleMemories.review.again"))),
@@ -84,12 +87,15 @@ function OneQuestion({ q, focus, onDone, onSkip }: { q: Question; focus: boolean
   const [busy, setBusy] = useState<"keep" | "drop" | null>(null);
   const [message, setMessage] = useState("");
   const alive = useRef(true);
+  const lock = useRef(false);
   useEffect(() => { if (focus) head.current?.focus(); return () => { alive.current = false; }; }, []);
   const who = q.agent.name;
   const say = async (action: "keep" | "drop"): Promise<void> => {
-    if (busy !== null) return;
+    if (lock.current) return; // a double click answers once
+    lock.current = true;
     setBusy(action); setMessage("");
     const r = await answer(q, action);
+    lock.current = false;
     if (r === "done") onDone(action === "keep" ? "kept" : "dropped"); else if (r === "already") onDone("already"); else if (alive.current) { setBusy(null); setMessage(t(PROBLEM[r])); }
   };
   const button = (action: "keep" | "drop", kind: "primary" | "plain"): View =>

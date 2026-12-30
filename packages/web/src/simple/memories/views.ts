@@ -33,7 +33,7 @@ export function Views({ label, views, selected, onSelect }: { label: string; vie
         key: v.id, id: `${base}-tab-${v.id}`, type: "button", role: "tab", class: "tab memories-tab", "aria-selected": i === at, "aria-controls": `${base}-panel-${v.id}`,
         tabIndex: i === at ? 0 : -1, onClick: () => { onSelect(v.id); },
       }, v.label, v.count === undefined ? null : [
-        h("span", { key: "n", class: "s-count", "aria-hidden": "true" }, v.count.shown), h("span", { key: "m", class: "sr-only" }, `, ${v.count.means}`),
+        h("span", { key: "n", class: "s-count", "aria-hidden": "true" }, v.count.shown), h("span", { key: "m", class: "sr-only" }, v.count.means),
       ]))),
     views.map((v, i) => h("div", {
       key: v.id, id: `${base}-panel-${v.id}`, class: "tabpanel memories-panel", role: "tabpanel", "aria-labelledby": `${base}-tab-${v.id}`, tabIndex: 0, hidden: i !== at,

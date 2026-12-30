@@ -2,7 +2,7 @@
 // of the real server, so that a call the core would refuse is refused here too: exactly one of `topic` and `since`, `until` only with `since`
 // (packages/core/src/memory-ops.ts), at most 100 cards, no `caller` from a browser (docs/web-ui.md, F1). A list is newest first with an
 // inclusive `until`, and a search by topic answers with the nearest cards however far away they are (crates/plur1bus-engine/src/ops/memory.rs).
-import type { CurationRecord, MemoryCard } from "../src/pages/memory/rpc-types.ts";
+import type { CurationRecord, MemoryCard, MemoryListResult } from "../src/pages/memory/rpc-types.ts";
 import type { App } from "./harness.ts";
 import { rpcError } from "./mock-rpc.ts";
 
@@ -69,6 +69,24 @@ function likeness(a: string, b: string): number {
   return both / Math.max(1, Math.min(x.size, y.size));
 }
 
+/** The answer to `memory.list`. */
+export function listed(w: World, params: unknown): MemoryListResult {
+  const p = params as { agentId: string; topic?: string; since?: number; until?: number; limit?: number; caller?: unknown };
+  const wrong = (reason: string): never => { throw rpcError("E_INVALID_PARAMS", reason, reason); };
+  if (p.caller !== undefined) wrong("caller");
+  if ((p.topic === undefined) === (p.since === undefined) || (p.until !== undefined && p.since === undefined)) wrong("topic-xor-since");
+  if (p.topic !== undefined && (p.topic.trim() === "" || p.topic.length > 2000)) wrong("topic");
+  if (p.until !== undefined && p.until < p.since!) wrong("until-before-since");
+  const limit = p.limit ?? 20;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) wrong("limit");
+  const all = w.cards[p.agentId];
+  if (all === undefined) throw rpcError("E_AGENT_UNKNOWN", "unknown agent", "not-registered");
+  const found = p.topic !== undefined
+    ? all.map((c) => ({ ...c, score: likeness(p.topic!, `${c.text} ${c.summary}`) })).sort((a, b) => b.score - a.score)
+    : all.filter((c) => c.createdAt !== null && c.createdAt >= p.since! && c.createdAt <= (p.until ?? NOW)).sort((a, b) => b.createdAt! - a.createdAt!);
+  return { agentId: p.agentId, items: found.slice(0, limit), truncated: found.length > limit };
+}
+
 const find = (w: World, agentId: string, id: string): MemoryCard | undefined => w.cards[agentId]?.find((c) => c.id === id);
 
 /** Every method the page calls, over `w`; a test changes `w` or replaces a single handler afterwards. */
@@ -78,22 +96,7 @@ export function install({ server }: App, w: World): World {
   rpc.handle("approval.list", () => ({ approvals: [] }), read);
   rpc.handle("agent.list", () => ({ agents: Object.keys(w.cards).map((agentId) => ({ agentId, open: true, activity: { state: "idle", since: NOW }, lifecycle: { paused: false, archived: false, deleted: false } })) }), read);
   rpc.handle("config.get", () => ({ value: Object.fromEntries(Object.entries(w.names).map(([id, displayName]) => [id, { displayName }])), revision: "r1" }), read);
-  rpc.handle("memory.list", (params) => {
-    const p = params as { agentId: string; topic?: string; since?: number; until?: number; limit?: number; caller?: unknown };
-    const wrong = (reason: string): never => { throw rpcError("E_INVALID_PARAMS", reason, reason); };
-    if (p.caller !== undefined) wrong("caller");
-    if ((p.topic === undefined) === (p.since === undefined) || (p.until !== undefined && p.since === undefined)) wrong("topic-xor-since");
-    if (p.topic !== undefined && (p.topic.trim() === "" || p.topic.length > 2000)) wrong("topic");
-    if (p.until !== undefined && p.until < p.since!) wrong("until-before-since");
-    const limit = p.limit ?? 20;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100) wrong("limit");
-    const all = w.cards[p.agentId];
-    if (all === undefined) throw rpcError("E_AGENT_UNKNOWN", "unknown agent", "not-registered");
-    const found = p.topic !== undefined
-      ? all.map((c) => ({ ...c, score: likeness(p.topic!, `${c.text} ${c.summary}`) })).sort((a, b) => b.score - a.score)
-      : all.filter((c) => c.createdAt !== null && c.createdAt >= p.since! && c.createdAt <= (p.until ?? NOW)).sort((a, b) => b.createdAt! - a.createdAt!);
-    return { agentId: p.agentId, items: found.slice(0, limit), truncated: found.length > limit };
-  }, read);
+  rpc.handle("memory.list", (params) => listed(w, params), read);
   rpc.handle("memory.show", (params) => {
     const { agentId, id } = params as { agentId: string; id: string };
     const c = find(w, agentId, id);

@@ -6,6 +6,7 @@
 import { failureOf, getApi, roleIn, type Failure } from "../../pages/common/load.ts";
 import { readAgents } from "../../pages/agents/model.ts";
 import type { CurationRecord, MemoryCard, MemoryListResult } from "../../pages/memory/rpc-types.ts";
+import type { RpcMethods, RpcOptions } from "../../api/index.ts";
 
 declare module "../../api/index.ts" {
   interface RpcMethods {
@@ -21,10 +22,21 @@ export type Trouble = { agent: Agent; failure: Failure };
 /** Most cards of one answer (rpc.schema.json, memory.list `limit`). */
 const MAX = 100;
 const STEP = 30;
-/** The API allows 60 calls at once and 10 more a second (packages/api/src/rate-limit.ts); an installation can have many agents. */
 const AT_ONCE = 4;
 
 const aborted = (e: unknown): boolean => (e as { kind?: unknown } | null)?.kind === "aborted";
+
+/** One call. The page asks every agent on its own, and the API allows 60 calls at once and 10 more a second (packages/api/src/rate-limit.ts).
+ *  When it says "slow down", nothing was done yet: the page waits as long as it is told and asks again. */
+async function ask<M extends string>(method: M, params: RpcMethods[M]["params"], opts: RpcOptions = {}): Promise<RpcMethods[M]["result"]> {
+  for (let tries = 1; ; tries++) {
+    try { return await getApi().rpc(method, params, opts); } catch (e) {
+      const { status, retryAfterSeconds: wait } = (e ?? {}) as { status?: unknown; retryAfterSeconds?: unknown };
+      if (status !== 429 || typeof wait !== "number" || wait > 5 || tries === 5) throw e;
+      await new Promise((done) => { setTimeout(done, wait * 1000); });
+    }
+  }
+}
 
 /** Why a call failed, in the kinds the page tells apart. `failureOf` counts a lost connection as "not available"; for a person that is
  *  something to try again. A refusal of the parameters is the other way round: they are what docs/rpc.md asks for except `caller`, so it
@@ -48,7 +60,7 @@ async function each<T>(items: readonly T[], fn: (item: T) => Promise<void>): Pro
  *  them: what it knows is still there. */
 export async function loadAgents(role: string | undefined, signal: AbortSignal): Promise<Agent[]> {
   const [answer, names] = await Promise.all([
-    getApi().rpc("agent.list", {}, { write: false, signal }) as Promise<{ agents?: unknown } | null>,
+    ask("agent.list", {}, { write: false, signal }) as Promise<{ agents?: unknown } | null>,
     roleIn(role, ["owner", "admin"]) ? readAgents(signal).then((d) => new Map(d.agents.map((a) => [a.id, a.name])), () => new Map<string, string>()) : new Map<string, string>(),
   ]);
   const listed = Array.isArray(answer?.agents) ? (answer.agents as { agentId?: unknown; lifecycle?: { deleted?: unknown } }[]) : [];
@@ -61,7 +73,7 @@ export async function loadAgents(role: string | undefined, signal: AbortSignal):
 
 /** `topic` or a time window, never both and never neither: the core refuses that (packages/core/src/memory-ops.ts). */
 type Query = { topic: string } | { since: number; until?: number };
-const list = (agent: Agent, q: Query, limit: number, signal: AbortSignal): Promise<MemoryListResult> => getApi().rpc("memory.list", { agentId: agent.id, ...q, limit }, { write: false, signal });
+const list = (agent: Agent, q: Query, limit: number, signal: AbortSignal): Promise<MemoryListResult> => ask("memory.list", { agentId: agent.id, ...q, limit }, { write: false, signal });
 
 export const isDream = (k: Known): boolean => k.card.origin === "dream";
 /** What a memory is a copy of, or the memory itself: a shared copy and its original are the same knowledge. */
@@ -180,29 +192,30 @@ export class Rights {
 }
 
 export type Forgotten =
-  /** `confirmed` false: the server did not say so, but the memory is no longer to be found. `copy`: it was a shared copy, the agent that shared
-   *  it keeps its own. `rest`: other memories that say the same; `checked` false when not every agent answered that question. */
-  | { ok: true; confirmed: boolean; already: boolean; archived: boolean; copy: boolean; rest: Known[]; checked: boolean }
+  /** `how`: the server says that it is done, or that it was forgotten before; that there is no such memory; or it did not say anything clear, but
+   *  the memory is no longer to be found. `archived`: a copy of the text went to the archive. `copy`: it was a shared copy, the agent that
+   *  shared it keeps its own. `rest`: other memories that say the same; `checked` false when not every agent answered that question. */
+  | { ok: true; how: "done" | "already" | "gone" | "unconfirmed"; archived: boolean; copy: boolean; rest: Known[]; checked: boolean }
   | { ok: false; why: "denied" | "still-there" | "unclear" };
 
 /** Forgets one memory and finds out what is true afterwards. An error does not mean that nothing happened: the engine reports one as well when
  *  the memory is forgotten and only the entry in its log failed, and an answer can get lost. So the memory itself is asked for. */
 export async function forget(k: Known, through: Agent, agents: readonly Agent[]): Promise<Forgotten> {
-  const id = k.card.id;
-  let answer: { archived: boolean; alreadyForgotten: boolean } | null = null;
+  const at = { agentId: through.id, id: k.card.id };
+  let how: "done" | "already" | "gone" | "unconfirmed" = "unconfirmed", archived = false;
   try {
-    answer = await getApi().rpc("memory.forget", { agentId: through.id, id });
+    const answer = await ask("memory.forget", at) as { archived?: unknown; alreadyForgotten?: unknown } | null;
+    archived = answer?.archived === true;
+    if (answer?.alreadyForgotten === true) how = "already"; else if (archived) how = "done";
   } catch (e) {
-    if (reasonOf(e).kind === "forbidden") return { ok: false, why: "denied" };
-    try {
-      await getApi().rpc("memory.show", { agentId: through.id, id }, { write: false });
-      return { ok: false, why: "still-there" };
-    } catch (again) { if (reasonOf(again).kind !== "not-found") return { ok: false, why: "unclear" }; }
+    const { kind } = reasonOf(e);
+    if (kind === "forbidden") return { ok: false, why: "denied" };
+    if (kind === "not-found") how = "gone";
   }
-  return {
-    ok: true, confirmed: answer !== null, already: answer?.alreadyForgotten === true, archived: answer?.archived === true,
-    copy: k.card.sharedBy !== undefined, ...await sameElsewhere(k, agents),
-  };
+  if (how === "gone" || how === "unconfirmed") {
+    try { await ask("memory.show", at, { write: false }); return { ok: false, why: "still-there" }; } catch (e) { if (reasonOf(e).kind !== "not-found") return { ok: false, why: "unclear" }; }
+  }
+  return { ok: true, how, archived, copy: k.card.sharedBy !== undefined, ...await sameElsewhere(k, agents) };
 }
 
 /** The other memories that say the same as `k`, in every agent. */
@@ -227,7 +240,7 @@ const ORDER: Readonly<Record<Question["kind"], number>> = { conflict: 0, stale: 
 export const mayReview = (role: string | undefined): boolean => roleIn(role, ["owner", "admin", "member"]);
 
 const questionsOf = async (agent: Agent, signal?: AbortSignal): Promise<{ items: Question[]; truncated: boolean }> => {
-  const answer = await getApi().rpc("memory.curation.list", { agentId: agent.id, limit: MAX }, { write: false, ...(signal ? { signal } : {}) });
+  const answer = await ask("memory.curation.list", { agentId: agent.id, limit: MAX }, { write: false, ...(signal ? { signal } : {}) });
   // A kind this page has no words for is left to expert mode.
   return { items: answer.items.filter((r) => Object.hasOwn(ORDER, r.status) && r.text.trim() !== "").map((r) => ({ id: r.id, kind: r.status, text: r.text, agent })), truncated: answer.truncated };
 };
@@ -246,7 +259,7 @@ export async function loadQuestions(agents: readonly Agent[], signal: AbortSigna
 export type Answered = "done" | "already" | "denied" | "still-open" | "unclear";
 /** Keeps or drops what a question is about. As with forgetting, an error is followed by a look at what is true now. */
 export async function answer(q: Question, action: "keep" | "drop"): Promise<Answered> {
-  try { await getApi().rpc("memory.curation.resolve", { agentId: q.agent.id, id: q.id, action }); return "done"; } catch (e) {
+  try { await ask("memory.curation.resolve", { agentId: q.agent.id, id: q.id, action }); return "done"; } catch (e) {
     const kind = reasonOf(e).kind;
     if (kind === "forbidden") return "denied";
     if (kind === "not-found") return "already";

@@ -1,6 +1,6 @@
 // Canvas S1Memories: search and sentences, things to sort out one at a time, dreams as text to read.
 // Addresses: #/simple/memories, .../review, .../dreams.
-import { Fragment, h } from "preact";
+import { h } from "preact";
 import { useMemo, useState } from "preact/hooks";
 import { t } from "../../i18n.ts";
 import { registerArea } from "../../i18n/index.ts";
@@ -55,5 +55,5 @@ function Remembered({ agents, role, view }: { agents: readonly Agent[]; role: st
     }] : []),
     { id: "dreams", label: t("simpleMemories.view.dreams"), panel: () => h(DreamsView, { state: feed }) },
   ];
-  return h(Fragment, null, h(Views, { label: t("simpleMemories.views"), views, selected: view, onSelect: (id) => { navigate(id === "list" ? simplePath("memories") : simplePath("memories", id)); } }));
+  return h(Views, { label: t("simpleMemories.views"), views, selected: view, onSelect: (id) => { navigate(id === "list" ? simplePath("memories") : simplePath("memories", id)); } });
 }

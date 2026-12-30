@@ -1,6 +1,7 @@
 /* Rules of this page only; every class starts with `memories-`. Shared pieces: ../simple.css. Sizes and distances are those of the board
  * S1Memories (1440 px); the phone sizes follow S1Phone. */
 .memories-views, .memories-panel { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.memories-views > .tablist { align-self: flex-start; }
 .memories-tab { gap: 9px; }
 .memories-known { display: flex; flex-direction: column; gap: 12px; }
 
@@ -9,7 +10,7 @@
 .memories-search:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
 .memories-search input { flex: 1; min-width: 0; height: 50px; padding: 0; border: 0; background: transparent; font-size: 19px; font-weight: 500; }
 .memories-search input:focus-visible { outline: none; }
-.memories-search input::placeholder { color: var(--ink-3); opacity: 1; }
+.memories-search input::placeholder { color: var(--ink-2); opacity: 1; }
 
 /* A day and its memories */
 .memories-known .memories-day { margin: 8px 0 0; padding-left: 6px; font-size: 16px; font-weight: 600; color: var(--ink-2); }
@@ -41,7 +42,7 @@
 .memories-review { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding-bottom: 40px; }
 .memories-question { display: flex; flex-direction: column; align-items: center; gap: 22px; width: 100%; text-align: center; }
 .memories-review .memories-question h2 { max-width: 800px; font-size: 36px; line-height: 1.14; letter-spacing: -0.016em; text-wrap: balance; }
-.memories-review h2:focus { outline: none; }
+.memories-review:focus, .memories-review h2:focus { outline: none; }
 .memories-why { max-width: 640px; margin-top: -10px; font-size: 18px; line-height: 1.45; color: var(--ink-2); }
 .memories-statement { display: flex; flex-direction: column; gap: 16px; width: min(560px, 100%); padding: 26px 28px; border: 1px solid var(--s-edge); border-radius: 28px; background: var(--surface); box-shadow: var(--s-raise); text-align: left; }
 .memories-statement-text { font-size: 22px; font-weight: 700; line-height: 1.3; white-space: pre-line; overflow-wrap: anywhere; }
@@ -53,7 +54,7 @@
 
 /* Dreams: dark in both themes, like the live map */
 .memories-stage { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 330px; border-radius: 30px; overflow: hidden; color: var(--s-stage-ink); background: radial-gradient(circle at 78% 20%, color-mix(in srgb, var(--s-duo-violet) 34%, var(--s-stage)) 0%, color-mix(in srgb, var(--s-duo-violet) 14%, var(--s-stage)) 40%, var(--s-stage) 78%); }
-.memories-stage[data-alone="true"] { grid-template-columns: minmax(0, 1fr); }
+.memories-stage[data-single="true"] { grid-template-columns: minmax(0, 1fr); }
 .memories-stage :focus-visible { outline-color: var(--s-stage-focus); }
 .memories-dream { min-width: 0; display: flex; flex-direction: column; gap: 18px; padding: 44px 48px; overflow-wrap: anywhere; }
 .memories-night { font-size: 16px; color: var(--s-stage-ink-2); }

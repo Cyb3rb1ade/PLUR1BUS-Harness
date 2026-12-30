@@ -30,10 +30,10 @@ function useSearch(agents: readonly Agent[], rights: Rights, typed: string): Sea
   const [deep, setDeep] = useState("");
   const limit = deep === query ? DEEP_LOOK : FIRST_LOOK;
   useEffect(() => {
-    if (!active) { setAnswer(null); return undefined; }
-    const ctl = new AbortController();
     const wait = rush === served.current ? PAUSE : 0;
     served.current = rush;
+    if (!active) { setAnswer(null); return undefined; }
+    const ctl = new AbortController();
     const timer = setTimeout(() => {
       // Only an abort rejects; an agent that fails is part of the answer.
       search(agents, query, ctl.signal, limit).then((found) => { if (!ctl.signal.aborted) { rights.saw([...found.hits, ...found.near]); setAnswer({ query, found }); } }, () => undefined);
@@ -61,6 +61,8 @@ export function ListView({ agents, rights, state, typed, onType }: ListProps): V
   const [open, setOpen] = useState<string | null>(null);
   const s = useSearch(agents, rights, typed);
   const box = useRef<HTMLDivElement>(null);
+  const place = s.active ? `? ${s.answer?.query ?? ""}` : "";
+  useEffect(() => state.settle, [place]);
 
   const rows = (items: readonly Known[], timed: boolean): View => h(Panel, { rows: true }, h("ul", { class: "memories-list" }, items.map((k) => {
     const id = k.card.id;
@@ -76,6 +78,8 @@ export function ListView({ agents, rights, state, typed, onType }: ListProps): V
           onInput: (e: Event) => { onType((e.target as HTMLInputElement).value); },
         }),
         s.busy ? h("span", { class: "s-dots", "aria-hidden": "true" }, h("i", null), h("i", null), h("i", null)) : null)),
+    // Always there, so that what became of a memory is announced even when the next question takes the focus.
+    h("p", { class: "sr-only", role: "status" }, state.last === null ? "" : t(`simpleMemories.forget.${state.last.r.how}`)),
     s.active ? h(Results, { s, state, agents, rows }) : h(Days, { state, rows, box }));
 }
 

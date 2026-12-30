@@ -1,6 +1,6 @@
 // One memory in a list: a sentence, whose it is and since when. Opened, it shows everything that is known about it and can be forgotten.
 import { h } from "preact";
-import { useId, useRef, useState } from "preact/hooks";
+import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { t } from "../../i18n.ts";
 import type { View } from "../../view.ts";
 import { simplePath } from "../nav.ts";
@@ -46,7 +46,15 @@ export function MemoryRow({ k, agents, rights, timed, open, onToggle, onForgotte
 function More({ k, agents, rights, onForgotten, back }: Pick<RowProps, "k" | "agents" | "rights" | "onForgotten"> & { back: () => void }): View[] {
   const { card } = k;
   const [all, setAll] = useState(false);
-  const [asking, setAsking] = useState(false);
+  /** The question is open, and through this agent the memory would be forgotten. */
+  const [asking, setAsking] = useState<Agent | null>(null);
+  const acts = useRef<HTMLDivElement>(null);
+  const asked = useRef(false);
+  // The question was closed without a yes: the focus returns to the button that raised it, or to the memory when a refusal took the button away.
+  useLayoutEffect(() => {
+    if (asked.current && asking === null) { const b = acts.current?.querySelector("button"); if (b) b.focus(); else back(); }
+    asked.current = asking !== null;
+  }, [asking]);
   const text = card.text.trim();
   const sentence = short(sentenceOf(card), SENTENCE);
   const long = text.length > LONG && !all;
@@ -60,22 +68,20 @@ function More({ k, agents, rights, onForgotten, back }: Pick<RowProps, "k" | "ag
     ...(text.replace(/\s+/g, " ") === sentence ? [] : [h("p", { key: "text", class: "memories-full", "data-cut": String(long) }, text)]),
     ...(long ? [h("div", { key: "all" }, h(Button, { kind: "quiet", onClick: () => { setAll(true); } }, t("simpleMemories.readAll")))] : []),
     ...(about === "" ? [] : [h("p", { key: "about", class: "memories-about" }, about)]),
-    ...(asking && through !== null ? [h(Ask, {
+    ...(asking !== null ? [h(Ask, {
       key: "ask", question: t("simpleMemories.forget.question"), detail: t("simpleMemories.forget.detail", { text: short(sentence, QUOTE) }),
       yes: t("simpleMemories.forget"), no: t("simpleMemories.forget.keep"), danger: true,
-      // After a refusal there is no button any more that the focus could go back to.
-      onNo: () => { if (rights.through(k) === null) back(); setAsking(false); },
+      onNo: () => { setAsking(null); },
       onYes: async (): Promise<AskResult> => {
-        const r = await forget(k, through, agents);
+        const r = await forget(k, asking, agents);
         if (r.ok) { onForgotten(r); return { ok: true }; }
-        if (r.why === "denied") rights.refuse(through);
+        if (r.why === "denied") rights.refuse(asking);
         return { ok: false, message: t(FORGET_FAILED[r.why]) };
       },
     })] : []),
     ...(through === null ? [] : [
-      // Stays in place, hidden, while the question is open: the focus returns to it.
-      h("div", { key: "do", class: "s-actions", hidden: asking }, h(Button, { size: "s", onClick: () => { setAsking(true); } }, t("simpleMemories.forget"))),
-      h("p", { key: "wrong", class: "memories-about", hidden: asking || isDream(k) }, t("simpleMemories.wrong", { who: through.name }), " ", h("a", { href: `#${simplePath("chat")}` }, t("simpleMemories.wrong.go"))),
+      h("div", { key: "do", ref: acts, class: "s-actions", hidden: asking !== null }, h(Button, { size: "s", onClick: () => { setAsking(through); } }, t("simpleMemories.forget"))),
+      h("p", { key: "wrong", class: "memories-about", hidden: asking !== null || isDream(k) }, t("simpleMemories.wrong", { who: through.name }), " ", h("a", { href: `#${simplePath("chat")}` }, t("simpleMemories.wrong.go"))),
     ]),
   ];
 }

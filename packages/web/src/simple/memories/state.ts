@@ -18,16 +18,23 @@ export type FeedState = {
   shown: (items: readonly Known[]) => Known[];
   forgot: (k: Known, r: Extract<Forgotten, { ok: true }>) => void;
   also: (id: string) => void;
+  /** The note goes with the list that it stands in. */
+  settle: () => void;
+  /** Starts the list over if something was forgotten since it was loaded: the server then hides more than that one memory, for example the
+   *  dreams that were made from it. True when it does. */
+  refresh: () => boolean;
 };
 
 export function useFeed(agents: readonly Agent[], rights: Rights): FeedState {
-  const feed = useMemo(() => new Feed(agents), [agents]);
+  const [round, setRound] = useState(0);
+  const feed = useMemo(() => new Feed(agents), [agents, round]);
   const [, draw] = useState(0);
   const [busy, setBusy] = useState(true);
   const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const [last, setLast] = useState<FeedState["last"]>(null);
   const running = useRef<AbortController | null>(null);
   const looked = useRef(false);
+  const stale = useRef(false);
 
   const load = useCallback(async (enough: () => boolean, step?: number, rounds = 5): Promise<void> => {
     if (running.current !== null) return;
@@ -50,12 +57,19 @@ export function useFeed(agents: readonly Agent[], rights: Rights): FeedState {
     return () => { running.current?.abort(); running.current = null; };
   }, [load]);
 
-  const forget = (id: string): void => { setGone((s) => new Set([...s, id])); };
+  const forget = (id: string): void => { stale.current = true; setGone((s) => new Set([...s, id])); };
   return {
     feed, busy, load, looked, last,
     shown: (items) => items.filter((k) => !gone.has(k.card.id) || k.card.id === last?.k.card.id),
     forgot: (k, r) => { forget(k.card.id); setLast({ k, r }); },
     also: forget,
+    settle: () => { setLast(null); },
+    refresh: () => {
+      if (!stale.current) return false;
+      stale.current = looked.current = false;
+      setBusy(true); setRound((n) => n + 1);
+      return true;
+    },
   };
 }
 
