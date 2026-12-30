@@ -54,6 +54,8 @@ pub mod namespace_trace;
 pub mod namespaces;
 /// The pin's deterministic query refinement (RE-D151).
 pub mod query_refiner;
+/// What a question names, and the bonus of a hit that names the same (Ü46).
+pub mod scope_anchors;
 /// Distance and epistemic score terms.
 pub mod score;
 /// Stages 1–7.
@@ -67,6 +69,7 @@ pub mod tombstone_mask;
 /// Bounded, redacted, lossless recall decision traces.
 pub mod trace;
 mod trace_redaction;
+mod words;
 
 /// Lossless prompt blocks and serialized results.
 pub mod blocks;

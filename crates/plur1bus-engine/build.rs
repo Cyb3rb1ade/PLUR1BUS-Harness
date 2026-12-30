@@ -409,6 +409,7 @@ fn main() {
         "schema/native-neo-n1.schema.json",
         "schema/native-recall-hybrid.schema.json",
         "schema/native-recall-score.schema.json",
+        "schema/native-recall-order.schema.json",
         "schema/native-recall-context.schema.json",
         "schema/DRIFT.json",
         "schema/input-limits.json",
@@ -472,11 +473,16 @@ fn main() {
         "recall.contextWeighting",
         read("schema/native-recall-context.schema.json"),
     );
-    for (name, field) in read("schema/native-recall-score.schema.json")["properties"]
-        .as_object()
-        .expect("native recall score fields")
-    {
-        install_field(&mut config, &format!("recall.{name}"), field.clone());
+    for file in [
+        "schema/native-recall-score.schema.json",
+        "schema/native-recall-order.schema.json",
+    ] {
+        for (name, field) in read(file)["properties"]
+            .as_object()
+            .expect("native recall fields")
+        {
+            install_field(&mut config, &format!("recall.{name}"), field.clone());
+        }
     }
     config["properties"]
         .as_object_mut()

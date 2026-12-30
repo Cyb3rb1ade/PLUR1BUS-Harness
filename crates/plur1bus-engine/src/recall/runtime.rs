@@ -14,6 +14,7 @@ use super::{
     namespaces::{self, NamespaceError, NamespaceRequest},
     neo_prelude::NeoPrelude,
     render::{self, RenderRequest, SelectedRecall},
+    scope_anchors::ScopeAnchors,
     trace::{self, TracePolicy},
 };
 use crate::{
@@ -176,8 +177,14 @@ fn run_inner(
         .pipeline
         .tombstones
         .map(super::tombstone_mask::TombstoneMask::refreshed);
+    let anchors = ScopeAnchors::configured(
+        &request.render.config["recall"],
+        &request.render.prompt,
+        request.pipeline.limits.score_scale,
+    );
     let pipeline = BudgetedPipeline::new(request.pipeline, request.filter, request.started, budget)
         .with_trace_policy(policy.clone())
+        .with_scope_anchors(anchors)
         .with_soft_fallback(request.render.config["recall"]["softBudgetFallback"] != false);
     let namespace = namespace_request(request.routes, &pipeline, &request.render, &policy);
     control.timer.start("namespace_recall");

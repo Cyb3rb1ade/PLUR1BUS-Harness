@@ -12,6 +12,11 @@ static DE: LazyLock<HashSet<&str>> =
 static EN: LazyLock<HashSet<&str>> =
     LazyLock::new(|| include_str!("stopwords/english.txt").lines().collect());
 
+/// Whether a word in lower case is a German or an English one without a meaning of its own.
+pub(crate) fn is_stopword(word: &str) -> bool {
+    DE.contains(word) || EN.contains(word)
+}
+
 fn german_fold(word: &str) -> String {
     nfkd(word).chars().filter(|c| c.is_alphanumeric()).collect()
 }

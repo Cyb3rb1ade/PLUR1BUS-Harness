@@ -32,6 +32,10 @@ pub trait TableRecall: Sync {
     fn origin_filter(&self) -> Option<&super::origin::OriginFilter> {
         None
     }
+    /// What the question names: hits that name the same are raised before the tables are merged (Ü46).
+    fn scope_anchors(&self) -> Option<&super::scope_anchors::ScopeAnchors> {
+        None
+    }
     /// Rerank only after fusion, after every child passed its provider ACL.
     fn rerank_merged(
         &self,
@@ -126,7 +130,10 @@ pub fn recall(request: &NamespaceRequest<'_>) -> Result<NamespaceOutput, Namespa
     let leases = namespace_fanout::lease(request.routes, request.agent_id)?;
     let queries =
         namespace_fanout::query_scope(request.query, &leases, request.merge.trace_limits)?;
-    let children = namespace_fanout::settle(request, &leases, &queries)?;
+    let mut children = namespace_fanout::settle(request, &leases, &queries)?;
+    if let Some(anchors) = request.pipeline.scope_anchors() {
+        anchors.favour(&mut children);
+    }
     let mut options = request.merge.clone();
     let global_rerank = queries.is_multi_identity() && request.pipeline.has_reranker();
     let origin = request.pipeline.origin_filter();

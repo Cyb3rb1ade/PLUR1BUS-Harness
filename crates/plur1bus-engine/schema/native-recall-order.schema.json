@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "scopeDisambiguation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Native recall: a hit that names the same thing, person or place as the question gains a small bonus before duplicates are dropped and the list is cut. It adds no hit and changes no permission. On unless enabled is false.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Default true."
+        },
+        "boost": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.25,
+          "description": "Bonus of the hit that shares most of what the question names, 0.06 by default."
+        }
+      }
+    }
+  }
+}

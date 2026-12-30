@@ -12,6 +12,7 @@ use super::{
     namespace_pipeline::Pipeline,
     namespace_query::RequestQueries,
     namespaces::{CanonicalSource, NamespaceError, TableRecall},
+    scope_anchors::ScopeAnchors,
     timing::Phase,
 };
 use crate::store::Store;
@@ -32,6 +33,7 @@ pub struct BudgetedPipeline<'a> {
     completed: Mutex<Vec<Completed>>,
     trace_policy: Option<std::sync::Arc<super::trace::TracePolicy>>,
     soft_fallback: bool,
+    anchors: Option<ScopeAnchors>,
 }
 
 impl<'a> BudgetedPipeline<'a> {
@@ -51,6 +53,7 @@ impl<'a> BudgetedPipeline<'a> {
             completed: Mutex::new(Vec::new()),
             trace_policy: None,
             soft_fallback: true,
+            anchors: None,
         }
     }
 
@@ -65,6 +68,13 @@ impl<'a> BudgetedPipeline<'a> {
     #[must_use]
     pub fn with_soft_fallback(mut self, enabled: bool) -> Self {
         self.soft_fallback = enabled;
+        self
+    }
+
+    /// Raise the hits that name what the question names.
+    #[must_use]
+    pub fn with_scope_anchors(mut self, anchors: Option<ScopeAnchors>) -> Self {
+        self.anchors = anchors;
         self
     }
 
@@ -154,6 +164,10 @@ impl TableRecall for BudgetedPipeline<'_> {
 
     fn origin_filter(&self) -> Option<&super::origin::OriginFilter> {
         self.pipeline.origin_filter()
+    }
+
+    fn scope_anchors(&self) -> Option<&ScopeAnchors> {
+        self.anchors.as_ref()
     }
 
     fn recall(

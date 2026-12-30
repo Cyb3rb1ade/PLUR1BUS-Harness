@@ -2280,3 +2280,6 @@ fn a_disabled_or_unusable_persona_file_leaves_recall_as_it_was() {
 
 #[path = "engine_origin_tests.rs"]
 mod rs2_3;
+
+#[path = "engine_recall_order_tests.rs"]
+mod order;
