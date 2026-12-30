@@ -115,7 +115,6 @@ fn open_connection(
     path: &Path,
     ddl: &str,
     vacuum: VacuumPolicy,
-    secure_file: bool,
 ) -> Result<Mutex<Connection>, StoreError> {
     assert_trusted_path(path)?;
     if let Some(parent) = path
@@ -125,15 +124,18 @@ fn open_connection(
         secure_dir(parent)?;
     }
     let connection = Connection::open(path).map_err(sqlite_error)?;
-    // On Windows new files inherit the private ACL installed by secure_dir.
+    // SQLite gives its own files the mode of the database, those of an earlier version keep theirs. On
+    // Windows new files inherit the private ACL installed by secure_dir.
     #[cfg(unix)]
-    if secure_file {
+    for own in ["", "-wal", "-shm"] {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| StoreError::Io { kind: error.kind() })?;
+        let mut file = path.as_os_str().to_owned();
+        file.push(own);
+        if std::fs::symlink_metadata(&file).is_ok_and(|file| file.is_file()) {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                .map_err(|error| StoreError::Io { kind: error.kind() })?;
+        }
     }
-    #[cfg(not(unix))]
-    let _ = secure_file;
     connection
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(sqlite_error)?;
@@ -243,7 +245,7 @@ impl EmbeddingCache {
     /// Open or create a cache with the Node DDL, WAL and incremental vacuum settings.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Ok(Self {
-            db: open_connection(path, EMBEDDINGS_DDL, VacuumPolicy::Incremental, false)?,
+            db: open_connection(path, EMBEDDINGS_DDL, VacuumPolicy::Incremental)?,
         })
     }
 
@@ -358,7 +360,7 @@ impl LlmResultCache {
     /// Open or create the Node schema with a private file and WAL journaling.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Ok(Self {
-            db: open_connection(path, LLM_RESULTS_DDL, VacuumPolicy::EmptySchema, true)?,
+            db: open_connection(path, LLM_RESULTS_DDL, VacuumPolicy::EmptySchema)?,
         })
     }
 
@@ -499,7 +501,7 @@ impl SpeakerMappings {
     /// Open or create the Node speaker-mapping schema without adding external tables.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         Ok(Self {
-            db: open_connection(path, SPEAKER_MAPPINGS_DDL, VacuumPolicy::Unchanged, false)?,
+            db: open_connection(path, SPEAKER_MAPPINGS_DDL, VacuumPolicy::Unchanged)?,
         })
     }
 

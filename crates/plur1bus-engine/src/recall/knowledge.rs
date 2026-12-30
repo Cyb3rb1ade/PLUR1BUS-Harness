@@ -17,7 +17,7 @@ use crate::{
     context::RequestContext,
     contract::StoreError,
     embedding::{Cancel, EmbedKind, EmbeddingProvider},
-    store::{directory::TrustedDirectory, Store},
+    store::{atomic_write::atomic_write, directory::TrustedDirectory, Store},
 };
 use std::io::Read;
 
@@ -450,10 +450,6 @@ fn read_cache(workspace: &Path, mtime: i64) -> Option<Vec<Chunk>> {
 }
 
 fn write_cache(workspace: &Path, mtime: i64, chunks: &[Chunk]) {
-    let directory = workspace.join(".adaptive-learning");
-    if fs::create_dir_all(&directory).is_err() {
-        return;
-    }
     let payload = json!({
         "mtime": mtime,
         "chunks": chunks.iter().map(|chunk| json!({
@@ -463,7 +459,8 @@ fn write_cache(workspace: &Path, mtime: i64, chunks: &[Chunk]) {
         })).collect::<Vec<_>>(),
         "identityId": LEGACY_IDENTITY,
     });
-    let _ = fs::write(cache_path(workspace), payload.to_string());
+    // It repeats the document, which need not be open to everybody because its folder is.
+    let _ = atomic_write(&cache_path(workspace), payload.to_string().as_bytes());
 }
 
 fn cache_path(workspace: &Path) -> PathBuf {
@@ -548,5 +545,29 @@ mod tests {
                 Some(format!("## {heading}\n\n> a quote typed by hand\n"))
             );
         }
+    }
+
+    /// The cache repeats the document. Whoever may open the folder need not read it there.
+    #[cfg(unix)]
+    #[test]
+    fn the_cache_is_readable_by_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = cache_path(root.path());
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        fs::write(&path, "from an earlier version").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let chunk = Chunk {
+            mtime: 1,
+            heading: "One".into(),
+            text: "# One".into(),
+            vector: vec![1.],
+        };
+        write_cache(root.path(), 1, std::slice::from_ref(&chunk));
+        assert!(fs::read_to_string(&path).unwrap().contains("# One"));
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let files = fs::read_dir(path.parent().unwrap()).unwrap();
+        assert_eq!(files.count(), 1);
     }
 }

@@ -218,3 +218,37 @@ fn expired_reads_delete_the_row_and_embedding_blob_is_node_json() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+/// The caches tell what was remembered and who speaks, so nobody else reads them. That holds for the files
+/// SQLite puts beside them too, and for those an earlier version made.
+#[cfg(unix)]
+#[test]
+fn every_cache_is_readable_by_its_owner_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    type Open = fn(&std::path::Path) -> Box<dyn std::any::Any>;
+    let opens: [Open; 3] = [
+        |path| Box::new(EmbeddingCache::open(path).unwrap()),
+        |path| Box::new(LlmResultCache::open(path).unwrap()),
+        |path| Box::new(SpeakerMappings::open(path).unwrap()),
+    ];
+    for open in opens {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let path = root.join("caches/cache.sqlite");
+        let files = ["", "-wal", "-shm"].map(|own| root.join(format!("caches/cache.sqlite{own}")));
+        let modes = || {
+            files.each_ref().map(|file| {
+                let mode = std::fs::metadata(file).unwrap().permissions().mode();
+                mode & 0o777
+            })
+        };
+        let first = open(&path);
+        assert_eq!(modes(), [0o600; 3]);
+        for file in &files {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let again = open(&path);
+        assert_eq!(modes(), [0o600; 3]);
+        drop((first, again));
+    }
+}
