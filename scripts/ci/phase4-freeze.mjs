@@ -2,7 +2,10 @@
 // Phase 4 freeze guard (D129, ADR-019). The TypeScript core is frozen while it moves to Rust: a commit that changes
 // `src/` of a non-UI TypeScript package must say why with a `Phase4: <kind> <arg>` trailer. The PR base records approved TypeScript fixes.
 //
-//   Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN> | defect <P4D-NNN>
+//   Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | bugfix D144 | defect <P4D-NN> | defect <P4D-NNN>
+//
+// `bugfix D144` is a defect fixed where it is: on 2026-12-30 the owner allowed every defect found to be fixed at once, in the
+// TypeScript core too (D144). It is for fixes, not for features, so the same commit has to change a test.
 //
 // <WP> is `P4-\d\d[a-z]?` or `RE-\d\d(/T\d+[a-z]?)?`. The range is BASE_SHA..HEAD_SHA (env, as `changes.mjs` gets it) or
 // `--base X --head Y`; without a range (push, schedule) there is nothing to judge and the script exits 0.
@@ -33,13 +36,13 @@ export const GENERATED = [
 ];
 
 const WP = String.raw`(?:P4-\d\d[a-z]?|RE-\d\d(?:/T\d+[a-z]?)?)`;
-const TRAILER = new RegExp(String.raw`^(?:(?:seam|cut|vectors) ${WP}|running-work (?:TK|LP|RX|RY)|generated)$`);
+const TRAILER = new RegExp(String.raw`^(?:(?:seam|cut|vectors) ${WP}|running-work (?:TK|LP|RX|RY)|bugfix D144|generated)$`);
 const DEFECT_TRAILER = /^defect (P4D-(?:\d{2}|[1-9]\d{2}))$/;
 const EXCEPTION_FILE = 'scripts/ci/phase4-freeze-exceptions.json';
 const NO_APPROVED_DEFECTS = new Map();
 const CORRECTION_FILE = 'scripts/ci/phase4-trailer-corrections.json';
 const NO_CORRECTIONS = new Map();
-export const EXPECTED = 'Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | defect <P4D-NN> | defect <P4D-NNN>   (<WP> = P4-NN[a], RE-NN or RE-NN/TN[a]. Defects must be approved in phase4-freeze-exceptions.json on the PR base.)';
+export const EXPECTED = 'Phase4: seam <WP> | cut <WP> | vectors <WP> | running-work <TK|LP|RX|RY> | generated | bugfix D144 | defect <P4D-NN> | defect <P4D-NNN>   (<WP> = P4-NN[a], RE-NN or RE-NN/TN[a]. A bugfix changes a test in the same commit. Defects must be approved in phase4-freeze-exceptions.json on the PR base.)';
 
 export function frozenPackages(entries) {
   return entries.filter(e => e.isDirectory() && !UI_PACKAGES.includes(e.name)).map(e => e.name).sort();
@@ -49,6 +52,8 @@ export const isFrozen = (path, packages) => {
   const m = /^packages\/([^/]+)\/src\//.exec(path);
   return m !== null && (packages === undefined || packages.includes(m[1])) && !UI_PACKAGES.includes(m[1]);
 };
+
+export const isTest = path => /(?:^|\/)tests?\//.test(path) || /\.test\.m?ts$/.test(path);
 
 export const isGenerated = (path, list = GENERATED) => list.some(g => (g.endsWith('/') ? path.startsWith(g) : path === g));
 
@@ -123,6 +128,11 @@ export function checkCommits(commits, { packages, generated = GENERATED, activat
       const approved = approvedDefects.get(defect);
       const outside = files.filter(f => !approved.has(f));
       if (outside.length) findings.push({ sha: c.sha, files: outside, reason: `defect ${defect} changes frozen files outside its approved paths`, expected: EXPECTED });
+      continue;
+    }
+
+    if (values.includes('bugfix D144') && !c.files.some(isTest)) {
+      findings.push({ sha: c.sha, files, reason: 'bugfix trailer, but the commit changes no test', expected: EXPECTED });
       continue;
     }
 

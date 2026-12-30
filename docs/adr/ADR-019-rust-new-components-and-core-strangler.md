@@ -4,6 +4,7 @@
 - 2026-10-30: owner decision, option B (D120).
 - 2026-10-31: form decided (D120 Q2).
 - 2026-11-07: amended by D129 (no TypeScript fixes; 0.1 ships on Rust) and D131 (the Phase 4 plan's decisions).
+- 2026-12-30: amended by D144 (defects may be fixed in TypeScript).
 
 **Amends:** ADR-012 §2 (D7). **Supersedes:** RE-D9.
 
@@ -36,7 +37,7 @@ On 2026-11-07 (D129) the owner tightened the path:
    - Each step is backed by parity gates (contract fixtures, transcripts, system runs).
    - There is no big-bang rewrite and no long dual implementation.
    - Phase 4 runs alongside the Rust engine programme. 0.1 waits for both the Phase 4 cut and RE-11.
-3. **No TypeScript fixes (D129).** The owner authorized four exceptions on 2026-11-18 and the capture configuration check (P4D-273) on 2026-12-05. Its field-only diagnostics apply when the agent registry reads the file and before the web licence check and the CLI model preview inspect changed values. On 2026-12-15 the owner approved validation of agent names in `chatModels` (P4D-274) and separation by agent and data origin. P4D-275 covers the shared model transport, including the standalone import host, and its endpoint inventory. P4D-276 covers authenticated direct submissions and scheduled prompts, model decisions, verified history and private text search. A private turn can pass its scoped D105 task state into the turn provider. The task selection rules remain frozen. The private search profile belongs to its installation. Its credential reference appears in owner diagnostics without granting a lease. An agent import cannot carry that authorization across installations. The [Phase 4 freeze exception list](../../scripts/ci/phase4-freeze-exceptions.json) records the allowed paths.
+3. **No TypeScript fixes (D129), lifted for defects by D144.** On 2026-12-30 the owner allowed every defect found to be fixed at once, where it is. Such a commit carries `Phase4: bugfix D144` and changes a test. New behaviour still goes to Rust, and a loosened security boundary, a new dependency or an exception entry still needs a decision of its own. The points below describe the rule before that day; the `defect` entries stay valid. The owner authorized four exceptions on 2026-11-18 and the capture configuration check (P4D-273) on 2026-12-05. Its field-only diagnostics apply when the agent registry reads the file and before the web licence check and the CLI model preview inspect changed values. On 2026-12-15 the owner approved validation of agent names in `chatModels` (P4D-274) and separation by agent and data origin. P4D-275 covers the shared model transport, including the standalone import host, and its endpoint inventory. P4D-276 covers authenticated direct submissions and scheduled prompts, model decisions, verified history and private text search. A private turn can pass its scoped D105 task state into the turn provider. The task selection rules remain frozen. The private search profile belongs to its installation. Its credential reference appears in owner diagnostics without granting a lease. An agent import cannot carry that authorization across installations. The [Phase 4 freeze exception list](../../scripts/ci/phase4-freeze-exceptions.json) records the allowed paths.
    - A defect commit must use one exact `Phase4: defect P4D-NN` or `Phase4: defect P4D-NNN` trailer and change at least one frozen source file. Every frozen source path it changes must appear in that defect's entry.
    - The freeze guard reads the exception list from the PR's base commit. A base commit without the file grants zero exceptions. Merge any owner-approved list additions or path changes separately before they can authorize a fix.
    - A defect found in TypeScript core code pulls the component's Phase 4 package forward.
@@ -54,5 +55,5 @@ On 2026-11-07 (D129) the owner tightened the path:
 - **Processes:** one more supervised process during the transition (`plur1bus-core` in front of the legacy core).
 - **Dependencies:** the dependency policy applies to every new crate.
 - **Node at runtime:** for 0.1, Node stays in the payload only for `api.js`, `import.js` and `extension-source.js`. It leaves entirely when the Harness API and import are ported.
-- **Pace:** the TypeScript core is frozen for fixes. Features wanted before 0.1 wait for, or are pulled into, their Phase 4 package.
+- **Pace:** the TypeScript core takes fixes only (D144). Features wanted before 0.1 wait for, or are pulled into, their Phase 4 package.
 - **RE-12** (forward-porting fixes to the Node engine) is superseded (D131 Q10).

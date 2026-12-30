@@ -273,7 +273,7 @@ closed transition groups, epoch fencing/leases, and serialized durable private p
 supervisor/command callers; RS0 does not itself start writers or grant filesystem authority.
 
 
-**Frozen (D129).** `packages/core` and every other non-UI TypeScript package (all of `packages/*` except `packages/web`) are frozen: a commit that changes their `src/` needs a `Phase4:` trailer (`seam|cut|vectors <WP>`, `running-work <TK|LP|RX|RY>` or `generated`), and fixes go to Rust (ADR-019). `scripts/ci/phase4-freeze.mjs` enforces it in `ci-gate`; docs/ci.md, "Phase 4 freeze (D129)". `packages/web` and `apps/desktop/ui` are not frozen.
+**Frozen (D129).** `packages/core` and every other non-UI TypeScript package (all of `packages/*` except `packages/web`) are frozen: a commit that changes their `src/` needs a `Phase4:` trailer (`seam|cut|vectors <WP>`, `running-work <TK|LP|RX|RY>` or `generated`), and new behaviour goes to Rust (ADR-019). A defect is fixed where it is, with `Phase4: bugfix D144` and a test in the same commit (owner decision D144). `scripts/ci/phase4-freeze.mjs` enforces it in `ci-gate`; docs/ci.md, "Phase 4 freeze (D129)". `packages/web` and `apps/desktop/ui` are not frozen.
 
 | Path | Language | Package | Purpose |
 |---|---|---|---|
